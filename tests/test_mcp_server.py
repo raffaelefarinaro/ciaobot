@@ -810,7 +810,7 @@ def test_schedule_draft_is_scoped_inert_and_has_no_defaults(tmp_path: Path) -> N
     with pytest.raises(ControlPlaneError):
         plane.schedule_draft(_chat_create_principal(), project_id="project-work")
     with pytest.raises(ControlPlaneError):
-        plane.schedule_draft(_chat_create_principal(), command="rm")
+        plane.schedule_draft(_chat_create_principal(), target_current_chat=True)
     chat.archived = True
     with pytest.raises(ControlPlaneError):
         plane.schedule_draft(_chat_create_principal(), title="No")
@@ -839,6 +839,12 @@ def test_command_draft_is_inert_and_targets_only_its_source_chat(tmp_path: Path)
     assert schedules.list_entries() == []
     with pytest.raises(ControlPlaneError):
         plane.schedule_draft(_chat_create_principal(), command="git status", chat_id="other-chat")
+    # Without the source chat it is a proposal for a project schedule: still inert.
+    draft = plane.schedule_draft(_chat_create_principal(), prompt="Plan the day.", command=" ./day-off.sh ")["data"]
+    assert schedules._store.get_draft(draft["draft_id"])["fields"] == {
+        "prompt": "Plan the day.", "command": "./day-off.sh",
+    }
+    assert schedules.list_entries() == []
 
 
 def test_existing_schedule_prompt_proposal_keeps_the_schedule_unchanged(tmp_path: Path) -> None:

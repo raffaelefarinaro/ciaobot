@@ -31,7 +31,7 @@ test('Home highlights the whole chat row on hover and keyboard focus', async ({ 
   await boot(page)
   const line = page.locator('.home-tier--quiet .chat-line').first()
   const row = line.locator('.home-chat-item')
-  await expect(line.getByRole('button')).toHaveCount(1)
+  await expect(line.locator('button:not(.home-chat-action)')).toHaveCount(1)
   await line.scrollIntoViewIfNeeded()
   await settled(line)
   const positions = () => Promise.all([
@@ -65,7 +65,8 @@ test('Home highlights the whole chat row on hover and keyboard focus', async ({ 
   await expect.poll(fill).not.toBe(idle)
   await expect(row).toHaveCSS('outline-style', 'solid')
   expect(await positions()).toEqual(before)
-  await page.keyboard.press('Tab')
+  // The row's own quick actions come before the next row.
+  for (let i = 0; i < 3; i += 1) await page.keyboard.press('Tab')
   await expect(page.locator('.home-tier--quiet .home-chat-item').nth(1)).toBeFocused()
 })
 

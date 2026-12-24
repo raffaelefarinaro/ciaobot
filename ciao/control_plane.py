@@ -14,6 +14,7 @@ import difflib
 import json
 import logging
 import os
+import re
 import sqlite3
 import sys
 import threading
@@ -414,6 +415,7 @@ _TASK_ERROR_CODES: dict[str, tuple[str, bool]] = {
     "unsafe_path": ("task_invalid", False),
     "unsupported_schema": ("task_unsupported_schema", False),
     "completion_requires_user": ("task_completion_requires_user", False),
+    "title_not_unique": ("task_title_not_unique", False),
     "read_failed": ("task_read_failed", True),
     # The order version moved: re-read the order and place again.
     "order_conflict": ("task_order_conflict", True),
@@ -684,6 +686,39 @@ def _completed_summary(completions: list[Completion]) -> dict[str, Any]:
     }
 
 
+def _delete_title(prompt: str, task_id: str) -> str | None:
+    """Parse the entire original message. None means the ID was explicit."""
+    refused = ControlPlaneError("task_delete_requires_user", "Name one task explicitly.")
+    match = re.fullmatch(r"(?ai:(?:please )?delete (?:the )?task )(.+)", prompt.strip())
+    if not match or not re.fullmatch(r"[0-9a-f]{32}", task_id):
+        raise refused
+    target = match[1]
+    if target.lower() == task_id or target == f"/tasks/{task_id}":
+        return None
+
+    # Quotes delimit one literal title. Bare titles use a narrower grammar
+    # so a list, a command suffix or a pasted block cannot extend the request.
+    if target.startswith(("“", '"')):
+        end = "”" if target.startswith("“") else '"'
+        if not target.endswith(end):
+            raise refused
+        title = target[1:-1]
+    else:
+        if (not re.fullmatch(r"[\w-]+(?: [\w-]+)*", target)
+                or re.search(r"(?ai:\b(?:and|or|then|except|unless|if|all|both|these|this|it)\b)", target)):
+            raise refused
+        title = target
+    # ID and link syntax is reserved even inside quotes. Never fall back to
+    # a similarly named task when the supplied ID points somewhere else.
+    if (
+        not title or len(title) > 200 or title != title.strip() or not title.isprintable()
+        or any(c in title for c in '“”"/\\:<>[]')
+        or re.fullmatch(r"[0-9a-fA-F]{32}", title)
+    ):
+        raise refused
+    return title
+
+
 def _clean_reason(value: object) -> str:
     """An optional decision reason, or the refusal a caller answers with."""
     try:
@@ -772,6 +807,8 @@ class CiaoControlPlane:
         self.schedules = schedule_manager
         self.app_settings = app_settings
         self.startup_tracker = startup_tracker
+        from ciao.brain_review import Reviews
+        self.brain_reviews = Reviews()
         self._deferred_actions: dict[str, dict[str, Any]] = {}
         #: The turn watchers this process is waiting on, held strongly.
         #: See :meth:`_schedule_watch` — the loop keeps only a weak reference, and
@@ -1531,18 +1568,65 @@ class CiaoControlPlane:
                 raise ControlPlaneError("artifact_conflict", "Artifact revision changed.") from exc
             raise ControlPlaneError("invalid_request", "Invalid artifact request.") from exc
 
-    def attended_brain(self, principal: AgentPrincipal, brain: str):
-        """Scope shared writes to the current project and a person's live turn."""
-        from ciao.brain_management import select_link
-
+    def _attended_brain_workspace(self, principal: AgentPrincipal):
         workspace = self.config.workspace(self._workspace(principal))
         if (workspace is None or self._unattended_turn(principal) or not self._person_typed_turn(principal)
                 or self.chat_mode(principal) == "plan"):
             raise ControlPlaneError("managed_write_forbidden", "An attended turn is required.")
+        return workspace
+
+    def attended_brain(self, principal: AgentPrincipal, brain: str):
+        """Scope shared writes to the current project and a person's live turn."""
+        from ciao.brain_management import select_link
+
+        workspace = self._attended_brain_workspace(principal)
         try:
             return workspace, select_link(workspace, principal.project_id, brain)
         except ValueError as exc:
             raise ControlPlaneError("brain_unavailable", "No matching brain in this project.") from exc
+
+    def brain_review(
+        self, principal: AgentPrincipal, action: str, brain: str,
+        scope: str = "selected", project_ids: list[str] | None = None, path: str = "",
+    ) -> dict[str, Any]:
+        """Describe a proposed change; only signed-in Settings can apply it."""
+        from ciao.config import SHARED_BRAIN_NAME_PATTERN, brain_settings_changes
+
+        if action in {"brain_scope", "brain_unlink"}:
+            workspace, link = self.attended_brain(principal, brain)
+            path = link.path
+        else:
+            workspace = self._attended_brain_workspace(principal)
+            # Do not probe for a hidden registration or touch any prospective path.
+            if action not in {"brain_create", "brain_link"} or not re.fullmatch(SHARED_BRAIN_NAME_PATTERN, brain):
+                raise ControlPlaneError("invalid_request", "Invalid brain request.")
+            if (not path.startswith("/") or path.startswith("//") or path == "/" or len(path) > 4096
+                    or path != str(Path(path)) or ".." in Path(path).parts or not path.isprintable()):
+                raise ControlPlaneError("invalid_request", "Provide an exact absolute path.")
+        review: dict[str, Any] = {
+            "state": "review_required", "action": action, "workspace": principal.workspace,
+            "brain": brain,
+        }
+        if action == "brain_unlink":
+            review["href"] = self.brain_reviews.add(workspace, action, brain, path, False, link.project_ids)
+            return _ok(review)
+        if action == "brain_scope" and scope == "disabled" and project_ids is None:
+            review["href"] = self.brain_reviews.add(workspace, action, brain, path, False, link.project_ids)
+            return _ok({**review, "scope": scope, "enabled": False})
+        if scope == "selected":
+            ids = [principal.project_id] if project_ids is None else project_ids
+            if not ids:
+                raise ControlPlaneError("invalid_request", "Select at least one project.")
+            brain_settings_changes({"project_ids": ids})
+            for pid in ids:
+                self._project(principal, pid)
+        elif scope in {"workspace", "disabled"} and project_ids is None:
+            # A proposed disabled link must never imply workspace access on re-enable.
+            ids = [] if scope == "workspace" else [principal.project_id]
+        else:
+            raise ControlPlaneError("invalid_request", "Inconsistent brain scope.")
+        review["href"] = self.brain_reviews.add(workspace, action, brain, path, scope != "disabled", tuple(ids))
+        return _ok({**review, "scope": scope, "project_ids": ids, "enabled": scope != "disabled"})
 
     async def note_create(
         self,
@@ -3716,21 +3800,19 @@ class CiaoControlPlane:
         expected_revision: str,
         reason: str | None = None,
         actor: Actor = "agent",
+        expected_unique_title: str | None = None,
     ) -> dict[str, Any]:
         """Remove one task record from one workspace, revision-checked.
 
-        Shared by the PWA's session route and the agent's own ``task_delete``
-        review, because the user may ask an agent to remove a task. It is
-        permanent and removes only that record, including the notes, history
+        Shared by the PWA's session route and an explicitly requested
+        managed deletion. It permanently removes only that record, including the notes, history
         and log stored inside its file: it does not delete or archive linked
         chats, stop a running turn, discard attempt history, or mark anything
         done. Removal is not completion.
 
         The decision is recorded in the workspace's decision log with the
         optional ``reason``; that row outlives the deleted file. An over-long or
-        non-string reason is refused before anything is deleted. The PWA's
-        own delete is the only caller; agents ask through
-        :meth:`task_delete_review` instead.
+        non-string reason is refused before anything is deleted.
         """
         clean = str(task_id or "").strip()
         note = _clean_reason(reason)
@@ -3738,7 +3820,8 @@ class CiaoControlPlane:
         self._task_call(
             workspace,
             lambda store: store.delete(
-                clean, expected_revision=str(expected_revision or "")
+                clean, expected_revision=str(expected_revision or ""),
+                expected_unique_title=expected_unique_title,
             ),
         )
         self._record_task_decision(
@@ -5314,18 +5397,22 @@ class CiaoControlPlane:
         *,
         completed_since: str | None = None,
         completed_before: str | None = None,
+        exact_title: str | None = None,
     ) -> list[dict[str, Any]]:
-        """Every task in the calling chat's workspace, optionally by completion window.
+        """Workspace tasks, optionally by completion window and exact title.
 
         A list rather than an envelope on purpose: ``_invoke`` wraps a
         non-dict result as ``{"ok": true, "data": …}``, and a board is a list
         of rows.
         """
-        return self.workspace_task_list(
+        rows = self.workspace_task_list(
             self._workspace(principal),
             completed_since=completed_since,
             completed_before=completed_before,
         )
+        if exact_title is None:
+            return rows
+        return [row for row in rows if row.get("title") == exact_title]
 
     def task_get(self, principal: AgentPrincipal, task_id: str) -> dict[str, Any]:
         """One task in the calling chat's workspace."""
@@ -5420,6 +5507,30 @@ class CiaoControlPlane:
                 actor="agent",
             )
         )
+
+    def task_delete(
+        self, principal: AgentPrincipal, task_id: str, *, expected_revision: str,
+    ) -> dict[str, Any]:
+        """Only a direct instruction on the original live turn can authorize removal."""
+        from ciao.web.chat_broker import FIRST_EXECUTION, ExecutionIdentity
+
+        workspace = self._workspace(principal)
+        stream = self.pcm.get_active_stream(principal.chat_id)
+        if (
+            stream is None or stream.background or stream.foreground_origin
+            or stream.user_stopped or stream.has_pending or stream.admitted_turn is None
+            or stream.execution != ExecutionIdentity(FIRST_EXECUTION, stream.admitted_turn)
+            or self._unattended_turn(principal) or not self._person_typed_turn(principal)
+        ):
+            raise ControlPlaneError("task_delete_requires_user", "Explicit task deletion required.")
+        # ChatStream stores the app message before provider context, file
+        # expansion or skill instructions. Never strip a user-supplied fence.
+        title = _delete_title(stream.prompt_text, task_id)
+        # Record the verified instruction itself, never a model-authored rationale.
+        return _ok(self.workspace_task_delete(
+            workspace, task_id, expected_revision=expected_revision,
+            reason=stream.prompt_text.strip(), actor="agent", expected_unique_title=title,
+        ))
 
     def task_delete_review(
         self, principal: AgentPrincipal, task_id: str, *, expected_revision: str,
@@ -5851,9 +5962,10 @@ class CiaoControlPlane:
             raise ControlPlaneError(
                 "command_requires_operator",
                 "A schedule's command runs later with no permission prompt, so outside "
-                "bypass mode only the user can set it. Create the schedule without "
-                "--command and ask the user to add the command in Automations → this "
-                "schedule → Prompt → Edit → Command.",
+                "bypass mode only the user can set it. For a new schedule, propose it with "
+                "action=draft and command: the user reviews and approves it there. For an "
+                "existing one, ask the user to add it in Automations → this schedule → "
+                "Prompt → Edit → Command.",
             )
         return command
 
@@ -5875,8 +5987,8 @@ class CiaoControlPlane:
             raise ControlPlaneError("draft_unavailable", "The source chat is unavailable.")
         self._require_schedule_operator(principal)
         try:
-            if "chat_id" in values or ("command" in values and not target_current_chat):
-                raise ValueError("a command proposal must target its source chat")
+            if "chat_id" in values:
+                raise ValueError("a proposal cannot name another chat")
             if target_current_chat:
                 if schedule_id is not None or "project_id" in values or not normalize_schedule_command(values.get("command")):
                     raise ValueError("a command proposal must name only its source chat")

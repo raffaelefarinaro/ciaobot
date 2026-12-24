@@ -7,6 +7,11 @@ import { defineComponent, h, nextTick } from 'vue'
 
 const mockApiGet = vi.fn()
 const mockApiPost = vi.fn()
+const native = vi.hoisted(() => ({
+  hasNativeFolderPicker: vi.fn(() => false),
+  pickNativeFolder: vi.fn<() => Promise<string | null>>(),
+}))
+vi.mock('../../lib/nativeFolder', () => native)
 const mountedWrappers: VueWrapper[] = []
 
 vi.mock('../../lib/api', () => ({
@@ -44,6 +49,8 @@ beforeEach(() => {
   }
   mockApiGet.mockReset()
   mockApiPost.mockReset()
+  native.hasNativeFolderPicker.mockReset()
+  native.pickNativeFolder.mockReset()
 })
 
 afterEach(() => {
@@ -75,7 +82,23 @@ async function mountLoginView() {
   return wrapper
 }
 
+async function chooseVault(wrapper: VueWrapper) {
+  await wrapper.get('#setup-vault').setValue('/Notes')
+  await flushPromises()
+}
+
 describe('LoginView setup wizard tests', () => {
+  it('holds the login and setup forms until the initial status resolves', async () => {
+    let resolve!: (value: unknown) => void
+    mockApiGet.mockReturnValueOnce(new Promise(done => { resolve = done }))
+    const wrapper = await mountLoginView()
+    expect(wrapper.find('.login-loading').exists()).toBe(true)
+    expect(wrapper.find('form').exists()).toBe(false)
+    resolve({ bootstrap: true })
+    await flushPromises()
+    expect(wrapper.find('#setup-vault').exists()).toBe(true)
+  })
+
   it('renders standard login when bootstrap is false', async () => {
     mockApiGet.mockResolvedValue({
       configured: true,
@@ -86,7 +109,7 @@ describe('LoginView setup wizard tests', () => {
 
     const wrapper = await mountLoginView()
     expect(wrapper.find('input[type="password"]').exists()).toBe(true)
-    expect(wrapper.find('#setup-workspace').exists()).toBe(false)
+    expect(wrapper.find('#setup-vault').exists()).toBe(false)
   })
 
   it('asks for the password in plain words and links to how to find it', async () => {
@@ -142,10 +165,9 @@ describe('LoginView setup wizard tests', () => {
     // for an existing one.
     expect(wrapper.find('#login-token').exists()).toBe(false)
     expect(wrapper.find('#setup-password').exists()).toBe(true)
-    expect(wrapper.find('#setup-workspace').exists()).toBe(true)
-    expect(wrapper.find('#setup-workspace-browse').exists()).toBe(true)
-    // scratch mode hides the vault input behind the derived-path hint
-    expect(wrapper.find('#setup-vault').exists()).toBe(false)
+    expect(wrapper.find('#setup-vault').exists()).toBe(true)
+    expect(wrapper.find('#setup-vault-browse').exists()).toBe(true)
+    expect(wrapper.find('#setup-workspace').exists()).toBe(false)
     // No notification-email field: Web Push works out of the box with a
     // default VAPID subject, so setup never asks for a contact.
     expect(wrapper.find('#setup-push').exists()).toBe(false)
@@ -160,7 +182,7 @@ describe('LoginView setup wizard tests', () => {
     expect(wrapper.text()).toContain('Next, a short guided setup helps you choose your assistant and model.')
     expect(wrapper.text()).toContain('Keep the terminal that started Ciaobot open while you finish this setup')
     expect(wrapper.text()).toContain('you can close the terminal and keep using this tab')
-    expect((wrapper.find('#setup-workspace').element as HTMLInputElement).value).toBe('~/Ciaobot')
+    expect((wrapper.find('#setup-vault').element as HTMLInputElement).value).toBe('')
     // The same wizard runs on Linux too: no macOS-only app names.
     expect(wrapper.text()).not.toContain('Server.app')
 
@@ -175,89 +197,84 @@ describe('LoginView setup wizard tests', () => {
   })
 
 
-  it('asks only for the workspace folder and explains the auto-adjust behavior', async () => {
-    mockApiGet.mockImplementation((path: string) => {
-      if (path.startsWith('/api/setup/inspect-folder')) {
-        // Empty folder: no nested workspaces, fall through to the text field.
-        return Promise.resolve({ mode: 'scratch', existing_workspaces: [] })
-      }
-      return Promise.resolve({
-        configured: false,
-        bootstrap: true,
-        mode: 'bootstrap',
-        providers: {}
-      })
-    })
-
+  it('asks only for a vault and keeps the operational path private', async () => {
+    mockApiGet.mockResolvedValue({ bootstrap: true })
     const wrapper = await mountLoginView()
-    // single-folder setup: one path input, no vault input, no mode radio —
-    // the server detects empty vs existing-notes folders on finish.
-    expect(wrapper.find('#setup-vault').exists()).toBe(false)
-    expect(wrapper.find('input[type="radio"][value="existing"]').exists()).toBe(false)
-    expect(wrapper.find('input[type="radio"][value="scratch"]').exists()).toBe(false)
-    expect(wrapper.text()).toContain('they stay where they are and are not moved or uploaded')
-    // The logical workspace name is chosen here, defaulting to "personal".
-    const nameInput = wrapper.find('#setup-workspace-name')
-    expect(nameInput.exists()).toBe(true)
-    expect((nameInput.element as HTMLInputElement).value).toBe('personal')
-    expect(wrapper.find('label[for="setup-workspace-name"]').text()).toBe('Workspace name')
+    expect(wrapper.get('label[for="setup-vault"]').text()).toBe('Vault folder')
+    expect(wrapper.find('label[for="setup-workspace"]').exists()).toBe(false)
+    expect(wrapper.find('input[type=checkbox]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('~/Ciaobot')
+    expect(wrapper.text()).toContain('an empty folder')
+    expect(wrapper.get<HTMLInputElement>('#setup-workspace-name').element.value).toBe('personal')
   })
 
-  it('hides the "First Workspace" field and shows chips when the folder already has nested workspaces', async () => {
-    mockApiGet.mockImplementation((path: string) => {
-      if (path.startsWith('/api/setup/inspect-folder')) {
-        return Promise.resolve({
-          mode: 'existing',
-          existing_workspaces: ['personal', 'work'],
-        })
-      }
-      return Promise.resolve({
-        configured: false,
-        bootstrap: true,
-        mode: 'bootstrap',
-        providers: {}
-      })
-    })
-
+  it('ignores stale inspection and retries errors without losing the draft', async () => {
+    mockApiGet.mockResolvedValue({ bootstrap: true })
     const wrapper = await mountLoginView()
-    // The text field is gone; the detected names show as chips instead.
-    expect(wrapper.find('#setup-workspace-name').exists()).toBe(false)
-    const chips = wrapper.findAll('.workspace-chip')
-    expect(chips.map(c => c.text())).toEqual(['personal', 'work'])
-    expect(wrapper.text()).toContain('Workspaces found')
-    expect(wrapper.text()).toContain('Ciaobot uses these workspaces in place.')
-  })
-
-  it('omits workspace_name from the finish payload when the folder already has nested workspaces', async () => {
-    mockApiGet.mockImplementation((path: string) => {
-      if (path.startsWith('/api/setup/inspect-folder')) {
-        return Promise.resolve({
-          mode: 'existing',
-          existing_workspaces: ['personal', 'work'],
-        })
-      }
-      return Promise.resolve({
-        configured: false,
-        bootstrap: true,
-        mode: 'bootstrap',
-        providers: {
-          claude: { name: 'claude', ok: true, auth: 'oauth', state: 'ready', command: 'claude auth login', detail: 'Ready' }
-        }
-      })
-    })
-
-    const wrapper = await mountLoginView()
-    mockApiPost.mockResolvedValue({ ok: true })
-    await wrapper.find('#setup-password').setValue('hunter2')
-    await wrapper.find('#setup-password-confirm').setValue('hunter2')
-    await wrapper.find('form').trigger('submit.prevent')
+    await wrapper.get('#setup-password').setValue('hunter2')
+    await wrapper.get('#setup-password-confirm').setValue('hunter2')
+    let complete!: (value: unknown) => void
+    mockApiGet.mockReturnValueOnce(new Promise(resolve => { complete = resolve }))
+    await wrapper.get('#setup-vault').setValue('/old')
+    expect(wrapper.text()).toContain('Checking folder')
+    mockApiGet.mockRejectedValueOnce(new Error('Unavailable'))
+    await wrapper.get('#setup-vault').setValue('/new')
+    complete({ notes_resolved: '/old', notes_identity: '1:1' })
     await flushPromises()
+    await wrapper.get('form').trigger('submit.prevent')
+    expect(mockApiPost).not.toHaveBeenCalled()
+    mockApiGet.mockResolvedValueOnce({ notes_resolved: '/new', notes_identity: '1:2' })
+    await wrapper.get('[role=alert] button').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('button[type=submit]').attributes('disabled')).toBeUndefined()
+    await wrapper.get('#setup-vault').setValue('')
+    expect(wrapper.get('button[type=submit]').attributes('disabled')).toBeDefined()
+  })
 
-    const body = mockApiPost.mock.calls[0][1]
-    expect(body.workspace).toBe('~/Ciaobot')
-    // Server adopts the discovered workspaces via detect_nested_workspaces;
-    // we don't send a synthetic name that would otherwise be ignored.
-    expect(body).not.toHaveProperty('workspace_name')
+  it('inspects a native selection and preserves it on cancellation', async () => {
+    native.hasNativeFolderPicker.mockReturnValue(true)
+    native.pickNativeFolder.mockResolvedValueOnce('/Notes').mockResolvedValueOnce(null)
+    mockApiGet.mockImplementation(async (url: string) => url.includes('notes_folder=')
+      ? { notes_resolved: '/Notes', notes_identity: '1:2' }
+      : { bootstrap: true, providers: {} })
+    const wrapper = await mountLoginView()
+    await wrapper.get('#setup-vault-browse').trigger('click')
+    await flushPromises()
+    expect(mockApiGet).toHaveBeenCalledWith('/api/setup/inspect-folder?path=~%2FCiaobot&notes_folder=%2FNotes')
+    mockApiGet.mockClear()
+    await wrapper.get('#setup-vault-browse').trigger('click')
+    await flushPromises()
+    expect(wrapper.get<HTMLInputElement>('#setup-vault').element.value).toBe('/Notes')
+    expect(mockApiGet).not.toHaveBeenCalled()
+    expect(wrapper.find('.picker-modal').exists()).toBe(false)
+  })
+
+  it('ignores a native selection after a newer manual edit', async () => {
+    native.hasNativeFolderPicker.mockReturnValue(true)
+    let resolve!: (path: string) => void
+    native.pickNativeFolder.mockReturnValue(new Promise(done => { resolve = done }))
+    mockApiGet.mockResolvedValue({ bootstrap: true, providers: {} })
+    const wrapper = await mountLoginView()
+    await wrapper.get('#setup-vault-browse').trigger('click')
+    await wrapper.get('#setup-vault').setValue('/new')
+    resolve('/old')
+    await flushPromises()
+    expect(wrapper.get<HTMLInputElement>('#setup-vault').element.value).toBe('/new')
+    expect(mockApiGet).not.toHaveBeenCalledWith('/api/setup/inspect-folder?path=~%2FCiaobot&notes_folder=%2Fold')
+  })
+
+  it('falls back to the server browser for notes when the native picker refuses', async () => {
+    native.hasNativeFolderPicker.mockReturnValue(true)
+    native.pickNativeFolder.mockRejectedValue(new Error('refused'))
+    mockApiGet.mockImplementation(async (url: string) => url.startsWith('/api/setup/list-dirs')
+      ? { path: '/Notes', display_path: '/Notes', dirs: [] }
+      : { bootstrap: true, providers: {} })
+    const wrapper = await mountLoginView()
+    await wrapper.get('#setup-vault-browse').trigger('click')
+    await flushPromises()
+    await wrapper.get('.picker-select').trigger('click')
+    expect(wrapper.get<HTMLInputElement>('#setup-vault').element.value).toBe('/Notes')
+    expect(mockApiGet).toHaveBeenCalledWith('/api/setup/inspect-folder?path=~%2FCiaobot&notes_folder=%2FNotes')
   })
 
   it('opens the folder picker, lists directories, and writes the selection into the workspace field', async () => {
@@ -284,10 +301,10 @@ describe('LoginView setup wizard tests', () => {
     const wrapper = await mountLoginView()
     expect(wrapper.find('.picker-modal').exists()).toBe(false)
 
-    await wrapper.find('#setup-workspace-browse').trigger('click')
+    await wrapper.find('#setup-vault-browse').trigger('click')
     await flushPromises()
     expect(mockApiGet).toHaveBeenCalledWith(
-      `/api/setup/list-dirs?path=${encodeURIComponent('~/Ciaobot')}`
+      '/api/setup/list-dirs'
     )
     expect(wrapper.find('.picker-modal').exists()).toBe(true)
     expect(wrapper.find('.picker-path').text()).toBe('~/Ciaobot')
@@ -297,7 +314,7 @@ describe('LoginView setup wizard tests', () => {
     await wrapper.find('.picker-select').trigger('click')
     await nextTick()
     expect(wrapper.find('.picker-modal').exists()).toBe(false)
-    expect((wrapper.find('#setup-workspace').element as HTMLInputElement).value).toBe('/Users/me/ciaobot')
+    expect((wrapper.find('#setup-vault').element as HTMLInputElement).value).toBe('/Users/me/ciaobot')
   })
 
   it('steps into a folder it just created so the confirm button names it', async () => {
@@ -340,7 +357,7 @@ describe('LoginView setup wizard tests', () => {
     })
 
     const wrapper = await mountLoginView()
-    await wrapper.find('#setup-workspace-browse').trigger('click')
+    await wrapper.find('#setup-vault-browse').trigger('click')
     await flushPromises()
 
     await wrapper.find('.picker-new input').setValue('ciaobot')
@@ -352,32 +369,31 @@ describe('LoginView setup wizard tests', () => {
 
     await wrapper.find('.picker-select').trigger('click')
     await nextTick()
-    expect((wrapper.find('#setup-workspace').element as HTMLInputElement).value).toBe(
+    expect((wrapper.find('#setup-vault').element as HTMLInputElement).value).toBe(
       '/Users/me/ciaobot',
     )
   })
 
   it('requires inspection of separate notes before submitting', async () => {
     mockApiGet.mockImplementation((path: string) => path.includes('notes_folder=')
-      ? Promise.resolve({ notes_resolved: '/notes', notes_identity: '1:2' })
+      ? Promise.resolve({ notes_resolved: '/resolved/notes', notes_identity: '1:2' })
       : Promise.resolve({ bootstrap: true, providers: { claude: { ok: true } } }))
     mockApiPost.mockResolvedValue({ ok: true })
     const wrapper = await mountLoginView()
     await wrapper.get('#setup-password').setValue('hunter2')
     await wrapper.get('#setup-password-confirm').setValue('hunter2')
-    await wrapper.get('input[type=checkbox]').setValue(true)
     expect(wrapper.get('button[type=submit]').attributes('disabled')).toBeDefined()
-    await wrapper.get('#setup-notes-folder').setValue('/notes')
-    await wrapper.get('#setup-notes-folder').trigger('change')
+    await wrapper.get('#setup-vault').setValue('/notes')
     await flushPromises()
-    expect(wrapper.text()).toContain('Notes: /notes')
+    expect(wrapper.text()).toContain('Notes: /resolved/notes')
     await wrapper.get('form').trigger('submit.prevent')
     await flushPromises()
-    expect(mockApiPost).toHaveBeenCalledWith('/api/setup/finish', expect.objectContaining({ notes_folder: '/notes', notes_resolved: '/notes', notes_identity: '1:2' }))
+    expect(mockApiPost).toHaveBeenCalledWith('/api/setup/finish', expect.objectContaining({ notes_folder: '/notes', notes_resolved: '/resolved/notes', notes_identity: '1:2' }))
   })
 
   it('finishes setup without collecting a notification email', async () => {
     mockApiGet.mockResolvedValue({
+      notes_resolved: '/Notes', notes_identity: '1:2',
       configured: false,
       bootstrap: true,
       mode: 'bootstrap',
@@ -400,6 +416,7 @@ describe('LoginView setup wizard tests', () => {
     const submitBtn = wrapper.find('button[type="submit"]')
     // A password is mandatory: the wizard cannot be submitted without one.
     expect(submitBtn.element.hasAttribute('disabled')).toBe(true)
+    await chooseVault(wrapper)
     await wrapper.find('#setup-password').setValue('hunter2')
     await wrapper.find('#setup-password-confirm').setValue('hunter2')
     await nextTick()
@@ -414,6 +431,7 @@ describe('LoginView setup wizard tests', () => {
     expect(mockApiPost).toHaveBeenCalledWith('/api/setup/finish', {
       workspace: '~/Ciaobot',
       workspace_name: 'personal',
+      notes_folder: '/Notes', notes_resolved: '/Notes', notes_identity: '1:2',
       password: 'hunter2',
       restart: true,
     })
@@ -426,7 +444,7 @@ describe('LoginView setup wizard tests', () => {
 
   it('finishes with no provider installed: the guided onboarding asks for one', async () => {
     mockApiGet.mockImplementation((path: string) => path.startsWith('/api/setup/inspect-folder')
-      ? Promise.resolve({ mode: 'scratch', existing_workspaces: [] })
+      ? Promise.resolve({ notes_resolved: '/Notes', notes_identity: '1:2' })
       : Promise.resolve({
         bootstrap: true,
         port: 8443,
@@ -439,6 +457,7 @@ describe('LoginView setup wizard tests', () => {
     ;(globalThis as Record<string, unknown>).__CIAOBOT_DESKTOP__ = true
     mockApiPost.mockResolvedValue({ ok: true })
     const wrapper = await mountLoginView()
+    await chooseVault(wrapper)
     await wrapper.find('#setup-password').setValue('hunter2')
     await wrapper.find('#setup-password-confirm').setValue('hunter2')
     expect(wrapper.find('button[type="submit"]').element.hasAttribute('disabled')).toBe(false)
@@ -495,12 +514,12 @@ describe('LoginView setup wizard tests', () => {
     wrapper.unmount()
   })
 
-  it('uses ~/Ciaobot and omits terminal instructions and the tour in the Mac app', async () => {
+  it('omits terminal instructions and the tour in the Mac app', async () => {
     const globals = globalThis as Record<string, unknown>
     globals.__CIAOBOT_DESKTOP__ = true
     mockApiGet.mockImplementation((path: string) => {
       if (path.startsWith('/api/setup/inspect-folder')) {
-        return Promise.resolve({ mode: 'scratch', existing_workspaces: [] })
+        return Promise.resolve({ notes_resolved: '/Notes', notes_identity: '1:2' })
       }
       return Promise.resolve({
         configured: false,
@@ -512,7 +531,7 @@ describe('LoginView setup wizard tests', () => {
 
     const wrapper = await mountLoginView()
 
-    expect((wrapper.find('#setup-workspace').element as HTMLInputElement).value).toBe('~/Ciaobot')
+    expect((wrapper.find('#setup-vault').element as HTMLInputElement).value).toBe('')
     // The app owns and restarts its bundled engine: no terminal, no tour.
     expect(wrapper.find('.setup-run-note').exists()).toBe(false)
     expect(wrapper.find('.setup-tour').exists()).toBe(false)
@@ -522,6 +541,7 @@ describe('LoginView setup wizard tests', () => {
 
     mockApiPost.mockResolvedValue({ ok: true })
     vi.stubGlobal('fetch', vi.fn(() => Promise.reject(new Error('down'))))
+    await chooseVault(wrapper)
     await wrapper.get('#setup-password').setValue('hunter2')
     await wrapper.get('#setup-password-confirm').setValue('hunter2')
     await wrapper.get('form').trigger('submit.prevent')
@@ -539,7 +559,7 @@ describe('LoginView setup wizard tests', () => {
   it('polls setup status after finishing and shows the login form once setup ends', async () => {
     mockApiGet.mockImplementation((path: string) => {
       if (path.startsWith('/api/setup/inspect-folder')) {
-        return Promise.resolve({ mode: 'scratch', existing_workspaces: [] })
+        return Promise.resolve({ notes_resolved: '/Notes', notes_identity: '1:2' })
       }
       return Promise.resolve({
         configured: false,
@@ -558,6 +578,7 @@ describe('LoginView setup wizard tests', () => {
     vi.stubGlobal('fetch', fetchMock)
     mockApiPost.mockResolvedValue({ ok: true })
 
+    await chooseVault(wrapper)
     await wrapper.get('#setup-password').setValue('hunter2')
     await wrapper.get('#setup-password-confirm').setValue('hunter2')
     await wrapper.get('form').trigger('submit.prevent')
@@ -582,7 +603,7 @@ describe('LoginView setup wizard tests', () => {
   it('shows a visible check-again and reload recovery when setup never comes back', async () => {
     mockApiGet.mockImplementation((path: string) => {
       if (path.startsWith('/api/setup/inspect-folder')) {
-        return Promise.resolve({ mode: 'scratch', existing_workspaces: [] })
+        return Promise.resolve({ notes_resolved: '/Notes', notes_identity: '1:2' })
       }
       return Promise.resolve({
         configured: false,
@@ -603,6 +624,7 @@ describe('LoginView setup wizard tests', () => {
     mockApiPost.mockResolvedValue({ ok: true })
 
     try {
+      await chooseVault(wrapper)
       await wrapper.get('#setup-password').setValue('hunter2')
       await wrapper.get('#setup-password-confirm').setValue('hunter2')
       await wrapper.get('form').trigger('submit.prevent')
@@ -632,7 +654,7 @@ describe('LoginView setup wizard tests', () => {
   it('checks again from the recovery without writing setup again', async () => {
     mockApiGet.mockImplementation((path: string) => {
       if (path.startsWith('/api/setup/inspect-folder')) {
-        return Promise.resolve({ mode: 'scratch', existing_workspaces: [] })
+        return Promise.resolve({ notes_resolved: '/Notes', notes_identity: '1:2' })
       }
       return Promise.resolve({
         configured: false,
@@ -649,6 +671,7 @@ describe('LoginView setup wizard tests', () => {
     vi.stubGlobal('fetch', fetchMock)
     mockApiPost.mockResolvedValue({ ok: true })
 
+    await chooseVault(wrapper)
     await wrapper.get('#setup-password').setValue('hunter2')
     await wrapper.get('#setup-password-confirm').setValue('hunter2')
     await wrapper.get('form').trigger('submit.prevent')
@@ -688,7 +711,7 @@ describe('LoginView setup wizard tests', () => {
   it('does not stack restart checks while one is in flight, and stops on unmount', async () => {
     mockApiGet.mockImplementation((path: string) => {
       if (path.startsWith('/api/setup/inspect-folder')) {
-        return Promise.resolve({ mode: 'scratch', existing_workspaces: [] })
+        return Promise.resolve({ notes_resolved: '/Notes', notes_identity: '1:2' })
       }
       return Promise.resolve({
         configured: false,
@@ -704,6 +727,7 @@ describe('LoginView setup wizard tests', () => {
     vi.stubGlobal('fetch', fetchMock)
     mockApiPost.mockResolvedValue({ ok: true })
 
+    await chooseVault(wrapper)
     await wrapper.get('#setup-password').setValue('hunter2')
     await wrapper.get('#setup-password-confirm').setValue('hunter2')
     await wrapper.get('form').trigger('submit.prevent')
@@ -724,19 +748,21 @@ describe('LoginView setup wizard tests', () => {
     const mockInspect = (extra: Record<string, unknown>) => {
       mockApiGet.mockImplementation((path: string) => {
         if (path.startsWith('/api/setup/inspect-folder')) {
-          return Promise.resolve({ mode: 'scratch', existing_workspaces: [], ...extra })
+          return Promise.resolve({ notes_resolved: '/Notes', notes_identity: '1:2', ...extra })
         }
         return Promise.resolve({ configured: false, bootstrap: true, mode: 'bootstrap', providers: {} })
       })
     }
     mockInspect({ cloud_sync_warning: '~/Dropbox/ws is inside Dropbox. Sync apps can make conflicted copies.' })
     const warned = await mountLoginView()
+    await chooseVault(warned)
     const note = warned.find('#setup-workspace-cloud-warning')
     expect(note.exists()).toBe(true)
     expect(note.text()).toContain('inside Dropbox')
 
     mockInspect({})
     const plain = await mountLoginView()
+    await chooseVault(plain)
     expect(plain.find('#setup-workspace-cloud-warning').exists()).toBe(false)
   })
 
@@ -744,19 +770,21 @@ describe('LoginView setup wizard tests', () => {
     const mockInspect = (extra: Record<string, unknown>) => {
       mockApiGet.mockImplementation((path: string) => {
         if (path.startsWith('/api/setup/inspect-folder')) {
-          return Promise.resolve({ mode: 'scratch', existing_workspaces: [], ...extra })
+          return Promise.resolve({ notes_resolved: '/Notes', notes_identity: '1:2', ...extra })
         }
         return Promise.resolve({ configured: false, bootstrap: true, mode: 'bootstrap', providers: {} })
       })
     }
     mockInspect({ macos_access_note: 'macOS asks to let "Ciaobot Server" access your Documents folder.' })
     const noted = await mountLoginView()
+    await chooseVault(noted)
     const note = noted.find('#setup-workspace-macos-access-note')
     expect(note.exists()).toBe(true)
     expect(note.text()).toContain('Ciaobot Server')
 
     mockInspect({})
     const plain = await mountLoginView()
+    await chooseVault(plain)
     expect(plain.find('#setup-workspace-macos-access-note').exists()).toBe(false)
   })
 

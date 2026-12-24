@@ -22,6 +22,10 @@ final class NativeVoice {
     private let fluid: FluidListen
     private var recording: VoiceRecording?
     private var continuous = false
+    // Retained across playback and request resets, until the page leaves
+    // voice mode or the bridge discards this NativeVoice.
+    private(set) var manualConversation = false
+    func leaveConversation() { manualConversation = false }
     private var preparing = false
     private(set) var emittingConversationFinal = false
     private var finishing = false
@@ -140,8 +144,13 @@ final class NativeVoice {
                 return
             }
             if op == "listen" {
-                guard Set(payload.keys).isSubset(of: ["op", "id", "language", "continuous"]),
-                      let continuous = Self.boolean(payload["continuous"] ?? false) else { return }
+                guard Set(payload.keys).isSubset(of: ["op", "id", "language", "continuous", "manual"]),
+                      let manual = Self.boolean(payload["manual"] ?? false),
+                      let dictation = Self.boolean(payload["continuous"] ?? false),
+                      !manual || !dictation else { return }
+                // Both wait for Finish and use the selected local recognizer.
+                // Neither grants automatic microphone access after the final.
+                let continuous = manual || dictation
                 guard activated else {
                     emit(["id": id, "type": "error", "reason": "activation",
                           "text": "Select the microphone to start dictation."])
@@ -151,6 +160,7 @@ final class NativeVoice {
                 reset()
                 self.id = id
                 self.continuous = continuous
+                manualConversation = manual
                 let callback: RecognitionCallback = { [weak self, generation] result in
                     guard let self, self.generation == generation else { return }
                     self.receive(result)

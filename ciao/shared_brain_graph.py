@@ -126,12 +126,13 @@ class ProtectedRoots:
             finally:
                 os.close(parent_fd)
 
-    def require_disjoint(self, path: Path, ancestry: tuple[folder_io.DirectoryIdentity, ...]) -> None:
+    def require_disjoint(self, path: Path, ancestry: tuple[folder_io.DirectoryIdentity, ...],
+                         *, missing_leaf: bool = False) -> None:
         folded = _casefolded(path)
         if (
             any(folded[:len(protected)] == protected or protected[:len(folded)] == folded
                 for protected in self.paths)
-            or ancestry[0] in self.ancestors
+            or (not missing_leaf and ancestry[0] in self.ancestors)
             or not self.roots.isdisjoint(ancestry)
         ):
             raise ValueError("shared folder overlaps a protected root")

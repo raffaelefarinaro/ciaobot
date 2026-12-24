@@ -34,8 +34,15 @@ class BrainPushUnconfirmed(ValueError):
 class BrainGitConflict(ValueError):
     """Safe to surface in the attended tool; never includes Git output or note data."""
 
+    def __init__(self, message: str = _CONFLICT) -> None:
+        super().__init__(message)
+
+
+class BrainLocalCommits(BrainGitConflict):
+    """The checkout's history is not on the remote, so no single note can be published."""
+
     def __init__(self) -> None:
-        super().__init__(_CONFLICT)
+        super().__init__("Local commits are not on the remote. Human review required; nothing pushed.")
 
 
 def _snapshot(
@@ -155,7 +162,10 @@ async def _prepare(
                origin=origin, error="Could not fetch the approved branch; nothing pushed.")
     tip = (await _git(stage, "rev-parse", "--verify", "FETCH_HEAD")).decode().strip()
     # Only the approved remote can supply history, objects or the parent of our commit.
-    await _git(stage, "merge-base", "--is-ancestor", head, tip, error=_CONFLICT)
+    try:
+        await _git(stage, "merge-base", "--is-ancestor", head, tip, error=_CONFLICT)
+    except BrainGitConflict as exc:
+        raise BrainLocalCommits() from exc
     base = await _blob(stage, head, path)
     remote = await _blob(stage, tip, path)
     if raw == remote:

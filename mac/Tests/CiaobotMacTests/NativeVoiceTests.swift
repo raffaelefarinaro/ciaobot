@@ -46,6 +46,97 @@ final class NativeVoiceTests: XCTestCase {
         } catch is CancellationError {}
     }
 
+    private final class DuplexInput: RecordingInput {
+        var isVoiceProcessingEnabled = true
+        let format = AVAudioFormat(standardFormatWithSampleRate: 44100,
+                                   channelLayout: AVAudioChannelLayout(layoutTag: kAudioChannelLayoutTag_DiscreteInOrder | 3)!)
+        var tap: (@Sendable (AVAudioPCMBuffer) -> Void)?
+        var reject = false
+        func install(format: AVAudioFormat?, block: @escaping @Sendable (AVAudioPCMBuffer) -> Void) throws {
+            // Running VoiceProcessingIO rejects a client SetFormat.
+            if reject || format != nil { throw NSError(domain: NSOSStatusErrorDomain, code: -10865) }
+            tap = block
+        }
+    }
+
+    func testDuplexTapKeepsRunningFormatAndExcludesPlaybackReferences() async throws {
+        let input = DuplexInput()
+        let pcm = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: input.format, frameCapacity: 441))
+        pcm.frameLength = 441
+        let channels = try XCTUnwrap(pcm.floatChannelData)
+        for i in 0..<441 {
+            channels[0][i] = 0.001
+            channels[1][i] = 1
+            channels[2][i] = 1
+        }
+        let meter = expectation(description: "Only microphone energy")
+        let appended = expectation(description: "Only microphone audio")
+        try AppleRecording.installTap(input, append: { buffer in
+            XCTAssertEqual(buffer.format.channelCount, 1)
+            XCTAssertEqual(buffer.format.sampleRate, 44100)
+            XCTAssertEqual(buffer.frameLength, 441)
+            XCTAssertEqual(buffer.floatChannelData?[0][440], 0.001)
+            appended.fulfill()
+        }, result: { event in
+            if case let .level(level, seconds) = event {
+                XCTAssertLessThan(level, VoiceMeter.speechLevel)
+                XCTAssertEqual(seconds, 0.01, accuracy: 0.00001)
+                meter.fulfill()
+            }
+        })
+        try XCTUnwrap(input.tap)(pcm)
+        await fulfillment(of: [appended, meter], timeout: 1)
+    }
+
+    func testDuplexExtractionFailureEndsTapWithOneError() async throws {
+        let input = DuplexInput()
+        let format = try XCTUnwrap(AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 44100,
+                                                 channels: 2, interleaved: false))
+        let pcm = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1))
+        let later = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: input.format, frameCapacity: 1))
+        later.frameLength = 1
+        for channel in 0..<3 { later.floatChannelData?[channel][0] = 0 }
+        var errors: [String] = []
+        try AppleRecording.installTap(input, append: { _ in XCTFail("Unexpected audio") }, result: { event in
+            guard case .error(let message) = event else { return XCTFail("Unexpected meter event") }
+            errors.append(message)
+        })
+        let tap = try XCTUnwrap(input.tap)
+        tap(pcm)
+        await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+        XCTAssertTrue(errors.isEmpty)
+        pcm.frameLength = 1
+        tap(pcm)
+        tap(pcm)
+        tap(later)
+        await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+        XCTAssertEqual(errors, ["Could not extract microphone audio for voice monitoring."])
+    }
+
+    func testCapturePropagatesTapRejection() {
+        let input = DuplexInput()
+        input.reject = true
+        XCTAssertThrowsError(try AppleRecording.installTap(input, append: { _ in XCTFail() }, result: { _ in XCTFail() })) {
+            XCTAssertEqual(($0 as NSError).code, -10865)
+        }
+        XCTAssertNil(input.tap)
+    }
+
+    func testStandaloneCapturePreservesChannels() throws {
+        let input = DuplexInput()
+        input.isVoiceProcessingEnabled = false
+        let pcm = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: input.format, frameCapacity: 1))
+        pcm.frameLength = 1
+        for channel in 0..<3 { pcm.floatChannelData?[channel][0] = 0 }
+        let appended = expectation(description: "Unprocessed input")
+        try AppleRecording.installTap(input, append: { buffer in
+            XCTAssertEqual(buffer.format.channelCount, 3)
+            appended.fulfill()
+        }, result: { _ in })
+        try XCTUnwrap(input.tap)(pcm)
+        wait(for: [appended], timeout: 1)
+    }
+
     func testDuplexPlaybackStartsOnCurrentAudioRoute() throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["TEST_DUPLEX_AUDIO"] == "1",
                           "Requires a Mac with an input and output device")
@@ -66,19 +157,21 @@ final class NativeVoiceTests: XCTestCase {
             XCTAssertTrue(engine.inputNode.isVoiceProcessingInputMuted)
             let audio = RecognitionInput()
             audio.replace(with: AppleRecording.makeRequest())
-            AppleRecording.installTap(engine.inputNode, append: { audio.append($0) }, result: { _ in })
             if !alreadyPlaying { connectPlayer() }
             engine.mainMixerNode.installTap(onBus: 0, bufferSize: 1024, format: nil) { @Sendable _, _ in }
             defer {
                 engine.stop()
-                engine.inputNode.removeTap(onBus: 0)
                 engine.mainMixerNode.removeTap(onBus: 0)
             }
             XCTAssertEqual(engine.inputNode.outputFormat(forBus: 0).sampleRate,
                            engine.outputNode.inputFormat(forBus: 0).sampleRate)
             try engine.start()
             XCTAssertTrue(engine.isRunning)
-            XCTAssertEqual(engine.inputNode.outputFormat(forBus: 0).channelCount, 1)
+            // Recognition becomes ready asynchronously, after playback starts.
+            let nativeFormat = engine.inputNode.outputFormat(forBus: 0)
+            try AppleRecording.installTap(engine.inputNode, append: { audio.append($0) }, result: { _ in })
+            defer { engine.inputNode.removeTap(onBus: 0) }
+            XCTAssertEqual(engine.inputNode.outputFormat(forBus: 0), nativeFormat)
         }
     }
 
@@ -610,7 +703,7 @@ final class NativeVoiceTests: XCTestCase {
         voice.reset()
     }
 
-    func testOnlyStandaloneDictationSelectsFluidAndCancellationDropsPendingFinal() throws {
+    func testContinuousAndManualSelectFluidAndCancellationDropsPendingFinal() throws {
         var events = [[String: String]]()
         var fluidResults = [NativeVoice.RecognitionCallback]()
         var apple = [String]()
@@ -635,9 +728,12 @@ final class NativeVoiceTests: XCTestCase {
         XCTAssertEqual(recorder.finishes, 1)
         voice.receive(["op": "cancel", "id": "a"], activated: false)
         XCTAssertTrue(recorder.cancelled)
-        voice.receive(listen, activated: true)
+        voice.receive(["op": "listen", "id": "a", "language": "it-IT", "manual": true], activated: true)
         callback(.final("stale"))
         fluidResults.last?(.recording)
+        fluidResults.last?(.partial("private"))
+        fluidResults.last?(.limit)
+        XCTAssertEqual(recorder.finishes, 1)
         voice.receive(["op": "finish", "id": "a"], activated: false)
         fluidResults.last?(.final("Ciao"))
         fluidResults.last?(.final("duplicate"))

@@ -64,7 +64,7 @@ async function loadSummary(): Promise<void> {
   // guessed value, and never a "ready".
   const [workspaces, setup, backup, providers, schedules] = await Promise.allSettled([
     api.get<{ workspaces?: Array<{ name: string; provider_overrides?: Record<string, Record<string, string>> }> }>('/api/workspaces'),
-    api.get<{ workspace_root?: string; ready?: boolean }>('/api/setup-status'),
+    api.get<{ vault_root?: string; ready?: boolean }>('/api/setup-status'),
     api.get<{ context?: Record<string, unknown> }>('/api/local/backup/setup-prompt'),
     api.get<{ connections?: Record<string, { ok?: boolean; auth?: string }> }>('/api/settings/providers'),
     api.get<Array<{ schedule_id?: string; scope?: string; enabled?: boolean; daily_time_utc?: string; timezone_name?: string }>>('/api/schedules'),
@@ -88,8 +88,8 @@ async function loadSummary(): Promise<void> {
       : row(
           'location',
           'Folder and workspace',
-          `${props.context.workspace}${setupRow?.workspace_root ? ` · ${setupRow.workspace_root}` : ''}`,
-          setupRow?.workspace_root ? 'ready' : 'deferred',
+          `${props.context.workspace}${setupRow?.vault_root ? ` · ${setupRow.vault_root}` : ''}`,
+          setupRow?.vault_root ? 'ready' : 'deferred',
           SETTINGS_HREF,
         ),
   )

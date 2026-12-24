@@ -216,7 +216,7 @@ async def test_refuse_before_network(brain, problem):
 @pytest.mark.asyncio
 async def test_local_commits_refused(brain):
     git(brain.clone, "commit", "--allow-empty", "-m", "private")
-    with pytest.raises(bg.BrainGitConflict, match="Human review"):
+    with pytest.raises(bg.BrainLocalCommits, match="not on the remote. Human review"):
         await publish(brain)
     assert brain.calls == ["fetch"]
 

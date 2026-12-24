@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, expect, it, vi } from 'vitest'
+import { languagePreference } from '../../i18n'
 import SettingsVoiceModels from '../settings/SettingsVoiceModels.vue'
 import { pendingConfirm } from '../../lib/confirm'
 
@@ -54,7 +55,7 @@ it('offers only Mac-sourced downloads on iOS and keeps local choices offline', a
   expect(wrapper.text()).toContain('CC BY-NC')
   expect(wrapper.text()).not.toMatch(/Hugging Face|Terminal/)
   expect(wrapper.get('[data-voice-op="download"]').attributes('disabled')).toBeDefined()
-  expect(wrapper.text()).toContain('download this model there first')
+  expect(wrapper.text()).toContain('The connected Mac doesn’t have this model yet')
   postMessage.mockResolvedValueOnce(online)
   await click('Recheck')
   postMessage.mockResolvedValueOnce({ ...online, error: 'cancelled' })
@@ -252,4 +253,13 @@ it('shows only the selected model’s voice, restores saved choices and previews
   expect(postMessage).toHaveBeenLastCalledWith({ action: 'choose', model: english })
   expect(labels()).toEqual(['Toby'])
   expect(picker.element.disabled).toBe(true)
+})
+
+it('says when the chosen voice does not read the interface language', async () => {
+  const { wrapper } = await setup({ ...installed, selectedModel: english })
+  expect(wrapper.find('.language-note').exists()).toBe(false)
+  languagePreference.value = 'it'
+  await flushPromises()
+  expect(wrapper.get('.language-note').text()).toContain('Apple')
+  languagePreference.value = 'auto'
 })

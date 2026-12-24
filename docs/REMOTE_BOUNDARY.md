@@ -123,7 +123,12 @@ carried by the session.
   and a project name must name a vault folder: no path separators, control,
   invisible or line-separator characters, or dot-only names, in the app and through MCP alike. Managed
   `chat {action:'delete'}` and `project {action:'delete'}` only return the item's address
-   for the user to confirm deletion in the app. `project` with `action=update`
+   for the user to confirm deletion in the app. Task deletion also defaults to
+   review. Permanent removal requires an active attended grant, a writable
+   mode, the original user message explicitly naming a single task by ID,
+   `/tasks/<id>` or unique exact title, the same registered workspace and
+   the current task revision. Agent-sent, background
+   and unattended turns cannot authorize it. `project` with `action=update`
    and only `repo_path` returns a same-workspace review link for an active
    grant, including plan mode. The app pre-fills the requested path, then
    validates and links it only on the signed-in user's explicit confirmation.

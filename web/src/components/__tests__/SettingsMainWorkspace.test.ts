@@ -9,6 +9,7 @@ import { useProjectStore } from '../../stores/projects'
 import SettingsView from '../SettingsView.vue'
 
 afterEach(() => vi.restoreAllMocks())
+afterEach(() => vi.unstubAllGlobals())
 
 const ROOT = '/Users/me/ciaobot'
 
@@ -24,6 +25,7 @@ async function mountSettings(move: Record<string, unknown>) {
     }
     if (path === '/api/workspace-move') return { workspace_root: ROOT, operation: null, ...move } as never
     if (path.startsWith('/api/workspace-move/dirs')) {
+      if (path.endsWith('path=%2FVolumes%2FWork')) return { path: '/Volumes/Work', display_path: '/Volumes/Work', parent: '/Volumes', dirs: [] } as never
       return { path: '/Users/me', display_path: '~', parent: '/Users', dirs: [{ name: 'ciaobot', path: ROOT }, { name: 'work', path: '/Users/me/work' }] } as never
     }
     throw new Error('Unrelated settings data unavailable in this test')
@@ -45,6 +47,51 @@ it('names the CLI command, not a .env key, when this browser cannot move the wor
     expect(card().textContent).not.toContain('CIAO_WORKSPACE')
     expect(card().textContent).toContain('ciao workspace-move <new folder>')
     expect(wrapper.findAll('button').some(b => b.text() === 'Move…')).toBe(false)
+  } finally {
+    wrapper.unmount()
+  }
+})
+
+it('validates a native parent folder with the original workspace name before moving', async () => {
+  vi.stubGlobal('webkit', { messageHandlers: { ciaobotFolderPicker: { postMessage: vi.fn().mockResolvedValue('/Volumes/Work') } } })
+  const { wrapper } = await mountSettings({ local: true })
+  const post = vi.spyOn(api, 'post').mockImplementation(async (_, body) => ({
+    target: (body as { target: string }).target, ok: true, warnings: [], refusals: [],
+  }) as never)
+  try {
+    await wrapper.findAll('button').find(b => b.text() === 'Move…')!.trigger('click')
+    await flushPromises()
+    document.querySelector<HTMLButtonElement>('.move-folder button')!.click()
+    await flushPromises()
+    expect(post).toHaveBeenLastCalledWith('/api/workspace-move/plan', { target: '/Volumes/Work/ciaobot' })
+    expect(post).not.toHaveBeenCalledWith('/api/workspace-move', expect.anything())
+  } finally {
+    wrapper.unmount()
+  }
+})
+
+it('keeps folder navigation after a failed lookup and requires a fresh move plan', async () => {
+  const { wrapper } = await mountSettings({ local: true })
+  const post = vi.spyOn(api, 'post').mockImplementation(async (_, body) => ({
+    target: (body as { target: string }).target, ok: true, warnings: [], refusals: [],
+  }) as never)
+  try {
+    await wrapper.findAll('button').find(b => b.text() === 'Move…')!.trigger('click')
+    await flushPromises()
+    const move = () => document.querySelector<HTMLButtonElement>('.move-action--primary')!
+    expect(move().disabled).toBe(false)
+    vi.mocked(api.get).mockRejectedValueOnce(new Error('Unreadable folder'))
+    document.querySelector<HTMLButtonElement>('.dir-entry')!.click()
+    await flushPromises()
+    expect(document.body.textContent).toContain('Unreadable folder')
+    expect(document.querySelectorAll('.dir-entry')).toHaveLength(2)
+    expect(move().disabled).toBe(true)
+    const retry = [...document.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Try again')!
+    retry.click()
+    await flushPromises()
+    expect(post).toHaveBeenCalledTimes(2)
+    expect(move().disabled).toBe(false)
+    expect(document.body.textContent).not.toContain('Unreadable folder')
   } finally {
     wrapper.unmount()
   }

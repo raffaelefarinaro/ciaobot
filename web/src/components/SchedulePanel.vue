@@ -253,20 +253,7 @@
             <textarea :id="`${uid}-description`" v-model="editData.description" rows="2" :placeholder="t('Optional plain-language summary')"></textarea>
           </DictationField>
         </div>
-        <div v-if="schedule.command" class="form-group">
-          <label :for="`${uid}-command`">{{ t('Command') }}</label>
-          <input
-            :id="`${uid}-command`"
-            v-model="editData.command"
-            class="schedule-command"
-            type="text"
-            autocomplete="off"
-            autocapitalize="off"
-            spellcheck="false"
-            :aria-describedby="`${uid}-command-hint`"
-          />
-          <p :id="`${uid}-command-hint`" class="label-hint">{{ t('Runs first. If it prints nothing and exits 0, no chat is opened.') }}</p>
-        </div>
+        <ScheduleCommandField v-if="!isLoop || schedule.command" class="form-group" :id="`${uid}-command`" v-model="editData.command" />
         <div class="card-actions">
           <span v-if="cardDirty" class="dirty-flag"><span class="dirty-dot" />{{ t('Unsaved') }}</span>
           <button class="btn-chip" @click="cancelCardEdit">{{ t('Cancel') }}</button>
@@ -697,6 +684,7 @@
 <script setup lang="ts">
 import { formatLocale, locale, t } from '../i18n'
 import DictationField from './DictationField.vue'
+import ScheduleCommandField from './ScheduleCommandField.vue'
 import AutomationEditorSkeleton from './AutomationEditorSkeleton.vue'
 import DockedWindow from './DockedWindow.vue'
 import { computed, nextTick, onMounted, onUnmounted, ref, useId, watch } from 'vue'
@@ -1645,8 +1633,8 @@ async function saveCardEdit() {
     description: d.description,
     time: d.frequency === 'manual' || d.frequency === 'interval' ? '' : d.time,
     prompt: d.prompt,
-    ...(editingCard.value === 'content' && schedule.value.command && d.command !== schedule.value.command
-      ? { command: d.command } : {}),
+    ...(editingCard.value === 'content' && d.command.trim() !== (schedule.value.command || '')
+      ? { command: d.command.trim() } : {}),
     timezone: d.timezone,
     frequency: d.frequency,
     interval_minutes: d.frequency === 'interval' ? d.interval_minutes : undefined,
@@ -2198,7 +2186,6 @@ function closeSchedule() {
   font-size: var(--text-base);
 }
 .form-group textarea { resize: vertical; font-family: var(--font); line-height: 1.55; }
-.form-group input.schedule-command { min-height: 44px; font-family: var(--font-mono); }
 
 .days-row { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 

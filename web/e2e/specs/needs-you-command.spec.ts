@@ -101,6 +101,27 @@ for (const { width, height, mobile } of [
   test.describe(`a suggested command at ${width}px`, () => {
     test.use({ viewport: { width, height }, hasTouch: mobile, isMobile: mobile })
 
+    test('Home keeps microphone review inside the chat row', async ({ page }, testInfo) => {
+      await isolate(page, `home-mic-${width}-${testInfo.workerIndex}`)
+      await page.emulateMedia({ colorScheme: 'dark' })
+      await page.request.post('/__fixture__/inbox', { data: { chats: {
+        [CHAT_ID]: { title: 'Ciao release 2.3', last_activity_at: new Date().toISOString() },
+      } } })
+      await page.request.post('/__fixture__/chat-action', { data: {
+        chat_id: CHAT_ID, kind: 'system_setting', params: { setting: 'microphone' },
+      } })
+      await boot(page, '/', '.home-command-review')
+      const row = page.getByRole('button', { name: /Review Microphone/ })
+      await settled(row)
+      await expect(page.locator('.chat-line').filter({ has: row }).locator('button:not(.home-chat-action)')).toHaveCount(1)
+      expect(await row.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+      await page.locator('.home-tier--needsYou').screenshot({ path: testInfo.outputPath(`mic-${width}.png`) })
+      if (mobile) await row.tap()
+      else await row.press('Enter')
+      await expect(page).toHaveURL(new RegExp(`${CHAT_PATH}$`))
+      await expect(page.locator('.needs-you-card-title')).toContainText('Microphone')
+    })
+
     test('Home opens the command for review without typing or accepting it', async ({ page }, testInfo) => {
       await isolate(page, `home-command-${width}-${testInfo.workerIndex}`)
       await page.emulateMedia({ colorScheme: 'dark' })

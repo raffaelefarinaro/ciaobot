@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { mount } from '@vue/test-utils'
 import QueuedMessageContent from '../QueuedMessageContent.vue'
@@ -9,6 +9,10 @@ import { useFileViewerStore } from '../../stores/fileViewer'
 
 beforeEach(() => {
   setActivePinia(createPinia())
+})
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
 })
 
 describe('QueuedMessageContent', () => {
@@ -70,5 +74,38 @@ describe('QueuedMessageContent', () => {
     const spy = vi.spyOn(viewer, 'openImageUrl').mockResolvedValue()
     await wrapper.get('.image-preview .comment-chip-body').trigger('click')
     expect(spy).toHaveBeenCalledWith('/api/images/shot.png', 'shot.png', 'chat-1')
+  })
+
+  it('shows three lines whole and offers the disclosure only above that', async () => {
+    let resize = () => {}
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: () => void) { resize = callback }
+      observe() {}
+    })
+    vi.stubGlobal('getComputedStyle', () => ({ lineHeight: '20px' }))
+    vi.stubGlobal('requestAnimationFrame', (callback: () => void) => { callback(); return 0 })
+    const wrapper = mount(QueuedMessageContent, { props: { text: 'queued words', clamped: true } })
+    const el = wrapper.get('.queued-text')
+    const measure = async (lines: number) => {
+      vi.spyOn(el.element, 'scrollHeight', 'get').mockReturnValue(lines * 20)
+      resize()
+      await wrapper.vm.$nextTick()
+    }
+
+    await measure(3)
+    expect(wrapper.find('.queued-expand').exists()).toBe(false)
+    expect(el.classes()).toContain('queued-text--whole')
+
+    await measure(4)
+    expect(el.classes()).toContain('queued-text--clamped')
+    await wrapper.get('.queued-expand').trigger('click')
+    expect(wrapper.get('.queued-expand').text()).toBe('Show less')
+    await measure(5)
+    expect(el.classes()).toContain('queued-text--full')
+
+    // Widened until it all fits: nothing left to fold.
+    await measure(3)
+    expect(wrapper.find('.queued-expand').exists()).toBe(false)
+    expect(el.classes()).toContain('queued-text--whole')
   })
 })

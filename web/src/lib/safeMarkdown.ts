@@ -210,6 +210,28 @@ function chatFileHref(href: string): string {
   return decoded
 }
 
+/** Explicit local destinations only. The Markdown lexer skips code samples and
+ * handles escaped paths, reference-style links and embedded images. */
+export function replyFileLinks(text: string): string[] {
+  if (!text.includes(']')) return []
+  const paths: string[] = []
+  try {
+    chatMarkdownParser.walkTokens(chatMarkdownParser.lexer(liftCommentReferences(text).text), token => {
+      if (token.type !== 'link' && token.type !== 'image') return
+      const path = chatFileHref(token.href)
+      if (!path || /[\\:\x00-\x1f?#]/.test(path) || /^(?:\/|~)/.test(path)) return
+      const parts = path.split('/')
+      if (parts.some(part => !part || (part.startsWith('.') && part !== '.'))) return
+      if (parts.length > 1 && /^(?:[\w-]+\.)+[a-z]+$/i.test(parts[0])) return
+      paths.push(path)
+    })
+  } catch {
+    // A malformed answer must not prevent the rest of the transcript rendering.
+    return []
+  }
+  return paths
+}
+
 /**
  * A note's folder link, resolved against the note's own folder. null when the
  * link is not a folder; '' when it is a folder that cannot be named from here.

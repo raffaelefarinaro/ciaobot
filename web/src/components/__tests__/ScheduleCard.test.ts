@@ -112,7 +112,7 @@ describe('ScheduleCard', () => {
     expect(wrapper.get('.schedule-card-meta').text()).toBe('Created · Could not load automations')
   })
 
-  it('stays visible under a closed Activity line', () => {
+  it('stays visible under a closed Activity line', async () => {
     tasks.schedules = [live()]
     const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/:p(.*)*', component: { render: () => null } }] })
     const steps: ChatMessage[] = [
@@ -124,6 +124,7 @@ describe('ScheduleCard', () => {
       global: { plugins: [router] },
     })
     expect(wrapper.find('.trace-body').exists()).toBe(false)
+    await vi.dynamicImportSettled()
     expect(wrapper.findAll('.schedule-card')).toHaveLength(1)
   })
 })

@@ -1,3 +1,4 @@
+import { t } from '../i18n'
 import { voiceModelHandler } from './voiceModelBridge'
 export { dictationHandler, hasVoiceModels } from './voiceModelBridge'
 
@@ -43,8 +44,15 @@ export type VoiceRequest =
   | { action: 'download' | 'remove'; model: string }
   | { action: 'preview'; model: string; language: string }
 
+/** Says which Mac lacks the model: the phone copies only from the one it is connected to. */
+export function modelMissingOnMac(mac: string): string {
+  return mac
+    ? t('{mac} doesn’t have this model yet. Download it in Ciaobot on that Mac, then recheck.').replace('{mac}', () => mac)
+    : t(errors.source)
+}
+
 const errors = {
-  source: 'Connect to your Mac and download this model there first. Then recheck.',
+  source: 'The connected Mac doesn’t have this model yet. Download it in Ciaobot on that Mac, then recheck.',
   access: 'Model access denied. Accept the terms on Hugging Face with the same account you used in Terminal, then retry.',
   download: 'Download failed. Check your connection and free space, then retry.',
   verify: 'The download failed verification. Download it again.',

@@ -62,7 +62,8 @@
           </p>
           <p v-if="brain.kind === 'git'" class="shared-brain-identity">{{ brain.identity }}</p>
           <p class="shared-brain-path">{{ brain.path }}</p>
-          <p class="shared-brain-kind">{{ t(kindLabel(brain)) }} · {{ scopeLabel(brain) }}</p>
+          <p class="shared-brain-scope"><strong>{{ t('Chat scope') }}</strong> · {{ scopeLabel(brain) }}</p>
+          <p class="shared-brain-kind">{{ t(kindLabel(brain)) }}</p>
           <p
             class="shared-brain-status"
             :class="`shared-brain-status--${statusOf(brain).tone}`"
@@ -84,18 +85,18 @@
                 :aria-label="`${t('Project')} · ${brain.name}`"
                 @change="selections[brain.path] = ($event.target as HTMLSelectElement).value">
                 <option v-for="project in setupProjects(brain)" :key="project.project_id" :value="project.project_id">
-                  {{ project.name }}
+                  {{ projectLabel(project.project_id) }}
                 </option>
               </select>
             </label>
-            <span v-else>{{ t('Project') }} · {{ setupProject(brain)?.name }}</span>
+            <span v-else>{{ t('Project') }} · {{ projectLabel(setupProject(brain)!.project_id) }}</span>
             <button type="button" class="btn-secondary btn-small" :disabled="busy"
               :aria-label="`${t('Open setup draft')} · ${brain.name}`" @click="openSetup(brain)">
               {{ opening === brain.path ? t('Opening…') : t('Open setup draft') }}
             </button>
           </div>
           <form v-if="editing === brain.path" class="shared-brain-review" @submit.prevent="saveEdit">
-            <SharedBrainRoutingFields ref="editor" v-model="draft" v-model:limited="limited"
+            <SharedBrainRoutingFields ref="editor" v-model="draft" v-model:limited="limited" :project-label="projectLabel"
               :disabled="saving || listStale"
               :push-origin="brain.kind === 'git' && !brain.problem && !brain.origin_changed && !brain.missing ? brain.push_origin : undefined" />
             <p v-if="saveError" class="action-result action-result--error" role="alert">{{ t(saveError) }}</p>
@@ -130,7 +131,7 @@
             {{ candidate.kind === 'git' ? t('Git checkout') : candidate.kind === 'git_metadata' ? t('Git metadata found') : t('Folder') }} · {{ t('Local only.') }}
             {{ candidate.sync_unavailable }}
           </p>
-          <SharedBrainRoutingFields v-model="draft" v-model:limited="limited" :disabled="saving || listStale"
+          <SharedBrainRoutingFields v-model="draft" v-model:limited="limited" :project-label="projectLabel" :disabled="saving || listStale"
             :push-origin="automaticUpdates ? candidate.sync?.origin : undefined" />
           <p v-if="saveError" class="action-result action-result--error" role="alert">{{ t(saveError) }}</p>
           <div class="action-row settings-actions">
@@ -144,7 +145,9 @@
           </div>
         </form>
         <template v-else-if="picking">
-          <p ref="pickerHeading" class="hint hint--compact" tabindex="-1">{{ t('Choose a folder on the computer running Ciaobot.') }}</p>
+          <p ref="pickerHeading" class="hint hint--compact" tabindex="-1">{{ remoteMac
+            ? t('You’re connected to another computer, and Finder only shows folders on this Mac. Choose a folder on that computer here.')
+            : t('Choose a folder on the computer running Ciaobot.') }}</p>
           <DirectoryNavigation :listing="folderListing" :loading="browsing" :disabled="inspecting" @navigate="browse" />
           <form class="shared-brain-direct" @submit.prevent="browse(directPath, true)">
             <label>
@@ -159,7 +162,7 @@
               type="button"
               class="btn-small"
               :disabled="!folderListing || browsing || inspecting || Boolean(browseError) || listStale"
-              @click="inspectFolder"
+              @click="inspectFolder()"
             >{{ inspecting ? t('Checking folder…') : t('Use this folder') }}</button>
             <button v-if="browseError" type="button" class="btn-secondary btn-small" @click="browse(browseError)">{{ t('Try again') }}</button>
             <button type="button" class="btn-secondary btn-small" @click="closePicker">{{ t('Cancel') }}</button>
@@ -180,6 +183,8 @@
 import { t } from '../../i18n'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import DirectoryNavigation, { type DirectoryListing } from '../DirectoryNavigation.vue'
+import { hasNativeFolderPicker, pickNativeFolder } from '../../lib/nativeFolder'
+import { isDesktopClient } from '../../lib/pwaPlatform'
 import { api } from '../../lib/api'
 import { askConfirm } from '../../lib/confirm'
 import { apiErrorMessage } from '../../lib/errorMessage'
@@ -215,6 +220,8 @@ const directPath = ref('')
 const candidate = ref<SharedBrainPreview | null>(null)
 let reviewedRevision = ''
 const picking = ref(false)
+// The Mac app has its folder panel only on its own engine's window.
+const remoteMac = isDesktopClient() && !hasNativeFolderPicker()
 const browsing = ref(false)
 const inspecting = ref(false)
 const pickerError = ref('')
@@ -223,7 +230,7 @@ const automaticUpdates = ref(false)
 const editing = ref('')
 const editor = ref<InstanceType<typeof SharedBrainRoutingFields>[]>([])
 let editButton: HTMLButtonElement | null = null
-const limited = ref(false)
+const limited = ref(true)
 const draft = ref<SharedBrainRouting>({ project_ids: [] })
 const opening = ref('')
 const selections = ref<Record<string, string>>({})
@@ -288,9 +295,20 @@ async function openSetup(brain: SharedBrainState) {
   }
 }
 
+const projectLabels = computed(() => {
+  const counts = new Map<string, number>()
+  for (const { name } of projectStore.workspaceProjects) counts.set(name, (counts.get(name) ?? 0) + 1)
+  return new Map(projectStore.workspaceProjects.map(({ project_id, name }) =>
+    [project_id, counts.get(name)! > 1 ? `${name} · ${project_id}` : name]))
+})
+
+function projectLabel(id: string) {
+  return projectLabels.value.get(id) ?? `${t('Unavailable project')} · ${id}`
+}
+
 function scopeLabel(brain: SharedBrainState): string {
   return brain.project_ids?.length
-    ? brain.project_ids.map(id => projectStore.workspaceProjects.find(p => p.project_id === id)?.name ?? id).join(', ')
+    ? brain.project_ids.map(projectLabel).join(', ')
     : t('Entire workspace')
 }
 
@@ -303,6 +321,8 @@ function draftRouting(): SharedBrainRouting {
 }
 
 async function editBrain(brain: SharedBrainState, event: MouseEvent) {
+  // The Mac folder panel stays open beside this page. Drop its late answer: both forms share one draft.
+  ++pickerTicket
   editButton = event.currentTarget as HTMLButtonElement
   editing.value = brain.path
   saveError.value = ''
@@ -319,11 +339,28 @@ async function closeEdit() {
   editButton?.focus()
 }
 
+async function confirmExpansion(name: string, added?: string[]) {
+  const audience = added ? added.map(projectLabel).join(', ') : t('All projects in this workspace, including future projects.')
+  return askConfirm(t('Chats in these projects will receive “{name}” as a reference:').replace('{name}', () => name)
+    + '\n' + audience, { title: t('Expand chat scope?'), confirmLabel: t('Confirm') })
+}
+
 async function saveEdit() {
   if (!editing.value || cannotSubmit.value) return
-  const rows = currentRows().map(row => row.path === editing.value ? { ...row, ...draftRouting() } : row)
-  if (!await save(rows)) return
+  const brain = brains.value?.find(row => row.path === editing.value)
+  if (!brain) return
   const epoch = workspaceEpoch
+  const expected = revision.value
+  const changes = draftRouting()
+  if (brain.project_ids?.length) {
+    const added = changes.project_ids?.filter(id => !brain.project_ids!.includes(id))
+    if (!limited.value || added?.length) {
+      if (!await confirmExpansion(brain.name, limited.value ? added : undefined)) return
+      if (epoch !== workspaceEpoch || editing.value !== brain.path || cannotSubmit.value) return
+    }
+  }
+  const rows = currentRows().map(row => row.path === brain.path ? { ...row, ...changes } : row)
+  if (!await save(rows, expected)) return
   resetPicker()
   await load()
   await nextTick()
@@ -402,7 +439,7 @@ function resetPicker(): void {
   ++pickerTicket
   editing.value = ''
   draft.value = { project_ids: [] }
-  limited.value = false
+  limited.value = true
   picking.value = false
   folderListing.value = null
   directPath.value = ''
@@ -422,13 +459,30 @@ async function closePicker(): Promise<void> {
   choose.value?.focus()
 }
 
-async function openPicker(): Promise<void> {
+/** A new folder starts a new link. Until one is chosen, the open form keeps its answers. */
+function startPicking(): void {
   draft.value = { project_ids: [] }
-  limited.value = false
+  limited.value = true
   candidate.value = null
   automaticUpdates.value = false
   saveError.value = ''
   picking.value = true
+}
+
+async function openPicker(): Promise<void> {
+  if (hasNativeFolderPicker()) {
+    const mine = ++pickerTicket
+    let path: string | null | undefined
+    try { path = await pickNativeFolder() } catch { /* Keep the host browser available. */ }
+    if (mine !== pickerTicket || path === null) return
+    if (path) {
+      startPicking()
+      await inspectFolder(path)
+      if (pickerError.value) directPath.value = path
+      return
+    }
+  }
+  startPicking()
   if (!folderListing.value) void browse('~')
   await nextTick()
   pickerHeading.value?.focus()
@@ -441,7 +495,10 @@ async function browse(path: string, typed = false): Promise<void> {
   pickerError.value = ''
   browseError.value = ''
   try {
-    const listing = await api.get<DirectoryListing>(`/api/shared-brain-folders?path=${encodeURIComponent(path)}`)
+    // Terminal puts a backslash before any space or punctuation in a dragged
+    // path (iCloud's folder has two ~). Picker entries are literal.
+    const folder = typed && path.startsWith('/') ? path.replace(/\\([^A-Za-z0-9])/g, '$1') : path
+    const listing = await api.get<DirectoryListing>(`/api/shared-brain-folders?path=${encodeURIComponent(folder)}`)
     if (mine === pickerTicket) {
       folderListing.value = listing
       if (typed && directPath.value === path) {
@@ -459,8 +516,7 @@ async function browse(path: string, typed = false): Promise<void> {
   }
 }
 
-async function inspectFolder(): Promise<void> {
-  const path = folderListing.value?.path
+async function inspectFolder(path = folderListing.value?.path): Promise<void> {
   if (!path || browsing.value || inspecting.value || listStale.value) return
   const mine = ++pickerTicket
   const epoch = workspaceEpoch
@@ -496,6 +552,8 @@ async function linkFolder(): Promise<void> {
     row.kind = 'git'
     row.sync_approval = selected.sync.approval
   }
+  if (!limited.value && !await confirmExpansion(selected.name)) return
+  if (epoch !== workspaceEpoch || candidate.value !== selected || cannotSubmit.value) return
   const ok = await save([...currentRows(), row], reviewedRevision)
   if (!ok) return
   resetPicker()
@@ -524,7 +582,7 @@ async function removeBrain(brain: SharedBrainState): Promise<void> {
 }
 
 onMounted(load)
-onBeforeUnmount(() => { ++workspaceEpoch; ++ticket; ++pickerTicket })
+onBeforeUnmount(() => { ++workspaceEpoch; ++ticket; resetPicker() })
 watch(workspace, () => {
   // Another workspace's list must never stand in for this one's.
   ++workspaceEpoch
@@ -565,6 +623,7 @@ watch(workspace, () => {
   overflow-wrap: anywhere;
 }
 .shared-brain-path { font-family: var(--font-mono); }
+.shared-brain-scope { margin: var(--space-2) 0; font-size: var(--text-sm); overflow-wrap: anywhere; }
 .shared-brain-kind { margin: var(--space-1) 0 0; color: var(--fg2); font-size: var(--text-xs); overflow-wrap: anywhere; }
 .shared-brain-row .shared-brain-review { margin-top: var(--space-3); border-top: 1px solid var(--border); padding-top: var(--space-3); }
 .shared-brain-status { margin: var(--space-2) 0 0; font-size: var(--text-sm); line-height: 1.5; overflow-wrap: anywhere; }

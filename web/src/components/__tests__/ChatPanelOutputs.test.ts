@@ -8,6 +8,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { defineComponent, h } from 'vue'
+import { routerKey } from 'vue-router'
 import { flushPromises, shallowMount, type VueWrapper } from '@vue/test-utils'
 import { api } from '../../lib/api'
 import type { ChatInfo, ProjectInfo } from '../../lib/types'
@@ -96,6 +97,7 @@ class MemoryStorage {
 }
 
 const mounted: VueWrapper[] = []
+const navigate = vi.fn()
 
 async function mountPanel(extraStubs: Record<string, unknown> = {}): Promise<{
   wrapper: VueWrapper
@@ -124,6 +126,7 @@ async function mountPanel(extraStubs: Record<string, unknown> = {}): Promise<{
       props: { chatId: 'chat-1' },
     global: {
       plugins: [pinia],
+      provide: { [routerKey as symbol]: { push: navigate } },
       stubs: {
         ChatOutputRow: false,
         PaneHeader: PaneHeaderStub,
@@ -190,6 +193,77 @@ describe('ChatPanel Outputs section', () => {
     for (const w of mounted.splice(0)) w.unmount()
     vi.restoreAllMocks()
     localStorage.clear()
+  })
+
+  it('includes delivered screenshots in both lists without a write card', async () => {
+    const { wrapper, store } = await mountPanel()
+    store.projects[0].repo = { path: '/src/app', branch: 'main', dirty: true, missing: false }
+    store.messages['chat-1'] = [
+      { role: 'user', content: 'Show both', timestamp: '2026-09-20T09:00:00Z', turn_index: 0 },
+      { role: 'assistant', content: '[wide](Workspace/wide.png) [small](Workspace/small.png)', timestamp: '2026-09-20T09:00:02Z' },
+    ]
+    await flushPromises()
+    await wrapper.get('.work-inspector-trigger').trigger('click')
+    expect(wrapper.findAll('.chat-rail-file')).toHaveLength(2)
+    await wrapper.get('.outputs-summary').trigger('click')
+    expect(wrapper.findAll('.outputs-list .outputs-link')).toHaveLength(2)
+    const viewer = vi.spyOn(useFileViewerStore(), 'openImage').mockResolvedValue(true)
+    await wrapper.get('.chat-rail-file').trigger('click')
+    expect(viewer).toHaveBeenCalledWith('Workspace/wide.png', 'chat-1')
+  })
+
+  it('opens the named artifact in this chat, badges it and keeps one latest revision in Files', async () => {
+    const { wrapper, store } = await mountPanel()
+    const file_path = 'Artifacts/active/sales/index.html'
+    const timestamp = '2026-09-20T09:00:00Z'
+    const saved = { role: 'system' as const, tool_name: '_filecard', file_path, tool: 'artifact', timestamp }
+    store.messages['chat-1'] = [
+      { role: 'user', content: 'Build chart', timestamp },
+      { ...saved, content: 'Sales', action: 'created' },
+      { role: 'assistant', content: 'Created', timestamp },
+      { role: 'user', content: 'Update chart', timestamp },
+      { ...saved, content: 'Regional sales', action: 'edited' },
+      { ...saved, tool: 'file_surface', content: file_path, action: 'surfaced' },
+      { role: 'assistant', content: 'Updated', timestamp },
+    ]
+    await flushPromises()
+    await wrapper.get('.work-inspector-trigger').trigger('click')
+    expect(wrapper.findAll('.outputs-summary')).toHaveLength(2)
+    await wrapper.findAll('.outputs-summary')[1].trigger('click')
+    for (const selector of ['.outputs-list .outputs-link', '.chat-rail-file']) {
+      const rows = wrapper.findAll(selector)
+      expect(rows).toHaveLength(1)
+      expect(rows[0].text()).toContain('Regional sales')
+      expect(rows[0].text()).toContain('edited')
+      expect(rows[0].text()).not.toContain('index.html')
+      expect(rows[0].get('.badge').text()).toBe('Artifact')
+      const open = vi.spyOn(useFileViewerStore(), 'open').mockResolvedValue(true)
+      navigate.mockClear()
+      await rows[0].trigger('click')
+      expect(open).toHaveBeenCalledWith(file_path, null, 'chat-1')
+      expect(navigate).not.toHaveBeenCalled()
+    }
+  })
+
+  it('recovers older surfaced entries only for artifacts originating in this workspace chat', async () => {
+    const { wrapper, store } = await mountPanel()
+    vi.mocked(api.get).mockResolvedValue({ artifacts: [
+      { id: 'sales', title: 'Sales', folder: 'Artifacts/archived/sales', origin_chat_id: 'chat-1' },
+      { id: 'other', title: 'Other', folder: 'Artifacts/active/other', origin_chat_id: 'chat-2' },
+    ] })
+    const timestamp = '2026-09-20T09:00:00Z'
+    store.messages['chat-1'] = [
+      ...['sales', 'other'].map(id => ({
+        role: 'system' as const, tool_name: '_filecard', action: 'surfaced',
+        content: `memory-vault/Artifacts/active/${id}/index.html`, timestamp,
+      })),
+      { role: 'assistant', content: 'Done', timestamp },
+    ]
+    await flushPromises()
+    expect(api.get).toHaveBeenCalledWith('/api/artifacts?workspace=personal')
+    await wrapper.get('.work-inspector-trigger').trigger('click')
+    await wrapper.get('.outputs-summary').trigger('click')
+    expect(wrapper.findAll('.outputs-name').map(row => row.text())).toEqual(['Sales', 'Sales'])
   })
 
   it('lists each file once and starts collapsed', async () => {

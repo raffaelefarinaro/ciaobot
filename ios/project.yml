@@ -14,7 +14,7 @@ settings:
     DEVELOPMENT_TEAM: AXBFS96Y9F
     CODE_SIGN_STYLE: Automatic
     MARKETING_VERSION: "1.2.0"
-    CURRENT_PROJECT_VERSION: "11"
+    CURRENT_PROJECT_VERSION: "13"
     CIAOBOT_APP_GROUP: group.com.raffaelefarinaro.ciaobot
 targets:
   Ciaobot:

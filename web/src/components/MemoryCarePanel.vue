@@ -25,8 +25,8 @@
               <div class="mc-need-body">
                 <p class="mc-need-title"><span class="sk-line" style="width: 46%"></span></p>
                 <p class="mc-need-detail"><span class="sk-line sk-line--sub" style="width: 68%"></span></p>
-                <div class="mc-need-actions"><span class="sk-btn"></span></div>
               </div>
+              <div class="mc-need-actions"><span class="mc-action sk-btn"></span></div>
             </li>
           </ol>
         </section>
@@ -78,33 +78,35 @@
             <div class="mc-need-body">
               <p class="mc-need-title">{{ item.title }}</p>
               <p v-if="item.detail" class="mc-need-detail">{{ item.detail }}</p>
-              <div class="mc-need-actions">
-                <RouterLink
-                  v-if="item.chat_id && fixing !== `need:${i}`"
-                  class="mc-link mc-action"
-                  :to="`/chat/${encodeURIComponent(item.chat_id)}`"
-                  :aria-label="`${t('Open chat')}: ${item.title}`"
-                >{{ t('Open chat') }}</RouterLink>
-                <button
-                  v-else-if="needChat(item) === 'none' && needActionLabel(needAction(item))"
-                  type="button"
-                  class="btn-small mc-action"
-                  :class="{ 'btn-primary': needAction(item) === 'proposal' }"
-                  :aria-label="`${actionLabel(item)}: ${item.title}`"
-                  :data-path="item.path"
-                  :disabled="needAction(item) === 'optimize' && !!fixing"
-                  @click="needAction(item) === 'optimize' ? discuss(item, `need:${i}`) : act(item)"
-                >{{ fixing === `need:${i}` ? t('Opening…') : actionLabel(item) }}</button>
-                <!-- Any other item is talked through: with its note pinned when it names one. -->
-                <button
-                  v-else-if="needChat(item) !== 'none'"
-                  type="button"
-                  class="btn-small mc-action mc-chat"
-                  :class="{ 'btn-primary': needChat(item) === 'decide' }"
-                  :disabled="fixing !== ''"
-                  :aria-label="`${needChatLabel(needChat(item))}: ${item.title}`"
-                  @click="discuss(item, `need:${i}`)"
-                >{{ fixing === `need:${i}` ? t('Opening…') : needChatLabel(needChat(item)) }}</button>
+            </div>
+            <div class="mc-need-actions">
+              <RouterLink
+                v-if="item.chat_id && fixing !== `need:${i}`"
+                class="mc-link mc-action"
+                :to="`/chat/${encodeURIComponent(item.chat_id)}`"
+                :aria-label="`${t('Open chat')}: ${item.title}`"
+              >{{ t('Open chat') }}</RouterLink>
+              <button
+                v-else-if="needChat(item) === 'none' && needActionLabel(needAction(item))"
+                type="button"
+                class="btn-small mc-action"
+                :class="{ 'btn-primary': needAction(item) === 'proposal' }"
+                :aria-label="`${actionLabel(item)}: ${item.title}`"
+                :data-path="item.path"
+                :disabled="needAction(item) === 'optimize' && !!fixing"
+                @click="needAction(item) === 'optimize' ? discuss(item, `need:${i}`) : act(item)"
+              >{{ fixing === `need:${i}` ? t('Opening…') : actionLabel(item) }}</button>
+              <!-- Any other item is talked through: with its note pinned when it names one. -->
+              <button
+                v-else-if="needChat(item) !== 'none'"
+                type="button"
+                class="btn-small mc-action mc-chat"
+                :class="{ 'btn-primary': needChat(item) === 'decide' }"
+                :disabled="fixing !== ''"
+                :aria-label="`${needChatLabel(needChat(item))}: ${item.title}`"
+                @click="discuss(item, `need:${i}`)"
+              >{{ fixing === `need:${i}` ? t('Opening…') : needChatLabel(needChat(item)) }}</button>
+              <div v-if="needChat(item) === 'decide' || needHasDetails(item)" class="mc-need-links">
                 <button
                   v-if="needChat(item) === 'decide'"
                   type="button"
@@ -144,22 +146,22 @@
               <p class="mc-step-name">{{ stepName(step.id) }}</p>
               <p class="mc-step-line">{{ stepLine(step) }}</p>
               <p v-if="step.verify" class="mc-step-evidence">{{ t('verify:') }} {{ step.verify }}</p>
-              <RouterLink
-                v-if="step.chat_id && fixing !== step.id"
-                class="mc-link mc-action"
-                :to="`/chat/${encodeURIComponent(step.chat_id)}`"
-                :aria-label="`${t('Open chat')}: ${stepName(step.id)}`"
-              >{{ t('Open chat') }}</RouterLink>
-              <button
-                v-else-if="stepCanFix(step)"
-                type="button"
-                class="btn-small mc-action"
-                :disabled="fixing !== ''"
-                :aria-label="t('Fix {step} with a chat').split('{step}').join(stepName(step.id))"
-                @click="discuss(step, step.id)"
-              >{{ fixing === step.id ? t('Opening…') : t('Fix with a chat') }}</button>
             </div>
             <span class="mc-step-state">{{ stepWord(step, report.running) }}</span>
+            <RouterLink
+              v-if="step.chat_id && fixing !== step.id"
+              class="mc-link mc-action"
+              :to="`/chat/${encodeURIComponent(step.chat_id)}`"
+              :aria-label="`${t('Open chat')}: ${stepName(step.id)}`"
+            >{{ t('Open chat') }}</RouterLink>
+            <button
+              v-else-if="stepCanFix(step)"
+              type="button"
+              class="btn-small mc-action"
+              :disabled="fixing !== ''"
+              :aria-label="t('Fix {step} with a chat').split('{step}').join(stepName(step.id))"
+              @click="discuss(step, step.id)"
+            >{{ fixing === step.id ? t('Opening…') : t('Fix with a chat') }}</button>
           </li>
         </ul>
         <p v-if="report.interrupted_ids.length" class="mc-note">
@@ -508,20 +510,35 @@ button.mc-back { padding: 0; border: 0; background: none; cursor: pointer; font:
   padding: var(--space-3) 0;
   border-bottom: 1px solid var(--border);
 }
-.mc-need { grid-template-columns: 1.5rem minmax(0, 1fr); }
+/* Settings' row: the text leads and its action trails, centred beside it. An
+   item's quieter links stay under its text. Narrow, the actions stack below. */
+.mc-need { grid-template-columns: 1.5rem minmax(0, 1fr) auto; }
+.mc-needs .mc-need:last-child { border-bottom: 0; }
 .mc-need-n { color: var(--fg2); font-family: var(--font-mono); font-size: var(--text-sm); line-height: 1.6; }
 .mc-need-body, .mc-step-body { min-width: 0; display: flex; flex-direction: column; gap: var(--space-1); align-items: flex-start; }
 .mc-need-title, .mc-step-name { margin: 0; font-size: var(--text-base); font-weight: 650; line-height: 1.4; }
 .mc-need-detail, .mc-step-line { margin: 0; color: var(--fg2); font-size: var(--text-sm); line-height: 1.5; overflow-wrap: anywhere; }
-.mc-action { margin-top: var(--space-1); min-height: var(--touch); }
-.mc-need-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-4); }
-.mc-open, .mc-details { margin-top: var(--space-1); }
+/* The loading lines are sized in percent, so their paragraphs need the full width. */
+[data-sk-need-row] .mc-need-body > p { align-self: stretch; }
+.mc-need-actions { display: contents; }
+.mc-action { grid-row: 1; grid-column: -2 / -1; align-self: center; min-height: var(--touch); margin-left: var(--space-1); }
+.mc-need-links { grid-row: 2; grid-column: 2; display: flex; flex-wrap: wrap; gap: 0 var(--space-4); }
+@container (max-width: 520px) {
+  .mc-need { grid-template-columns: 1.5rem minmax(0, 1fr); }
+  .mc-need-actions { grid-column: 2; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-4); margin-top: var(--space-1); }
+  .mc-action { margin-left: 0; }
+}
 /* Straight after the summary there is already a rule: no second one. */
 .mc-status:empty + .mc-disclosure { border-top: 0; margin-top: 0; }
 .mc-steps { border-top: 1px solid var(--border); }
 .mc-steps .mc-step:last-child { border-bottom: 0; }
 
 .mc-step { grid-template-columns: auto minmax(0, 1fr) auto; align-items: start; }
+.mc-step:has(> .mc-action) { grid-template-columns: auto minmax(0, 1fr) auto auto; }
+@container (max-width: 520px) {
+  .mc-step:has(> .mc-action) { grid-template-columns: auto minmax(0, 1fr) auto; }
+  .mc-step > .mc-action { grid-row: 2; grid-column: 2; justify-self: start; margin-top: var(--space-1); }
+}
 .mc-step-glyph { margin-top: 2px; }
 .mc-step-evidence {
   margin: 0;

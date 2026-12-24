@@ -152,8 +152,11 @@ def composer(t, voice):
     if voice or not active:
         txt(143, 253, "Describe a task or ask a question", 36, faint, 0)
     elif rec:
-        wave(165, 253, "#61ce85")
-        txt(206, 253, "Dictating…", 36, faint, 0)
+        box(143, 226, 164, 54, 27, edge)
+        for i in range(6):
+            h = 6 + 22 * sin(i * 0.7 + t * 8) ** 2
+            box(161 + 8 * i, 253 - h / 2, 4, h, 2, gold)
+        txt(221, 253, f"0:0{int(t - 1.45)}", 29, paper, 1)
     else:
         # Mac dictation inserts one final transcript after Stop.
         x = txt(143, 253, "Find a lunch spot near the lake.", 41, paper, 0)
@@ -164,9 +167,6 @@ def composer(t, voice):
         line([(626, 362), (652, 388)], faint, 4)
         line([(626, 388), (652, 362)], faint, 4)
         box(694, 358, 34, 34, 6, "#ff8989")
-        for i in range(20):
-            h = 9 + 31 * sin(i * 0.7 + t * 8) ** 2
-            box(370 + 11 * i, 218 - h / 2, 6, h, 3, gold)
     else:
         mic(711, 375)
     if active:
@@ -297,43 +297,35 @@ def voice(t):
     window("Voice mode" if t >= 1.45 else "Ciaobot")
     if t < 1.45:
         return composer(t, True)
-    paused = t < 2.45
-    speak = t >= 4.6
-    think = 4.05 <= t < 4.6
+    think = 3.25 <= t < 3.8
+    speak = 3.8 <= t < 5.2
+    idle = t >= 5.2
     c = violet if speak else gold
-    status = "Paused" if paused else "Listening…"
+    status = "Listening…"
     if think or speak:
         status = "Speaking…" if speak else "Thinking · Mic paused"
+    elif idle:
+        status = "Paused"
     txt(128, 213, status, 34, c)
     box(725, 184, 105, 57, 28, "#353859")
     mid(777, 213, "End", 30, paper, 1)
-    if paused:
-        mid(480, 303, "Select Resume to keep talking.", 38, paper, 0)
-        box(383, 365, 194, 68, 34, gold)
-        mid(480, 399, "Resume", 32, ink, 1)
-        u = ease((t - 1.6) / 0.6)
-        pointer(510 + 95 * (1 - u), 407 + 45 * (1 - u))
-        pulse(510, 407, t - 2.2)
-        return
     if speak:
         mid(655, 213, "Skip", 30, paper, 1)
-    elif not think:
-        send(653, 213)
-        if t >= 3.25:
-            u = ease((t - 3.25) / 0.54)
-            pointer(660 + 85 * (1 - u), 219 + 45 * (1 - u))
-            pulse(653, 213, t - 3.82)
-    for i in range(57):
-        h = 8 + (9 if think else 87) * (sin(i * pi / 56) ** 0.8) * (
-            0.25 + 0.75 * sin(i * 0.42 + t * 6) ** 2
-        ) * (0.63 + 0.37 * cos(i * 0.17 - t * 4) ** 2)
-        box(140 + i * 12, 310 - h / 2, 7, h, 3, c)
-    msg = (
-        "The train leaves at 10:15."
-        if speak
-        else "When is my train?"[: int((t - 2.45) * 16)]
-    )
-    mid(480, 413, msg, 43, paper, 1)
+    if not idle:
+        for i in range(57):
+            h = 8 + (9 if think else 87) * (sin(i * pi / 56) ** 0.8) * (
+                0.25 + 0.75 * sin(i * 0.42 + t * 6) ** 2
+            ) * (0.63 + 0.37 * cos(i * 0.17 - t * 4) ** 2)
+            box(140 + i * 12, 310 - h / 2, 7, h, 3, c)
+    if think:
+        mid(480, 413, "When is my train?", 43, paper, 1)
+    elif speak:
+        mid(480, 413, "The train leaves at 10:15.", 43, paper, 1)
+    else:
+        pressed = 2.95 <= t < 3.25
+        box(240, 376, 480, 74, 18, gold if pressed else "#353859")
+        hint = "Enter or Space to speak" if idle else "Enter or Space to send"
+        mid(480, 413, hint, 32, ink if pressed else paper, 1)
 
 
 def dictation(t):
@@ -458,8 +450,255 @@ def recent_chats(t):
     pointer(px, py)
 
 
-# Stable page anchor / file stem: (scene, poster time in seconds).
+def home_desktop(t):
+    box(12, 10, 936, 520, 16, ink, edge)
+    for i, c in enumerate(["#ff6862", "#ffbf4c", "#61ce85"]):
+        dot(33 + i * 17, 29, 5, c)
+    txt(94, 29, "Ciaobot", 16, faint)
+    # The wide, two-server title bar uses a segmented switch.
+    box(730, 15, 168, 28, 8, "#343750")
+    box(733, 18, 81, 22, 6, ink)
+    mid(773, 29, "This Mac", 14, paper, 0)
+    mid(855, 29, "Mac mini", 14, paper, 0)
+    gear = []
+    for i in range(8):
+        for offset, radius in [(-0.32, 7), (-0.16, 9), (0.16, 9), (0.32, 7)]:
+            angle = (i + offset) * pi / 4
+            gear.append((922 + radius * cos(angle), 29 + radius * sin(angle)))
+    line(gear + gear[:1], faint, 1)
+    box(919, 26, 6, 6, 3, None, faint, 1)
+    box(14, 48, 180, 480, 13, panel)
+    line([(14, 48), (946, 48)], edge, 1)
+    mark(38, 73, 15)
+    txt(124, 72, "‹    ›", 23, faint)
+    box(24, 94, 160, 32, 7, "#423340")
+    nav = ("Home", "Automations", "Memory", "Tasks", "Artifacts", "Usage", "Settings")
+    for i, label in enumerate(nav):
+        txt(39, 110 + 33 * i, label, 17, faint if i else paper, int(i == 0))
+    line([(24, 337), (184, 337)], edge, 1)
+    txt(34, 359, "Projects", 15, faint)
+    txt(163, 359, "+", 20, faint)
+    for y, project in [(393, "General"), (425, "Lisbon")]:
+        line([(36, y - 2), (41, y + 3), (46, y - 2)], faint, 2)
+        txt(57, y, project, 17)
+    txt(62, 454, "Train times", 15, faint, 0)
+    box(24, 481, 160, 36, 7, ink, edge, 1)
+    txt(38, 499, "Personal", 16)
+
+    box(213, 65, 426, 112, 14, panel, edge)
+    x = txt(230, 98, "Find a hotel near the river.", 23, paper, 0)
+    if t < 0.8:
+        line([(x + 4, 85), (x + 4, 111)], gold)
+    line([(225, 122), (627, 122)], edge, 1)
+    for left, width, label in [(225, 91, "Lisbon"), (323, 191, "GPT-6.3 Astra Fast")]:
+        box(left, 134, width, 31, 15, ink, edge, 1)
+        mid(left + width / 2 - 7, 149, label, 15, faint, 0)
+        right = left + width - 15
+        line([(right - 4, 147), (right, 151), (right + 4, 147)], faint, 2)
+    dot(610, 149, 19, gold)
+    line([(601, 149), (618, 141), (613, 157), (609, 151), (601, 149)], ink, 2)
+    line([(609, 151), (618, 141)], ink, 2)
+    txt(215, 210, "Needs you · 1", 18, gold)
+    txt(215, 242, "December expenses", 18)
+    txt(215, 269, "Where should I put the train tickets?", 17, faint, 0)
+    for left, width, label in [(215, 81, "Travel"), (305, 154, "Client expenses")]:
+        box(left, 290, width, 33, 8, "#2b3056")
+        mid(left + width / 2, 306, label, 15, paper, 1)
+    txt(215, 361, "Recent chats", 18)
+    rule = "#303453"
+    line([(215, 379), (635, 379)], rule, 1)
+    for i, (title, when, detail) in enumerate(
+        [
+            ("Lunch spots", "09:30", "Three cafés near the river serve lunch."),
+            ("Lisbon itinerary", "Yesterday", "The train from Porto arrives at 14:20."),
+        ]
+    ):
+        y = 402 + i * 62
+        txt(227, y, title, 17)
+        txt(623, y, when, 15, faint, 0, "rm")
+        txt(227, y + 23, detail, 16, faint, 0)
+        line([(215, y + 39), (635, y + 39)], rule, 1)
+
+
+def artifact_home(t):
+    home_desktop(t)
+    pins = [("Chat", "Train times", "09:20"), ("Task", "Book tickets", "To do")]
+    if t >= 3.32:
+        pins.append(("Artifact", "Lisbon budget", "Updated 09:15"))
+    top = 120 + 59 * len(pins)
+    box(657, 65, 273, top + 216 - 65, 13, panel, edge, 1)
+    txt(674, 86, "Pinned", 18, faint)
+    txt(860, 86, "+ Add", 18, gold if 0.8 <= t < 1.25 else faint)
+    for i, (kind, title, meta) in enumerate(pins):
+        y = 136 + 59 * i
+        line([(672, y - 29), (915, y - 29)], edge, 1)
+        if kind == "Chat":
+            box(673, y - 8, 19, 13, 3, None, faint)
+            line([(676, y + 4), (676, y + 9), (682, y + 4)], faint, 2)
+        elif kind == "Task":
+            box(673, y - 9, 18, 18, 4, None, faint)
+            line([(677, y), (681, y + 4), (687, y - 4)], faint, 2)
+        else:
+            box(673, y - 9, 19, 18, 1, None, faint)
+            line([(674, y - 3), (691, y - 3)], faint, 2)
+            line([(680, y - 3), (680, y + 8)], faint, 2)
+        for dx in (0, 7, 14):
+            dot(896 + dx, y, 1.5, faint)
+        txt(705, y - 11, title, 18)
+        txt(705, y + 12, meta, 15, faint, 0)
+
+    line([(672, top - 7), (915, top - 7)], edge, 1)
+    txt(674, top + 21, "At a glance", 18, faint)
+    for i, (label, detail) in enumerate(
+        [
+            ("Workspace care", "Done today at 09:14"),
+            ("Memory Queue", "1 proposal"),
+            ("Today", "8 chats · 42 messages"),
+        ]
+    ):
+        y = top + 42 + i * 58
+        line([(672, y), (915, y)], edge, 1)
+        txt(674, y + 18, label, 17, paper, 0)
+        txt(674, y + 40, detail, 15, faint, 0)
+    txt(913, top + 176, "Usage", 15, gold, 0, "rm")
+
+    if t < 1.25:
+        u = ease((t - 0.27) / 0.73)
+        pointer(449 + 435 * u, 119 - 31 * u - 29 * sin(pi * u))
+        pulse(884, 88, t - 1.02)
+    elif t < 3.32:
+        box(0, 0, *SIZE, 0, (0, 0, 0, 115))
+        box(205, 85, 550, 370, 22, ink, edge)
+        txt(232, 122, "Add to Home", 28)
+        line([(700, 112), (720, 132)], faint)
+        line([(700, 132), (720, 112)], faint)
+        box(230, 154, 500, 52, 11, panel, edge)
+        txt(246, 180, "Search items", 24, faint, 0)
+        box(230, 219, 65, 44, 10, panel)
+        txt(245, 241, "All", 23, gold)
+        txt(315, 241, "Artifact", 23)
+        txt(435, 241, "Chat", 23)
+        txt(527, 241, "Task", 23)
+        u = ease((t - 1.6) / 1.05)
+        if u > 0.85:
+            box(230, 276, 500, 54, 11, panel)
+        choices = [
+            ("Lisbon budget", "Artifact"),
+            ("Lunch spots", "Chat"),
+            ("Pack bags", "Task"),
+        ]
+        for i, (title, kind) in enumerate(choices):
+            y = 303 + i * 54
+            txt(244, y, "+", 31, gold)
+            txt(283, y, title, 26)
+            txt(712, y, kind, 21, faint, 0, "rm")
+        pointer(884 - 382 * u, 88 + 216 * u + 33 * sin(pi * u))
+        pulse(502, 304, t - 3.03)
+    else:
+        approach = ease((t - 3.36) / 0.65)
+        leave = ease((t - 4.84) / 0.8)
+        pointer(502 + 352 * approach - 332 * leave, 304 - 46 * approach - 147 * leave)
+
+
+def artifact_chat(t):
+    saved = t >= 3.86
+    window("Weekend in Lisbon")
+    line([(417, 146), (417, 490)], edge, 2)
+    box(108, 182, 280, 94, 21, "#353859")
+    txt(128, 210, "Make a budget", 29)
+    txt(128, 247, "for two days.", 29)
+    mark(125, 325, 20)
+    txt(158, 325, "Here’s the plan.", 26, paper, 0)
+    txt(109, 376, "Lisbon.html", 27, violet)
+    txt(448, 194, "Lisbon" if saved else "Lisbon.html", 28)
+    width = 136 if saved else 208
+    box(862 - width, 167, width, 54, 16, gold)
+    mid(862 - width / 2, 194, "Manage" if saved else "Create artifact", 25, ink, 1)
+    box(445, 241, 417, 219, 18, paper)
+    txt(470, 279, "Two days", 31, ink)
+    txt(835, 279, "€300", 34, ink, 1, "rm")
+    for i, (label, value, color) in enumerate(
+        [("Hotel", 160, edge), ("Meals", 100, violet), ("Travel", 40, gold)]
+    ):
+        y = 332 + i * 46
+        txt(470, y, label, 25, ink)
+        box(568, y - 9, value, 18, 6, color)
+        txt(835, y, f"€{value}", 25, ink, 1, "rm")
+    if t < 1.55:
+        u = ease((t - 0.35) / 0.8)
+        pointer(645 + 136 * u, 335 - 131 * u)
+        pulse(781, 204, t - 1.27)
+    elif not saved:
+        box(68, 52, 824, 440, 38, panel, edge)
+        box(135, 102, 690, 337, 25, ink, edge, 3)
+        txt(171, 149, "Create artifact", 35)
+        txt(171, 206, "Save a copy to Home and pin it in this chat.", 29, paper, 0)
+        txt(171, 244, "The original file stays unchanged.", 29, paper, 0)
+        box(170, 278, 620, 57, 12, panel, violet)
+        txt(190, 306, "Lisbon", 28)
+        txt(525, 386, "Cancel", 26, faint)
+        box(646, 357, 144, 58, 16, gold)
+        mid(718, 386, "Create", 27, ink, 1)
+        u = ease((t - 2.57) / 0.83)
+        pointer(781 - 50 * u, 204 + 192 * u)
+        pulse(731, 396, t - 3.54)
+    else:
+        u = ease((t - 4) / 0.85)
+        pointer(731 + 81 * u, 396 - 192 * u)
+
+
+def mobile_voice(t):
+    fluid = t >= 1.35
+    phonon = t >= 4.1
+    model = "Phonon 31M · English"
+    box(68, 10, 396, 520, 48, "#10101b", "#9495b2", 3)
+    box(81, 23, 370, 494, 36, panel)
+    box(218, 34, 96, 17, 9, "#10101b")
+    txt(109, 81, "‹ Settings", 24, violet)
+    mid(266, 81, "Voice", 29, paper, 1)
+    line([(82, 109), (450, 109)], edge, 2)
+    txt(105, 143, "Dictation", 27)
+    for i, (label, detail) in enumerate(
+        [("Apple Dictation", "Built in"), ("Fluid Speech Pro", "Installed")]
+    ):
+        y = 194 + 59 * i
+        selected = fluid if i else not fluid
+        box(101, y - 26, 330, 52, 14, ink, gold if selected else edge)
+        dot(121, y, 9, gold if selected else faint)
+        dot(121, y, 4 if selected else 7, ink)
+        txt(140, y, label, 22, gold if selected else paper)
+        txt(417, y, detail, 19, faint, 0, "rm")
+    txt(105, 318, "Voice models", 27)
+    txt(105, 358, "Model", 22, faint)
+    box(101, 378, 330, 53, 14, ink, gold if phonon else edge)
+    txt(115, 404, model if phonon else "Apple", 24, gold if phonon else paper)
+    line([(391, 400), (400, 409), (409, 400)], faint)
+    if phonon:
+        txt(106, 462, "Voice", 21, faint)
+        txt(427, 462, "Toby · " + model, 19, paper, 1, "rm")
+    elif t >= 2.75:
+        box(101, 340, 330, 132, 18, paper)
+        txt(133, 377, "Apple", 25, ink)
+        line([(102, 408), (430, 408)], faint, 2)
+        if t >= 3.83:
+            box(107, 411, 318, 55, 13, gold)
+        txt(133, 439, model, 25, ink)
+    box(204, 497, 124, 5, 2, paper)
+    pulse(324, 253, t - 1.1)
+    pulse(400, 404, t - 2.48)
+    pulse(344, 439, t - 3.83)
+    mic(534, 164)
+    txt(580, 164, "Dictation", 37)
+    txt(513, 222, "Fluid Speech Pro" if fluid else "Apple Dictation", 43, gold)
+    wave(534, 323, violet)
+    txt(580, 323, "Spoken replies", 37)
+    txt(513, 381, model if phonon else "Apple", 39, violet)
+
+
 SCENES = {
+    "artifact-home": (artifact_home, 5.92),
+    "artifact-chat": (artifact_chat, 5.3),
+    "mobile-voice": (mobile_voice, 5.3),
     "recent-chats": (recent_chats, 3.25),
     "shortcut": (shortcut, 4.4),
     "dictation": (dictation, 2.8),
@@ -492,7 +731,8 @@ def background():
 def frame(name, t):
     global d
     im = background().copy()
-    d = ImageDraw.Draw(im)
+    # Only the Home picker needs a translucent dialog backdrop.
+    d = ImageDraw.Draw(im, "RGBA" if name == "artifact-home" else None)
     scene, _ = SCENES[name]
     scene(t)
     return im.resize(SIZE, Image.Resampling.LANCZOS)
@@ -566,7 +806,7 @@ def main():
     if args.sheet:
         sheet = Image.new("RGB", (1440, 202 * len(names)))
         for row, name in enumerate(names):
-            for col, t in enumerate([0.55, 2.3, 3.5, 5.3]):
+            for col, t in enumerate([0.55, 2.3, 3.5, SCENES[name][1]]):
                 sheet.paste(frame(name, t).resize((360, 202)), (360 * col, 202 * row))
         sheet.save(args.sheet)
         return

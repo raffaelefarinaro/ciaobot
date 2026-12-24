@@ -44,7 +44,7 @@ const provisioned = (): OnboardingStageProps => ({
 const statusRoute = (respond: () => Response | Promise<never>) => route('GET', '/api/setup-status', respond)
 /** The engine inspects the trimmed path on change, URL-encoded into the query. */
 const inspectRoute = (path: string, respond: () => Response | Promise<never>) =>
-  route('GET', `/api/setup/inspect-folder?path=${encodeURIComponent(path)}`, respond)
+  route('GET', `/api/setup/inspect-folder?path=~%2FCiaobot&notes_folder=${encodeURIComponent(path)}`, respond)
 
 export const Default: Story = {
   // Fresh install: both fields empty and no transport on mount.
@@ -59,9 +59,9 @@ export const Default: Story = {
     expect(name.value).toBe('')
     expect(canvasElement.querySelectorAll('.set-row')).toHaveLength(0)
     expect(canvasElement.querySelectorAll('[role="alert"]')).toHaveLength(0)
-    expect(canvasElement.textContent).toContain('Main Ciaobot folder')
+    expect(canvasElement.textContent).toContain('Vault folder')
     expect(canvasElement.textContent).toContain('Workspace name')
-    expect(canvasElement.textContent).toContain('Holds application data, workspaces, notes, chats and settings.')
+    expect(canvasElement.textContent).toContain('Choose a folder with your notes or an empty folder.')
     // A fresh stage reads nothing: the boundary ledger must stay empty.
     expect(canvasElement.textContent).toContain('Fixture requests: 0.')
     expect(canvasElement.textContent).toContain('StageState: {"dirty":false,"pending":false,"canContinue":false,"error":null}.')
@@ -130,17 +130,15 @@ export const NameInvalid: Story = {
 
 export const Provisioned: Story = {
   // The installer already registered the workspace: set rows instead of fields.
-  parameters: { fixture: { routes: [statusRoute(() => json({ workspace_root: '/storybook/alpha' }))] } },
+  parameters: { fixture: { routes: [statusRoute(() => json({ workspace_root: '/private/app', vault_root: '/storybook/alpha' }))] } },
   render: () => stagePanel({ label: 'location', component: OnboardingLocationStage, props: provisioned() }),
   play: async ({ canvasElement }) => {
     await settled(canvasElement)
     await waitFor(() => expect(canvasElement.textContent).toContain('/storybook/alpha'))
-    expect(canvasElement.textContent).toContain('Ciaobot folder')
+    expect(canvasElement.textContent).toContain('Vault folder')
     expect(canvasElement.textContent).toContain(`Workspace`)
     expect(canvasElement.querySelector<HTMLInputElement>('.set-value')!.textContent).toBe('/storybook/alpha')
-    // The Change link is asserted, never clicked: it would leave the workshop page.
-    const link = canvasElement.querySelector<HTMLAnchorElement>('a.change')!
-    expect(link.getAttribute('href')).toBe('/settings/advanced#settings-ciaobot-folder')
+    expect(canvasElement.querySelector('a.change')).toBeNull()
     expect(canvasElement.querySelector<HTMLButtonElement>('button.change-name')?.textContent?.trim()).toBe('Change')
     expect(canvasElement.querySelectorAll('input')).toHaveLength(0)
     expect(canvasElement.textContent).not.toContain('Loading…')
@@ -154,28 +152,28 @@ export const ProvisionedLoading: Story = {
   render: () => stagePanel({ label: 'location', component: OnboardingLocationStage, props: provisioned() }),
   play: async ({ canvasElement }) => {
     await settled(canvasElement)
-    await waitFor(() => expect(canvasElement.querySelector('.set-value')?.textContent).toBe('Loading…'))
-    expect(canvasElement.textContent).toContain('Ciaobot folder')
+    await waitFor(() => expect(canvasElement.querySelector('.sk-line[role="status"]')).toBeTruthy())
+    expect(canvasElement.textContent).toContain('Vault folder')
     expect(canvasElement.textContent).not.toContain('/storybook')
     expect(canvasElement.querySelectorAll('[role="alert"]')).toHaveLength(0)
   },
 }
 
 export const ProvisionedLoadError: Story = {
-  // A failed status read: the alert renders beside the still-Loading value.
+  // A failed read replaces the placeholder with recovery.
   parameters: { fixture: { routes: [statusRoute(() => json({ error: 'Synthetic refusal' }, 503))] } },
   render: () => stagePanel({ label: 'location', component: OnboardingLocationStage, props: provisioned() }),
   play: async ({ canvasElement }) => {
     await settled(canvasElement)
-    await waitFor(() => expect(canvasElement.querySelector('[role="alert"]')?.textContent).toBe('Could not load the current Ciaobot folder.'))
-    expect(canvasElement.querySelector('.set-value')!.textContent).toBe('Loading…')
-    expect(canvasElement.textContent).toContain('StageState: {"dirty":false,"pending":false,"canContinue":false,"error":"Could not load the current Ciaobot folder."}.')
+    await waitFor(() => expect(canvasElement.querySelector('[role="alert"]')?.textContent).toBe('Could not load the vault folder.'))
+    expect(canvasElement.querySelector('.set-row button')?.textContent?.trim()).toBe('Retry')
+    expect(canvasElement.textContent).toContain('StageState: {"dirty":false,"pending":false,"canContinue":false,"error":"Could not load the vault folder."}.')
   },
 }
 
 export const ProvisionedEditName: Story = {
   // Change (the link button) asks the name again, pre-filled with the stored one.
-  parameters: { fixture: { routes: [statusRoute(() => json({ workspace_root: '/storybook/alpha' }))] } },
+  parameters: { fixture: { routes: [statusRoute(() => json({ workspace_root: '/private/app', vault_root: '/storybook/alpha' }))] } },
   render: () => stagePanel({ label: 'location', component: OnboardingLocationStage, props: provisioned() }),
   play: async ({ canvasElement, userEvent }) => {
     await settled(canvasElement)
@@ -194,7 +192,7 @@ export const ProvisionedEditName: Story = {
     expect(name.value).toBe(WORKSPACE)
     expect(canvasElement.textContent).toContain('Workspace name')
     // The folder set row stays while the name is edited.
-    expect(canvasElement.textContent).toContain('Ciaobot folder')
+    expect(canvasElement.textContent).toContain('Vault folder')
     expect(canvasElement.querySelector('.set-value')!.textContent).toBe('/storybook/alpha')
   },
 }

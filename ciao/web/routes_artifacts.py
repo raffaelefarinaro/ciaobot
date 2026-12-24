@@ -14,6 +14,7 @@ from ciao.artifacts import ArtifactConflict, ArtifactStore
 from ciao.config import CiaoConfig
 from ciao.file_kernel import QueueLockError
 from ciao.schedules import ScheduleConflict, ScheduleEntry, ScheduleStoreCorrupt, compute_next_run
+from ciao.web.artifact_bridge import inject_bridge
 from ciao.web.memory_pass import is_memory_pass_project
 from ciao.web.project_chats import ChatInfo, ChatPinConflictError, ProjectChatManager, RecoveryLifecycleConflict
 from ciao.web.routes_api import (
@@ -99,6 +100,8 @@ def _preview(store: ArtifactStore, item: dict, thumbnail: bool) -> Response:
                 'overflow-wrap:anywhere}</style>'
                 f'<h1>{escape(item["title"])}</h1><p>{escape(item["summary"])}</p>'
             )
+    else:
+        html = inject_bridge(html)
     return Response(html, media_type="text/html", headers={
         "Content-Security-Policy": policy, "X-Frame-Options": "SAMEORIGIN",
         "Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer",

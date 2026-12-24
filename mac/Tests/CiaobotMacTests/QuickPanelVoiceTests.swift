@@ -252,6 +252,34 @@ final class QuickPanelVoiceTests: XCTestCase {
         XCTAssertFalse(mayStart(), "Leaving the foreground while TCC or the analyzer is preparing revokes the start")
     }
 
+    func testManualKeyOnlyAuthorizesOneManualFollowUpInAnOpenConversation() {
+        let (_, main, _) = sides()
+        func listen(_ id: String) {
+            main.send(["op": "listen", "id": id, "language": "auto", "manual": true])
+        }
+        main.bridge.activateManualKey()
+        listen("outside")
+        XCTAssertTrue(main.recordings.isEmpty)
+        main.bridge.activateQuickAction(.voice) { true }
+        listen("widget")
+        main.callbacks.first?(.recording)
+        main.send(["op": "finish", "id": "widget"])
+        main.callbacks.first?(.final("hello"))
+        listen("automatic")
+        XCTAssertEqual(main.recordings.count, 1)
+        main.bridge.activateManualKey()
+        main.send(["op": "listen", "id": "draft", "language": "auto", "continuous": true])
+        XCTAssertEqual(main.recordings.count, 1)
+        main.bridge.activateManualKey()
+        listen("second")
+        listen("replay")
+        XCTAssertEqual(main.recordings.count, 2)
+        main.send(["op": "conversation", "active": false])
+        main.bridge.activateManualKey()
+        listen("after")
+        XCTAssertEqual(main.recordings.count, 2)
+    }
+
     func testOnlyConversationFinalAllowsFollowUp() throws {
         for dictating in [true, false] {
             let (ownership, main, _) = sides()

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import os
 import re
+import stat
+import tempfile
 from collections.abc import Callable
 from datetime import date
 from pathlib import Path
@@ -13,7 +15,7 @@ from ciao.brain_templates import COLLECTIONS, SUPPORTED_CATEGORIES, render_share
 from ciao.config import CiaoConfig, SharedBrainLink, WorkspaceConfig
 from ciao.fts_search import ConnectedRegistration
 from ciao.note_create import MAX_TITLE_CHARS, normalize_description, parse_tags
-from ciao.os_support.files import write_all
+from ciao.os_support.files import publish_new_from_fd, write_all
 from ciao.os_support.folder_io import fsync_directory
 from ciao.redact import redact_text
 from ciao.shared_brain_graph import Directory, open_registered_brain
@@ -97,16 +99,78 @@ def find_notes(
 def _create(directory: Directory, name: str, content: bytes, check: Callable[[], None]) -> None:
     directory.verify()
     check()
-    fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory.fd)
-    try:
+    # Publish complete bytes at an absent name. Never leave a named staging
+    # file in the shared tree or unlink a path an external editor could swap.
+    if hasattr(os, "O_TMPFILE"):
+        stage = os.fdopen(os.open(".", os.O_TMPFILE | os.O_RDWR, 0o600, dir_fd=directory.fd), "w+b")
+    else:
+        stage = tempfile.TemporaryFile()
+    with stage:
+        fd = stage.fileno()
         write_all(fd, content)
         os.fsync(fd)
         if os.fstat(fd).st_size != len(content):
             raise OSError("Incomplete starter file.")
-    finally:
-        os.close(fd)
+        directory.verify()
+        check()
+        publish_new_from_fd(fd, directory.fd, name)
     fsync_directory(directory.fd)
     directory.verify()
+
+
+class StarterConflict(ValueError):
+    """The folder contains something outside the exact starter manifest."""
+
+
+def starter_subset(
+    root: Directory, purpose: str, kinds: list[str], *, ignored: tuple[str, ...] = (),
+) -> tuple[dict[str, str], set[str]]:
+    """Verify every entry before retrying, including all empty collection directories."""
+    files = starter_files(purpose, kinds)
+    directories = {COLLECTIONS[kind] for kind in kinds} | {"Templates"}
+    present: set[str] = set()
+    contents: dict[str, bytes] = {}
+
+    def scan(directory: Directory, prefix: str) -> None:
+        directory.verify()
+        with os.scandir(directory.fd) as entries:
+            for entry in entries:
+                path = prefix + entry.name
+                if not prefix and entry.name in ignored:
+                    continue
+                info = entry.stat(follow_symlinks=False)
+                if path in directories and stat.S_ISDIR(info.st_mode):
+                    child = directory.child(entry.name, info)
+                    try:
+                        scan(child, path + "/")
+                    finally:
+                        os.close(child.fd)
+                elif path in files and stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+                    size = len(files[path].encode())
+                    if info.st_size != size:
+                        raise StarterConflict("Starter file size changed.")
+                    contents[path] = directory.read(entry.name, info, size)
+                else:
+                    raise StarterConflict("Unexpected entry in the starter folder.")
+                present.add(path)
+        directory.verify()
+
+    scan(root, "")
+    # A retry can happen days later. Use the original date only after
+    # regenerating and comparing every byte, including both date fields.
+    dated = contents.get("README.md") or contents.get("INDEX.md")
+    if dated:
+        match = re.search(rb"(?m)^created: (\d{4}-\d{2}-\d{2})$", dated)
+        if not match:
+            raise StarterConflict("Missing starter date.")
+        try:
+            stamp = date.fromisoformat(match[1].decode()).isoformat()
+        except ValueError as exc:
+            raise StarterConflict("Invalid starter date.") from exc
+        files = starter_files(purpose, kinds, today=stamp)
+    if any(data != files[path].encode() for path, data in contents.items()):
+        raise StarterConflict("Starter content changed.")
+    return files, present
 
 
 def initialize(
@@ -118,42 +182,75 @@ def initialize(
     if not purpose or len(categories) > 12:
         raise ValueError("A short public purpose and at most twelve categories are required.")
     kinds = list(dict.fromkeys(_text(kind, 48) for kind in (categories or SUPPORTED_CATEGORIES)))
-    files = starter_files(purpose, kinds)
+    if any(kind not in SUPPORTED_CATEGORIES for kind in kinds):
+        raise ValueError("Unknown category.")
     registration = ConnectedRegistration.capture(Path(config.state_path).parent)
     with open_registered_brain(config, workspace, registration, link) as root:
-        with os.scandir(root.fd) as entries:
-            if any(entry.name != ".DS_Store" and not (link.kind == "git" and entry.name == ".git")
-                   for entry in entries):
-                return {"status": "existing", "created": [], "guidance": "Read the existing index and adopt its conventions."}
-        # All filenames are stock, never a caller-supplied destination. Check the
-        # complete manifest before the first effect; publish the index last.
-        paths = {path: path.split("/") for path in files}
-        if any(len(parts) > 2 or any(not part or part.startswith(".") or "\\" in part for part in parts)
-               for parts in paths.values()):
-            raise ValueError("Unsafe template path.")
-        created: list[str] = []
-        folders: dict[str, Directory] = {}
+        ignored = (".DS_Store", ".git") if link.kind == "git" else (".DS_Store",)
+        existing = {"status": "existing", "created": [], "guidance": "Read the existing index and adopt its conventions."}
         try:
-            for kind in kinds:
-                root.verify()
-                check()
-                os.mkdir(COLLECTIONS[kind], 0o700, dir_fd=root.fd)
-            for path in sorted(files, key=lambda key: key == "INDEX.md"):
-                parts = paths[path]
-                parent = root
-                if len(parts) == 2:
-                    folder = parts[0]
-                    if folder not in folders:
-                        root.verify()
-                        check()
-                        os.mkdir(folder, 0o700, dir_fd=root.fd)
-                        info = os.stat(folder, dir_fd=root.fd, follow_symlinks=False)
-                        folders[folder] = root.child(folder, info)
-                    parent = folders[folder]
-                _create(parent, parts[-1], files[path].encode("utf-8"), check)
-                created.append(path)
-        finally:
-            for child in folders.values():
-                os.close(child.fd)
+            files, present = starter_subset(root, purpose, kinds, ignored=ignored)
+        except StarterConflict:
+            return existing
+        # An unrelated linked collection can have the same folder names.
+        # Only the exact purpose-bearing README identifies a resumable setup.
+        if present and ("README.md" not in present or "INDEX.md" in present):
+            return existing
+        created = _write_starters(root, purpose, kinds, files, present, check, ignored=ignored)
         registration.verify()
         return {"status": "initialized", "created": created, "collections": [COLLECTIONS[kind] for kind in kinds]}
+
+
+def _write_starters(
+    root: Directory, purpose: str, kinds: list[str], files: dict[str, str], present: set[str],
+    check: Callable[[], None], *, ignored: tuple[str, ...] = (),
+) -> list[str]:
+    """Write the stock manifest exclusively under the verified root, index last."""
+    paths = {path: path.split("/") for path in files}
+    if any(len(parts) > 2 or any(not part or part.startswith(".") or "\\" in part for part in parts)
+           for parts in paths.values()):
+        raise ValueError("Unsafe template path.")
+    created: list[str] = []
+    expected = set(files) | {COLLECTIONS[kind] for kind in kinds} | {"Templates"}
+
+    def verify_complete(*, before_index: bool = False) -> None:
+        check()
+        actual, found = starter_subset(root, purpose, kinds, ignored=ignored)
+        if actual != files or found != (expected - {"INDEX.md"} if before_index else expected):
+            raise StarterConflict("Starter files changed during setup.")
+
+    if "README.md" not in present:
+        _create(root, "README.md", files["README.md"].encode(), check)
+        created.append("README.md")
+    folders: dict[str, Directory] = {}
+    try:
+        for kind in kinds:
+            if COLLECTIONS[kind] in present:
+                continue
+            root.verify()
+            check()
+            os.mkdir(COLLECTIONS[kind], 0o700, dir_fd=root.fd)
+        for path in sorted(files, key=lambda key: key == "INDEX.md"):
+            if path in present or path == "README.md":
+                continue
+            if path == "INDEX.md":
+                verify_complete(before_index=True)
+            parts = paths[path]
+            parent = root
+            if len(parts) == 2:
+                folder = parts[0]
+                if folder not in folders:
+                    root.verify()
+                    check()
+                    if folder not in present:
+                        os.mkdir(folder, 0o700, dir_fd=root.fd)
+                    info = os.stat(folder, dir_fd=root.fd, follow_symlinks=False)
+                    folders[folder] = root.child(folder, info)
+                parent = folders[folder]
+            _create(parent, parts[-1], files[path].encode("utf-8"), check)
+            created.append(path)
+    finally:
+        for child in folders.values():
+            os.close(child.fd)
+    verify_complete()
+    return created

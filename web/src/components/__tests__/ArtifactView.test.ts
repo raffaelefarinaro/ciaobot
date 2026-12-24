@@ -211,19 +211,18 @@ describe('Artifact library', () => {
     expect(api.get).toHaveBeenCalledTimes(2)
   })
 
-  it('refreshes Home on return and keeps the last summary visible alongside failures', async () => {
+  it('refreshes the Home list tooltip and keeps failures visible on return', async () => {
     vi.mocked(api.get).mockResolvedValueOnce({ artifacts: [item] })
       .mockResolvedValue({ artifacts: [{ ...item, summary: 'Previous figures', schedules: [schedule] }] })
     const wrapper = mount(HomePins, { props: { workspace, wide: true }, global })
     await flushPromises()
-    await wrapper.get('[aria-label="Expand pinned previews"]').trigger('click')
-    expect(wrapper.text()).toContain('Added totals')
+    expect(wrapper.get('.open').attributes('title')).toBe('Added totals')
     const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 61_000)
     window.dispatchEvent(new Event('focus'))
     clock.mockRestore()
     await flushPromises()
     expect(wrapper.text()).toContain('Last update failed')
-    expect(wrapper.text()).toContain('Previous figures')
+    expect(wrapper.get('.open').attributes('title')).toBe('Previous figures')
   })
 
   it('filters by project link and searches the matching titles and summaries', async () => {
@@ -381,20 +380,17 @@ describe('Artifact library', () => {
     expect(wrapper.find('article').exists()).toBe(false)
   })
 
-  it('only loads inert thumbnails for active saved artifacts on Home after expanding previews', async () => {
+  it('always lists active saved pins even when previews were previously expanded', async () => {
+    localStorage.setItem('ciao.home.personal.expanded', 'true')
     vi.mocked(api.get).mockResolvedValue({ artifacts: [item, { ...item, id: 'hidden', saved: false }, { ...item, id: 'old', archived: true }] })
     const wrapper = mount(HomePins, { props: { workspace, wide: true }, global })
     await flushPromises()
     expect(api.get).toHaveBeenCalledWith('/api/artifacts?workspace=personal')
     expect(wrapper.find('iframe').exists()).toBe(false)
-    await wrapper.get('[aria-label="Expand pinned previews"]').trigger('click')
-    expect(wrapper.findAll('iframe')).toHaveLength(1)
-    expect(wrapper.get('iframe').attributes('sandbox')).toBe('')
-    expect(wrapper.get('iframe').attributes('src')).toContain('thumbnail=1')
+    expect(wrapper.findAll('.list article')).toHaveLength(1)
+    expect(wrapper.findAll('.home-pins-head button')).toHaveLength(1)
+    expect(wrapper.get('.home-pins-head button').text()).toContain('Add')
     expect(wrapper.get('article a').attributes('href')).toBe('/artifacts/weekly')
-    await wrapper.get('[aria-label="Collapse pinned previews"]').trigger('click')
-    expect(wrapper.find('iframe').exists()).toBe(false)
-    expect(localStorage.getItem('ciao.home.personal.expanded')).toBe('false')
   })
 
   it('keeps failed reads distinct from an empty library and saves to Home', async () => {

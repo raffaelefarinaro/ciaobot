@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { languagePreference } from '../../i18n'
 import SettingsDictationModel from '../settings/SettingsDictationModel.vue'
 import type { DictationHandler, DictationStatus } from '../../lib/voiceModels'
 
@@ -30,7 +31,7 @@ it('changes the active engine without removing the model and respects a declined
   await button('apple').trigger('click')
   await flushPromises()
   expect(button('apple').attributes('aria-pressed')).toBe('true')
-  expect(button('remove').text()).toBe('Remove Fluid Speech Pro')
+  expect(button('remove').attributes('aria-label')).toBe('Remove Fluid Speech Pro')
   await button('fluid').trigger('click')
   await flushPromises()
   expect(button('fluid').attributes('aria-pressed')).toBe('true')
@@ -138,7 +139,7 @@ it('requires explicit Mac availability before an iOS dictation download', async 
   await flushPromises()
   expect(postMessage).toHaveBeenLastCalledWith({ op: 'download' })
   expect(download().attributes('disabled')).toBeDefined()
-  expect(wrapper.text()).toContain('download this model there first')
+  expect(wrapper.text()).toContain('The connected Mac doesn’t have this model yet')
 })
 
 it('uses native confirmation results and polls checking, progress and removal until settled', async () => {
@@ -221,4 +222,16 @@ it('rechecks a cold iOS page and never replays a refused download', async () => 
   await vi.advanceTimersByTimeAsync(3000)
   expect(wrapper.get('button').text()).toBe('Check again')
   expect(postMessage.mock.calls.map(([{ op }]) => op)).toEqual(['status', 'status', 'download'])
+})
+
+it.each([
+  ['tr', 'fluid', true], ['tr', 'apple', false], ['it', 'fluid', false],
+] as const)('says when Fluid Speech Pro lacks the interface language (%s, %s)', async (language, engine, shown) => {
+  languagePreference.value = language
+  const { render, postMessage } = setup()
+  postMessage.mockResolvedValue({ ...status('installed'), engine })
+  const wrapper = render()
+  await flushPromises()
+  expect(wrapper.find('.language-note').exists()).toBe(shown)
+  languagePreference.value = 'auto'
 })

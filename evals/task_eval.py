@@ -198,6 +198,8 @@ def _validate_check(task_id: str, spec: Any) -> dict[str, Any]:
         for option in ("titles", "excludes"):
             if option in spec:
                 _require_string_list(spec[option], f"{task_id}: note_fields {option}")
+    elif kind == "new_files" and "allow" in spec:
+        _require_string_list(spec["allow"], f"{task_id}: new_files allow")
     elif kind == "new_tasks":
         _validate_new_tasks(task_id, spec)
     elif kind == "new_schedules":
@@ -745,7 +747,7 @@ def _check_new_files(ctx: GradeContext, spec: dict[str, Any]) -> CheckResult:
     new = sorted(
         rel
         for rel in _list_files(ctx.agent_root)
-        if _glob_match(rel, pattern) and rel not in ctx.snapshot.files
+        if _glob_match(rel, pattern) and rel not in ctx.snapshot.files and rel not in spec.get("allow", ())
     )
     if "count" in spec:
         want = int(spec["count"])

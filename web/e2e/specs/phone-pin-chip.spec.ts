@@ -97,6 +97,40 @@ for (const width of [390, 1440]) {
   })
 }
 
+for (const width of [390, 1440]) {
+  test(`an artifact in Chat details opens in the chat at ${width}px`, async ({ page }, info) => {
+    await page.setViewportSize({ width, height: 844 })
+    await isolate(page, `rail-artifact-${width}-${info.workerIndex}`)
+    await pinTo(page, '/synthetic/beta/report.md')
+    const path = 'Artifacts/active/orders/index.html'
+    await page.route('**/api/artifacts?*', route => route.fulfill({ json: { artifacts: [
+      { id: 'orders', title: 'Weekly orders', folder: 'Artifacts/active/orders', origin_chat_id: CHAT, revision: 'v1', chat_id: '', schedules: [] },
+    ] } }))
+    await page.route('**/api/artifacts/orders?*', route => route.fulfill({ json: { id: 'orders', title: 'Weekly orders', origin_chat_id: CHAT, revision: 'v1', chat_id: '' } }))
+    await page.route(`**/api/chats/${CHAT}`, route => {
+      if (route.request().method() !== 'PATCH' || !route.request().postDataJSON().pin) return route.fallback()
+      expect(route.request().postDataJSON().pin.path).toBe(path)
+      return route.fulfill({ json: { chat_id: CHAT, pinned_file_path: path, pin_revision: 6, dismissed_pin_paths: [] } })
+    })
+    await boot(page, `/chat/${CHAT}`, COMPOSER)
+    const start = page.url()
+    if (width < 700) {
+      await page.getByRole('button', { name: /^More chat actions/ }).click()
+      await page.getByRole('menuitem', { name: 'Chat details' }).click()
+    } else await page.locator('.work-inspector-trigger').click()
+    const row = page.locator('.chat-rail-file')
+    await expect(row.locator('.badge')).toHaveText('Artifact')
+    await row.scrollIntoViewIfNeeded()
+    await page.screenshot({ path: info.outputPath('rail.png') })
+    await row.click()
+    const viewer = page.locator(width < 700 ? '.fv-modal' : '.pinned-file-panel')
+    await expect(viewer).toContainText('Weekly orders')
+    await expect(viewer.locator('iframe')).toBeVisible()
+    await expect(page).toHaveURL(start)
+    await page.screenshot({ path: info.outputPath('opened.png') })
+  })
+}
+
 async function tapChip(page: Page, pin: string, session: string) {
   await isolate(page, session)
   await pinTo(page, pin)

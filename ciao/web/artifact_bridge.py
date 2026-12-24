@@ -1,4 +1,4 @@
-"""In-frame comment bridge for HTML artifact previews.
+"""In-frame chat and comment bridge for HTML artifact previews.
 
 An artifact renders in a sandboxed iframe (opaque origin, ``allow-scripts``,
 no same-origin access). The PWA parent cannot reach into that document, and
@@ -64,11 +64,14 @@ it is listening. Highlight re-application is unaffected: it only ever acts on
 comments the parent itself sent. ``ciao:clear-selection`` drops the native
 selection once the page has opened its composer.
 
-Trust model: the script is our code, but it shares a document with
-model-authored script, which could forge the same messages. That is
-acceptable only because a forged message can do no more than open the
-composer with a note the user reviews before sending: it must never cause a
-request on the user's behalf. That is why pasted files are not forwarded (the
+``window.ciao`` is available synchronously to authored scripts. Its chat
+messages use plain ``type`` envelopes independent of the comment handshake.
+Progress comes from the parent window. Managed artifacts accept data only
+on the MessageChannel established by their first ``onUpdate`` subscription.
+
+Trust model: authored scripts can forge any message. The parent must validate
+the sending frame and payload and own authorization for navigation and chat actions. Comment
+messages can only open a composer for review. Pasted files are not forwarded (the
 page would upload them as comment images with no user action) and why ``type``
 text is capped. The bridge makes no network requests
 (impossible under the artifact CSP anyway) and touches nothing but the
@@ -77,21 +80,126 @@ highlights it owns.
 
 from __future__ import annotations
 
+import hashlib
 import re
 
 # Marker attribute on the injected script tag; also the idempotency check.
 _BRIDGE_MARKER = "data-ciao-artifact-bridge"
 
-_HEAD_RE = re.compile(r"<head\b[^>]*>", re.IGNORECASE)
-_BODY_RE = re.compile(r"<body\b[^>]*>", re.IGNORECASE)
-_HTML_RE = re.compile(r"<html\b[^>]*>", re.IGNORECASE)
-_DOCTYPE_RE = re.compile(r"<!doctype\b[^>]*>", re.IGNORECASE)
+_LEADING_TRIVIA = re.compile(r"\s+|<!--.*?-->", re.DOTALL)
+_OPENING_TAGS = tuple(
+    re.compile(rf"""<{name}(?=[\s/>])(?:[^'">]|"[^"]*"|'[^']*')*>""", re.IGNORECASE)
+    for name in ("!doctype", "html", "(?:head|body)")
+)
 
 # Plain ES5: the frame is a WKWebView/Chromium webview, but nothing here needs
 # anything newer, and older webviews in the desktop shell are a real audience.
 BRIDGE_SCRIPT = r"""(function () {
   if (window.__ciaoArtifactBridge) return
   window.__ciaoArtifactBridge = true
+
+  var template = document.currentScript && document.currentScript.getAttribute('data-template')
+  var stateTemplate = template || (document.currentScript && document.currentScript.getAttribute('data-state-template'))
+  var statePort = null
+  var stateRequested = false
+  var stateListeners = []
+  var pendingState
+  var restoredState
+
+  // The host offers a port once, on the frame's first load. No request or
+  // storage access until authored code opts in. Keep only the latest early edit.
+  function requestState() {
+    if (!statePort || stateRequested || !stateTemplate) return
+    stateRequested = true
+    statePort.postMessage({ type: 'open', url: location.href.split('#')[0], template: stateTemplate })
+  }
+
+  listen(window, function (event) {
+    if (statePort || event.source !== window.parent || !event.data ||
+        event.data.type !== 'ciao:state-port' || !event.ports[0]) return
+    statePort = event.ports[0]
+    statePort.onmessage = function (reply) {
+      if (!reply.data || reply.data.type !== 'restore' || restoredState !== undefined) return
+      if (pendingState !== undefined) {
+        statePort.postMessage({ type: 'save', value: pendingState })
+        restoredState = pendingState
+        pendingState = undefined
+      } else {
+        restoredState = reply.data.value
+      }
+      stateListeners.slice().forEach(function (callback) { callback(restoredState) })
+    }
+    if (stateListeners.length || pendingState !== undefined) requestState()
+  })
+  var updates = null
+  function listen(target, callback) {
+    target.addEventListener('message', callback)
+    return function () { target.removeEventListener('message', callback) }
+  }
+
+  function isUpdate(payload) {
+    return payload && payload.type === 'ciao:update' &&
+      Object.prototype.hasOwnProperty.call(payload, 'data')
+  }
+
+  window.ciao = {
+    answer: function (actionId, revision, answers) {
+      window.parent.postMessage({ type: 'ciao:answer', actionId: actionId, revision: revision, answers: answers }, '*')
+    },
+    choices: function (actionId, revision) {
+      window.parent.postMessage({ type: 'ciao:choices', actionId: actionId, revision: revision }, '*')
+    },
+    saveState: function (value) {
+      if (value === undefined) return
+      try {
+        if (restoredState === undefined) {
+          pendingState = structuredClone(value)
+          requestState()
+        } else {
+          statePort.postMessage({ type: 'save', value: value })
+          restoredState = value
+        }
+      } catch (e) { /* Non-cloneable input or detached port. */ }
+    },
+    onState: function (callback) {
+      if (typeof callback !== 'function') return function () {}
+      stateListeners.push(callback)
+      if (restoredState !== undefined) callback(restoredState)
+      else requestState()
+      return function () {
+        var i = stateListeners.indexOf(callback)
+        if (i !== -1) stateListeners.splice(i, 1)
+      }
+    },
+    send: function (message, context) {
+      window.parent.postMessage({ type: 'ciao:send', message: message, context: context }, '*')
+    },
+    setContext: function (context) {
+      window.parent.postMessage({ type: 'ciao:context', context: context }, '*')
+    },
+    onUpdate: function (callback) {
+      if (!template) return function () {}
+      if (!updates) {
+        var channel = new MessageChannel()
+        var data = document.getElementById('artifact-data')
+        updates = channel.port1
+        updates.onmessage = function (event) {
+          if (isUpdate(event.data) && data) data.textContent = JSON.stringify(event.data.data)
+        }
+        window.parent.postMessage({ type: 'ciao:subscribe', template: template }, '*', [channel.port2])
+      }
+      return listen(updates, function (event) {
+        if (isUpdate(event.data)) callback(event.data.data)
+      })
+    },
+    onProgress: function (callback) {
+      return listen(window, function (event) {
+        var payload = event.data
+        if (event.source === window.parent && payload && payload.type === 'ciao:progress' &&
+            typeof payload.status === 'string') callback(payload.status)
+      })
+    }
+  }
 
   // Fallback-only: text highlights are <mark> elements just when the engine
   // has no CSS Custom Highlight API (see paintRanges).
@@ -448,6 +556,21 @@ BRIDGE_SCRIPT = r"""(function () {
   }, true)
 
   // ── Clicks ──────────────────────────────────────────────────────────
+  // Never let a link replace the preview, including synthetic and modified
+  // clicks. Local fragments stay in the document. Comment handling below
+  // gets first refusal before we offer a destination to the parent.
+  function linkHref(e) {
+    var el = elementOf(e.target)
+    var link = el && el.closest('a[href], area[href]')
+    return link ? link.getAttribute('href').trim() : null
+  }
+  function blockNavigation(e) {
+    var href = linkHref(e)
+    if (href !== null && href.charAt(0) !== '#') e.preventDefault()
+  }
+  window.addEventListener('click', blockNavigation, true)
+  window.addEventListener('auxclick', blockNavigation, true)
+
   // Alt+Click comments the element itself (for non-text things: a chart node,
   // an SVG shape, a table cell the user cannot easily select). A plain click
   // on a highlight opens its comment.
@@ -511,6 +634,16 @@ BRIDGE_SCRIPT = r"""(function () {
       x: Math.round(box.left),
       y: Math.round(box.bottom)
     })
+  }, true)
+
+  document.addEventListener('click', function (e) {
+    if (!e.isTrusted || e.cancelBubble || e.button !== 0 || e.altKey ||
+        e.ctrlKey || e.metaKey || e.shiftKey || inControl(e.target)) return
+    var href = linkHref(e)
+    if (!href || href.charAt(0) === '#' || href.length > 8192) return
+    var sel = window.getSelection()
+    if (sel && !sel.isCollapsed) return
+    post({ type: 'ciao:artifact-link', href: href })
   }, true)
 
   // ::highlight cannot set a cursor, so show the pointer by hit-testing the
@@ -854,12 +987,26 @@ BRIDGE_SCRIPT = r"""(function () {
 BRIDGE_TAG = f"<script {_BRIDGE_MARKER}>\n{BRIDGE_SCRIPT}\n</script>"
 
 
+def inject_managed_bridge(html: str) -> tuple[str, str]:
+    """Hash the store render including inlined images, omitting only the JSON.
+
+    ArtifactStore._render prepends the data script and escapes every '<' in
+    its contents. Insert immediately after it, before any authored markup.
+    """
+    opener = '<script type="application/json" id="artifact-data">'
+    start = html.index(opener) + len(opener)
+    end = html.index("</script>", start)
+    template = hashlib.sha256((html[:start] + html[end:]).encode()).hexdigest()
+    idx = end + len("</script>")
+    tag = BRIDGE_TAG.replace(_BRIDGE_MARKER, f'{_BRIDGE_MARKER} data-template="{template}"', 1)
+    return html[:idx] + tag + html[idx:], template
+
+
 def inject_bridge(html: str) -> str:
     """Return ``html`` with the bridge script injected.
 
-    Preferred spot is right after the opening ``<head>`` tag, so the bridge's
-    style element lands before the artifact paints. Head-less documents fall
-    back to ``<body>``, then ``<html>``, then just after the doctype.
+    Walk only the document prefix. Searching ahead for ``<body>`` can miss
+    scripts in an implicit head or insert the bridge inside a script string.
 
     Never prepend to a document that starts with a doctype: a ``<script>``
     ahead of the doctype makes the parser ignore it and render the artifact in
@@ -870,11 +1017,18 @@ def inject_bridge(html: str) -> str:
 
     An artifact that somehow already carries the marker is returned unchanged.
     """
-    if _BRIDGE_MARKER in html:
+    if f"<script {_BRIDGE_MARKER}" in html:
         return html
-    for pattern in (_HEAD_RE, _BODY_RE, _HTML_RE, _DOCTYPE_RE):
-        match = pattern.search(html)
+    idx = int(html.startswith("\ufeff"))
+    for pattern in _OPENING_TAGS:
+        while trivia := _LEADING_TRIVIA.match(html, idx):
+            idx = trivia.end()
+        match = pattern.match(html, idx)
         if match:
             idx = match.end()
-            return html[:idx] + BRIDGE_TAG + html[idx:]
-    return BRIDGE_TAG + html
+    # The host verifies the complete GET body with only this attribute
+    # removed. Include the bridge itself so authored lookalikes cannot
+    # exclude arbitrary script from the fingerprint.
+    digest = hashlib.sha256((html[:idx] + BRIDGE_TAG + html[idx:]).encode()).hexdigest()
+    tag = BRIDGE_TAG.replace(_BRIDGE_MARKER, f'{_BRIDGE_MARKER} data-state-template="{digest}"', 1)
+    return html[:idx] + tag + html[idx:]

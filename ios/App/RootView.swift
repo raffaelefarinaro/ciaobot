@@ -50,15 +50,22 @@ struct RootView: View {
                             Spacer(minLength: 0)
                         }
                         .padding(.horizontal, 16)
-                        .background(Color("CanvasColor"))
+                        .background(canvas(of: server))
                     }
                 }
                 .animation(.easeOut(duration: 0.35), value: model.pageState[server.id])
-                .background(Color("CanvasColor").ignoresSafeArea())
+                .background(canvas(of: server).ignoresSafeArea())
+                // Status-bar text follows a page fixed to light or dark; nil
+                // keeps the device setting, which a System page follows itself.
+                .preferredColorScheme(model.pageAppearance[server.id]?.scheme)
             } else {
                 WelcomeView()
             }
         }
+    }
+
+    private func canvas(of server: Server) -> Color {
+        model.pageAppearance[server.id].map { Color(uiColor: $0.canvas) } ?? Color("CanvasColor")
     }
 }
 

@@ -25,7 +25,10 @@ to the full notes.
 
 ## Pick the demonstrations
 
-For a new cut, compare the range with `site/features.html` and `site/releases.html`.
+For every cut and refresh, compare the range with `site/features.html` and
+`site/releases.html`. When changes land after the cut, revise the current
+section in place. Check the existing clips against the new steps and include
+any missing or changed scenes in the handoff to `/ciao-release`.
 Name the new capability first. For example, lead with dictating a message,
 then mention spelling corrections as a supporting detail.
 Which new actions would someone miss without seeing where to click or which

@@ -49,15 +49,39 @@
       <select aria-label="Choose a release" hidden></select>
     </header>
 
-    <section id="next" data-release="Next release">
-      <p class="eyebrow">Next release</p>
-      <h2>Chat with Gemini and start a conversation from any Mac app</h2>
+    <section id="v2-3-0" data-release="v2.3.0">
+      <p class="eyebrow">v2.3.0 · 24 December 2026</p>
+      <h2>Start a chat from any Mac app and talk to Ciaobot</h2>
+      <p><strong>Still on 1.x on Mac?</strong> Supported installations can <a href="migrate.html#mac">upgrade directly in the new app</a>. Ciaobot verifies a backup, moves your chats including transcripts ignored by Git, and checks that the new engine starts. If the upgrade fails, it tries to restore the previous installation.</p>
+      <p>The shortcut, dictation and voice demos use Ciaobot for Mac 2.3.0. On iPhone and iPad, voice and the Quick Actions widget are in preview in TestFlight 1.2.0.</p>
       <ul class="toc" aria-label="In this release">
+        <li><a href="#artifact-chat">Artifacts in chat</a></li>
+        <li><a href="#artifact-home">Pin to Home</a></li>
         <li><a href="#antigravity">Antigravity CLI</a></li>
         <li><a href="#shortcut">New Chat shortcut</a></li>
         <li><a href="#dictation">Dictation</a></li>
         <li><a href="#voice">Voice mode</a></li>
+        <li><a href="#mobile-voice">Voice on iPhone and iPad</a></li>
       </ul>
+      <article id="artifact-chat" class="demo">
+        <div id="artifacts">
+          <h3>Keep working on a dashboard in the same chat</h3>
+          <p>Turn a pinned HTML page into an artifact. The preview switches to the saved copy, and you can ask for changes right there. Your original file stays intact.</p>
+          <p>Open <strong>Artifacts</strong> to schedule a refresh or restore an earlier version.</p>
+        </div>
+        <video controls muted playsinline preload="none" aria-label="Save an HTML dashboard as an artifact in the original chat" src="assets/demos/artifact-chat.mp4" poster="assets/demos/artifact-chat.jpg"></video>
+      </article>
+      <article id="artifact-home" class="demo">
+        <div>
+          <h3>Pin an artifact alongside chats and tasks</h3>
+          <p>On Home, choose <strong>+ Add</strong> next to <strong>Pinned</strong>. Search this workspace or filter by <strong>Artifact</strong>, <strong>Chat</strong> or <strong>Task</strong>. Select an item to pin it without leaving your draft.</p>
+          <p>In wide windows, <strong>Pinned</strong> and <strong>At a glance</strong> share the right sidebar. In a single column, expand <strong>At a glance</strong> below your chats. On phones, pinned chats appear in <strong>Recent chats</strong>.</p>
+          <p>Completed tasks disappear from Pinned and the picker. Reopen a pinned task to bring it back.</p>
+          <p>Saved artifacts follow the workspace across devices. Each browser or app keeps its own pinned chats, pinned tasks and display order.</p>
+          <p>Drag pins to reorder them, or open a pin’s <strong>…</strong> menu to move it or choose <strong>Remove from Home</strong>. Removing a pin keeps the original item.</p>
+        </div>
+        <video controls muted playsinline preload="none" aria-label="Pin the Lisbon budget beside a chat and a task on Home while keeping a hotel search draft" src="assets/demos/artifact-home.mp4" poster="assets/demos/artifact-home.jpg"></video>
+      </article>
       <article id="antigravity">
         <h3>Use Gemini through Antigravity CLI</h3>
         <p>Choose Gemini for chats and automations alongside Claude Code, Codex and OpenCode. Your projects, notes and memory stay in the same workspace.</p>
@@ -67,14 +91,15 @@
         <div>
           <h3>One shortcut in every app</h3>
           <p>Press <kbd>⌥</kbd> <kbd>⌘</kbd> <kbd>K</kbd> (Option–Command–K) from any app, even in full screen. The New Chat panel opens over your work. Ciaobot just needs to be running in the background.</p>
-          <p>Press it again to hide the panel and keep your draft. To change the shortcut, choose <strong>Settings → New Chat Shortcut</strong> from Ciaobot’s menu bar icon.</p>
+          <p>Press it again to hide the panel and keep your draft. In the Mac app, open <strong>Settings → Keyboard shortcuts</strong> to change the global shortcut separately from the one you use inside Ciaobot.</p>
         </div>
         <video controls muted playsinline preload="none" aria-label="Open the New Chat panel with Option–Command–K" src="assets/demos/shortcut.mp4" poster="assets/demos/shortcut.jpg"></video>
       </article>
       <article id="dictation" class="demo">
         <div>
           <h3>Dictate a message instead of typing</h3>
-          <p>Click the microphone in New Chat. When the green waveform appears, start talking. Choose <strong>Stop dictation</strong> to insert your words at the waveform. Review the message, then choose <strong>Send</strong>.</p>
+          <p>Click the microphone in New Chat. When the waveform appears, start talking. Choose <strong>Stop dictation</strong> to insert your words at the waveform. Review the message, then choose <strong>Send</strong>.</p>
+          <p>Apple handles dictation by default. On supported Macs, open <strong>Settings → Voice</strong> to download Fluid Speech Pro (about 652 MB) or remove it later. It runs on your device for supported languages.</p>
           <p>You can pause or type elsewhere in the draft while recording. Your Mac transcribes the recording on device.</p>
         </div>
         <video controls muted playsinline preload="none" aria-label="Use the microphone to dictate a lunch request, then stop and send it" src="assets/demos/dictation.mp4" poster="assets/demos/dictation.jpg"></video>
@@ -82,13 +107,39 @@
       <article id="voice" class="demo">
         <div>
           <h3>Have a conversation out loud</h3>
-          <p>With the New Chat message box empty, choose <strong>Start voice mode</strong>. If the chat opens paused, select <strong>Resume</strong>. Ask a question and choose <strong>Send</strong> to hear the answer aloud.</p>
-          <p>Leave <strong>Listen after replies</strong> on in Voice settings to ask a follow-up without clicking again.</p>
+          <p>With the New Chat message box empty, choose <strong>Start voice mode</strong>. Speak, then press <kbd>Enter</kbd> or <kbd>Space</kbd> to send. Ciaobot reads the answer aloud.</p>
+          <p>Press the key again to ask a follow-up. To talk without keys, turn on <strong>Hands-free mode for future conversations</strong> in the voice settings.</p>
         </div>
-        <video controls muted playsinline preload="none" aria-label="Start voice mode, resume listening and send a question about a train" src="assets/demos/voice.mp4" poster="assets/demos/voice.jpg"></video>
+        <video controls muted playsinline preload="none" aria-label="Start voice mode, press Enter to send a question about a train and hear the answer" src="assets/demos/voice.mp4" poster="assets/demos/voice.jpg"></video>
+      </article>
+      <article id="mobile-voice" class="demo">
+        <div>
+          <h3>Choose how your iPhone transcribes and reads aloud</h3>
+          <p>Preview for iPhone and iPad 1.2.0 build 11 or later. Open <strong>Settings → Voice</strong> to choose a dictation engine and a voice for replies. Apple dictation is built in and selected by default. It requires microphone and speech recognition permissions and a language available on your device.</p>
+          <p>For more choices, install optional models on your Mac running 2.3.0. Connect over HTTPS and copy them to your device. Speech runs locally, and you can remove the copies independently.</p>
+        </div>
+        <video controls muted playsinline preload="none" aria-label="Choose a dictation engine and playback voice on iPhone" src="assets/demos/mobile-voice.mp4" poster="assets/demos/mobile-voice.jpg"></video>
       </article>
       <h3>Improvements and fixes</h3>
-      <p>Choose your interface language in Settings. In chat, you can dictate a follow-up while the model is thinking. Reopening a long conversation takes you to the latest messages.</p>
+      <p>After a reply, you may see <strong>Archive chat</strong>. Choose <strong>Keep chatting</strong> to stop future suggestions for that chat across devices. On Home, review chats quiet for at least 30 days or select <strong>Next week</strong>. Archiving keeps the transcript and removes chat images.</p>
+      <p>When the reply controls don’t fit on one row, open the gear for model, attachment and voice options. Queued messages show attachments and comments above your text.</p>
+      <p>On Mac, the connecting screen shows the server name and address while the first page loads. You can switch servers in the title bar while you wait. The buttons turn into a menu when space is tight. The current server stays selected until Ciaobot verifies the new connection. Choose the <strong>Manage servers</strong> gear to add or rename a server.</p>
+      <p>Home keeps recent results when you return. Memory Queue highlights items that need attention. You can still see captured activity in Memory.</p>
+      <p>Image thumbnails show <strong>Image 1</strong>, <strong>Image 2</strong> and so on in the order you selected them. Upload progress fills from left to right. A checkmark means the attachment is ready. If Ciaobot asks you to check the numbers, reattach any missing images and choose <strong>Confirm</strong> before sending.</p>
+      <p>Open a workspace image in the viewer and pin it beside your chat. On a phone, tap the pin to reopen the image. Preview HTML up to 10 MB or choose <strong>Download Anyway</strong> for larger files.</p>
+      <p>On Home, select a <strong>Needs you</strong> row marked <strong>Review command</strong> to read the suggestion in chat. <strong>Type it in a terminal</strong> opens the terminal beside the conversation on wide screens. Press <strong>Enter</strong> to run the command. Close the terminal to return to your pinned file.</p>
+      <p>When two chats share a window, narrow panes give the title two lines and keep the reply controls on one row. Open the <strong>…</strong> menu for chat details or to archive the chat. For chats available in Home’s picker, this menu and the sidebar chat menu also offer <strong>Pin to Home</strong> or <strong>Unpin from Home</strong>.</p>
+      <p>If a task needs your input halfway through, the agent should show the command card in the same reply. For example, if inbox access expires while checking a message, the card should ask only for permission to read the inbox.</p>
+      <p>A thin line separates comments from your new message. While you dictate, the timer and microphone level mark where your words will go. You can keep editing elsewhere.</p>
+      <p>Reopening a long conversation takes you to the latest messages. Expand <strong>Activity</strong> to load the detailed steps behind a reply. Claude’s progress updates stay there, and queued background notices resume when the chat is ready.</p>
+      <p>In Chat details, choose <strong>Context ⓘ</strong> to see what loads each turn and how summaries work. <strong>Compact</strong> asks for a summary now. The meter labels earlier readings and clears after compaction until new usage arrives.</p>
+      <p>Find deliverables under <strong>Outputs</strong> for one reply or <strong>Files</strong> across loaded replies. When you open an artifact, <strong>Manage</strong> keeps the preview visible while you review files, activity and scheduled updates.</p>
+      <p>Queued messages go out by themselves after the next reply, even after an error or a question. If you press <strong>Stop</strong>, they wait until your next message. From three messages, the queue folds so the conversation stays in view.</p>
+      <p>In <strong>Settings → Shared brains</strong>, link a team folder to selected projects or the whole workspace. In <strong>Appearance &amp; language</strong>, pick one of 14 colour themes or choose <strong>New theme…</strong> to make your own.</p>
+      <p>If a reply goes silent, the chat shows <strong>Not responding</strong>. Choose <strong>Stop and continue</strong> or <strong>Stop</strong>. You can also ask a chat to watch a GitHub pull request, and it wakes when something changes.</p>
+      <p>Search Settings for a control to jump straight to it. Choose your interface language under <strong>Appearance &amp; language</strong>. When you connect to another computer, <strong>This Mac</strong> controls the local app and <strong>Server</strong> controls the connected engine.</p>
+      <p>Enable <strong>Keep this Mac awake</strong> to keep your Mac available for remote chats and scheduled work. If a provider reports an error after finishing a reply, expand <strong>Reply kept</strong> to see the details.</p>
+      <p><a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v2.3.0">Full v2.3.0 release notes and upgrade instructions →</a></p>
     </section>
 
     <section id="v2-2-0" data-release="v2.2.0">

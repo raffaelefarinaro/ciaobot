@@ -211,12 +211,15 @@ final class FluidRecording: VoiceRecording {
                 result(.error("No microphone is available."))
                 return
             }
-            self.engine = engine
-            AppleRecording.installTap(input, append: { [audio = self.audio] in audio.append($0) }, result: result)
             do {
+                try AppleRecording.installTap(input, append: { [audio = self.audio] in audio.append($0) }, result: result)
+                self.engine = engine
                 try engine.start()
                 result(.recording)
-            } catch { result(.error("Could not start the microphone.")) }
+            } catch {
+                self.cancel()
+                result(.error("Could not start the microphone."))
+            }
         }
     }
 

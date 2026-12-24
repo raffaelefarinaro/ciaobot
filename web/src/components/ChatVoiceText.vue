@@ -1,7 +1,8 @@
 <template>
-  <div class="voice-text" :class="{ 'voice-text--embedded': embedded, editing }">
+  <div class="voice-text" :class="{ 'voice-text--embedded': embedded, editing }"
+    :data-manual-voice-ready="mac?.manual && !muted && (mac.idle || phase === 'thinking' || phase === 'speaking') ? '' : undefined">
     <div v-if="showPause" class="countdown" :style="{ animationDuration: `${countdown}ms` }" aria-hidden="true"></div>
-    <DictationWave v-else-if="!editing && (dictating || showMic || progressAudio)"
+    <DictationWave v-else-if="!editing && !mac?.preparing && !mac?.finishing && (dictating || showMic || progressAudio)"
       :levels="muted ? [] : levels.mic" :output-only="progressAudio"
       :output="phase === 'speaking' || progressAudio ? levels.output : undefined" />
     <textarea v-if="editing" ref="editor" class="chat-input editor" rows="3" :aria-label="t('Transcript')"
@@ -18,6 +19,9 @@
       <span v-if="visibleCaption" ref="captionEl" class="caption" aria-live="polite"
         :tabindex="canExtend ? undefined : 0" @scroll="trackScroll">{{ visibleCaption }}</span>
       <span v-if="showPause || holding" class="pause-hint">{{ holding ? t('Still listening…') : t('Speak or hold here') }}</span>
+      <span v-else-if="mac?.manual && !muted && !mac.preparing && !mac.finishing" class="pause-hint">
+        {{ capturing ? t('Enter or Space to send') : mac.idle || phase === 'thinking' || phase === 'speaking' ? t('Enter or Space to speak') : '' }}
+      </span>
     </component>
   </div>
 </template>
@@ -27,8 +31,10 @@ import { t } from '../i18n'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useResizeObserver } from '@vueuse/core'
 import DictationWave from './DictationWave.vue'
+import type { MacVoiceControls } from '../composables/useChatVoice'
 
 const props = defineProps<{
+  mac?: MacVoiceControls
   followUp?: boolean
   editing?: boolean
   reviewing?: boolean
@@ -139,7 +145,7 @@ function followCaption() {
 watch(visibleCaption, followCaption, { flush: 'post' })
 useResizeObserver(captionEl, followCaption)
 const status = computed(() => micPaused.value ? t('Microphone muted') : ({
-  listening: t('Listening…'),
+  listening: props.mac?.preparing ? t('Preparing dictation…') : props.mac?.finishing ? t('Transcribing…') : t('Listening…'),
   dictating: props.followUp ? t('Dictating follow-up…') : t('Dictating…'), thinking: `${t('Thinking')} `,
   speaking: preparing.value ? `${t('Preparing')} ` : t('Speaking…'),
   paused: t('Paused'), error: t('Voice unavailable'),

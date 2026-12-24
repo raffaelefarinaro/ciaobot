@@ -17,11 +17,11 @@ The route source of truth is `ciao/web/app.py`. This file is kept in sync by `te
 - `POST /api/auth/host-sign-in` is loopback-only and needs no session (it is in `_LOOPBACK_ONLY_API`): a browser on the host's login page calls it to mint a fresh setup token, which the engine writes into an owner-only `.runtime/sign-in-*.html` and opens in the host's default browser; that page redirects to `/?setup=<token>`. The response is `{"ok": true}` and never carries the token. The redirect uses a port the engine actually bound. From the Mac app's private HTTPS listener it targets the engine's loopback HTTP origin so the default browser can open it. If that origin is unavailable, the route returns 409 `no_loopback_http` before minting a token. The token file is recreated owner-only on every mint. A request relayed by `tailscale serve` or any local proxy, a signed-in remote browser, a cross-origin page or a rebound host is refused. Errors: 403 `not_on_host`, 409 `setup_required`/`no_desktop`/`no_loopback_http`/`no_workspace`/`open_failed`, 429 `cooldown`.
 - Production cookies are `Secure`, `SameSite=Lax`, and host-only (scoped to the exact host that served them).
 - `POST /api/auth/logout` clears the same host-only cookie, and ends **this browser's** terminal grant: the `ciao_terminal` cookie it presents is revoked, and the cookie is cleared with the shape the unlock gave it (host-only, `Path=/`, HttpOnly, `SameSite=Strict`, `Secure` over HTTPS). Other browsers' terminal grants are untouched even when their login cookies are byte-identical — the login cookie is not a browser identity, so the grant is revoked by the bearer, not by the session. A logout that presents no terminal cookie revokes no grant.
-- All `/api/*` routes except `POST /api/auth`, `GET /api/auth/check`, `GET /api/startup-status`, `GET /api/setup-status`, `POST /api/setup/finish`, `GET /api/setup/list-dirs`, and `POST /api/setup/mkdir` require the signed session cookie. (`GET /api/setup/inspect-folder` is not middleware-exempt, and it only answers in bootstrap mode.) All `/ws/*` routes require the signed session cookie.
+- All `/api/*` routes except `POST /api/auth`, `GET /api/auth/check`, `GET /api/startup-status`, `GET /api/setup-status`, `POST /api/setup/finish`, `GET /api/setup/list-dirs`, `GET /api/setup/inspect-folder`, and `POST /api/setup/mkdir` require the signed session cookie. All `/ws/*` routes require the signed session cookie.
 - Node mode is gone: there is one engine per install and a browser either talks to it directly or not at all. There is no second origin, no local-control capability header, and no session bridge between origins. `docs/REMOTE_BOUNDARY.md` records what replaced the old model.
-- `POST /api/setup/finish` is only accepted in bootstrap mode from localhost with a matching browser origin/referer (off-localhost requests get a 403 pointing at `http://localhost:<port>`). Body: `workspace` (required — the root folder holding the vault plus app data), `vault_root` (optional, default `<workspace>/memory-vault`; absolute or `~` paths are honored for an existing notes folder elsewhere), `password` (required — the dashboard password, at least 4 characters; setup always enables protection), plus optional `vault_mode`, `workspace_name`, `push_contact`, `launch_agents_dir`, `app_dir`, and `restart`. The engine keeps the port it serves on (`pwa_port`) and the first workspace gets the default provider; `port`, `python` and `provider` are not read. The guided onboarding that opens after setup chooses the runtime and model. It writes the real workspace config, ensures workspace and vault are (in) git repos, creates local launch artifacts, and asks the supervisor to restart into the configured workspace. When the chosen folder already contains nested workspace directories (`memory-vault/<name>/` with a `MEMORY.md` inside), those are adopted as the workspace registry and `workspace_name` is ignored. The vault location is selected by the same read-only rule as `inspect-folder`: a nonblank `.env` `CIAO_VAULT_ROOT`, then the registry, then a pending legacy `CIAO_WORKSPACES`, then `vault_root`, then bounded discovery for an existing folder (`docs/DEVELOPMENT.md`, Existing-folder vault selection). When the folder already had Ciaobot data, so its onboarding receipt is `legacy_exempt`, finish reopens the installation journey at `runtime` as a short journey (sidecar marker `.runtime/onboarding-short-journey`; the receipt schema is unchanged); a completed or in-progress receipt is left alone, and CLI setup or engine startup never does this. An ambiguous or unusable location returns HTTP 400 `{"error": ...}` listing the candidates, with nothing written and no restart requested.
-- `GET /api/setup/list-dirs`, `POST /api/setup/mkdir`, and `GET /api/setup/inspect-folder` back the setup wizard. They are only accepted in bootstrap mode from localhost with a matching browser origin/referer (404 outside bootstrap mode, 403 off-localhost). The folder picker (`list-dirs`, `mkdir`) lists directories only and never reads file contents. `inspect-folder?path=<dir>` returns `{mode: "scratch"|"existing", vault_root, existing_workspaces, cloud_sync_warning, macos_access_note}` so the wizard can hide the "First Workspace" text field when nested workspaces are already present. `cloud_sync_warning` is a sentence when the folder is inside iCloud Drive, Dropbox, Google Drive or OneDrive, or in Desktop/Documents synced by iCloud, otherwise empty. `macos_access_note` is a sentence when the folder is inside ~/Desktop, ~/Documents or ~/Downloads on macOS, otherwise empty. For an existing folder, `vault_root` is the vault that finish would select, and `existing_workspaces` lists the registered workspace names when a registry or legacy configuration exists. An ambiguous folder returns HTTP 400 `{"error": ...}` with the same candidates finish reports.
-- For a new installation, `inspect-folder` also accepts `notes_folder` and returns `notes_resolved` and `notes_identity` after checking that the existing directory is accessible and separate from `path`. Send all three fields to `setup/finish`; finish rechecks the location and identity and rejects a changed target or an existing installation. An interrupted separate-notes setup is retried with the same password and selected path, and a retry rebuilds the `.env` it already journaled (the first attempt's port and vault root) rather than the new request's. A setup journal that had published nothing is discarded when the notes folder, its identity or the `.env` no longer match, so a different folder starts clean; once a binding was published it is kept. The wizard can retry only while the engine is still in bootstrap mode: after the workspace pointer (app mode) or service definition is written, a restarted engine boots into the configured workspace and `setup/finish` answers 404, so finish with `ciao setup --workspace <path> --notes-folder <path>` instead.
+- `POST /api/setup/finish` is only accepted in bootstrap mode from localhost with a matching browser origin/referer (off-localhost requests get a 403 pointing at `http://localhost:<port>`). Body: `workspace` (required — the operational folder, `~/Ciaobot` in the wizard), `vault_root` (optional, default `<workspace>/memory-vault`; absolute or `~` paths are honored for an existing notes folder elsewhere), `password` (required — the dashboard password, at least 4 characters; setup always enables protection), plus optional `vault_mode`, `workspace_name`, `push_contact`, `launch_agents_dir`, `app_dir`, and `restart`. The engine keeps the port it serves on (`pwa_port`) and the first workspace gets the default provider; `port`, `python` and `provider` are not read. The guided onboarding that opens after setup chooses the runtime and model. It writes the real workspace config, creates local launch artifacts, and asks the supervisor to restart into the configured workspace. For combined-layout callers, when the chosen folder already contains nested workspace directories (`memory-vault/<name>/` with a `MEMORY.md` inside), those are adopted as the workspace registry and `workspace_name` is ignored. The vault location is selected by the same read-only rule as `inspect-folder`: a nonblank `.env` `CIAO_VAULT_ROOT`, then the registry, then a pending legacy `CIAO_WORKSPACES`, then `vault_root`, then bounded discovery for an existing folder (`docs/DEVELOPMENT.md`, Existing-folder vault selection). When the folder already had Ciaobot data, so its onboarding receipt is `legacy_exempt`, finish reopens the installation journey at `runtime` as a short journey (sidecar marker `.runtime/onboarding-short-journey`; the receipt schema is unchanged); a completed or in-progress receipt is left alone, and CLI setup or engine startup never does this. An ambiguous or unusable location returns HTTP 400 `{"error": ...}` listing the candidates, with nothing written and no restart requested.
+- `GET /api/setup/list-dirs`, `POST /api/setup/mkdir`, and `GET /api/setup/inspect-folder` back the setup wizard. They are only accepted in bootstrap mode from localhost with a matching browser origin/referer (404 outside bootstrap mode, 403 off-localhost). The folder picker (`list-dirs`, `mkdir`) lists directories only and never reads file contents. `inspect-folder?path=<dir>` returns `{mode: "scratch"|"existing", vault_root, existing_workspaces, cloud_sync_warning, macos_access_note}` for combined-layout callers. `cloud_sync_warning` is a sentence when the folder is inside iCloud Drive, Dropbox, Google Drive or OneDrive, or in Desktop/Documents synced by iCloud, otherwise empty. `macos_access_note` is a sentence when the folder is inside ~/Desktop, ~/Documents or ~/Downloads on macOS, otherwise empty. For an existing folder, `vault_root` is the vault that finish would select, and `existing_workspaces` lists the registered workspace names when a registry or legacy configuration exists. An ambiguous folder returns HTTP 400 `{"error": ...}` with the same candidates finish reports.
+- For a new installation the wizard uses `inspect-folder?path=~/Ciaobot&notes_folder=<vault>`. The operational default may be absent until Finish. The selected vault must exist and may be empty. Inspection writes nothing and returns `notes_resolved` and `notes_identity` after checking that the existing directory is accessible and separate from `path`. Send all three fields to `setup/finish`; finish rechecks the location and identity and rejects a changed target or an existing installation. An interrupted separate-notes setup is retried with the same password and selected path, and a retry rebuilds the `.env` it already journaled (the first attempt's port and vault root) rather than the new request's. A setup journal that had published nothing is discarded when the notes folder, its identity or the `.env` no longer match, so a different folder starts clean; once a binding was published it is kept. The wizard can retry only while the engine is still in bootstrap mode: after the workspace pointer (app mode) or service definition is written, a restarted engine boots into the configured workspace and `setup/finish` answers 404, so finish with `ciao setup --workspace <path> --notes-folder <path>` instead.
 - `/api/host/terminal` takes the normal session path (it is in neither the public nor the loopback-only allowlist, so a local process without a session gets 401) and then requires a browser on the engine's computer: loopback TCP peer, local `Host`, exact same-origin `Origin`/`Referer` (scheme, host and effective port). The body carries an action id or a chat/project id, never a command or a path; the `opencode-update` and `claude-update` actions resolve their target from the packaged provider record.
 - `/api/welcome/password` and `/api/welcome/open-folder` take the normal session path and then require a browser on the engine's computer (`host_browser_request`: loopback TCP peer with no proxy headers, local `Host`, exact same-origin `Origin`/`Referer`). They are in neither allowlist. The password is returned only while `.runtime/welcome-pending` exists, which `ciao setup` writes only when it generated the password; dismissing or changing the password deletes it.
 - State-changing `/api/*` requests with an `Origin` or `Referer` header must match the request host, scheme and effective port, or name a host a proxy declared in `X-Forwarded-Host` (which matches on the host alone). Missing headers are accepted for non-browser clients.
@@ -207,7 +207,7 @@ edited text or sends mail.
 
 | GET | `/api/stats` | Usage statistics for one workspace: `?workspace=<name>` (required, a registered workspace, else 400) and `?range=today\|yesterday\|7\|30\|90\|365` (default 30, anything else 400). Calendar days use the engine's local timezone; today compares with yesterday, yesterday with the day before. `range_days` is 1 for both. The fixed 364-day `daily_messages` heatmap is independent of the selection. Chat and message figures include recorded schedule, loop and webhook turns, excluding helpers, retries and internal wakes; unattributed older unattended turns cannot be counted reliably. Returns `{workspace, range_days, generated_at, today, totals, previous, daily_messages, projects, hours, models}` computed from existing stores (`ciao/usage_stats.py`); completed local days are cached in memory, today is live. The response also includes `managed_notes:{user}`: the count of committed user-confirmed notes in the same selected period (`null` when receipts are unavailable), read live. This does not backfill historical or Care activity. |
 | GET | `/api/workspaces` | List configured logical workspaces |
-| GET | `/api/shared-brain-folders` | Signed-in folder navigation on the engine host. `?path=` defaults to home; returns `{path, display_path, parent, dirs: [{name, path}], home}` with visible subdirectories. Absolute paths are used exactly, including explicitly entered hidden paths. |
+| GET | `/api/shared-brain-folders` | Signed-in folder navigation on the engine host. `?path=` defaults to home; returns `{path, display_path, parent, dirs: [{name, path}], home}` with visible subdirectories. Absolute paths are used exactly, including explicitly entered hidden paths. On a Mac with iCloud Drive, the home listing starts with an `iCloud Drive` entry pointing at its real folder. |
 | GET | `/api/workspaces/{name}/shared-brains/preview` | Read-only inspection with `?path=&revision=`. The revision comes from the shared-brain list; a stale workspace or list returns 409. Returns `{path, name, kind, sync, sync_unavailable}` with a folder-derived name, `kind` of `folder`, verified `git` or unverified `git_metadata`, and `sync` of `{origin, approval}` or `null`. The shown origin preserves the transport, port and path spelling and omits credentials. Does not link or fetch. Send `sync_approval` with the revision only after the operator opts into Git updates. |
 | POST | `/api/workspaces/{name}` | Add or update a logical workspace config. A genuinely new workspace registers workspace-scoped onboarding at `runtime` before registry persistence and adds `onboarding_target: {kind: "workspace", name}` to the response; updating an existing workspace does not register progress. Restore does not create progress; reusing an archived name is a new creation. |
 | GET | `/api/workspaces/{name}/shared-brains` | Live state of each shared brain the workspace links: `{shared_brains: [{name, kind, enabled, identity, path, origin_changed, missing, problem, branch, head, head_date, dirty, upstream, fetched_at, last_update}], revision}`; `problem` is "" or why the folder cannot be used now (`missing`, `moved` for a symlink, `not_a_checkout` for a missing or linked-worktree `.git`, `outside_install` for a link kept from before it moved into the install or a vault, `approval_needed` when the checkout has no saved approval, `unsafe_config` for a folder whose own git settings are outside the allowlist or whose branch fetches from a remote other than origin, `origin_changed` when its origin no longer gives the linked identity), and git is not read then, `[]` when none. Read-only; 404 `{"error": "unknown workspace"}` for an unknown name. |
@@ -236,7 +236,7 @@ edited text or sends mail.
 | POST | `/api/admin/restart` | Drain active chat work and restart the installed engine without pulling or rebuilding code (authenticated) |
 | POST | `/api/admin/drain` | Close admission for new turns ahead of an engine update or workspace move. The body `{"owner": "<operation id>"}` is required (400 `drain owner required` without it; an ownerless client must upgrade) and a drain belongs to one owner (409 for another while it is held). Returns `{draining, active_chat_ids, schedule_work_count}`; a client treats a missing `schedule_work_count` as "not idle" and refuses (loopback-only, no session; used by `ciao update apply` and the workspace move job) |
 | POST | `/api/admin/drain/cancel` | Reopen admission after a drain timed out; the same `owner` body is required and only the owner reopens its drain (409 otherwise); returns `{draining: false}` (loopback-only, no session; used by `ciao update apply` and the workspace move job; if the job that owns a drain died without cancelling, send the cancel with the owner recorded in its operation file, or restart the engine) |
-| GET | `/api/admin/restart-blockers` | Chats a restart/stop would interrupt: `{restart_blockers: [{chat_id, reasons}]}`, reasons ⊂ streaming, background_work, open_question, open_permission (loopback-only without session; session otherwise; used by `ciao service` and Settings → Restart) |
+| GET | `/api/admin/restart-blockers` | Chats a restart/stop would interrupt: `{restart_blockers: [{chat_id, reasons}]}`, reasons ⊂ streaming, background_work, open_question, open_permission (loopback-only without session; session otherwise; used by `ciao service` and Settings → Server → Restart) |
 | GET | `/api/service/login` | Whether the engine service starts at the next sign-in, as the machine reports it |
 | PATCH | `/api/service/login` | Turn that start-at-sign-in state on or off for this engine's own service (`{"enabled": bool}`) |
 | GET | `/api/admin/skills` | List skills labelled as custom or stock; merged across every agent root, or one workspace's root with `?workspace=<name>` |
@@ -1024,6 +1024,13 @@ curl -sS -b /tmp/ciao.jar -X DELETE "http://localhost:${PWA_PORT:-8443}/api/chat
 # {"shared_brains": [{"path": "<absolute path>", "name": "<optional name>", "kind": "folder"}]}.
 # [] removes all. The Settings PATCH sends the opaque `revision` from
 # `GET /api/workspaces/{name}/shared-brains` as `shared_brains_if`.
+# Browser-only review: `GET /api/workspaces/{name}/shared-brains?review=<id>`
+# returns the proposed workspace, action, brain, path, enabled flag, project_ids
+# and a one-use confirmation value. Opening the page makes no file or link
+# changes. On explicit confirmation the browser sends only `brain_review` (id)
+# and `confirmation` to the workspace PATCH. The server derives the exact rows
+# from the proposal and requires its original revision. Request a fresh review
+# after expiry (15 minutes), restart, replay, or any registration conflict.
 # That GET includes the same private settings on each state row. To edit any
 # of the following fields, PATCH /api/workspaces/{name} with that revision:
 # {"shared_brains_if":"<revision>","shared_brains":[{"path":"/absolute/team",
@@ -1186,14 +1193,14 @@ curl -sS -b /tmp/ciao.jar -X PATCH "http://localhost:${PWA_PORT:-8443}/api/sched
 
 # Deploy: snapshot, pull, build, restart. Don't call from inside the live PWA session
 # (AGENTS.md "Never restart the ciao service yourself"); ask the operator to hit Deploy.
-# Steps run against the source checkout setting (Settings → Advanced → Source checkout)
+# Steps run against the source checkout setting (Settings → Server → Developer → Source checkout)
 # when set, else the directory holding the running
 # ciao package; a non-checkout returns 400 with a "locate checkout" step. An
 # installer-managed engine is refused up front: re-run install.sh to update it.
 curl -sS -b /tmp/ciao.jar -X POST "http://localhost:${PWA_PORT:-8443}/api/admin/deploy"
 ```
 
-**Routine settings (Settings → General, Devices, Advanced, Providers)**
+**Routine settings (Settings → Providers and Settings → Server → Developer)**
 
 ```bash
 # Read internal-routine settings: the per-provider default model / mode /
@@ -1219,7 +1226,7 @@ curl -sS -b /tmp/ciao.jar -X PATCH "http://localhost:${PWA_PORT:-8443}/api/setti
   -d '{"provider_insights_models":{"claude":"haiku"},"provider_default_models":{"opencode":"provider/model"}}'
 ```
 
-**Keyboard settings (Settings → General → Keyboard shortcuts)**
+**Keyboard settings (Settings → Keyboard shortcuts)**
 
 ```bash
 # Read engine-shared shortcut overrides and send mode.
@@ -1240,7 +1247,7 @@ curl -sS -b /tmp/ciao.jar -X PATCH "http://localhost:${PWA_PORT:-8443}/api/setti
   -d '{"revision":"<revision-from-GET>","keyboard_shortcuts":{"archiveChat":"Mod+KeyK","workspace2":"disabled"},"keyboard_send_mode":"enter"}'
 ```
 
-**Appearance settings (Settings → General → Appearance)**
+**Appearance settings (Settings → Appearance & language)**
 
 ```bash
 # Read the engine-shared appearance: `theme` ("dark", "light" or "system"; `null` until a browser first stores one,
@@ -1864,6 +1871,28 @@ the same sandbox and comment bridge. Code shows the original HTML. A managed
 read conflict returns a frameable 409. Missing pins never search for another
 artifact with the same filename.
 
+Managed previews include `X-Artifact-Template`, the SHA-256 hex digest of
+the rendered document before bridge injection with only the embedded JSON
+contents removed. The viewer compares this to the subscribed template on
+refresh. A match lets it send the new JSON through the document's message
+port. A changed layout or image, missing header or failed read reloads the
+frame. This identifier is for change detection, never authorization.
+
+`window.ciao.send(message, context?)` and `window.ciao.setContext(context)`
+propose an editable message in the active chat's preview. The viewer checks
+the frame source, accepts bounded JSON and chooses the chat itself. Only
+the host's Send or Queue button dispatches the reviewed text through the
+normal chat socket. `onProgress` receives status strings, and `onUpdate`
+receives saved artifact data. No chat text or session access crosses back.
+
+The host offers the current chat or a new chat in the same project.
+`answer(actionId, revision, answers)` proposes field values for review;
+`choices(actionId, revision)` requests host-rendered buttons for an open
+single-choice question. Both use the existing chat action answer route.
+`saveState(value)` and `onState(callback)` opt into local selection storage;
+pass `null` to clear. Links require a separate click in the host preview.
+None of these messages authorizes an app action by itself.
+
 `.html` is in the `/api/workspace-file` text allowlist, so it already served as `text/plain` for the panel's Code view. `workspace-html` is the Preview side: the same file as `text/html`, under its own policy so the PWA can embed model-authored markup in a frame.
 
 - Query `?path=` (workspace-relative or absolute, fuzzy-resolved like its siblings), `.html`/`.htm` only (415 otherwise). Ordinary files preview through 10 MiB inclusive. HTML source, editing and snapshots retain their separate 2 MiB limit.
@@ -2077,6 +2106,9 @@ Onboarding mutations return the full receipt. Revisions are global: a successful
   dismissing a draft does not create or dispatch a schedule.
   Wall-clock cadences require a timezone; manual and interval drafts may omit it
   and use the ordinary scheduler's timezone default.
+  A command proposed for a project is returned in `fields.command` alone. The
+  operator may change or clear it; any command sent with that draft needs
+  `approve_command: true`, or the commit returns 400.
   A proposed host command is returned in `fields.command` with the source
   `fields.chat_id`. Committing it requires `approve_command: true`, the same
   command, and the original workspace and `web_chat_id`. The saved approval

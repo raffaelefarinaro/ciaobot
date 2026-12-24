@@ -2068,7 +2068,17 @@ def configured_vault_index_ownership(
     if not source.get("PWA_AUTH_TOKEN", "").strip():
         source["PWA_AUTH_TOKEN"] = "vault-root"
     config = CiaoConfig.from_env(source, export=False)
-    return config.vault_index_ownership(None, destination)
+    # Name the workspace, as the app does: without it a registered root reads as
+    # ambiguous, and Workspace care's refresh leaves the index on the old names.
+    resolved = Path(destination).expanduser().resolve()
+    workspace = next(
+        (
+            name for root, name, _prefix in config.vault_scan_targets()
+            if name and Path(root).expanduser().resolve() == resolved
+        ),
+        None,
+    )
+    return config.vault_index_ownership(workspace, destination)
 
 
 def configured_runtime_root(env: Mapping[str, str]) -> Path:

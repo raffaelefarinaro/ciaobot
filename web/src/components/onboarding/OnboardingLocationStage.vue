@@ -10,6 +10,8 @@ import { useProjectStore } from '../../stores/projects'
 import OnboardingStack from './OnboardingStack.vue'
 import OnboardingField from './OnboardingField.vue'
 import OnboardingButton from './OnboardingButton.vue'
+import { inspectVaultUrl } from './setupVault'
+import { useSetupFolderPicker } from './useSetupFolderPicker'
 
 const props = defineProps<{ context: OnboardingStageContext; busy: boolean }>()
 const emit = defineEmits<{ state: [state: StageState]; renamed: [name: string] }>()
@@ -97,6 +99,16 @@ watch(name, () => {
   if (!renameUnconfirmed.value) renameError.value = ''
 })
 
+const folderInput = ref<HTMLInputElement>()
+const nativePicker = useSetupFolderPicker([folder, () => props.context.provisioned, () => props.busy])
+async function browse() {
+  const path = await nativePicker.pick()
+  if (path === null) return
+  if (path === undefined) return folderInput.value?.focus()
+  folder.value = path
+  await inspect()
+}
+
 let inspectorId = 0
 async function inspect() {
   folderError.value = ''
@@ -108,7 +120,7 @@ async function inspect() {
   inspecting.value = true
   try {
     const result = await api.get<{ mode?: string; ok?: boolean; error?: string }>(
-      `/api/setup/inspect-folder?path=${encodeURIComponent(requested)}`,
+      inspectVaultUrl(requested),
     )
     // The path may have changed while the request was out; a stale answer must
     // not validate the newer value.
@@ -175,18 +187,20 @@ function serverRefused(reason: unknown): boolean {
   return typeof status === 'number' && status >= 400 && status < 500
 }
 
-onMounted(async () => {
-  if (props.context.provisioned) {
-    try {
-      const status = await api.get<SetupStatus>('/api/setup-status')
-      provisionedPath.value = status.workspace_root
-      folder.value = status.workspace_root
-      // The engine reported this path: it needs no inspection, and the watcher
-      // deliberately leaves provisioned installs alone.
-      inspected.value = true
-    } catch { folderError.value = 'Could not load the current Ciaobot folder.' }
+async function loadVault() {
+  if (!props.context.provisioned) return
+  folderError.value = ''
+  try {
+    const status = await api.get<SetupStatus>('/api/setup-status')
+    if (!status.vault_root) throw new Error('Missing vault path')
+    provisionedPath.value = status.vault_root
+    folder.value = status.vault_root
+    inspected.value = true
+  } catch {
+    folderError.value = 'Could not load the vault folder.'
   }
-})
+}
+onMounted(loadVault)
 defineExpose({ save })
 </script>
 
@@ -194,19 +208,23 @@ defineExpose({ save })
   <OnboardingStack as="form" gap="xl" class="location-stage" @submit.prevent>
     <div v-if="context.provisioned" class="set-row">
       <div class="set-text">
-        <span class="set-label">{{ t('Ciaobot folder') }}</span>
-        <span class="set-value">{{ chosenFolder || t('Loading…') }}</span>
+        <span class="set-label">{{ t('Vault folder') }}</span>
         <span v-if="folderError" class="error" role="alert">{{ t(folderError) }}</span>
+        <span v-else-if="chosenFolder" class="set-value">{{ chosenFolder }}</span>
+        <span v-else class="sk-line sk-line--sub" role="status" :aria-label="t('Loading…')" />
       </div>
-      <a class="change" href="/settings/advanced#settings-ciaobot-folder">{{ t('Change') }}</a>
+      <OnboardingButton v-if="folderError" @click="loadVault">{{ t('Retry') }}</OnboardingButton>
     </div>
-    <OnboardingField v-else id="onboarding-folder" :label="t('Main Ciaobot folder')" :error="t(folderError)">
+    <OnboardingField v-else id="onboarding-folder" :label="t('Vault folder')" :error="t(folderError)">
       <template #default="{ describedby }">
-        <input id="onboarding-folder" v-model="folder" name="folder" autocomplete="off" :aria-describedby="describedby" @change="inspect">
+        <input id="onboarding-folder" ref="folderInput" v-model="folder" name="folder" autocomplete="off" :aria-describedby="describedby" @change="inspect">
+      </template>
+      <template v-if="nativePicker.available" #below>
+        <OnboardingButton :disabled="busy" @click="browse">{{ t('Browse…') }}</OnboardingButton>
       </template>
       <template #help>
-        <p>{{ t('Holds application data, workspaces, notes, chats and settings. Choose an empty folder or one with existing notes.') }}</p>
-        <p v-if="!onHost">{{ t('The Ciaobot folder lives on the computer running Ciaobot. This browser cannot access folders on that computer.') }}</p>
+        <p>{{ t('Choose a folder with your notes or an empty folder. Ciaobot keeps its private data separately.') }}</p>
+        <p v-if="!onHost">{{ t('The vault lives on the computer running Ciaobot. This browser cannot access folders on that computer.') }}</p>
         <p v-if="existingNotes">{{ t('Existing notes found: Ciaobot keeps files where they are and adapts around them. It will not reorganise or upload anything.') }}</p>
       </template>
     </OnboardingField>
@@ -240,7 +258,5 @@ defineExpose({ save })
 .set-text { flex: 1; display: grid; gap: var(--space-1, 4px); min-width: 0; }
 .set-label { color: var(--fg2); }
 .set-value { overflow-wrap: anywhere; }
-.change { display: inline-flex; align-items: center; min-height: var(--touch, 44px); padding: 0 var(--space-4, 16px); border: 1px solid transparent; color: var(--accent); text-decoration: none; }
-.change:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .error { color: var(--error-text); }
 </style>

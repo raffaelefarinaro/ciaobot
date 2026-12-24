@@ -51,7 +51,7 @@ ciao run
 
 `ciao setup` is idempotent and defers Git history unless explicitly requested with `--initialize-git`. That option creates local history and an initial commit of nonignored workspace and external-vault contents; it configures no remote and uploads nothing. `--yes` is not Git consent. Existing repositories still receive missing ignore guards. It writes the initial `.env` (including the selected port), seeds stock workspace files, copies the editable `AGENTS.md` workspace guide (both providers discover it natively; nothing writes a `CLAUDE.md` any more) and copies `CIAO_CUSTOMIZATION.md`. On macOS it also renders the server plist under `~/Library/LaunchAgents/` and removes retired launcher bundles. Existing custom `AGENTS.md` files and configuration values are preserved. By default setup does not load launchd; add `--load-launchd` on macOS to run `launchctl`. Linux setup creates no desktop/service files unless an explicit `--launch-agents-dir` requests an offline plist export. See [Linux hosting](LINUX.md) for the Linux install, the systemd unit and HTTPS deployment.
 
-For a new installation, `ciao setup --workspace ~/Ciaobot --notes-folder ~/Notes` selects an existing, accessible notes directory separate from the operational folder. The first-run browser setup offers the same choice. Ciaobot stores credentials, runtime data and its database in the operational folder; the notes remain in the selected directory. Setup does not create files in the separate notes folder or initialize its Git history, and refuses `--initialize-git` with this option. A cloud client manages synchronization, and Ciaobot does not report whether cloud synchronization is complete. This option does not rebind an existing installation.
+For a new installation, `ciao setup --workspace ~/Ciaobot --notes-folder ~/Notes` selects an existing, accessible notes directory separate from the operational folder. First-run browser setup uses this layout for both empty and populated vaults. It asks for the vault only and supplies `~/Ciaobot` as the operational root. Ciaobot stores credentials, runtime data and its database in the operational folder; the notes remain in the selected directory. Setup does not create files in the separate notes folder or initialize its Git history, and refuses `--initialize-git` with this option. A cloud client manages synchronization, and Ciaobot does not report whether cloud synchronization is complete. This option does not rebind an existing installation.
 
 Onboarding lifecycle is recorded separately in the owner-private `.runtime/onboarding.json` receipt; it is not the provisioning timestamp or welcome-password flag. A fresh supported setup starts `in_progress`; an existing receipt is always preserved. Receipt-less established installs are marked `legacy_exempt`, based on setup registry/legacy workspace evidence or durable runtime state—not notes-folder contents, unrelated `.env` files, or bootstrap auth/lock files. Startup creates a pending receipt for a fresh configured install before importing legacy workspace configuration. Invalid existing receipts fail closed and are never overwritten.
 A genuinely new install also writes `backup_enabled: false` into its app settings before the engine starts: adopting a folder that already sits inside a repository with an `origin` must not begin unattended commits or uploads. Existing installs, explicit choices and unreadable settings files are left untouched, and local history (`--initialize-git`) is not consent to backup. An operator turns backup on later from Settings → Backup or by running the guided backup setup, both of which are explicit actions.
@@ -127,7 +127,7 @@ Established configuration (1 to 3) is authoritative and is never reinterpreted: 
 
 Discovery looks at the folder and its visible immediate children, never deeper. A real `memory-vault/` directory directly in the folder wins. Otherwise the candidates are the folder itself (when it holds `entity-types.yaml`), each child that holds its own `entity-types.yaml`, and each child's real `memory-vault/`. One candidate is adopted. No candidate adopts the folder as its own vault, as before. More than one is refused with HTTP 400, listing every candidate sorted by path, before any receipt, `.env`, registry, import, scaffold, Git or service write. Symlinks never count as evidence and a symlinked child is skipped entirely. An explicitly chosen vault, including a symlink target, is used as given.
 
-To use one candidate, set the main Ciaobot folder to that vault folder itself (for example `<clone>/work/memory-vault`), inspect it and finish there. The application data (`.env`, `.runtime/`, the agent assets) then lives inside that folder. To keep the parent as the main folder, use the recovery procedure below instead of a fresh setup. The setup wizard's location stage shows a generic inspection message on a refusal; the server's full message, with the candidates, is in the API response.
+For a fresh install, choose the desired vault itself (for example `<clone>/work/memory-vault`) in **Vault folder**. Application data stays in `~/Ciaobot`. To keep the parent as the main folder, use the recovery procedure below instead of a fresh setup.
 
 ### Recovering an incorrectly adopted vault
 
@@ -1151,9 +1151,11 @@ for the attended workflow. Check project selection and changes to private
 routing in `tests/test_chat_shared_brain.py`. Exercise `vault` actions through
 `tests/test_mcp_agent_transport.py`: `brain_find` ranks titles, paths and
 aliases and returns neighbours; `brain_template` renders without saving;
-`brain_setup` initializes only an empty registered folder; `brain_sync`
+`brain_setup` initializes an empty registered folder or resumes an exact unfinished setup; `brain_sync`
 requires explicit Git publishing opt-in. Check `aliases` and `related` paths
 in both `tests/test_note_create.py` and `tests/test_brain_templates.py`.
+
+For interrupted starter writes, run the `brain_create` cases in `tests/test_workspace_settings_routes.py` and `brain_setup` cases in `tests/test_mcp_agent_transport.py`. Check staging failures, template and index publication, registry failure after publication, fresh confirmation, cross-day recovery and preservation of existing inodes. Edited or unrelated content must prevent a retry from writing anything.
 
 Use `tests/test_brain_git.py` for publication with disposable repositories.
 Supply the lowercase SHA-256 of one authorized new or unstaged Markdown file
@@ -1518,9 +1520,13 @@ the person. An agent-armed retry counts against its cap until the person
 types in that chat, even across successful replays. A schedule, loop or webhook an agent arms records the
 depth its runs start at (`agent_hops`): 0 when the person asked for it on a
 turn they typed, otherwise one more than the asking turn; at a depth above 0
-it is capped like a loop (see `docs/AGENT_CONTROL_PLANE.md`, Loops). `chat {action:'delete'}` and `project {action:'delete'}` delete nothing: like
-`task {action:'delete'}`, they return the item's address, where the user confirms deletion
-in the app. `request_action` raises a card on the calling chat from its
+it is capped like a loop (see `docs/AGENT_CONTROL_PLANE.md`, Loops). `chat {action:'delete'}` and `project {action:'delete'}` return a deletion review link.
+`task {action:'delete'}` also returns a review link by default. Test `permanent:true`
+with a disposable task and a direct message naming its unique exact title,
+ID or `/tasks/<id>` link. `test_task_delete_from_app_message` covers message
+admission, provider context injection, serialized MCP lookup and deletion.
+`test_permanent_task_delete_requires_the_current_users_exact_request` covers
+grant, turn, scope and revision checks. `request_action` raises a card on the calling chat from its
 current live turn; the card is the request, and only the user raises
 a permission mode. A self-reload waits until the current
 turn ends and preserves the provider session; another in-scope chat can reload

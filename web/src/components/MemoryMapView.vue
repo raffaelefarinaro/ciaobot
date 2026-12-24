@@ -1950,10 +1950,14 @@ onBeforeUnmount(() => {
 @media (min-height: 600px) {
   .mm-review-wrap:has(.rq-page:not([style*="display: none"]) .rq-queue) > .mm-review-grid { height: 100%; align-items: stretch; grid-template-rows: minmax(0, 1fr); }
   .mm-review-grid:has(.rq-page:not([style*="display: none"]) .rq-queue) > .page-main { display: flex; flex-direction: column; min-height: 0; }
+  /* The grid is locked to the pane, so a taller rail runs past its bottom
+     padding. The rail keeps its own height and carries that gap with it. */
+  .mm-review-grid:has(.rq-page:not([style*="display: none"]) .rq-queue) > .mm-review-rail { align-self: start; padding-bottom: var(--space-6); }
 }
 @container chat-pane (max-width: 940px) {
   .mm-review-wrap:has(.mm-review-rail):has(.rq-page:not([style*="display: none"]) .rq-queue) > .mm-review-grid { height: auto; grid-template-rows: auto; }
   .mm-review-grid:has(.mm-review-rail):has(.rq-page:not([style*="display: none"]) .rq-queue) > .page-main { display: block; }
+  .mm-review-grid:has(.rq-page:not([style*="display: none"]) .rq-queue) > .mm-review-rail { align-self: auto; padding-bottom: 0; }
   @media (min-height: 600px) {
     .mm-review-wrap:has(.mm-review-rail):has(.rq-page:not([style*="display: none"]) .rq-queue) { container-type: size; }
     .mm-review-grid:has(.mm-review-rail):has(.rq-page:not([style*="display: none"]) .rq-queue) > .page-main {

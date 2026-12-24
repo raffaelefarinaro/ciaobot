@@ -52,6 +52,8 @@ from ciao.git_proc import EXACT_BYTES
 from ciao.os_support.media_types import guess_type as guess_media_type
 from ciao import host_terminal
 from ciao import shared_brain
+from ciao.brain_management import StarterConflict
+from ciao.brain_review import Proposal, Reviews, revision as _shared_brains_revision
 from ciao import service_backend
 from ciao import backup_service
 from ciao import entity_types
@@ -327,13 +329,29 @@ async def _workspace_from_request_async(
     return _workspace_from_request(data, config=config, existing=existing)
 
 
-def _shared_brains_revision(workspace: WorkspaceConfig) -> str:
-    """Opaque precondition for the particular workspace and link lifetimes."""
-    state = [workspace.name, workspace.lifetime_id, [shared_brain_row(link) for link in workspace.shared_brains]]
-    return hashlib.sha256(json.dumps(state, sort_keys=True).encode()).hexdigest()
+def _brain_reviews(request: Request) -> Reviews:
+    service = getattr(request.app.state, "mcp_service", None)
+    plane = getattr(service, "control_plane", None)
+    if plane is None or plane.config is not request.app.state.config:
+        raise ValueError("Missing review")
+    reviews: Reviews = plane.brain_reviews
+    return reviews
+
+
+def _review_projects(request: Request, proposal: Proposal) -> None:
+    if proposal.action == "brain_unlink" or (proposal.action == "brain_scope" and not proposal.enabled):
+        return
+    if not set(proposal.project_ids).issubset(
+        p.project_id for p in request.app.state.project_chat_manager.list_projects(proposal.workspace)
+        if p.workspace == proposal.workspace
+    ):
+        raise ValueError("Project unavailable")
 
 
 _SHARED_BRAINS_CHANGED = "Shared brains changed. Review the refreshed list and try again."
+_STARTER_CONFLICT = "This folder contains other files or changed starters. Keep them and choose a new empty folder."
+_STARTER_RETRY = ("Setup stopped. Check whether the brain is linked. If it is missing, request a new create "
+                  "review for the same path. Only unchanged starter files can be resumed.")
 
 
 async def workspace_shared_brains(request: Request) -> JSONResponse:
@@ -342,6 +360,30 @@ async def workspace_shared_brains(request: Request) -> JSONResponse:
     workspace = config.workspace(str(request.path_params.get("name", "")))
     if workspace is None:
         return JSONResponse({"error": "unknown workspace"}, status_code=404)
+    if "review" in request.query_params:
+        from ciao.fts_search import ConnectedWorkspaceChanged
+
+        try:
+            reviews = _brain_reviews(request)
+            key = request.query_params["review"]
+            proposal = reviews.pending[key]
+            proposal.rows(workspace)
+            _review_projects(request, proposal)
+            pin = await asyncio.to_thread(proposal.inspect, config, workspace)
+            if reviews.pending.get(key) is not proposal or config.workspace(workspace.name) is not workspace:
+                raise ValueError("Review expired")
+            confirmation = secrets.token_hex(32)
+            reviews.confirmations[key] = (confirmation, pin)
+            return JSONResponse({
+                "workspace": workspace.name, "action": proposal.action, "brain": proposal.brain,
+                "path": proposal.path, "enabled": proposal.enabled, "project_ids": proposal.project_ids,
+                "confirmation": confirmation,
+            }, headers={"Cache-Control": "no-store"})
+        except StarterConflict:
+            return JSONResponse({"error": _STARTER_CONFLICT}, status_code=409)
+        except (KeyError, ValueError, OSError, ConnectedWorkspaceChanged):
+            return JSONResponse({"error": "Review expired or folder unavailable. Check the path and request a new review."},
+                                status_code=409)
     revision = _shared_brains_revision(workspace)
     states = [
         await asyncio.to_thread(shared_brain.brain_state, link, config, workspace.name)
@@ -397,6 +439,20 @@ async def upsert_workspace_setting(request: Request) -> JSONResponse:
     if not isinstance(body, dict):
         return JSONResponse({"error": "expected an object"}, status_code=400)
     route_name = request.path_params.get("name")
+    proposal: Proposal | None = None
+    pin = ""
+    if "brain_review" in body:
+        try:
+            if (request.method != "PATCH" or not route_name or set(body) != {"brain_review", "confirmation"}
+                    or not all(isinstance(v, str) for v in body.values())):
+                raise ValueError("Invalid confirmation")
+            reviewed_workspace = config.workspace(route_name)
+            if reviewed_workspace is None:
+                raise ValueError("Unknown workspace")
+            proposal, pin = _brain_reviews(request).confirm(body["brain_review"], body["confirmation"])
+            body = {"shared_brains_if": proposal.revision, "shared_brains": proposal.rows(reviewed_workspace)}
+        except (KeyError, ValueError, TypeError):
+            return JSONResponse({"error": _SHARED_BRAINS_CHANGED}, status_code=409)
     requested = str(body.get("name") or "").strip() if route_name else ""
     conditional = "shared_brains_if" in body
     if conditional and (
@@ -420,6 +476,8 @@ async def upsert_workspace_setting(request: Request) -> JSONResponse:
         if "shared_brains" in body:
             try:
                 requested_rows = requested_brain_rows(body["shared_brains"])
+                if proposal is not None and requested_rows != proposal.rows(reviewed_workspace):
+                    raise ValueError("Reviewed paths changed")
             except (ValueError, OSError) as exc:
                 return JSONResponse({"error": str(exc)}, status_code=400)
             if not conditional and any(
@@ -455,13 +513,23 @@ async def upsert_workspace_setting(request: Request) -> JSONResponse:
                     ):
                         raise WorkspaceRegistryConflict(_SHARED_BRAINS_CHANGED)
                 try:
+                    from ciao.fts_search import ConnectedWorkspaceChanged
+
                     if requested_rows:
                         check_requested_brain_kinds(
                             registry_owner, requested_rows, existing_links, replacing=existing.name if existing else "",
                         )
+                    if proposal is not None:
+                        assert existing is not None
+                        proposal.rows(existing)
+                        _review_projects(request, proposal)
+                        pin = await run_while_claimed(proposal.inspect, config, existing, create=True, expected=pin)
                     workspace = await _workspace_from_request_async(
                         {**body, "name": requested} if renaming else body, config=config, existing=editing
                     )
+                    if proposal is not None:
+                        assert existing is not None
+                        proposal.verify_candidate(existing, workspace, pin)
                     if any("project_ids" in row for row in requested_rows):
                         prior = {link.path: link.project_ids for link in existing_links}
                         added = {
@@ -473,6 +541,12 @@ async def upsert_workspace_setting(request: Request) -> JSONResponse:
                             if p.workspace == workspace.name
                         ):
                             raise ValueError("Select projects from this workspace")
+                except StarterConflict:
+                    return JSONResponse({"error": _STARTER_CONFLICT}, status_code=409)
+                except (OSError, ConnectedWorkspaceChanged):
+                    if proposal is None:
+                        raise
+                    return JSONResponse({"error": _SHARED_BRAINS_CHANGED}, status_code=409)
                 except ValueError as exc:
                     return JSONResponse({"error": str(exc)}, status_code=400)
                 if not renaming and existing is not None and "shared_brains" in body:
@@ -491,6 +565,24 @@ async def upsert_workspace_setting(request: Request) -> JSONResponse:
                         )
                 created = not renaming and workspace.name not in previous_workspaces
                 candidate_workspaces = {**previous_workspaces, workspace.name: workspace}
+                if proposal is not None:
+                    assert existing is not None
+                    try:
+                        if pin:
+                            await run_while_claimed(proposal.inspect, config, existing, expected=pin, initialize=True)
+                        proposal.rows(existing)
+                        _review_projects(request, proposal)
+                    except (StarterConflict, FileExistsError):
+                        return JSONResponse({"error": _STARTER_CONFLICT}, status_code=409)
+                    except (ValueError, OSError, ConnectedWorkspaceChanged) as exc:
+                        if proposal.action == "brain_create":
+                            import errno
+
+                            if isinstance(exc, OSError) and exc.errno in {errno.EXDEV, errno.ENOTSUP, errno.ENOSYS}:
+                                return JSONResponse({"error": "This volume cannot safely publish starter files. "
+                                                      "Choose a local folder on the system volume."}, status_code=409)
+                            return JSONResponse({"error": _STARTER_RETRY}, status_code=409)
+                        return JSONResponse({"error": _SHARED_BRAINS_CHANGED}, status_code=409)
                 with workspace_registry_lock(config):
                     onboarding_target = None
                     if created:
@@ -516,7 +608,12 @@ async def upsert_workspace_setting(request: Request) -> JSONResponse:
                         except ValueError as exc:
                             return JSONResponse({"error": str(exc)}, status_code=400)
                     else:
-                        _persist_workspaces(config, candidate_workspaces, owner=registry_owner)
+                        try:
+                            _persist_workspaces(config, candidate_workspaces, owner=registry_owner)
+                        except (OSError, WorkspaceRegistryConflict):
+                            if proposal is not None and proposal.action == "brain_create":
+                                return JSONResponse({"error": _STARTER_RETRY}, status_code=409)
+                            raise
                         config.workspaces[workspace.name] = workspace
                 if not renaming and existing is not None and "shared_brains" in body:
                     from ciao.memory_queue_external_care import revoke_removed_links
@@ -3298,7 +3395,7 @@ def _collapsed_run(run: list[dict], key: str, slot: int) -> list[dict]:
         elif kind == "TOOL_CALL_END" and (call in ordinary or call in nested):
             continue
         elif kind == "TOOL_CALL_RESULT":
-            if details.get("schedule"):
+            if details.get("schedule") or details.get("artifact"):
                 batch = None
             elif call in ordinary or call in nested:
                 continue
@@ -4481,12 +4578,21 @@ async def workspace_html(request: Request) -> Response:
     # a fragment without <head> still gets the bridge prepended. Injecting
     # model-authored text is not a concern: we append our own markup, never
     # user content.
-    from ciao.web.artifact_bridge import inject_bridge
+    from ciao.web.artifact_bridge import inject_bridge, inject_managed_bridge
 
+    template_headers: dict[str, str] = {}
+    content: str | bytes = b""
+    if not head:
+        if store is None:
+            content = inject_bridge(source)
+        else:
+            content, template = await asyncio.to_thread(inject_managed_bridge, source)
+            template_headers["X-Artifact-Template"] = template
     response = Response(
-        content=b"" if head else inject_bridge(source),
+        content=content,
         media_type="text/html; charset=utf-8",
         headers={
+            **template_headers,
             "Content-Security-Policy": _ARTIFACT_CSP,
             # SecurityHeadersMiddleware sets X-Frame-Options: DENY through
             # setdefault, so an explicit value here wins and lets the PWA
@@ -6714,11 +6820,17 @@ async def create_schedule_draft(request: Request) -> JSONResponse:
         if bool(project_id) == bool(chat_id):
             raise _DraftCreateRefused(_draft_response({"error": "choose one target"}, 400))
         proposed_command = record["fields"].get("command")
-        if proposed_command and (
+        # A proposal bound to its source chat is approved exactly as written. Any
+        # other command is an ordinary field the person may edit or clear, but one
+        # an agent proposed never runs without their explicit approval.
+        chat_command = bool(proposed_command and record["fields"].get("chat_id"))
+        if chat_command and (
             body.get("approve_command") is not True or body.get("command") != proposed_command
             or workspace != record["workspace"] or chat_id != record["source_chat_id"]
         ):
             raise _DraftCreateRefused(_draft_response({"error": "Approve the proposed command and its original target."}, 400))
+        if proposed_command and body.get("command") and body.get("approve_command") is not True:
+            raise _DraftCreateRefused(_draft_response({"error": "Approve the proposed command."}, 400))
         target_chat = pcm.get_chat(chat_id) if chat_id else None
         target_project = pcm.get_project(project_id) if project_id else (
             pcm.get_project(target_chat.project_id) if target_chat else None
@@ -6740,7 +6852,7 @@ async def create_schedule_draft(request: Request) -> JSONResponse:
         if isinstance(values, JSONResponse):
             raise _DraftCreateRefused(values)
         entry = sm._store.prepare_create(**values)
-        if proposed_command:
+        if chat_command:
             registration = pcm._config.workspace(workspace)
             if registration is None or not registration._lifetime_persisted:
                 raise _DraftCreateRefused(_draft_response({"error": "The original workspace is unavailable."}, 409))
@@ -7703,10 +7815,8 @@ async def setup_finish_endpoint(request: Request) -> JSONResponse:
         return JSONResponse({"error": "json object is required"}, status_code=400)
 
     restart = bool(body.get("restart", True))
-    # The wizard's primary question is the workspace: one root folder holding
-    # the vault (memory-vault/ by default) plus app data, all one git repo.
-    # vault_root is optional and only set when the second brain lives
-    # elsewhere (existing notes folder).
+    # The wizard supplies the operational root and asks only for the vault.
+    # Existing callers can still request the combined layout.
     workspace = str(body.get("workspace", "")).strip()
     if not workspace:
         return JSONResponse({"error": "workspace is required"}, status_code=400)
@@ -7802,6 +7912,10 @@ async def setup_finish_endpoint(request: Request) -> JSONResponse:
         if notes_folder:
             from ciao.setup_transaction import SetupTransaction
 
+            # Like CLI setup, create the operational root only after preflight.
+            # The transaction records its identity before it creates .runtime.
+            if workspace == "~/Ciaobot" and not resolved_workspace.exists():
+                resolved_workspace.mkdir(mode=0o700)
             transaction = SetupTransaction(resolved_workspace, notes)
             transaction.begin(password, notes_identity)
             setup_kwargs["_transaction"] = transaction
@@ -7944,7 +8058,13 @@ def _dir_listing_response(request: Request, *, exact: bool = False) -> JSONRespo
     if target is None:
         return JSONResponse({"error": f"not a directory: {raw}"}, status_code=400)
     try:
-        return JSONResponse(_setup_dir_listing(target))
+        listing = _setup_dir_listing(target)
+        # iCloud Drive lives four levels down in ~/Library under a name nobody
+        # recognises, so the home listing offers it by the name Finder uses.
+        icloud = target / "Library" / "Mobile Documents" / "com~apple~CloudDocs"
+        if exact and target == Path.home().resolve() and icloud.is_dir():
+            listing["dirs"].insert(0, {"name": "iCloud Drive", "path": str(icloud)})
+        return JSONResponse(listing)
     except PermissionError:
         return JSONResponse({"error": f"permission denied: {target}"}, status_code=400)
     except OSError as exc:
@@ -7975,10 +8095,16 @@ async def setup_inspect_folder_endpoint(request: Request) -> JSONResponse:
     raw = str(request.query_params.get("path") or "").strip()
     if not raw:
         return JSONResponse({"error": "path is required"}, status_code=400)
+    notes_raw = str(request.query_params.get("notes_folder") or "").strip()
     target = _resolve_setup_dir(raw)
+    # A fresh install has no operational directory until Finish. Only the
+    # default may be absent; inspection must never create either directory.
+    if target is None and notes_raw and raw == "~/Ciaobot":
+        default = Path.home() / "Ciaobot"
+        if not default.exists() and not default.is_symlink():
+            target = default
     if target is None:
         return JSONResponse({"error": f"not a directory: {raw}"}, status_code=400)
-    notes_raw = str(request.query_params.get("notes_folder") or "").strip()
     if notes_raw:
         try:
             notes = validate_external_setup_vault(target, notes_raw)
@@ -7987,7 +8113,10 @@ async def setup_inspect_folder_endpoint(request: Request) -> JSONResponse:
             return JSONResponse({"error": str(exc)}, status_code=400)
         return JSONResponse({"path": str(target), "notes_resolved": str(notes),
                              "notes_identity": f"{notes_stat.st_dev}:{notes_stat.st_ino}",
-                             "cloud_sync_warning": cloud_sync_warning(target)})
+                             "cloud_sync_warning": cloud_sync_warning(target),
+                             "macos_access_note": (
+                                 macos_access_note(notes) if cli._verified_host_if_installed() is not None else ""
+                             )})
     # The same read-only selection finish and direct setup use, so the wizard
     # reports the location the finish will write. An ambiguous or unusable
     # location is refused here, with the same message finish returns.

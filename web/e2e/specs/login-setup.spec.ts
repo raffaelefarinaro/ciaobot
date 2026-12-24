@@ -12,9 +12,30 @@ async function setup(page: Page) {
       path_command: 'echo \'export PATH="$HOME/.local/bin:$PATH"\' >> ~/.zshrc && source ~/.zshrc', detail: 'Claude Code not installed' } },
     provider_ready: false,
   }) }))
-  await page.route('**/api/setup/inspect-folder?*', route => route.fulfill({ json: { mode: 'scratch', existing_workspaces: [] } }))
+  await page.route('**/api/setup/inspect-folder?*', route => route.fulfill({ json: { notes_resolved: '/Users/me/Reading Notes', notes_identity: 'fixture' } }))
   await boot(page, '/login', '#setup-password')
 }
+
+test('host setup selects one vault through the Mac picker', async ({ page }, info) => {
+  await page.addInitScript(() => {
+    Object.assign(window, { __CIAOBOT_DESKTOP__: true })
+    const paths = ['/Users/me/Reading Notes', null]
+    Object.defineProperty(window, 'webkit', { value: { messageHandlers: {
+      ciaobotFolderPicker: { postMessage: async () => paths.shift() },
+    } } })
+  })
+  await setup(page)
+  await expect(page.locator('#setup-workspace, .notes-choice')).toHaveCount(0)
+  await page.locator('#setup-vault-browse').click()
+  await expect(page.locator('#setup-vault')).toHaveValue('/Users/me/Reading Notes')
+  await page.locator('#setup-vault-browse').click()
+  await expect(page.locator('#setup-vault')).toHaveValue('/Users/me/Reading Notes')
+  await page.locator('.form-group').filter({ has: page.locator('#setup-vault') }).screenshot({ path: info.outputPath('setup-folders.png') })
+  await page.screenshot({ path: info.outputPath('vault-desktop.png') })
+  await page.setViewportSize({ width: 360, height: 800 })
+  expect((await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
+  await page.screenshot({ path: info.outputPath('vault-phone.png') })
+})
 
 test('setup keeps the chosen language through automatic startup and onboarding', async ({ page }, info) => {
   await page.addInitScript(() => Object.assign(window, { __CIAOBOT_DESKTOP__: true }))
@@ -24,6 +45,7 @@ test('setup keeps the chosen language through automatic startup and onboarding',
   await expect(picker).toHaveValue('auto')
   await picker.selectOption('it')
   await expect(picker).toHaveAccessibleName('Lingua dell’interfaccia')
+  await page.locator('#setup-vault').fill('/Users/me/Reading Notes')
   await page.locator('#setup-password').fill('fixture')
   await page.locator('#setup-password-confirm').fill('fixture')
   await page.locator('.setup-wizard [type=submit]').click()

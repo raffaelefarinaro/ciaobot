@@ -33,7 +33,7 @@ export const routes: RouteRecordRaw[] = [
   {
     path: '/login',
     name: 'login',
-    component: () => import('./components/LoginView.vue'),
+    component: () => import('./components/LoginRoute.vue'),
   },
   {
     path: '/',

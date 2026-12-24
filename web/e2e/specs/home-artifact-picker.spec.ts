@@ -296,7 +296,6 @@ test('pin menu flips above the last row and returns focus to Add', async ({ page
   await page.addInitScript(() => {
     localStorage.setItem('ciao-theme', 'light')
     localStorage.setItem('ciao-setup-card-dismissed', '1')
-    localStorage.setItem('ciao.home.alpha.expanded', 'false')
     localStorage.setItem('ciao.home.alpha.pins', '["chat:alpha-chat-1","task:launch","chat:alpha-chat-2"]')
   })
   await page.route('**/api/tasks?workspace=alpha', route => route.fulfill({ json: {

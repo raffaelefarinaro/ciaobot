@@ -186,29 +186,15 @@ async function seedArtifacts(page: Page, session: string) {
 async function home(page: Page, session: string) {
   await seedArtifacts(page, session)
   await boot(page, '/', '.home-pins article')
-  await page.locator('.home-pins [aria-label="Expand pinned previews"]').click()
   const gallery = page.getByRole('region', { name: 'Pinned' })
-  await expect(gallery.locator('iframe')).toHaveCount(samples.length)
+  await expect(gallery.locator('iframe')).toHaveCount(0)
+  await expect(gallery.locator('.home-pins-head button')).toHaveCount(1)
   const entries = gallery.locator('article')
   for (const sample of samples) {
     const entry = entries.filter({ hasText: sample.title })
     await expect(entry.locator('time')).toHaveText(/^Last updated \d{2}:\d{2}$/)
     await expect(entry.locator('time')).toBeVisible()
-    const badge = entry.locator('.project-link')
-    if (sample.id === orders.id) {
-      await expect(badge).toContainText(project.name)
-      await expect(badge).toHaveAttribute('href', `/project/${project.project_id}`)
-      await badge.click({ trial: true })
-    } else {
-      await expect(badge).toHaveCount(0)
-    }
-  }
-  for (const frame of await gallery.locator('iframe').all()) {
-    await frame.scrollIntoViewIfNeeded()
-    await expect(frame).toHaveAttribute('sandbox', '')
-    await expect(frame.contentFrame().getByRole('img', { name: 'Daily totals' })).toBeVisible()
-    const box = (await frame.boundingBox())!
-    expect(Math.abs(box.width - box.height)).toBeLessThanOrEqual(1)
+    await expect(entry.locator('.open')).toHaveAttribute('href', `/artifacts/${sample.id}`)
   }
   await fits(page, gallery)
   return gallery
@@ -337,9 +323,7 @@ test.describe('desktop', () => {
   test('keyboard opens the dedicated chat and interactive pin; 200% zoom keeps the pin accessible', async ({ page }, info) => {
     await page.addInitScript(() => localStorage.setItem('ciao-theme', 'dark'))
     const gallery = await home(page, `art-desktop-${info.workerIndex}`)
-    await gallery.getByRole('button', { name: 'Collapse' }).press('Enter')
-    await expect(gallery.locator('iframe')).toHaveCount(0)
-    await gallery.getByRole('button', { name: 'Expand' }).press('Enter')
+    await gallery.screenshot({ path: info.outputPath('home-pinned-list.png') })
     await gallery.getByRole('button', { name: 'Add', exact: true }).focus()
     await page.keyboard.press('Tab')
     const tile = gallery.getByRole('link', { name: /Weekly orders/ })
@@ -387,7 +371,7 @@ test.describe('desktop', () => {
     await expect(target).toHaveValue('artifact:orders')
     await expect(target).toBeDisabled()
     const form = page.getByRole('form', { name: 'New automation' })
-    await expect(form.getByRole('textbox', { name: /Command/ })).toHaveCount(0)
+    await expect(form.getByRole('textbox', { name: /Command/ })).toHaveValue('')
     await form.locator('#nsf-prompt').fill(
       'Refresh Weekly orders with paid Storefront orders from last Monday through Sunday. Compare daily sales and returns with the prior week. Review customer feedback for the two most common reasons for returns, include counts, and suggest one change for the sales team. Flag missing data before updating the chart.',
     )

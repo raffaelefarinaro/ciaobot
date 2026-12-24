@@ -32,6 +32,7 @@
             <button v-else class="btn-secondary btn-small" :disabled="!!busy" @click="run({ action: 'preview', model: model.id, language: model.languages[0] })">{{ t('Preview') }}</button>
           </template>
         </div>
+        <p v-if="languageNote" class="hint language-note" role="note">{{ languageNote }}</p>
         <p v-if="moreVoices" class="hint voice-hint">{{ t('For more voices, choose {model}.').replace('{model}', () => title(moreVoices!.id)) }}</p>
         <div v-if="model" class="model-info">
           <p class="hint">
@@ -39,11 +40,11 @@
             {{ model.id === includedModel ? t('Included · Apache 2.0') : t('CC BY-NC 4.0 · Noncommercial use only') }}
             <template v-if="model.installed && !mobile"> · <a class="settings-help-link" :href="`https://huggingface.co/gradium/${model.id}`" target="_blank" rel="noopener noreferrer">{{ t('Model page') }}</a></template>
           </p>
-          <button v-if="model.installed && model.id !== includedModel" class="set-link set-link--quiet" :data-voice-op="mobile ? 'remove' : undefined" :data-model="mobile ? model.id : undefined" :disabled="!!busy" @click="remove(model)">{{ t('Remove') }}</button>
+          <ModelRemoveButton v-if="model.installed && model.id !== includedModel" :data-voice-op="mobile ? 'remove' : undefined" :data-model="mobile ? model.id : undefined" :disabled="!!busy" @click="remove(model)" />
         </div>
       </div>
       <div v-if="mobile && model && !model.installed" class="setting-row">
-        <p v-if="!canDownload && !error" class="hint" role="status">{{ t('Connect to your Mac and download this model there first. Then recheck.') }}</p>
+        <p v-if="!canDownload && !error" class="hint" role="status">{{ modelMissingOnMac(macName) }}</p>
         <div class="model-info">
           <button class="btn-primary btn-small" data-voice-op="download" :data-model="model.id" :disabled="!!busy || !canDownload" @click="run({ action: 'download', model: model.id })">
             {{ busy === 'download' ? t('Downloading…') : t('Download and use') }}
@@ -69,16 +70,18 @@
 </template>
 
 <script setup lang="ts">
-import { formatLocale, t } from '../../i18n'
+import { formatLocale, locale, t } from '../../i18n'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useStorage } from '@vueuse/core'
 import { askConfirm } from '../../lib/confirm'
-import { isIosClient } from '../../lib/pwaPlatform'
-import { hasVoiceModels, includedModel, voiceRequest, type VoiceLibrary, type VoiceModel, type VoiceRequest } from '../../lib/voiceModels'
+import { isIosClient, nativeServerLabel } from '../../lib/pwaPlatform'
+import { hasVoiceModels, includedModel, modelMissingOnMac, voiceRequest, type VoiceLibrary, type VoiceModel, type VoiceRequest } from '../../lib/voiceModels'
+import ModelRemoveButton from './ModelRemoveButton.vue'
 import VoiceDownloadSteps from './VoiceDownloadSteps.vue'
 
 const available = hasVoiceModels()
 const library = ref<VoiceLibrary>()
+const macName = ref('')
 const mobile = computed(() => isIosClient() || library.value?.macSource === true)
 const busy = ref<VoiceRequest['action']>()
 const error = ref('')
@@ -112,6 +115,8 @@ const moreVoices = computed(() => library.value?.supportsVoicePicker && voices.v
   && model.value?.languages.includes('en')
   ? library.value.models.find(item => item.id.endsWith('-9voices') && item.id !== chosen.value)
   : undefined)
+const languageNote = computed(() => !model.value || model.value.languages.includes(locale.value) ? ''
+  : t('{model} doesn’t support {language}. Apple is used for it instead.').replace('{model}', () => title(model.value!.id)).replace('{language}', () => name(locale.value)))
 async function chooseVoice(event: Event) {
   const picker = event.target as HTMLSelectElement
   const choice = voices.value.find(item => item.key === picker.value)
@@ -160,6 +165,7 @@ async function stopPreview() {
   if (result.error) error.value = result.error
 }
 onMounted(() => { if (available) void run({ action: 'list' }) })
+onMounted(async () => { macName.value = await nativeServerLabel() })
 onUnmounted(stopPreview)
 </script>
 
@@ -179,6 +185,7 @@ onUnmounted(stopPreview)
 .voice-hint { margin-top: var(--space-2); }
 .model-info {
   display: flex;
+  align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
   gap: var(--space-1) var(--space-3);

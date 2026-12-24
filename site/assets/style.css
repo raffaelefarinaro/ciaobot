@@ -121,6 +121,7 @@ pre code { background: none; border: 0; padding: 0; }
 /* Layout */
 main { max-width: 1080px; margin: 0 auto; padding: 0 16px 64px; }
 .narrow { max-width: 760px; margin-left: auto; margin-right: auto; }
+.migration-guide > section[id] { scroll-margin-top: 96px; }
 section { padding: 48px 0 8px; }
 
 h1, h2, h3 { letter-spacing: -0.02em; line-height: 1.2; }
@@ -671,6 +672,26 @@ td a code, .pill-list a { color: var(--primary); }
 }
 .theme-toggle:hover { color: var(--text); background: var(--surface-3); }
 
+/* Language menu, on pages that have translations */
+.language-menu { flex: none; position: relative; }
+.language-menu summary {
+  width: 44px; height: 44px; display: grid; place-items: center; list-style: none;
+  border-radius: 10px; border: 1px solid var(--border); color: var(--muted); cursor: pointer;
+}
+.language-menu summary::-webkit-details-marker { display: none; }
+.language-menu summary:hover, .language-menu[open] summary { color: var(--text); background: var(--surface-3); }
+.language-list {
+  position: absolute; right: 0; top: calc(100% + 8px); min-width: 160px; padding: 6px; display: grid; gap: 2px;
+  background: var(--surface); border: 1px solid var(--border-strong); border-radius: 12px; box-shadow: var(--shadow);
+}
+.language-list a { display: flex; align-items: center; min-height: 44px; padding: 0 12px; border-radius: 8px; color: var(--muted); font-size: 15px; text-decoration: none; }
+.language-list a:hover, .language-list a[aria-current] { color: var(--text); background: var(--surface-3); }
+/* A translated page marks links that lead to a page only available in English. */
+a[hreflang="en"]:not([lang])::after {
+  content: "EN"; display: inline-block; margin-left: 6px; padding: 1px 4px; border: 1px solid currentColor; border-radius: 4px;
+  font-size: 10px; font-weight: 600; line-height: 1.2; letter-spacing: 0.04em; vertical-align: middle; text-decoration: none; opacity: 0.75;
+}
+
 /* Home: one idea per section, display type, the mark that closes on scroll. */
 .home main { max-width: 1200px; }
 .home-hero { height: 160vh; position: relative; }
@@ -769,7 +790,8 @@ td a code, .pill-list a { color: var(--primary); }
 .menu-toggle { display: none; }
 @media (max-width: 760px) {
   .site-header .inner { flex-wrap: wrap; row-gap: 0; gap: 8px; }
-  .site-header .theme-toggle { margin-left: auto; }
+  .site-header .theme-toggle, .site-header .language-menu { margin-left: auto; }
+  .site-header .language-menu + .theme-toggle { margin-left: 0; }
   .menu-toggle {
     display: grid; place-items: center; flex: none; width: 44px; height: 44px; border-radius: 10px;
     border: 1px solid var(--border); background: transparent; color: var(--text); cursor: pointer;
@@ -803,7 +825,7 @@ main h2 { font-weight: 800; letter-spacing: -0.03em; }
 .releases .toc { margin-bottom: 24px; }
 .release-nav { border-top: 1px solid var(--border); padding-top: 24px; }
 .release-nav [data-newer] { margin-left: auto; }
-.releases :is(section, article) { scroll-margin-top: 96px; }
+.releases :is(section, article), .releases #artifacts { scroll-margin-top: 96px; }
 .releases p:not(.eyebrow) { color: var(--muted); max-width: 68ch; }
 .releases strong { color: var(--text); }
 .demo {
@@ -952,7 +974,7 @@ main .home-map { margin: 24px 0; }
 .feat-shot img { border-radius: 14px; }
 @media (max-width: 880px) {
   .feat-row { grid-template-columns: minmax(0, 1fr); gap: 6px; }
-  .feat-row a { margin: 0; justify-self: start; }
+  .feat-row a { margin: 0; justify-self: start; white-space: normal; }
 }
 .feat-ask { margin-top: 24px; padding: 18px 22px; border-radius: 16px; border: 1px solid var(--primary); background: color-mix(in srgb, var(--primary) 8%, var(--surface)); }
 .feat-ask p { margin: 0; }

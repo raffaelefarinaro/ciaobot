@@ -24,16 +24,20 @@
           </span>
         </button>
       </div>
-      <div class="routine-info">
-        <span v-if="!engine" class="routine-name">Fluid Speech Pro</span>
-        <p v-if="localFluid" class="hint">{{ t('Fluid Speech Pro transcribes offline on your {device}. Your audio stays there. Apple handles unsupported languages and voice mode.').replace('{device}', isPhone() ? 'iPhone' : 'iPad') }}</p>
-        <p v-else-if="engine" class="hint">{{ t('Dictation runs on this device. Stop recording to insert the text at the cursor. Apple handles unsupported languages and voice mode.') }}</p>
-        <p v-else class="hint">{{ t('Apple handles dictation by default. After this optional download (about 652 MB), Dictate automatically uses Fluid Speech Pro on this device for supported languages. Voice mode stays the same.') }}</p>
-        <p v-if="macSource && needsDownload && canDownload" class="hint">{{ t('Download models from your connected Mac. They run on this device even when disconnected.') }}</p>
-        <p v-if="!failed && needsDownload && !canDownload" class="hint" role="status">
-          {{ macSource ? t('Connect to your Mac and download this model there first. Then recheck.') : t('Update the Ciaobot iOS app to download models from your Mac.') }}
-        </p>
-        <p v-if="mobile" class="hint">FluidVoice · CC BY 4.0</p>
+      <div class="dictation-info">
+        <div class="routine-info">
+          <span v-if="!engine" class="routine-name">Fluid Speech Pro</span>
+          <p v-if="localFluid" class="hint">{{ t('Fluid Speech Pro transcribes offline on your {device}. Your audio stays there. Apple handles unsupported languages and voice mode.').replace('{device}', isPhone() ? 'iPhone' : 'iPad') }}</p>
+          <p v-else-if="engine" class="hint">{{ t('Dictation runs on this device. Stop recording to insert the text at the cursor. Apple handles unsupported languages and voice mode.') }}</p>
+          <p v-else class="hint">{{ t('Apple handles dictation by default. After this optional download (about 652 MB), Dictate automatically uses Fluid Speech Pro on this device for supported languages. Voice mode stays the same.') }}</p>
+          <p v-if="languageNote" class="hint language-note" role="note">{{ languageNote }}</p>
+          <p v-if="macSource && needsDownload && canDownload" class="hint">{{ t('Download models from your connected Mac. They run on this device even when disconnected.') }}</p>
+          <p v-if="!failed && needsDownload && !canDownload" class="hint" role="status">
+            {{ macSource ? modelMissingOnMac(macName) : t('Update the Ciaobot iOS app to download models from your Mac.') }}
+          </p>
+          <p v-if="mobile" class="hint">FluidVoice · CC BY 4.0</p>
+        </div>
+        <ModelRemoveButton v-if="!failed && (state === 'installed' || (state === 'error' && canRemove))" data-dictation-op="remove" :aria-label="t('Remove Fluid Speech Pro')" :disabled="!!busy" @click="run('remove')" />
       </div>
       <div class="model-actions">
         <span v-if="failed" class="action-result --error" role="alert">{{ t('Could not update the dictation model. Check its status and try again.') }}</span>
@@ -50,7 +54,6 @@
           {{ state === 'error' ? t('Retry') : t('Download') }}
         </button>
         <button v-else-if="!failed && state === 'downloading' && canCancel" class="btn-secondary btn-small" data-dictation-op="cancel" :disabled="!!busy" @click="run('cancel')">{{ t('Cancel') }}</button>
-        <button v-if="!failed && (state === 'installed' || (state === 'error' && canRemove))" class="set-link set-link--quiet" data-dictation-op="remove" :disabled="!!busy" @click="run('remove')">{{ engine ? t('Remove Fluid Speech Pro') : t('Remove') }}</button>
       </div>
       <progress v-if="downloading" :class="{ 'sr-only': engine }" :value="progress" max="1" aria-label="Fluid Speech Pro" />
     </div>
@@ -60,11 +63,13 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useEventListener } from '@vueuse/core'
-import { formatLocale, t } from '../../i18n'
-import type { DictationHandler, DictationOp, DictationStatus } from '../../lib/voiceModels'
-import { isIosClient, isPhone } from '../../lib/pwaPlatform'
+import { formatLocale, locale, t } from '../../i18n'
+import { modelMissingOnMac, type DictationHandler, type DictationOp, type DictationStatus } from '../../lib/voiceModels'
+import { isIosClient, isPhone, nativeServerLabel } from '../../lib/pwaPlatform'
+import { appleOnlyDictation } from '../../lib/voiceLanguages'
 import AppIcon from '../AppIcon.vue'
 import TransferFill from '../TransferFill.vue'
+import ModelRemoveButton from './ModelRemoveButton.vue'
 
 const props = defineProps<{ handler: DictationHandler }>()
 const state = ref<DictationStatus['state']>('checking')
@@ -74,9 +79,16 @@ const progress = ref(0)
 const canRemove = ref(false)
 const canCancel = ref(false)
 const macSource = ref(false)
+const macName = ref('')
 const available = ref(false)
 const mobile = computed(() => isIosClient() || macSource.value)
 const localFluid = computed(() => mobile.value && state.value === 'installed' && (!engine.value || engine.value === 'fluid'))
+// Shown while Fluid Speech Pro is the choice but cannot take the interface language.
+const languageNote = computed(() => {
+  if (state.value !== 'installed' || engine.value === 'apple' || !appleOnlyDictation[locale.value]) return ''
+  const language = new Intl.DisplayNames(formatLocale.value, { type: 'language' }).of(locale.value) ?? locale.value
+  return t('{model} doesn’t support {language}. Apple is used for it instead.').replace('{model}', 'Fluid Speech Pro').replace('{language}', () => language)
+})
 const needsDownload = computed(() => state.value === 'absent' || state.value === 'error')
 // Older iOS handlers fetch directly from the vendor. Keep their removal path only.
 const canDownload = computed(() => !mobile.value || (macSource.value && available.value))
@@ -127,6 +139,7 @@ async function run(op: DictationOp, retries = 2) {
 }
 
 onMounted(refresh)
+onMounted(async () => { macName.value = await nativeServerLabel() })
 useEventListener(window, 'focus', refresh)
 useEventListener(document, 'visibilitychange', refresh)
 onUnmounted(() => {
@@ -186,6 +199,13 @@ onUnmounted(() => {
 .dictation-choices small { display: block; margin-top: var(--space-1); color: var(--fg2); font-size: var(--text-sm); }
 .dictation-choices button:has(.upload-water),
 .dictation-choices button:has(.upload-water) :is(.transfer-status, small) { color: var(--fg); }
+.dictation-info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-4);
+}
+.dictation-info .routine-info { flex: 1 1 18rem; }
 .model-actions {
   display: flex;
   flex-wrap: wrap;

@@ -17,10 +17,13 @@
           required
         ></textarea>
       </DictationField>
-      <div v-if="seed?.command" class="nsf-command-field">
-        <p class="nsf-command-label" id="nsf-command-label">{{ t('Proposed command') }}</p>
-        <pre class="nsf-command-preview" aria-labelledby="nsf-command-label"><code>{{ seed.command }}</code></pre>
-        <label>
+      <div class="nsf-command-field">
+        <template v-if="chatCommand">
+          <p class="nsf-command-label" id="nsf-command-label">{{ t('Proposed command') }}</p>
+          <pre class="nsf-command-preview" aria-labelledby="nsf-command-label"><code>{{ command }}</code></pre>
+        </template>
+        <ScheduleCommandField v-else id="nsf-command" v-model="command" />
+        <label v-if="needsCommandApproval" class="nsf-command-approve">
           <input v-model="approveCommand" type="checkbox" />
           {{ t('Approve this command to run on the host at the scheduled times.') }}
         </label>
@@ -120,14 +123,14 @@
       <div class="nsf-rows">
         <div class="nsf-row">
           <label class="nsf-k" for="nsf-workspace">{{ t('Workspace') }}</label>
-          <div class="nsf-v"><select v-if="draft" id="nsf-workspace" v-model="destinationWorkspace" :disabled="!!seed?.command">
+          <div class="nsf-v"><select v-if="draft" id="nsf-workspace" v-model="destinationWorkspace" :disabled="chatCommand">
             <option v-for="workspace in projectStore.workspaceOptions" :key="workspace.name" :value="workspace.name">{{ workspace.name }}</option>
           </select><span v-else>{{ workspaceLabel }}</span></div>
         </div>
         <div class="nsf-row">
           <label class="nsf-k" for="nsf-target">{{ t('Deliver to') }}</label>
           <div class="nsf-v">
-            <select id="nsf-target" v-model="contextKey" :disabled="!!seed?.command || !!artifactId">
+            <select id="nsf-target" v-model="contextKey" :disabled="chatCommand || !!artifactId">
               <option value="" disabled>{{ t('Select a target…') }}</option>
               <optgroup v-for="group in contextGroups" :key="group.label" :label="group.label">
                 <option v-for="ctx in group.items" :key="ctx.key" :value="ctx.key">
@@ -239,6 +242,7 @@
 <script setup lang="ts">
 import { formatLocale, t } from '../i18n'
 import DictationField from './DictationField.vue'
+import ScheduleCommandField from './ScheduleCommandField.vue'
 import { ref, computed, onMounted, watch, nextTick, onScopeDispose } from 'vue'
 import { useTaskStore } from '../stores/tasks'
 import { useProjectStore } from '../stores/projects'
@@ -275,7 +279,13 @@ const title = ref(seed?.title ?? '')
 const description = ref(seed?.description ?? '')
 const time = ref(seed?.daily_time ?? '')
 const prompt = ref(seed?.prompt ?? '')
+const command = ref(seed?.command ?? '')
+// A proposal bound to its source chat is approved exactly as written. Any other
+// command is the person's to edit, but one an agent proposed still needs a yes.
+const chatCommand = !!seed?.command && !!seed.chat_id
+const needsCommandApproval = computed(() => !!seed?.command && !!command.value.trim())
 const approveCommand = ref(false)
+watch(command, () => { approveCommand.value = false })
 const timezone = ref(seed?.timezone ?? (props.draft ? '' : 'Europe/Zurich'))
 const knownTimezones = ['Europe/Zurich', 'Europe/Rome', 'UTC', 'America/New_York', 'America/Los_Angeles', 'Asia/Tokyo']
 const initialProject = props.draft ? seed?.project_id : props.initialProjectId
@@ -367,7 +377,7 @@ const canSubmit = computed(() => {
   if (submitting.value || !prompt.value.trim() || !contextKey.value || !frequency.value) return false
   if (props.draft && !props.commitDraft) return false
   if (selectedArtifact.value && !targetLabel.value) return false
-  if (seed?.command && !approveCommand.value) return false
+  if (needsCommandApproval.value && !approveCommand.value) return false
   if (props.draft && !contextGroups.value.some(g => g.items.some(item => item.key === contextKey.value))) return false
   if (props.draft && !inheritsChatModel.value && (!modelChoice.value || (modelChoice.value === 'custom' && !model.value))) return false
   if (needsTimeOfDay.value && (!time.value || !timezone.value)) return false
@@ -592,6 +602,7 @@ async function submit() {
     title: title.value,
     description: description.value,
     prompt: prompt.value,
+    ...(command.value.trim() ? { command: command.value.trim() } : {}),
     frequency: frequency.value,
     time: needsTimeOfDay.value ? time.value : '',
     timezone: timezone.value || undefined,
@@ -614,7 +625,7 @@ async function submit() {
     const receipt = props.draft
       ? await props.commitDraft!(props.draft.draftId, {
         ...input, workspace: destinationWorkspace.value,
-        ...(seed?.command ? { command: seed.command, approveCommand: approveCommand.value } : {}),
+        ...(needsCommandApproval.value ? { approveCommand: approveCommand.value } : {}),
       })
       : (await store.createSchedule(input), undefined)
     if (props.draft) {
@@ -625,6 +636,7 @@ async function submit() {
   title.value = ''
   description.value = ''
   prompt.value = ''
+  command.value = ''
   frequency.value = 'weekly'
   intervalMinutes.value = 10
   selectedDays.value = []
@@ -643,7 +655,7 @@ async function submit() {
 }
 
 function snapshot() {
-  return JSON.stringify([title.value, description.value, prompt.value, frequency.value, time.value,
+  return JSON.stringify([title.value, description.value, prompt.value, command.value, frequency.value, time.value,
     timezone.value, selectedDays.value, dayOfMonth.value, runAtDate.value, intervalMinutes.value,
     destinationWorkspace.value, contextKey.value, model.value, modelChoice.value, selectedProvider.value, archivePolicy.value])
 }
@@ -700,7 +712,7 @@ defineExpose({ requestClose, dirty, submitting })
 .nsf-details label { display: block; margin: var(--space-4) 0 var(--space-2); }
 .nsf-details label:first-of-type { margin-top: var(--space-1); }
 .nsf-command-field { margin-top: var(--space-5); }
-.nsf-command-field label { display: flex; gap: var(--space-2); align-items: center; min-height: var(--touch); }
+.nsf-command-approve { display: flex; gap: var(--space-2); align-items: center; min-height: var(--touch); }
 .nsf-command-preview { margin: var(--space-2) 0; padding: var(--space-3); background: var(--bg2); white-space: pre-wrap; overflow-wrap: anywhere; }
 .nsf-command-label { margin: 0; font-weight: 600; }
 .nsf-rows { border-top: 1px solid var(--border); }

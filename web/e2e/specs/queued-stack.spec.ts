@@ -54,6 +54,10 @@ for (const { width, height } of [{ width: 390, height: 844 }, { width: 1280, hei
       await expect(rows.first().getByRole('button', { name: 'Show less' })).toBeVisible()
       const text = rows.first().locator('.queued-text')
       expect(await text.evaluate(el => el.scrollHeight - el.clientHeight)).toBeLessThanOrEqual(1)
+      // The menu stays beside the opened text, not on an empty row under it.
+      const textBox = (await text.boundingBox())!
+      const menuBox = (await rows.first().locator('.queued-actions').boundingBox())!
+      expect(menuBox.y).toBeLessThan(textBox.y + textBox.height)
       await page.screenshot({ path: info.outputPath('full-text.png') })
       await rows.first().getByRole('button', { name: 'Show less' }).click()
 
@@ -71,3 +75,29 @@ for (const { width, height } of [{ width: 390, height: 844 }, { width: 1280, hei
     })
   })
 }
+
+test('offers Show more only for text over three lines, at the current width', async ({ page }, info) => {
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await isolate(page, `queued-stack-short-${info.workerIndex}`)
+  await boot(page, `/chat/${CHAT_ID}`, COMPOSER)
+  const text = 'I expected the suggestion to delete the empty chats, one of the things we added, but there is none here.\nDid you also check that the notes were moved correctly, or do we need to start that ourselves somehow today?'
+  await page.request.post('/__fixture__/chat-frame', { data: {
+    chat_id: CHAT_ID,
+    frames: [...toolCall('shell', 'sleep 300', 't1'), { type: 'CUSTOM', name: 'ciao.queue_state', value: { queue: [{ id: 'q1', text }] } }],
+  } })
+  const row = page.locator('.queued-chip')
+  await expect(row).toBeVisible()
+  await quiesce(page)
+  await page.screenshot({ path: info.outputPath('three-lines.png') })
+  await expect(row.locator('.queued-expand')).toHaveCount(0)
+  const shown = await row.locator('.queued-text').evaluate(el => ({
+    lines: Math.round(el.clientHeight / parseFloat(getComputedStyle(el).lineHeight)),
+    hidden: el.scrollHeight - el.clientHeight,
+  }))
+  expect(shown.lines).toBe(3)
+  expect(shown.hidden).toBeLessThanOrEqual(1)
+
+  await page.setViewportSize({ width: 390, height: 844 })
+  await row.getByRole('button', { name: 'Show more' }).click()
+  await expect(row.getByRole('button', { name: 'Show less' })).toBeVisible()
+})

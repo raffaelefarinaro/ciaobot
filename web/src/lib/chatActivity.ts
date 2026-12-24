@@ -2,8 +2,13 @@ import { formatLocale } from '../i18n'
 import type { ChatMessage } from './types'
 import { formatConnectorLabel } from './mcpLabels'
 import { isDeliverablePath, isPlausibleFilePath } from './filePaths'
+import { managedArtifactId, type Artifact } from './artifacts'
 
-export type TraceOutput = { file_path: string; action?: string }
+export type TraceOutput = { file_path: string; action?: string; artifactId?: string; title?: string }
+
+export function artifactOutput(item: Artifact, action = 'created'): TraceOutput {
+  return { file_path: `${item.folder}/index.html`, artifactId: item.id, title: item.title, action }
+}
 
 /** Canonical spelling used to compare two file-card paths.
  *
@@ -89,30 +94,64 @@ function inCheckout(path: string, roots: string[]): boolean {
 }
 
 export function collectTraceOutputs(
-  steps: Pick<ChatMessage, 'tool_name' | 'file_path' | 'content' | 'action'>[] | undefined,
+  steps: Pick<ChatMessage, 'tool_name' | 'file_path' | 'content' | 'action' | 'tool'>[] | undefined,
   repoRoots: string[] = [],
+  links: string[] = [],
+  artifacts?: ReadonlyMap<string, Artifact>,
 ): TraceOutput[] {
   const outputs: TraceOutput[] = []
   const roots = repoRoots.map(normalizeOutputPath).filter(Boolean)
   for (const step of steps || []) {
-    // file_surface opens an existing preview. Its Activity link and pin
-    // remain available, but the preview alone isn't evidence of a write.
-    if (step.tool_name !== '_filecard' || step.action === 'surfaced') continue
+    if (step.tool_name !== '_filecard') continue
     const filePath = step.file_path || step.content
     if (!filePath || !isPlausibleFilePath(filePath) || isScratchPath(filePath)) continue
+    const key = normalizeOutputPath(filePath)
+    const id = managedArtifactId(key)
+    if (id && step.tool === 'artifact') {
+      const item = artifacts?.get(id)
+      outputs.push(item ? artifactOutput(item, step.action)
+        : { file_path: key, artifactId: id, title: step.content, action: step.action })
+      continue
+    }
+    // A preview alone isn't a write. Older turns may have only the surfaced
+    // entry page; the workspace index confirms which artifacts this chat made.
+    if (step.action === 'surfaced') {
+      const item = id && artifacts?.get(id)
+      if (item) outputs.push(artifactOutput(item, 'surfaced'))
+      continue
+    }
     // Cards are workspace-relative or absolute. In Code mode keep checkout
     // edits in Activity, including docs and images inside the worktree.
     if (roots.length) {
-      const key = normalizeOutputPath(filePath)
       if (inCheckout(key, roots)) continue
-      if (!key.startsWith('/') && !isDeliverablePath(key) && !isImageFilePath(key) && step.action !== 'generated') continue
+      if (!isDeliverablePath(key) && !isImageFilePath(key) && step.action !== 'generated') continue
+    }
+    const item = id && artifacts?.get(id)
+    if (item) {
+      outputs.push(artifactOutput(item, step.action))
+      continue
     }
     outputs.push({
       file_path: filePath,
       ...(step.action ? { action: step.action } : {}),
     })
   }
-  return uniqueOutputs(outputs.reverse(), true)
+  // Explicit handoffs fill holes left by shells and other tools without
+  // write cards. Keep recorded actions and modification order authoritative.
+  outputs.reverse()
+  for (const path of links) {
+    const key = normalizeOutputPath(path)
+    if (!isDeliverablePath(key) || isScratchPath(key) || inCheckout(key, roots)) continue
+    if (roots.length && /\.(?:md|markdown)$/i.test(key) && !/^(?:Workspace|memory-vault)\//.test(key)) continue
+    const id = managedArtifactId(key)
+    if (id) {
+      const item = artifacts?.get(id)
+      if (item) outputs.push(artifactOutput(item, 'surfaced'))
+    } else {
+      outputs.push({ file_path: path, action: 'surfaced' })
+    }
+  }
+  return uniqueOutputs(outputs, true)
 }
 
 /** Across turns a later edit supersedes an earlier creation. */
@@ -126,8 +165,12 @@ function uniqueOutputs(outputs: TraceOutput[], withinTurn: boolean): TraceOutput
   for (const output of outputs) {
     const key = normalizeOutputPath(output.file_path)
     if (!key) continue
-    const at = keys.findIndex(k => isSameOutputFile(k, key))
+    const at = keys.findIndex((k, i) => isSameOutputFile(k, key)
+      || (!!output.artifactId && merged[i].artifactId === output.artifactId))
     if (at >= 0) {
+      if (output.artifactId && !merged[at].artifactId) {
+        merged[at] = { ...output, action: merged[at].action }
+      }
       if (withinTurn && output.action && outputActionRank(output.action) > outputActionRank(merged[at].action)) {
         merged[at] = { ...merged[at], action: output.action }
       }

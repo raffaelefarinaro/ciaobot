@@ -6,7 +6,9 @@ import { mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { api } from '../../lib/api'
 import { useProjectStore } from '../../stores/projects'
+import { useTaskStore } from '../../stores/tasks'
 import { useTaskSignalsStore } from '../../stores/taskSignals'
 import type { Task } from '../../lib/types'
 
@@ -76,10 +78,44 @@ describe('HomeRecentChats lanes and tiers', () => {
     wrapper.unmount()
   })
 
+  it('keeps Working at the right edge above the time when a schedule is attached', async () => {
+    const wrapper = await mountHome()
+    useProjectStore().projectStreaming.quiet = true
+    const tasks = useTaskStore()
+    tasks.schedules = [{
+      schedule_id: 'daily', web_chat_id: 'quiet', enabled: true,
+    }] as typeof tasks.schedules
+    await nextTick()
+
+    const end = wrapper.get('.home-chat-item--working .list-row-end')
+    expect(end.get('.chat-signals + .home-chat-time').text()).toBeTruthy()
+    expect(end.find('.chat-signals > .chat-signal--schedule').exists()).toBe(true)
+    expect(end.find('.chat-signals > .chat-signal--working').exists()).toBe(true)
+    // jsdom does not lay out flex items; check the Home-only ordering rule.
+    const source = readFileSync(join(__dirname, '..', 'HomeRecentChats.vue'), 'utf8')
+    expect(source).toMatch(/\.home-chat-item :deep\(\.chat-signal--working\)\s*\{\s*order: 1;/)
+    wrapper.unmount()
+  })
+
+  it('offers read, unread and archive beside a row, but no archive on a running chat', async () => {
+    const wrapper = await mountHome()
+    const store = useProjectStore()
+    const names = (tier: string) => wrapper.findAll(`.home-tier--${tier} .home-chat-action`).map(b => b.attributes('aria-label'))
+    expect(names('quiet')).toEqual(['Mark unread · A quiet chat', 'Archive · A quiet chat'])
+    const mark = vi.spyOn(api, 'post').mockResolvedValue({})
+    await wrapper.get('.home-tier--quiet .home-chat-action').trigger('click')
+    expect(mark).toHaveBeenCalledWith('/api/chats/quiet/unread', {})
+    expect(names('unread')[0]).toBe('Mark read · A quiet chat')
+    store.projectStreaming.quiet = true
+    await nextTick()
+    expect(names('working').some(name => name!.startsWith('Archive'))).toBe(false)
+    wrapper.unmount()
+  })
+
   it('filters ordinary pins while retaining questions and later unread replies', async () => {
     const wrapper = await mountHome()
     await wrapper.setProps({ pinned: [] })
-    expect(wrapper.get('.home-tier--quiet .chat-line').findAll('button')).toHaveLength(1)
+    expect(wrapper.get('.home-tier--quiet .chat-line').findAll('button:not(.home-chat-action)')).toHaveLength(1)
     expect(wrapper.find('[aria-label^="Save to Home:"]').exists()).toBe(false)
     await wrapper.setProps({ pinned: ['needs', 'quiet'] })
     expect(wrapper.findAll('.home-chat-title').map(el => el.text())).toEqual(['Needs an answer'])
@@ -196,7 +232,7 @@ describe('HomeRecentChats lanes and tiers', () => {
     }]
     await vi.dynamicImportSettled()
     const line = wrapper.findAll('.chat-line').find(line => line.text().includes('A quiet chat'))!
-    expect(line.findAll('button')).toHaveLength(1)
+    expect(line.findAll('button:not(.home-chat-action)')).toHaveLength(1)
     expect(line.get('button').text()).toContain('Review command')
     expect(line.text()).not.toMatch(/waiting for you|Suggested command|echo private/)
     expect(line.get('.home-chat-project').text()).toBe('Personal project')

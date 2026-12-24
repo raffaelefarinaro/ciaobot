@@ -187,6 +187,8 @@
             <HtmlArtifactViewer
               v-else-if="store.kind === 'html' && !store.editing"
               ref="artifactViewerRef"
+              :before-navigate="() => store.close()"
+              :chat-id="store.chatId"
               :file-path="store.path"
               :display-title="titleText"
               :reload-token="store.loadToken"
@@ -306,7 +308,7 @@
         <button
           v-if="commentTrigger"
           class="fv-comment-trigger"
-          :style="{ top: commentTrigger.top + 'px', left: commentTrigger.left + 'px' }"
+          :style="commentTriggerStyle(commentTrigger)"
           @mousedown.prevent
           @click="onCommentTriggerClick"
           type="button"
@@ -392,7 +394,7 @@ import { useFileComments } from '../composables/useFileComments'
 import { useTypeToComment } from '../composables/useTypeToComment'
 import { useArtifactSelection } from '../composables/useArtifactSelection'
 import { useViewportHeight } from '../composables/useViewportHeight'
-import { clampAnchorLeft, clampAnchorTop } from '../lib/popoverAnchor'
+import { clampAnchorLeft, clampAnchorTop, commentTriggerStyle } from '../lib/popoverAnchor'
 import { startFileDiscussion } from '../lib/fileDiscussion'
 import { findHeading } from '../lib/markdownHeadings'
 import type { ArtifactHighlight } from '../lib/artifactBridge'
@@ -1421,7 +1423,7 @@ async function shareFile(): Promise<void> {
 const deferredArtifact = ref('')
 function refreshManagedArtifact() {
   if (!store.isOpen || store.kind !== 'html') return
-  if (store.editing || commentDraft.value || editingCommentId.value) {
+  if (store.editing || commentDraft.value || editingCommentId.value || artifactViewerRef.value?.reviewing) {
     deferredArtifact.value = store.path
     return
   }
@@ -1430,7 +1432,7 @@ function refreshManagedArtifact() {
   store.sourceLoaded = false
   if (store.htmlView === 'code') void store.loadSource(true)
 }
-watch([() => store.path, () => store.editing, commentDraft, editingCommentId], () => {
+watch([() => store.path, () => store.editing, commentDraft, editingCommentId, () => artifactViewerRef.value?.reviewing], () => {
   if (deferredArtifact.value && deferredArtifact.value === store.path) refreshManagedArtifact()
   else deferredArtifact.value = ''
 })
@@ -1444,7 +1446,7 @@ watch(
     // A folder is not a file to reload either: it would replace the listing with a file-not-found error.
     // Do not interrupt playback of a video when a chat turn ends.
     if (isOpen && path && chatId && !store.imageUrl && store.kind !== 'folder' && store.kind !== 'video' && wasStreaming && !isStreaming) {
-      if (store.kind === 'html' && managedArtifactId(path)) refreshManagedArtifact()
+      if (store.kind === 'html') refreshManagedArtifact()
       else store.open(path, store.line, chatId)
     }
   }

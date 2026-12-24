@@ -2,6 +2,7 @@
   <template v-if="embedded">
     <Teleport v-if="textTarget" :to="textTarget">
       <ChatVoiceText
+        :mac="mac"
         :embedded="true"
         :editing="editing"
         :reviewing="reviewing"
@@ -17,6 +18,8 @@
     </Teleport>
     <Teleport v-if="actionsTarget" :to="actionsTarget">
       <ChatVoiceControls
+        :mac="mac"
+        @hands-free="emit('handsFree')"
         :header-target="textTarget"
         v-model:output="output"
         :embedded="true"
@@ -48,6 +51,7 @@
   <ComposerSurface v-else class="voice-dock" role="group" :aria-label="dictating ? t('Dictation') : t('Voice mode')">
     <div class="top" :class="{ editing }">
       <ChatVoiceText
+        :mac="mac"
         :editing="editing"
         :reviewing="reviewing"
         :follow-up="followUp"
@@ -60,6 +64,8 @@
         @extend="emit('extend')"
       />
       <ChatVoiceControls
+        :mac="mac"
+        @hands-free="emit('handsFree')"
         v-model:output="output"
         :editing="editing"
         :reviewing="reviewing"
@@ -91,13 +97,14 @@
 <script setup lang="ts">
 import { t } from '../i18n'
 import { computed } from 'vue'
-import type { VoiceOutput } from '../composables/useChatVoice'
+import type { MacVoiceControls, VoiceOutput } from '../composables/useChatVoice'
 import ChatVoiceControls from './ChatVoiceControls.vue'
 import ChatVoiceText from './ChatVoiceText.vue'
 import ComposerSurface from './ComposerSurface.vue'
 
 const output = defineModel<VoiceOutput>('output', { required: true })
 const props = defineProps<{
+  mac?: MacVoiceControls
   followUp?: boolean
   editing?: boolean
   reviewing?: boolean
@@ -115,6 +122,7 @@ const props = defineProps<{
   rate: number
 }>()
 const emit = defineEmits<{
+  handsFree: []
   edit: []; resume: []; followUp: []; 'update:caption': [string]
   mute: []; sound: []; end: []; submit: []; send: []; interrupt: []; extend: []
   'update:follow': [boolean]; 'update:language': [string]; 'update:rate': [number]

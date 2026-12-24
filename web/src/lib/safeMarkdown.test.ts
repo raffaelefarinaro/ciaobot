@@ -5,7 +5,18 @@ import { describe, expect, it, vi } from 'vitest'
 import { formatChatComments } from './commentContext'
 import * as loopback from './loopback'
 import { DEAD_LINK_OPENABLE_CLASS, DEAD_LINK_PATH_ATTR } from './openWorkspaceFile'
-import { collectAssistantFileMentions, renderFileMarkdown, renderMarkdown, renderUserMarkdown } from './safeMarkdown'
+import { collectAssistantFileMentions, renderFileMarkdown, renderMarkdown, renderUserMarkdown, replyFileLinks } from './safeMarkdown'
+
+it('extracts only explicit workspace links, excluding encoded escapes, code samples and external URLs', () => {
+  expect(replyFileLinks([
+    '[wide](Workspace/sales%20wide.png) ![small](screens/small.png)',
+    '[a](%2e%2e/private.png) [b](%2Fetc/file.pdf) [c](%5c%5cserver/x.png)',
+    '[d](.runtime/log.txt) [e](https://example.org/file.pdf) [f](//host/p.png)',
+    '[g](example.com/file.pdf) [h](file:///private/photo.png) [i](data%3Afoo.png)',
+    '`[sample](ignored.png)` and a plain path Workspace/notes.md',
+    '```md\n[example](sample.pdf)\n```',
+  ].join('\n'))).toEqual(['Workspace/sales wide.png', 'screens/small.png'])
+})
 
 describe('safe markdown rendering', () => {
   it('removes raw HTML event handlers before v-html rendering', () => {

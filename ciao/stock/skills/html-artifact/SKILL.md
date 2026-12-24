@@ -1,6 +1,6 @@
 ---
 name: html-artifact
-description: "Build a self-contained interactive HTML page (an artifact) that Ciaobot renders live in the pinned panel. Use when the output is easier to look at than to read: dashboards, charts, annotated diffs, side-by-side option comparisons, timelines, interactive mockups, calculators, diagrams drawn as inline SVG, or anything the user wants to make visual, interactive, clickable, or \"a page\". Trigger on \"artifact\", \"dashboard\", \"chart\", \"graph of data\", \"visualize this\", \"make it interactive\", \"build me a page\", \"show it side by side\", \"architecture diagram\", \"flow diagram\". Do NOT use for prose reports (.md) or tabular data (.csv)."
+description: "Build a self-contained interactive HTML page (an artifact) that Ciaobot renders live in the pinned panel. Use for two-way interfaces that send reviewed requests to the agent, show progress or receive data updates in place. Use when the output is easier to look at than to read: dashboards, charts, annotated diffs, side-by-side option comparisons, timelines, interactive mockups, calculators, diagrams drawn as inline SVG, or anything the user wants to make visual, interactive, clickable, or \"a page\". Trigger on \"artifact\", \"dashboard\", \"chart\", \"graph of data\", \"visualize this\", \"make it interactive\", \"build me a page\", \"show it side by side\", \"architecture diagram\", \"flow diagram\". Do NOT use for prose reports (.md) or tabular data (.csv)."
 ---
 
 # HTML artifacts
@@ -17,6 +17,65 @@ Use the managed `artifact` tool for a saved dashboard or interactive page the us
 The preview injects `data.json` as an `application/json` script with id `artifact-data`. Read it with `JSON.parse(document.getElementById('artifact-data').textContent)`. A new artifact starts with `{}`; handle missing values. Render untrusted labels via `textContent`. The app handles archiving and deletion.
 
 Home thumbnails disable JavaScript. Give the initial HTML a useful static heading or illustration and include a short, factual change summary when publishing. Avoid hardcoding old readings in the markup. For an alert rule, put the exact threshold, comparison period and action in the routine prompt. Report a missing source explicitly; never substitute estimated readings. A check with unchanged inputs should leave the existing revision alone.
+
+## Two-way interactions
+
+Keep filters and calculations local. For a task that needs the agent, use
+`window.ciao` in the chat preview. Call `send` only from a deliberate action.
+It opens an editable request in Ciaobot. The user reviews the text and data
+and presses Send or Queue. `setContext(selection)` opens the same editor
+with just the selection so the user can add a question. Keep each proposal
+under 8,192 characters including JSON and the artifact reference. Use short,
+plain JSON values, at most 12 levels deep, with no secrets or shared objects.
+
+```js
+const initial = JSON.parse(document.getElementById('artifact-data').textContent)
+renderResults(initial)
+document.getElementById('replan').onclick = () => {
+  window.ciao.send('Find cheaper hotels and update this artifact.', {
+    budget: Number(document.getElementById('budget').value)
+  })
+}
+window.ciao.onProgress(status => {
+  document.getElementById('status').textContent = status
+})
+window.ciao.onUpdate(renderResults)
+```
+
+The user can send to this chat or a new chat in the same project. A user
+who keeps a request can run the exact reviewed text again while the preview
+is open. The page cannot choose the destination or trigger a repeat.
+
+Use `request_input` alone for ordinary questions. For a decision that needs
+a comparison, calculation or dependent fields, call `request_input` in the
+source chat first. Publish its `action_id` and `revision` in the artifact
+data along with the options. Use the original field and choice IDs:
+
+```js
+review.onclick = () => window.ciao.answer(data.action_id, data.revision, {
+  fare: selectedFareId, dates: selectedDateIds, note: note.value
+})
+```
+
+This opens a review. For a single choice, `window.ciao.choices(data.action_id,
+data.revision)` asks Ciaobot to show the question's own choice buttons.
+The user's click submits the answer. Leave the ordinary question available
+as a fallback. Answers provide information and never grant permissions.
+
+For optional non-sensitive selections use `window.ciao.saveState({city})`
+and `window.ciao.onState(saved => { if (saved) restore(saved) })`.
+Clear with `window.ciao.saveState(null)`. Keep defaults usable without
+storage and avoid overwriting edits made before restoration.
+
+`onProgress` and `onUpdate` return unsubscribe functions. Progress can
+include `review`, `cancelled`, `accepted`, `queued`, `working`, `waiting`,
+`unavailable` or `error`. Acceptance alone does not mean the work finished.
+There is no transcript access. Render agent results through published data.
+For a request to update a saved artifact, get the named artifact and publish
+only `data_json` when possible. At chat refresh the subscribed page receives
+the complete JSON, including unchanged data. Update the results region and
+keep local inputs intact. Changes to HTML or images reload the page.
+Loose HTML files can propose messages but do not receive managed data.
 
 ## One-off files
 
@@ -47,7 +106,7 @@ If the answer is mostly words with one small illustration, write markdown. An ar
 
 The page is served under a strict Content Security Policy in a sandboxed frame. These are not style preferences; break one and the artifact renders blank or half-dead with no visible error.
 
-- **One file.** No sibling CSS, JS, or image files. No relative links: nothing is deployed next to the page, so `href="./other.html"` goes nowhere. Use in-page anchors for navigation.
+- **One file.** No sibling CSS, JS, or image files. Use `href="#section"` within the page. For sources use ordinary anchors such as `<a href="https://example.org/report">Report</a>`. Supported Ciaobot paths like `/tasks` also work. The reader confirms the destination above the preview. Avoid sibling paths (`./other.html`), `/api` URLs, scripted navigation, popups and synthetic clicks.
 - **Everything inline.** `<style>` and `<script>` in the document. No CDN, no `<script src="https://…">`, no Google Fonts link, no Tailwind CDN. External requests are blocked.
 - **No network at runtime.** `fetch`, `XMLHttpRequest`, WebSocket, and EventSource are all blocked. Use the injected data for saved artifacts or embed a snapshot in a one-off file.
 - **No forms.** `form-action` is blocked and there is no backend. Inputs that drive in-page JS are fine; submitting is not.

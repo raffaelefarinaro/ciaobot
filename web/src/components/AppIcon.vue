@@ -64,6 +64,17 @@
       <polyline points="8 17 8 20 11 17" />
     </template>
 
+    <!-- Remove: a bin with its lid. -->
+    <template v-else-if="name === 'trash'">
+      <path d="M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7M14 10v7" />
+    </template>
+
+    <!-- Unread: the comment window with the unread dot on its corner. -->
+    <template v-else-if="name === 'unread'">
+      <path d="M13 5H3v13h5v3l3-3h10v-6" />
+      <circle cx="19" cy="6" r="3" fill="currentColor" stroke="none" />
+    </template>
+
     <!-- Schedule: clock face with markers, matching the sidebar nav icon. -->
     <template v-else-if="name === 'clock'">
       <rect x="3" y="3" width="18" height="18" />
@@ -214,6 +225,8 @@ export type AppIconName =
   | 'model'
   | 'question'
   | 'comment'
+  | 'unread'
+  | 'trash'
   | 'clock'
   | 'activity'
   | 'shield'

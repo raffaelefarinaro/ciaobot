@@ -211,10 +211,11 @@ describe('NewScheduleForm', () => {
     expect(railText(wrapper)).toContain('When you click Run')
   })
 
-  it('creates from natural-language instructions without offering or submitting a host command', async () => {
+  it('creates from natural-language instructions without a command unless one is written', async () => {
     const wrapper = await mountForm()
     const tasks = useTaskStore()
-    expect(wrapper.find('#nsf-command, .nsf-command-field').exists()).toBe(false)
+    expect(wrapper.get<HTMLInputElement>('#nsf-command').element.value).toBe('')
+    expect(wrapper.find('.nsf-command-approve').exists()).toBe(false)
     expect(wrapper.get<HTMLDetailsElement>('.nsf-details').element.open).toBe(false)
     await wrapper.find('#nsf-time').setValue('08:00')
     const prompt = 'Run git -C docs pull and summarise the changes.'
@@ -224,6 +225,62 @@ describe('NewScheduleForm', () => {
     const input = vi.mocked(tasks.createSchedule).mock.calls[0]?.[0]
     expect(input).toMatchObject({ prompt })
     expect(input).not.toHaveProperty('command')
+  })
+
+  it('submits a command the person wrote, trimmed and without an approval step', async () => {
+    const wrapper = await mountForm()
+    await wrapper.find('#nsf-time').setValue('08:00')
+    await wrapper.find('#nsf-prompt').setValue('Summarise the changes.')
+    await wrapper.find('#nsf-command').setValue('  ./check.sh ')
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+    expect(useTaskStore().createSchedule).toHaveBeenCalledWith(expect.objectContaining({ command: './check.sh' }))
+  })
+
+  it('lets the person edit a command proposed for a project, but not run it unapproved', async () => {
+    const projects = useProjectStore()
+    projects.projects = [{ project_id: 'proj-1', name: 'General', workspace: 'work' } as ProjectInfo]
+    const commitDraft = vi.fn().mockResolvedValue({ schedule: { id: 'saved' }, href: '/schedules/saved' })
+    const wrapper = mount(NewScheduleForm, {
+      props: { draft: { draftId: 'draft', workspace: 'work', fields: {
+        prompt: 'Plan the day.', frequency: 'manual', project_id: 'proj-1', command: './day-off.sh',
+      } }, commitDraft },
+      global: { stubs: { ModelSelector: Stub } },
+    })
+    mounted.push(wrapper)
+    await wrapper.get('[aria-label="Model choice"]').setValue('default')
+    expect(wrapper.get('#nsf-target').attributes()).not.toHaveProperty('disabled')
+    await wrapper.get('form').trigger('submit')
+    expect(commitDraft).not.toHaveBeenCalled()
+    await wrapper.get('.nsf-command-approve input').setValue(true)
+    // A later change is a different command: it needs its own approval.
+    await wrapper.get('#nsf-command').setValue('./other.sh')
+    await wrapper.get('form').trigger('submit')
+    expect(commitDraft).not.toHaveBeenCalled()
+    await wrapper.get('.nsf-command-approve input').setValue(true)
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(commitDraft).toHaveBeenCalledWith('draft', expect.objectContaining({
+      command: './other.sh', approveCommand: true, webProjectId: 'proj-1',
+    }))
+  })
+
+  it('creates a draft without its proposed command once the person clears it', async () => {
+    const projects = useProjectStore()
+    projects.projects = [{ project_id: 'proj-1', name: 'General', workspace: 'work' } as ProjectInfo]
+    const commitDraft = vi.fn().mockResolvedValue({ schedule: { id: 'saved' }, href: '/schedules/saved' })
+    const wrapper = mount(NewScheduleForm, {
+      props: { draft: { draftId: 'draft', workspace: 'work', fields: {
+        prompt: 'Plan the day.', frequency: 'manual', project_id: 'proj-1', command: './day-off.sh',
+      } }, commitDraft },
+      global: { stubs: { ModelSelector: Stub } },
+    })
+    mounted.push(wrapper)
+    await wrapper.get('[aria-label="Model choice"]').setValue('default')
+    await wrapper.get('#nsf-command').setValue('')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(commitDraft.mock.calls[0]?.[1]).not.toHaveProperty('command')
   })
 
   it('emits cancel from the Cancel button', async () => {
@@ -324,7 +381,7 @@ describe('NewScheduleForm', () => {
     expect(wrapper.get('#nsf-target').attributes()).toHaveProperty('disabled')
     await wrapper.get('form').trigger('submit')
     expect(commitDraft).not.toHaveBeenCalled()
-    await wrapper.get('.nsf-command-field input[type="checkbox"]').setValue(true)
+    await wrapper.get('.nsf-command-approve input').setValue(true)
     await wrapper.get('form').trigger('submit')
     expect(commitDraft).toHaveBeenCalledWith('draft', expect.objectContaining({
       command, approveCommand: true, webChatId: 'source', workspace: 'work',

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { t } from '../i18n'
 import SkeletonLoader from './SkeletonLoader.vue'
+import ArtifactLink from './ArtifactLink.vue'
 // Renders a self-contained .html artifact: the sandboxed frame plus a
 // Preview/Code toggle. Shared by PinnedFilePanel and FileViewerModal so the
 // frame attributes and the toggle live in one place instead of being pasted
@@ -27,17 +28,24 @@ import SkeletonLoader from './SkeletonLoader.vue'
 // the page, so the bridge forwards them as `type` messages. Committed comments
 // become the same pending file comments the markdown viewer produces, and this
 // component re-sends durable highlights into the frame so they show.
-// Frame messages are untrusted (artifact script could forge them); the worst
-// case must stay a note in the user's own composer, which they review before
-// send. Nothing relayed from here may trigger a request by itself, so a
+// Frame messages are untrusted (artifact script could forge them). The host
+// requires review before sending comments or following links (ArtifactLink).
+// Nothing relayed from here may trigger a request by itself, so a
 // forwarded keystroke carries capped text and never files (the composer would
 // upload those as comment images with no user action).
 //
 // Source is a separate, lazy fetch owned by the parent: an artifact that is
 // too large to read as text still renders fine, so a source failure must not
 // replace the frame with an error string.
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import ArtifactAnswer from './ArtifactAnswer.vue'
+import { useArtifactDispatch } from '../composables/useArtifactDispatch'
+import { useArtifactState } from '../composables/useArtifactState'
 import { workspaceDownloadHref } from '../lib/filePaths'
+import { useProjectStore } from '../stores/projects'
+import { artifactRequest, MAX_ARTIFACT_REQUEST, refreshedData } from '../lib/artifactActions'
+import { managedArtifactId } from '../lib/artifacts'
+import { isPlainLeftClick } from '../lib/appLinks'
 import {
   isArtifactCommentEvent,
   MAX_ARTIFACT_TYPE_TEXT,
@@ -48,6 +56,7 @@ import {
 } from '../lib/artifactBridge'
 
 const props = defineProps<{
+  chatId?: string
   filePath: string
   displayTitle?: string
   reloadToken: number | string
@@ -55,6 +64,7 @@ const props = defineProps<{
   source: string
   sourceLoading?: boolean
   sourceError?: string
+  beforeNavigate?: () => Promise<boolean>
 }>()
 
 const emit = defineEmits<{
@@ -91,9 +101,118 @@ const emit = defineEmits<{
 
 const frameEl = ref<HTMLIFrameElement>()
 
-const frameSrc = computed(
+const requestedSrc = computed(
   () => `/api/workspace-html?path=${encodeURIComponent(props.filePath)}&t=${props.reloadToken}`,
 )
+const frameSrc = ref(requestedSrc.value)
+const projects = computed(() => props.chatId ? useProjectStore() : undefined)
+const available = computed(() => {
+  const store = projects.value
+  if (!props.chatId || !store || store.activeChatId !== props.chatId) return false
+  const chat = store.chatById(props.chatId)
+  return !!chat && !chat.archived && chat.local !== false
+})
+const working = computed(() => available.value && !!projects.value?.isChatStreaming(props.chatId!))
+const modePending = computed(() => !!projects.value?.pendingChatModeWrites[props.chatId!])
+const draft = ref<string | null>(null)
+const answerPanel = ref<InstanceType<typeof ArtifactAnswer>>()
+const failed = ref(false)
+const target = ref<'current' | 'new'>('current')
+const editor = ref<HTMLTextAreaElement>()
+const remember = ref(false)
+const shortcut = ref('')
+const scope = computed(() => available.value && props.view === 'preview'
+  ? JSON.stringify([projects.value?.activeWorkspace, props.chatId, props.filePath]) : undefined)
+useArtifactState(frameEl, () => scope.value)
+const { dispatch, pending, destination, status } = useArtifactDispatch(
+  () => scope.value ? props.chatId : undefined, progress, () => frameEl.value,
+)
+const statusText = computed(() => {
+  switch (status.value) {
+    case 'accepted': return t('Request sent')
+    case 'queued': return t('Queued')
+    case 'working': return t('Working')
+    case 'waiting': return t('Waiting for you')
+    case 'completed': return t('Completed')
+    case 'error': return t('Failed')
+    case 'unconfirmed': return t('Send unconfirmed. Check the chat before trying again.')
+    default: return ''
+  }
+})
+watch(scope, () => {
+  draft.value = null
+  shortcut.value = ''
+  failed.value = false
+}, { flush: 'sync' })
+let subscription: { port: MessagePort; template: string } | undefined
+let refresh: AbortController | undefined
+
+function resetFrame() {
+  refresh?.abort()
+  subscription?.port.close()
+  subscription = undefined
+  draft.value = null
+  shortcut.value = ''
+  failed.value = false
+}
+
+// A data-only publish keeps controls, scroll position and local selections.
+// A changed template, failed read or legacy page gets the ordinary reload.
+watch([requestedSrc, () => props.view, () => props.chatId, () => props.filePath], async (
+  [url, view, chat, path], [, oldView, oldChat, oldPath],
+) => {
+  refresh?.abort()
+  if (view !== oldView || chat !== oldChat || path !== oldPath) draft.value = null
+  else if (subscription) {
+    const current = subscription
+    const controller = refresh = new AbortController()
+    try {
+      const data = await refreshedData(url, current.template, controller.signal)
+      if (controller.signal.aborted || current !== subscription) return
+      if (data !== undefined) {
+        current.port.postMessage({ type: 'ciao:update', data })
+        return
+      }
+    } catch {
+      if (controller.signal.aborted) return
+    }
+  }
+  resetFrame()
+  frameSrc.value = url
+})
+
+function progress(status: string) {
+  postToFrame({ type: 'ciao:progress', status })
+}
+async function openDestination(event: MouseEvent) {
+  const id = destination.value
+  if (!id || !isPlainLeftClick(event)) return
+  event.preventDefault()
+  if (props.beforeNavigate && !(await props.beforeNavigate())) return
+  const { router } = await import('../router')
+  await router.push(`/chat/${encodeURIComponent(id)}`)
+}
+async function sendRequest(repeat = false) {
+  const text = repeat ? shortcut.value : draft.value?.trim()
+  const frame = frameEl.value
+  const origin = scope.value
+  if (!frame || !origin || pending.value || modePending.value || !text || text.length > MAX_ARTIFACT_REQUEST) return
+  const to = repeat ? 'current' : target.value
+  const ok = await dispatch(text, to)
+  if (origin !== scope.value || frame !== frameEl.value) return
+  failed.value = !ok
+  if (ok && !repeat) {
+    if (remember.value && to === 'current') shortcut.value = text
+    draft.value = null
+  }
+}
+
+function cancelRequest() {
+  if (pending.value) return
+  draft.value = null
+  progress('cancelled')
+  frameEl.value?.focus()
+}
 
 const sourceLines = computed(() => props.source.split('\n'))
 
@@ -130,6 +249,24 @@ function isFrameSource(e: MessageEvent): boolean {
 
 function onMessage(e: MessageEvent): void {
   if (!isFrameSource(e)) return
+  if (e.data?.type !== 'ciao:artifact-comment' && e.origin !== 'null') return
+  if (e.data?.type === 'ciao:subscribe' && managedArtifactId(props.filePath) &&
+      !subscription && e.ports[0] && typeof e.data.template === 'string' && /^[a-f0-9]{64}$/.test(e.data.template)) {
+    subscription = { port: e.ports[0], template: e.data.template }
+    return
+  }
+  if (e.data?.type === 'ciao:send' || e.data?.type === 'ciao:context') {
+    if (!scope.value || pending.value || reviewing.value) return progress('unavailable')
+    const text = artifactRequest(e.data, props.filePath)
+    if (!text) return progress('error')
+    failed.value = false
+    target.value = 'current'
+    remember.value = false
+    draft.value = text
+    if (document.activeElement === frameEl.value) void nextTick(() => editor.value?.focus())
+    progress('review')
+    return
+  }
   if (!isArtifactCommentEvent(e.data)) return
   const data = e.data
   if (data.action === 'ready') {
@@ -216,6 +353,7 @@ watch(
 
 onMounted(() => window.addEventListener('message', onMessage))
 onBeforeUnmount(() => {
+  resetFrame()
   window.removeEventListener('message', onMessage)
   emit('selection-cleared')
 })
@@ -228,7 +366,8 @@ function setBusy(value: boolean): void {
   postToFrame({ type: 'ciao:comments-busy', busy: value })
 }
 
-defineExpose({ sendHighlights, enableComments, clearSelection, setBusy, frameEl })
+const reviewing = computed(() => draft.value !== null || !!answerPanel.value?.reviewing)
+defineExpose({ sendHighlights, enableComments, clearSelection, setBusy, frameEl, reviewing })
 </script>
 
 <template>
@@ -251,6 +390,7 @@ defineExpose({ sendHighlights, enableComments, clearSelection, setBusy, frameEl 
       <slot name="actions" />
     </div>
 
+    <ArtifactLink v-if="view === 'preview'" :key="frameSrc" :frame="frameEl" :before-navigate="beforeNavigate" />
     <div v-if="oversized" class="hav-limit" role="status">
       <span>{{ t('This page is {size} MB. The preview limit is 10 MB.').replace('{size}', oversized.size) }}</span>
       <a class="btn-primary" :href="oversized.href" download>{{ t('Download Anyway') }}</a>
@@ -259,6 +399,7 @@ defineExpose({ sendHighlights, enableComments, clearSelection, setBusy, frameEl 
          artifact's script running (timers, listeners) behind the Code view. -->
     <iframe
       v-else-if="view === 'preview'"
+      :key="JSON.stringify([scope, filePath, chatId, frameSrc])"
       ref="frameEl"
       class="hav-frame"
       :src="frameSrc"
@@ -280,10 +421,80 @@ defineExpose({ sendHighlights, enableComments, clearSelection, setBusy, frameEl 
         class="hav-code-line"
       >{{ line || ' ' }}</span></code></pre>
     </template>
+    <ArtifactAnswer v-if="scope && chatId && draft === null" ref="answerPanel" :key="scope" :chat-id="chatId" :frame="frameEl" @progress="progress" />
+    <div v-if="draft !== null" class="hav-request" @keydown.esc.stop="cancelRequest">
+      <label>
+        {{ t('Review message') }}
+        <textarea ref="editor" v-model="draft" :disabled="pending" rows="4" :maxlength="MAX_ARTIFACT_REQUEST" />
+      </label>
+      <label v-if="target === 'current'" class="hav-remember">
+        <input v-model="remember" type="checkbox" :disabled="pending" />
+        {{ t('Keep this request for reuse while open') }}
+      </label>
+      <div class="hav-actions">
+        <select v-model="target" class="routine-select" :aria-label="t('Send to')" :disabled="pending">
+          <option value="current">{{ t('This chat') }}</option>
+          <option value="new">{{ t('New chat') }}</option>
+        </select>
+        <span v-if="modePending" role="status">{{ t('Wait for the permission mode to save') }}</span>
+        <span v-else-if="failed" role="alert" class="hav-note-error">{{ status === 'unconfirmed' ? statusText : t('Send failed. Try again.') }}</span>
+        <a v-if="failed && destination && destination !== chatId" :href="`/chat/${encodeURIComponent(destination)}`" @click="openDestination">{{ t('Open chat') }}</a>
+        <button type="button" class="btn-small" :disabled="pending" @click="cancelRequest">{{ t('Cancel') }}</button>
+        <button type="button" class="btn-primary" :disabled="!draft.trim() || modePending || pending" @click="sendRequest()">
+          {{ pending ? t('Sending…') : working && target === 'current' ? t('Queue') : t('Send') }}
+        </button>
+      </div>
+    </div>
+    <div v-else-if="scope && (statusText || shortcut || destination)" class="hav-request">
+      <div v-if="shortcut" class="hav-saved">{{ shortcut }}</div>
+      <div class="hav-actions">
+        <span role="status">{{ statusText }}</span>
+        <a v-if="destination && destination !== chatId" :href="`/chat/${encodeURIComponent(destination)}`" @click="openDestination">{{ t('Open chat') }}</a>
+        <template v-if="shortcut">
+          <button class="btn-small" type="button" :disabled="pending" @click="shortcut = ''">{{ t('Dismiss') }}</button>
+          <button class="btn-secondary" type="button" :disabled="pending || modePending || working" @click="sendRequest(true)">{{ t('Run again') }}</button>
+        </template>
+      </div>
+    </div>
   </div>
 </template>
 
 <style scoped>
+.hav-request {
+  border-top: 1px solid var(--border);
+  padding: var(--space-2) var(--space-1);
+  max-height: 55%;
+  overflow: auto;
+  font-size: var(--text-sm);
+  color: var(--fg2);
+}
+.hav-saved { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 5lh; overflow: auto; }
+.hav-remember { display: flex; gap: var(--space-2); align-items: center; min-height: var(--touch); }
+.hav-actions select { max-width: 100%; min-width: 0; min-height: var(--touch); }
+.hav-actions > :first-child { margin-inline-end: auto; }
+.hav-actions a { display: inline-flex; align-items: center; min-height: var(--touch); color: var(--accent); }
+.hav-request textarea {
+  display: block;
+  margin-block: var(--space-2);
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  font: inherit;
+  font-size: max(16px, var(--text-base));
+  background: var(--bg2);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: var(--space-2);
+}
+.hav-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+.hav-actions button { min-width: var(--touch); min-height: var(--touch); }
 .hav {
   display: flex;
   flex-direction: column;
@@ -333,6 +544,7 @@ defineExpose({ sendHighlights, enableComments, clearSelection, setBusy, frameEl 
 @media (max-width: 640px) {
   .hav { padding: var(--space-2) 0 0; }
   .hav-toolbar, .hav .hav-code { padding-inline: var(--space-4); }
+  .hav-request { padding-inline: var(--space-3); }
 }
 /* White background because artifacts are ordinary web pages: a transparent
    frame over the dark PWA shell makes unstyled text unreadable. Artifacts that

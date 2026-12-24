@@ -1,11 +1,10 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, h, nextTick, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
-import { useStorage } from '@vueuse/core'
 import { t } from '@/i18n'
 import { useArtifactIndex } from '../composables/useArtifactIndex'
 import { useHomePinOrderStore } from '../stores/homePinOrder'
-import { artifactPreview, artifactRefreshFailed, type Artifact } from '../lib/artifacts'
+import { artifactRefreshFailed, type Artifact } from '../lib/artifacts'
 import { apiErrorMessage } from '../lib/errorMessage'
 import { formatTime } from '../lib/time'
 import { TASK_COLUMNS } from '../lib/taskBoard'
@@ -40,7 +39,6 @@ const { items, loading, loadError, load, busy, toggle } = useArtifactIndex(props
 const pinOrder = useHomePinOrderStore()
 const { order, keys } = storeToRefs(pinOrder)
 const { setPinned } = pinOrder
-const expanded = useStorage(`${pinOrder.scope}.expanded`, false)
 watch(items, (artifacts, _, cleanup) => {
   if (!artifacts) return
   pinOrder.index = { workspace: props.workspace, artifacts }
@@ -153,23 +151,13 @@ function move(key: string, to: number) {
   dragging.value = ''
   void nextTick(() => strip.value?.querySelectorAll<HTMLButtonElement>('.dots')[to]?.focus())
 }
-function projectName(a: Artifact) {
-  return projects.workspaceProjects.find(p => p.project_id === a.project_id)?.name
-}
 </script>
 
 <template>
-  <section class="home-pins" :class="{ expanded: expanded && pins.length }" :aria-label="t('Pinned')">
+  <section class="home-pins" :aria-label="t('Pinned')">
     <div class="home-pins-head">
       <h2 v-if="pins.length" class="rail-title">{{ t('Pinned') }}</h2>
-      <div class="home-pins-actions">
-        <button v-if="pins.length" class="btn-icon"
-          :aria-label="expanded ? t('Collapse pinned previews') : t('Expand pinned previews')"
-          :aria-expanded="expanded" @click="expanded = !expanded">
-          <AppIcon :name="expanded ? 'list' : 'grid'" />
-        </button>
-        <button ref="add" class="btn-small" aria-haspopup="dialog" @click="openPicker"><span aria-hidden="true">＋</span><span>{{ pins.length ? t('Add') : t('Pin something') }}</span></button>
-      </div>
+      <button ref="add" class="btn-small" aria-haspopup="dialog" @click="openPicker"><span aria-hidden="true">＋</span><span>{{ pins.length ? t('Add') : t('Pin something') }}</span></button>
     </div>
     <p v-if="loadError" role="alert">{{ t('Could not load artifacts.') }} {{ loadError }}
       <button class="btn-small" @click="load">{{ t('Retry') }}</button>
@@ -180,26 +168,19 @@ function projectName(a: Artifact) {
     <p v-if="actionError && !picking" role="alert">{{ actionError }}</p>
     <span v-if="!loadError && (!items || (!pins.length && tasksLoading))" class="sr-only" role="status"
       :aria-label="items ? t('Loading tasks') : t('Loading artifacts…')" />
-    <div ref="strip" :class="{ expanded: expanded && pins.length, list: !expanded }">
+    <div ref="strip" class="list">
       <article v-for="(row, i) in pins" :key="row.key" draggable="true"
         @dragstart.stop="dragging = row.key; $event.dataTransfer?.setData('application/x-ciao-pin', row.key)"
         @dragend="dragging = ''" @dragover.prevent.stop @drop.prevent.stop="move(dragging, i)">
-        <RouterLink class="open" :to="row.path" :title="row.title" draggable="false">
-          <span v-if="expanded && row.artifact" class="thumbnail" aria-hidden="true">
-            <iframe :src="artifactPreview(workspace, row.artifact, true)" sandbox="" loading="lazy"
-              tabindex="-1" inert :title="row.title" />
-          </span>
+        <RouterLink class="open" :to="row.path" :title="row.artifact?.summary || row.title" draggable="false">
           <span class="type"><ActivityGlyph v-if="row.working" kind="working" />
             <AppIcon v-else :name="row.artifact ? 'doc' : row.kind === 'Chat' ? 'comment' : 'task'" />
             {{ t(row.kind) }}</span>
           <strong>{{ row.title }}</strong>
-          <span v-if="expanded && row.detail" class="detail">{{ row.detail }}</span>
           <time>{{ row.meta }}</time>
         </RouterLink>
-        <HomePinMenu :row="row" :index="i" :count="pins.length" :busy="!!busy || loading" :expanded="expanded"
+        <HomePinMenu :row="row" :index="i" :count="pins.length" :busy="!!busy || loading"
           @move="move(row.key, $event)" @remove="change(row, i)" />
-        <RouterLink v-if="expanded && row.artifact && projectName(row.artifact)" class="project-link"
-          :to="`/project/${row.artifact.project_id}`">{{ projectName(row.artifact) }}</RouterLink>
       </article>
     </div>
   </section>
@@ -220,28 +201,18 @@ function projectName(a: Artifact) {
 .home-pins { min-width: 0; color: var(--fg); overflow-wrap: anywhere; }
 .home-pins-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); min-height: 44px; margin-bottom: 6px; }
 .home-pins-head .rail-title { margin: 0; font-size: var(--text-sm); color: var(--fg2); }
-.home-pins-actions { display: flex; align-items: center; gap: 0; }
 .home-pins-head:not(:has(h2)) { margin-bottom: 0; }
-.type { display: flex; gap: var(--space-2); align-items: center; }
 dialog > header { display: flex; gap: var(--space-2); align-items: center; }
-.home-pins-head h2 { margin: 0 auto 0 0; font-size: var(--text-sm); color: var(--fg2); }
 .home-pins .btn-small[aria-haspopup] { background: transparent; border: 0; color: var(--fg2); padding-inline: var(--space-1); }
 .home-pins button[aria-haspopup]:hover { color: var(--accent); }
-button, .project-link { min-height: var(--touch); min-width: var(--touch); white-space: normal; }
-.project-link { grid-column: 1 / -1; display: flex; align-items: center; color: var(--accent); font-size: var(--text-sm); }
+button { min-height: var(--touch); min-width: var(--touch); white-space: normal; }
 article { min-width: 0; display: grid; grid-template-columns: minmax(0,1fr) auto; border-top: 1px solid var(--border); }
-.open { display: grid; min-width: 0; grid-template-columns: minmax(0,1fr); gap: var(--space-1); padding: var(--space-2) 0; color: inherit; text-decoration: none; }
+.open { display: grid; min-width: 0; grid-template-columns: auto minmax(0,1fr); gap: var(--space-1) var(--space-3); padding-block: var(--space-3); color: inherit; text-decoration: none; }
 .open:hover strong { color: var(--accent); }
-.type, time, .detail { color: var(--fg2); font-size: var(--text-sm); }
-.type { gap: var(--space-1); }
-strong, .detail { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
-.list article:first-child, .expanded article:first-child { border-top: 0; }
-.list .open { grid-template-columns: auto minmax(0, 1fr); column-gap: var(--space-3); padding-block: var(--space-3); }
-.list .type { grid-row: span 2; font-size: 0; gap: 0; }
-.list strong { font-size: var(--text-base); font-weight: 600; }
-.expanded { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: var(--space-3); padding-bottom: var(--space-3); }
-.thumbnail { position: relative; aspect-ratio: 1; overflow: hidden; border: 1px solid var(--border); border-radius: var(--radius); background: white; }
-iframe { position: absolute; width: 300%; height: 300%; transform: scale(.333333); transform-origin: top left; pointer-events: none; border: 0; }
+time { color: var(--fg2); font-size: var(--text-sm); }
+.type { display: flex; align-items: center; grid-row: span 2; font-size: 0; color: var(--fg2); }
+strong { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; font-size: var(--text-base); font-weight: 600; }
+.list article:first-child { border-top: 0; }
 dialog { margin: auto; width: min(30rem,92vw); max-height: 75dvh; padding: var(--space-4); background: var(--bg); color: var(--fg); border: 1px solid var(--border); border-radius: var(--radius); }
 dialog::backdrop { background: rgb(0 0 0 / 45%); }
 </style>

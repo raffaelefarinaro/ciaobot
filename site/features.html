@@ -7,6 +7,12 @@
   <title>What Ciaobot does · Ciaobot</title>
   <meta name="description" content="Projects, documents, memory, automations and remote access, using the AI agents you already have.">
   <link rel="canonical" href="https://www.raffaelefarinaro.com/ciaobot/features.html">
+  <!-- alternates -->
+  <link rel="alternate" hreflang="en" href="https://www.raffaelefarinaro.com/ciaobot/features.html">
+  <link rel="alternate" hreflang="it" href="https://www.raffaelefarinaro.com/ciaobot/it/features.html">
+  <link rel="alternate" hreflang="x-default" href="https://www.raffaelefarinaro.com/ciaobot/features.html">
+  <meta property="og:locale" content="en_US">
+  <!-- /alternates -->
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Ciaobot">
   <meta property="og:title" content="Features · Ciaobot">
@@ -38,8 +44,15 @@
         <a href="ios.html">iPhone app</a>
         <a href="https://github.com/raffaelefarinaro/ciaobot">GitHub</a>
       </nav>
-      <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch colour theme"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10 3a7 7 0 0 1 0 14z" fill="currentColor"/></svg></button>
-      <button class="menu-toggle" type="button" data-menu-toggle aria-controls="site-nav" aria-expanded="false" aria-label="Open menu"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path d="M3 5.5h14M3 10h14M3 14.5h14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></button>
+      <details class="language-menu" data-language-menu>
+        <summary aria-label="Choose language"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><g fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="10" cy="10" r="7"/><ellipse cx="10" cy="10" rx="3" ry="7"/><path d="M3 10h14"/></g></svg></summary>
+        <div class="language-list"><!-- languages -->
+          <a href="features.html" lang="en" hreflang="en" aria-current="page">English</a>
+          <a href="it/features.html" lang="it" hreflang="it">Italiano</a>
+        <!-- /languages --></div>
+      </details>
+      <button class="theme-toggle" type="button" data-theme-toggle data-label-dark="Switch to dark mode" data-label-light="Switch to light mode" aria-label="Switch colour theme"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10 3a7 7 0 0 1 0 14z" fill="currentColor"/></svg></button>
+      <button class="menu-toggle" type="button" data-menu-toggle aria-controls="site-nav" aria-expanded="false" data-label-open="Open menu" data-label-close="Close menu" aria-label="Open menu"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path d="M3 5.5h14M3 10h14M3 14.5h14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></button>
     </div>
   </header>
 
@@ -56,13 +69,14 @@
       <div class="feat-rows">
         <div class="feat-row" id="shortcut">
           <h3>New Chat on Mac</h3>
-          <p>Press Option–Command–K in any app while Ciaobot is running. Press it again to hide New Chat and keep your draft.</p>
+          <p>With Ciaobot for Mac 2.3.0 or later running, press Option–Command–K in any app. Press it again to hide New Chat and keep your draft.</p>
           <a href="releases.html#shortcut">Watch the shortcut →</a>
         </div>
         <div class="feat-row" id="voice">
           <h3 id="listen">Speaking to Ciaobot</h3>
-          <p>In the Mac app, stop dictation to review your message before sending. For a spoken conversation, start voice mode with an empty message box.</p>
+          <p>In Ciaobot for Mac 2.3.0 or later, stop dictation to review your message before sending. For a spoken conversation, start voice mode with an empty message box. Voice and the Quick Actions widget are in preview on iPhone and iPad.</p>
           <a href="releases.html#dictation">Watch dictation →</a>
+          <a href="releases.html#mobile-voice">Preview iPhone voice settings →</a>
           <a href="releases.html#voice">Watch voice mode →</a>
         </div>
         <div class="feat-row" id="widgets">
@@ -72,13 +86,19 @@
         </div>
         <div class="feat-row" id="organise">
           <h3>Workspaces, projects and chats</h3>
-          <p>Separate areas of your life, projects that carry their context, and one chat per task. Home shows what needs you.</p>
+          <p>Separate areas of your life, projects that carry their context, and one chat per task. Choose <strong>Pin to Home</strong> from a chat’s sidebar menu to keep it handy. Under <strong>Needs you</strong>, open a chat marked <strong>Review command</strong> to check the suggestion before running it.</p>
           <a href="#structure">How it is organised <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true" focusable="false"><path d="M4 10h12m-5-5 5 5-5 5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></a>
         </div>
         <div class="feat-row" id="code">
           <h3>Code mode</h3>
           <p>Link a project to a Git repository and its chats follow the repo's own rules, while notes and memory stay in Ciaobot.</p>
           
+        </div>
+        <div class="feat-row" id="artifacts">
+          <h3>Artifacts</h3>
+          <p>Save a dashboard and refine it in the same chat. Pin it alongside chats and tasks on Home. Open <strong>Manage</strong> to schedule updates and review files and activity while keeping the preview visible.</p>
+          <a href="releases.html#artifact-chat">Watch the dashboard preview →</a>
+          <a href="releases.html#artifact-home">See how to pin it to Home →</a>
         </div>
         <div class="feat-row" id="documents">
           <h3>Documents side by side</h3>
@@ -119,7 +139,7 @@
         </div>
         <div class="feat-row" id="devices">
           <h3>From any device</h3>
-          <p>Run it on one Mac or server and use it from your phone, tablet or another computer, installed from the browser.</p>
+          <p>Run it on a Mac or server and install it from the browser on your phone, tablet or another computer. In the Mac app, switch between saved servers in the title bar or use the gear to manage them.</p>
           <a href="remote.html">Use it from anywhere <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true" focusable="false"><path d="M4 10h12m-5-5 5 5-5 5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></a>
         </div>
       </div>

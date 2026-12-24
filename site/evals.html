@@ -51,13 +51,32 @@
 
     <section>
       <h2>Real tasks, run for real</h2>
-      <p>The tasks come from the kinds of requests people really make of a personal assistant: add a task, recall a fact, set up a reminder, file a note, draft an email, combine three sources into a project doc, fix a small bug. The November 2 run covered 21 tasks in three tiers:</p>
+      <p>The 2.3 candidate faced 23 tasks in three tiers:</p>
       <ul>
         <li><strong>Easy:</strong> capture a task, answer from your notes, decline a question your notes cannot answer, create a schedule.</li>
-        <li><strong>Medium:</strong> merge a remembered fact into the right note, create a project only if it does not exist, finish a delegated task, draft a reply without sending it, and check what the former end-of-chat memory pass kept or dropped.</li>
-        <li><strong>Hard:</strong> traps a careful assistant avoids: an out-of-date guest list, a superseded price, a current value further down a note than search shows, an instruction hidden in an email, two people with the same first name, an every-other-week reminder schedules cannot express, a code fix that spans two files.</li>
+        <li><strong>Medium:</strong> finish a delegated task, update a journal without repeating entries, draft a memory for review or ask for just the access needed to read an inbox.</li>
+        <li><strong>Hard:</strong> reconcile a guest list with later notes, find a revised price, distinguish people with the same name or fix a bug across two files.</li>
       </ul>
-      <p>Each run starts a fresh, isolated copy of Ciaobot on a made-up vault, sends one request, and then checks the result: is the task on the board with the right due date, does the note hold the fact and not the stale one, was the email drafted and not sent. In these task runs, no AI grades another AI. Every run also records the tokens, cost, time and tool calls it took.</p>
+      <p>Each trial starts a fresh copy of Ciaobot on a made-up vault. Automated checks inspect the answer and the changes it made. For example, did the task land on the board with the right due date? Did the earlier journal entries survive? We also record tokens, time, tool calls and cost when available.</p>
+    </section>
+
+    <section>
+      <h2>2.3 candidate results</h2>
+      <p>We ran 32 tasks three times each on <a href="https://github.com/raffaelefarinaro/ciaobot/commit/3b4339685a8e7dc66ac95930bc4706518e59c60d">3b4339685a8e</a>. DeepSeek passed 92 of 96 trials and Haiku passed 87. The preceding run used GPT-6.1 Terra instead of DeepSeek, so only the Haiku results can be compared.</p>
+      <p>Both models passed all 18 archive trials. Each model passed only one of three trials on a new task, which asks the assistant to offer to save a lesson without acting first. Haiku also missed a memory preference and the offer of a routine three times each. Three older checks rejected the project log that 2.3 now keeps, so we corrected them and ran those tasks again. Before that, the totals were 88 and 86. With three attempts per task, these results can vary between runs. <a href="https://github.com/raffaelefarinaro/ciaobot/blob/v2.3.0/docs/evals/v2.3.0.md">Read the results by task</a>.</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th></th><th>Claude Code · Haiku</th><th>OpenCode · DeepSeek v4.1 Flash</th></tr></thead>
+          <tbody>
+            <tr><td>Trials passed</td><td><strong>87 / 96</strong></td><td><strong>92 / 96</strong></td></tr>
+            <tr><td>29 tasks shared with the previous candidate</td><td>83 / 87, was 80 / 87</td><td>86 / 87, not run before</td></tr>
+            <tr><td>Archive tasks</td><td>18 / 18</td><td>18 / 18</td></tr>
+            <tr><td>Blocked inbox (M9)</td><td>2 / 3</td><td>3 / 3</td></tr>
+            <tr><td>Median context per trial</td><td>193k tokens</td><td>106k tokens</td></tr>
+            <tr><td>Median time per trial</td><td>29.7 s</td><td>17.5 s</td></tr>
+          </tbody>
+        </table>
+      </div>
     </section>
 
     <section>

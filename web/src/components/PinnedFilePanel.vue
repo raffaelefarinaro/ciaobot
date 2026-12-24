@@ -151,6 +151,7 @@
         <HtmlArtifactViewer
           v-else-if="kind === 'html' && !isEditingText"
           ref="artifactViewerRef"
+          :chat-id="projectsStore.activeChatId || ''"
           :file-path="cleanPath"
           :display-title="headerTitle"
           :reload-token="imageTimestamp"
@@ -348,7 +349,7 @@
       <button
         v-if="commentTrigger"
         class="pfp-comment-trigger"
-        :style="{ top: commentTrigger.top + 'px', left: commentTrigger.left + 'px' }"
+        :style="commentTriggerStyle(commentTrigger)"
         @mousedown.prevent
         @click="onCommentTriggerClick"
         type="button"
@@ -384,6 +385,7 @@ import { fileLoadErrorMessage, imageLoadErrorMessage, workspaceFileDisplayUrl, w
 import { workspaceDownloadHref } from '../lib/filePaths'
 import { useHoverPinPopover } from '../composables/useHoverPinPopover'
 import { useFileComments } from '../composables/useFileComments'
+import { commentTriggerStyle } from '../lib/popoverAnchor'
 import { useTypeToComment } from '../composables/useTypeToComment'
 import { useArtifactSelection } from '../composables/useArtifactSelection'
 import type { ArtifactHighlight } from '../lib/artifactBridge'
@@ -1364,7 +1366,8 @@ watch(
 // model turn finishing mid-sentence never throws the work away — and then run
 // once the panel is idle again, so the view never stays silently stale.
 const isBusyAuthoring = computed(
-  () => isEditingText.value || commentDraft.value !== null || editingCommentId.value !== null,
+  () => isEditingText.value || commentDraft.value !== null || editingCommentId.value !== null
+    || !!artifactViewerRef.value?.reviewing,
 )
 watch(isBusyAuthoring, (busy) => {
   if (busy || !deferredReload.value) return

@@ -93,83 +93,86 @@
               <HomeStalledChats v-if="entry.key === 'needsYou' && isActiveLane(lane) && entry.chats.some(chat => store.chatStalled(chat.chat_id))" :chats="entry.chats" />
               <div v-for="chat in entry.key === 'quiet' && isActiveLane(lane) && !showAll
                 ? entry.chats.slice(0, RECENT_LIMIT) : entry.chats" :key="chat.chat_id" class="chat-line">
-                <ListRow
-                  class="home-chat-item"
-                  :class="[`home-chat-item--${entry.key}`, { remote: chat.local === false }]"
-                  :data-workspace-color="colorOf(chat)"
-                  :disabled="chat.local === false"
-                  :title="homeRowTitle(chat)"
-                  @click="chat.local !== false && store.switchChat(chat.chat_id)"
-                >
-                  <template #heading>
-                    <span
-                      v-if="chat.title_status === 'pending'"
-                      class="title-shimmer"
-                      aria-hidden="true"
-                      :title="t('Naming conversation')"
-                    />
-                    <span
-                      v-else
-                      class="list-row-title home-chat-title"
-                      :class="{ 'home-chat-title--unread': store.chatUnread(chat.chat_id) > 0 }"
-                    >{{ chat.title }}</span>
-                    <!-- A bare span is role=generic, which cannot be named: the
-                         bar is hidden from assistive tech and the name travels
-                         as text beside it. -->
-                    <span v-if="chat.title_status === 'pending'" class="sr-only">{{ t('Naming conversation') }}</span>
-                    <span
-                      v-if="taskSignals.isTaskChat(chat)"
-                      class="home-chat-task"
-                      :title="taskBadgeTitle(chat)"
-                    ><TaskGlyph /></span>
-                    <!-- A plain span cannot be named, so the relation also reads
-                         as text: in the row title for a pointer, and here for AT. -->
-                    <span v-if="taskSignals.isTaskChat(chat)" class="sr-only">, {{ taskBadgeTitle(chat) }}</span>
-                  </template>
-                  <!-- Project plus a status phrase read from the same signals
-                       that sorted the row into its tier, so the sub-line can
-                       never claim more than the tier heading above it. -->
-                  <template #sub>
-                    <!-- One group, so the status's separator still follows its
-                         sibling. Code mode is the project's: the glyph follows
-                         the project name, and the repository is named in text
-                         for AT. -->
-                    <span v-if="store.projectFor(chat.chat_id)?.name" class="home-chat-project-group">
-                      <span class="home-chat-project">{{ store.projectFor(chat.chat_id)?.name }}</span>
-                      <template v-if="inCodeMode(store.projectFor(chat.chat_id)?.repo)">
-                        <CodeMark :repo="store.projectFor(chat.chat_id)?.repo" />
-                        <span class="sr-only">, {{ projectCodeTitle(store.projectFor(chat.chat_id)!.repo!) }}</span>
-                      </template>
-                    </span>
-                    <span v-if="entry.key !== 'quiet' || taskSignals.isTaskChat(chat) || !store.chatLastSnippet(chat.chat_id)"
-                      class="home-chat-status">{{ statusPhrase(entry.key, chat) }}</span>
-                    <span v-if="chat.local === false" class="remote-chip">{{ t('remote') }}</span>
-                  </template>
-                  <template #detail>
-                    <span v-if="reviewCommand(chat)" class="home-command-review">
-                      {{ t('Review command') }} <span aria-hidden="true">→</span>
-                    </span>
-                    <span v-if="entry.key === 'needsYou' && store.chatPendingQuestion(chat.chat_id)" class="home-chat-question">
-                      {{ store.chatPendingQuestion(chat.chat_id) }}
-                    </span>
-                    <span v-if="entry.key === 'needsYou' && store.chatNeedsManualRetry(chat)" class="home-chat-question">
-                      <template v-if="chat.last_error">{{ chat.last_error }} · </template>{{ t('Review') }}
-                    </span>
-                    <span v-if="(entry.key === 'unread' || entry.key === 'quiet') && store.chatLastSnippet(chat.chat_id)" class="home-chat-snippet">
-                      {{ store.chatLastSnippet(chat.chat_id) }}
-                    </span>
-                  </template>
-                  <template #end>
-                    <ChatSignals
-                      :chat-id="chat.chat_id"
-                      density="row"
-                      :hue="colorOf(chat)"
-                    />
-                    <span class="list-row-when home-chat-time">{{ relativeActivity(chat) }}</span>
-                  </template>
-                </ListRow>
-                <div v-if="entry.key === 'needsYou' && isActiveLane(lane) && chat.local !== false && !reviewCommand(chat)"
-                  class="home-answer" @vue:before-unmount="reviewCommand(chat) && returnAnswerFocus($event)">
+                <div class="home-chat-row">
+                  <ListRow
+                    class="home-chat-item"
+                    :class="[`home-chat-item--${entry.key}`, { remote: chat.local === false }]"
+                    :data-workspace-color="colorOf(chat)"
+                    :disabled="chat.local === false"
+                    :title="homeRowTitle(chat)"
+                    @click="chat.local !== false && store.switchChat(chat.chat_id)"
+                  >
+                    <template #heading>
+                      <span
+                        v-if="chat.title_status === 'pending'"
+                        class="title-shimmer"
+                        aria-hidden="true"
+                        :title="t('Naming conversation')"
+                      />
+                      <span
+                        v-else
+                        class="list-row-title home-chat-title"
+                        :class="{ 'home-chat-title--unread': store.chatUnread(chat.chat_id) > 0 }"
+                      >{{ chat.title }}</span>
+                      <!-- A bare span is role=generic, which cannot be named: the
+                           bar is hidden from assistive tech and the name travels
+                           as text beside it. -->
+                      <span v-if="chat.title_status === 'pending'" class="sr-only">{{ t('Naming conversation') }}</span>
+                      <span
+                        v-if="taskSignals.isTaskChat(chat)"
+                        class="home-chat-task"
+                        :title="taskBadgeTitle(chat)"
+                      ><TaskGlyph /></span>
+                      <!-- A plain span cannot be named, so the relation also reads
+                           as text: in the row title for a pointer, and here for AT. -->
+                      <span v-if="taskSignals.isTaskChat(chat)" class="sr-only">, {{ taskBadgeTitle(chat) }}</span>
+                    </template>
+                    <!-- Project plus a status phrase read from the same signals
+                         that sorted the row into its tier, so the sub-line can
+                         never claim more than the tier heading above it. -->
+                    <template #sub>
+                      <!-- One group, so the status's separator still follows its
+                           sibling. Code mode is the project's: the glyph follows
+                           the project name, and the repository is named in text
+                           for AT. -->
+                      <span v-if="store.projectFor(chat.chat_id)?.name" class="home-chat-project-group">
+                        <span class="home-chat-project">{{ store.projectFor(chat.chat_id)?.name }}</span>
+                        <template v-if="inCodeMode(store.projectFor(chat.chat_id)?.repo)">
+                          <CodeMark :repo="store.projectFor(chat.chat_id)?.repo" />
+                          <span class="sr-only">, {{ projectCodeTitle(store.projectFor(chat.chat_id)!.repo!) }}</span>
+                        </template>
+                      </span>
+                      <span v-if="entry.key !== 'quiet' || taskSignals.isTaskChat(chat) || !store.chatLastSnippet(chat.chat_id)"
+                        class="home-chat-status">{{ statusPhrase(entry.key, chat) }}</span>
+                      <span v-if="chat.local === false" class="remote-chip">{{ t('remote') }}</span>
+                    </template>
+                    <template #detail>
+                      <span v-if="rowReview(chat)" class="home-command-review">
+                        {{ rowReview(chat) }}<span aria-hidden="true">&nbsp;→</span>
+                      </span>
+                      <span v-if="entry.key === 'needsYou' && store.chatPendingQuestion(chat.chat_id)" class="home-chat-question">
+                        {{ store.chatPendingQuestion(chat.chat_id) }}
+                      </span>
+                      <span v-if="entry.key === 'needsYou' && store.chatNeedsManualRetry(chat)" class="home-chat-question">
+                        <template v-if="chat.last_error">{{ chat.last_error }} · </template>{{ t('Review') }}
+                      </span>
+                      <span v-if="(entry.key === 'unread' || entry.key === 'quiet') && store.chatLastSnippet(chat.chat_id)" class="home-chat-snippet">
+                        {{ store.chatLastSnippet(chat.chat_id) }}
+                      </span>
+                    </template>
+                    <template #end>
+                      <ChatSignals
+                        :chat-id="chat.chat_id"
+                        density="row"
+                        :hue="colorOf(chat)"
+                      />
+                      <span class="list-row-when home-chat-time">{{ relativeActivity(chat) }}</span>
+                    </template>
+                  </ListRow>
+                  <HomeChatActions v-if="chat.local !== false" :chat="chat" :working="entry.key === 'working'" @act="runRowAction" />
+                </div>
+                <div v-if="entry.key === 'needsYou' && isActiveLane(lane) && chat.local !== false && !rowReview(chat)"
+                  class="home-answer" @vue:before-unmount="rowReview(chat) && returnAnswerFocus($event)">
                   <HomeAnswer :chat-id="chat.chat_id" />
                 </div>
               </div>
@@ -221,10 +224,11 @@
 
 <script setup lang="ts">
 import { formatLocale, t } from '@/i18n'
-import { computed, defineAsyncComponent, ref, watch, type VNode } from 'vue'
+import { computed, defineAsyncComponent, nextTick, ref, watch, type VNode } from 'vue'
 import { DEFAULT_CHAT_TITLE, useProjectStore } from '../stores/projects'
 import type { ChatInfo, ProjectInfo } from '../lib/types'
 import { isCareChat } from '../lib/automationWorkspace'
+import { SYSTEM_SETTING_TITLES } from '../lib/chatActions'
 import { chatActivityTimestamp, groupHomeTiers, hasAutomaticRetry, type HomeTierKey, type HomeTiers } from '../lib/homeLanes'
 import type { MemoryInsight } from '../lib/memoryInsights'
 import { formatRelative } from '../lib/relativeTime'
@@ -236,6 +240,7 @@ import { useTaskSignalsStore } from '../stores/taskSignals'
 import { inCodeMode, projectCodeTitle } from '../lib/repo'
 import CodeMark from './CodeMark.vue'
 import ChatSignals from './ChatSignals.vue'
+import HomeChatActions from './HomeChatActions.vue'
 import ListRow from './ListRow.vue'
 import SkeletonLoader from './SkeletonLoader.vue'
 import { roamFocus } from '../lib/listRoaming'
@@ -546,7 +551,7 @@ function statusPhrase(tier: HomeTierKey, chat: ChatInfo): string {
     if (tier === 'working' || task.attempt_state === 'running') return t('working')
   }
   if (tier === 'needsYou' && store.chatStalled(chat.chat_id)) return t('not responding since {time}').replace('{time}', formatTime(store.chatStalled(chat.chat_id)!.since))
-  if (tier === 'needsYou' && reviewCommand(chat)) return ''
+  if (tier === 'needsYou' && rowReview(chat)) return ''
   return tier === 'working' ? workingPhrase(chat) : tierPhrase(tier)
 }
 
@@ -577,10 +582,15 @@ function taskBadgeTitle(chat: ChatInfo): string {
 
 // A sole suggestion is already revealed by the chat's NeedsYouStack on open.
 // Keep HomeAnswer and the status for mixed requests or a command in progress.
-function reviewCommand(chat: ChatInfo): boolean {
+function rowReview(chat: ChatInfo): string {
   const actions = store.chatActions[chat.chat_id]
-  return chat.local !== false && actions?.length === 1 && actions[0].kind === 'command'
-    && actions[0].state === 'open' && !store.chatNeedsInput(chat.chat_id) && !store.chatNeedsManualRetry(chat)
+  if (chat.local === false || actions?.length !== 1 || actions[0].state !== 'open'
+    || store.chatNeedsInput(chat.chat_id) || store.chatNeedsManualRetry(chat)) return ''
+  const [action] = actions
+  if (action.kind === 'command') return t('Review command')
+  if (action.kind !== 'system_setting') return ''
+  const setting = SYSTEM_SETTING_TITLES[action.params.setting ?? '']
+  return typeof setting === 'string' ? t('Review {setting}').replace('{setting}', t(setting)) : t('Review')
 }
 
 // Check ownership immediately before removal, while the focused control still
@@ -624,7 +634,22 @@ function onArrow(key: string): boolean {
   // chat. Anchor to the lane the user is actually looking at — the lane holding
   // that focus, or the active workspace's lane — instead of whichever lane
   // comes first in DOM order.
-  return roamFocus(model, key, laneAxis() === 'vertical' ? 'rows' : 'columns', () => ({ group: anchorLaneIndex(model), item: -1 }))
+  // From a row's quick actions, arrows move on from that row.
+  const active = document.activeElement?.closest('.home-chat-row')?.querySelector('.home-chat-item') ?? document.activeElement
+  return roamFocus(model, key, laneAxis() === 'vertical' ? 'rows' : 'columns', () => ({ group: anchorLaneIndex(model), item: -1 }), active)
+}
+
+// Marking read, marking unread and archiving all take the row out of its place.
+// From the keyboard, hand focus to the next row so a list can be worked through.
+async function runRowAction(event: MouseEvent, run: () => Promise<unknown>): Promise<void> {
+  const row = (event.currentTarget as HTMLElement).closest('.home-chat-row')?.querySelector<HTMLElement>('.home-chat-item')
+  const rows = focusableLanes().flat()
+  const at = row ? rows.indexOf(row) : -1
+  const neighbours = event.detail === 0 && at >= 0 ? [...rows.slice(at + 1), ...rows.slice(0, at).reverse()] : []
+  await run()
+  await nextTick()
+  if (row?.isConnected || (document.activeElement && document.activeElement !== document.body)) return
+  neighbours.find(item => item.isConnected)?.focus()
 }
 
 // The grid is a single column now, but rescue lanes (stale or unknown
@@ -923,6 +948,17 @@ defineExpose({ onArrow })
   border-bottom-color: transparent;
   border-radius: var(--radius);
 }
+/* Quick actions take the place of the time while the row is hovered or holds
+   keyboard focus. The end column always keeps their width, so nothing moves. */
+.home-chat-row { position: relative; min-width: 0; }
+.home-chat-row:has(:focus-visible) :deep(.home-chat-actions) { visibility: visible; opacity: 1; pointer-events: auto; }
+.home-chat-row:has(:focus-visible) .home-chat-item :deep(.list-row-end) { visibility: hidden; }
+@media (hover: hover) {
+  .home-chat-row .home-chat-item :deep(.list-row-end) { min-width: 68px; }
+  .home-chat-row:hover :deep(.home-chat-actions) { visibility: visible; opacity: 1; pointer-events: auto; }
+  .home-chat-row:hover .home-chat-item:not(:disabled) :deep(.list-row-end) { visibility: hidden; }
+  .home-chat-row:hover .home-chat-item:not(:disabled):not(:active) { background: var(--row-highlight, var(--bg3)); }
+}
 @media (hover: hover) {
   .home-chat-item:hover:not(:disabled):not(:active) {
     background: var(--row-highlight, var(--bg3));
@@ -1073,6 +1109,11 @@ defineExpose({ onArrow })
     grid-area: 1 / 2 / 3;
     align-self: center;
   }
+}
+
+/* Keep the pulse at the timestamp's right edge as other signals appear. */
+.home-chat-item :deep(.chat-signal--working) {
+  order: 1;
 }
 
 .home-chat-time {

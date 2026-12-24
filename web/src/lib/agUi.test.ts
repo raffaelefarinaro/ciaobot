@@ -6,6 +6,42 @@ import { toolCall } from '../test/agUiFixtures'
 import type { ChatEvent } from './agUi'
 import { latestContextUsage } from './contextUsage'
 
+test.each([1, 2])('replay respects the authored repeat count (%i) when a link target changes', copies => {
+  // A long filename can look like an opaque token in one delta. The saved
+  // result was sanitized as a whole Markdown line, with the link intact.
+  const before = '**Report ready.** See [chart](images/'
+  const after = '.png).\n\nNorth: 17. South: 17.'
+  const answer = Array(copies).fill(before + 'sample-north-and-south-regional-population-chart' + after).join('\n\n')
+  const chunks = Array.from({ length: copies }, (_, i) => [i ? '\n\n' + before : before, '[redacted]', after]).flat()
+  const rows = historyRows([
+    { type: E.RUN_STARTED, threadId: 'chat', runId: 'r' },
+    ...chunks.map(delta => ({ type: E.TEXT_MESSAGE_CONTENT, messageId: 'm', delta })),
+    { type: E.RUN_FINISHED, threadId: 'chat', runId: 'r', result: { text: answer } },
+  ] as ChatEvent[])
+  expect(rows.map(row => row.content)).toEqual([answer])
+})
+
+test('replay retains streamed text when a turn has no answer or ends in a diagnostic', () => {
+  const stream = { type: E.TEXT_MESSAGE_CONTENT, messageId: 'm', delta: 'Partial response.' }
+  const finish = { type: E.RUN_FINISHED, threadId: 'chat', runId: 'r' }
+  const replay = (result: object) => historyRows([stream, { ...finish, result }] as ChatEvent[]).at(-1)?.content
+  expect(replay({ text: '' })).toBe('Partial response.')
+  expect(replay({ text: 'Stopped.', stopped: true })).toBe('Stopped.\n\nPartial response.')
+})
+
+test('only successful artifact saves become file cards on replay', () => {
+  const artifact = { id: 'sales', title: 'Regional sales', action: 'edited' }
+  const rows = historyRows([
+    { type: 'RUN_STARTED', threadId: 'chat', runId: 'run' },
+    ...[ { artifact }, { artifact, is_error: true }, { artifact: { ...artifact, id: '../bad' } } ]
+      .map((ciao, i) => ({ type: 'TOOL_CALL_RESULT', messageId: `m${i}`, toolCallId: `c${i}`, content: '', ciao })),
+    { type: 'RUN_FINISHED', threadId: 'chat', runId: 'run', result: { text: 'Updated' } },
+  ] as ChatEvent[])
+  expect(rows.filter(row => row.tool_name === '_filecard')).toMatchObject([{
+    file_path: 'Artifacts/active/sales/index.html', tool: 'artifact', content: 'Regional sales', action: 'edited',
+  }])
+})
+
 test('replay folds repeated completion ticks but keeps separate compactions', () => {
   const status = { type: 'CUSTOM', name: 'ciao.status', value: { message: 'Compacted context' } }
   const replay = (ticks: number) => historyRows([

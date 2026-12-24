@@ -7,10 +7,11 @@ description: Keep Ciaobot current between releases — check every dependency an
 
 > Contributor/project skill — lives in the repo's workspace `skills/` folder, **not** `ciao/stock/skills/`. It is for people working *on* Ciaobot and is deliberately not packaged or shipped to end-user installs. `ciao sync-skills` mirrors it into the runtime-discovered `.claude/skills/` catalog. Don't move it into `ciao/stock/`.
 
-The standing checks that keep the repo honest **between** releases. The release
-skill (`/ciao-release`) deliberately does none of this — it cuts, it verifies,
-it ships, and it does not fix. Anything upkeep finds becomes a commit on
-`develop`, reviewed on its own PR.
+Run these checks between releases and whenever `/ciao-release` prepares a
+candidate. For a refresh, use the release PR's reviewed SHA to identify
+affected checks and retry outstanding ones. Run the full pass if the baseline
+is missing. Report findings in the release PR and keep maintenance changes
+on their own reviewed PRs against `develop`.
 
 Two things to keep straight:
 
@@ -257,6 +258,13 @@ shipped without one.
 `.github/workflows/pages.yml` on any push to `main` that touches `site/**`. So a
 wrong claim goes live the moment it merges, and `workflow_dispatch` means a fix
 does not need a release.
+
+`site/index.html` and `site/features.html` are also published in the languages
+listed in `scripts/site_i18n.py`. Never edit the pages in `site/<code>/`. After
+changing the English text, update `scripts/site_i18n/<code>.json` and run
+`python scripts/site_i18n.py`; `tests/test_site_i18n.py` fails until every
+language matches. Use the app's own labels from `web/src/i18n/catalogs/`, and
+have a native speaker read a new language before it is published.
 
 Only its links and a few fixed strings are tested
 (`tests/test_documentation_navigation.py`). Nothing compares its claims to the code it

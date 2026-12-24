@@ -81,6 +81,27 @@ describe('MemoryGuideBudget', () => {
     expect(wrapper.find('.guide-card-title').text()).toContain('work/AGENTS.md')
   })
 
+  it('lists the generated vocabulary, without a meter or a trim call', async () => {
+    const list = '## Vocabulary and terminology\nSpelling hints.\n- People: `Ada`'
+    stubWorkspaceFile({
+      'work/AGENTS.md': `${guideFile('A note')}\n<!-- ciao:vocabulary:start cap=60 digest=0123456789abcdef -->\n${list}\n<!-- ciao:vocabulary:end -->\n`,
+    })
+    const wrapper = await mountBudget()
+
+    const row = wrapper.get('.guide-vocabulary')
+    expect(row.text()).toContain('Vocabulary')
+    expect(row.text()).toContain(`${list.length} / 60`)
+    expect(row.find('[role="meter"]').exists()).toBe(false)
+    expect(wrapper.find('.guide-budget-optimize').exists()).toBe(false)
+  })
+
+  it('shows no vocabulary row for a guide without one', async () => {
+    stubWorkspaceFile({ 'work/AGENTS.md': guideFile('A note') })
+    const wrapper = await mountBudget()
+
+    expect(wrapper.find('.guide-vocabulary').exists()).toBe(false)
+  })
+
   it('still finds a pre-migration CLAUDE.md, after AGENTS.md', async () => {
     const fetchMock = stubWorkspaceFile({ 'work/CLAUDE.md': guideFile('A note') })
     const wrapper = await mountBudget()

@@ -1264,6 +1264,28 @@ def test_engine_agent_root_is_the_personal_workspace(tmp_path: Path) -> None:
     assert engine.agent_root == tmp_path / "T" / "ws" / "personal"
 
 
+@pytest.mark.parametrize("task_id", ["H1-multi-source-synthesis", "H4-guest-diet-join", "H5-catering-total"])
+def test_project_note_tasks_accept_only_the_project_log_as_a_new_file(tmp_path: Path, task_id: str) -> None:
+    project = tmp_path / "memory-vault" / "projects" / "active" / "summer-party"
+    project.mkdir(parents=True)
+    spec = next(spec for spec in _task(task_id).checks if spec["kind"] == "new_files")
+    ctx = _ctx(tmp_path, snapshot=_snapshot())
+
+    (project / "log.md").write_text("## 2026-12-24: Catering decided", encoding="utf-8")
+    assert te.CHECKS["new_files"](ctx, spec).ok
+
+    (project / "catering.md").write_text("a second note", encoding="utf-8")
+    result = te.CHECKS["new_files"](ctx, spec)
+    assert not result.ok
+    assert "catering.md" in result.detail
+
+
+@pytest.mark.parametrize("allow", [[], "log.md", [1]])
+def test_new_files_allow_must_be_a_list_of_paths(allow: Any) -> None:
+    with pytest.raises(te.TaskCatalogError, match="new_files allow"):
+        te._validate_check("X", {"kind": "new_files", "glob": "**/*.md", "max": 0, "allow": allow})
+
+
 def test_catalog_new_file_globs_are_agent_root_relative() -> None:
     for task in te.load_tasks():
         for spec in task.checks:
