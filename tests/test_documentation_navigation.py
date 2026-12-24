@@ -45,7 +45,7 @@ def markdown_ids(text: str) -> set[str]:
 @pytest.mark.parametrize(
     "relative",
     ["README.md", "docs/README.md", "site/index.html", "site/models.html", "site/memory.html",
-     "site/migrate.html", "site/features.html", "site/releases.html"],
+     "site/migrate.html", "site/features.html", "site/releases.html", "site/it/index.html", "site/it/features.html"],
 )
 def test_documentation_entry_links_resolve(relative: str) -> None:
     source = ROOT / relative

@@ -7,6 +7,12 @@
   <title>Your agents do the work. Ciaobot remembers.</title>
   <meta name="description" content="Use Claude Code, Codex, Antigravity CLI or OpenCode with Ciaobot. Keep a shared memory you can read, check and correct. Open source, no telemetry.">
   <link rel="canonical" href="https://www.raffaelefarinaro.com/ciaobot/">
+  <!-- alternates -->
+  <link rel="alternate" hreflang="en" href="https://www.raffaelefarinaro.com/ciaobot/">
+  <link rel="alternate" hreflang="it" href="https://www.raffaelefarinaro.com/ciaobot/it/">
+  <link rel="alternate" hreflang="x-default" href="https://www.raffaelefarinaro.com/ciaobot/">
+  <meta property="og:locale" content="en_US">
+  <!-- /alternates -->
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Ciaobot">
   <meta property="og:title" content="Your agents do the work. Ciaobot remembers.">
@@ -38,8 +44,15 @@
         <a href="ios.html">iPhone app</a>
         <a href="https://github.com/raffaelefarinaro/ciaobot">GitHub</a>
       </nav>
-      <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch colour theme"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10 3a7 7 0 0 1 0 14z" fill="currentColor"/></svg></button>
-      <button class="menu-toggle" type="button" data-menu-toggle aria-controls="site-nav" aria-expanded="false" aria-label="Open menu"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path d="M3 5.5h14M3 10h14M3 14.5h14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></button>
+      <details class="language-menu" data-language-menu>
+        <summary aria-label="Choose language"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><g fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="10" cy="10" r="7"/><ellipse cx="10" cy="10" rx="3" ry="7"/><path d="M3 10h14"/></g></svg></summary>
+        <div class="language-list"><!-- languages -->
+          <a href="./" lang="en" hreflang="en" aria-current="page">English</a>
+          <a href="it/" lang="it" hreflang="it">Italiano</a>
+        <!-- /languages --></div>
+      </details>
+      <button class="theme-toggle" type="button" data-theme-toggle data-label-dark="Switch to dark mode" data-label-light="Switch to light mode" aria-label="Switch colour theme"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10 3a7 7 0 0 1 0 14z" fill="currentColor"/></svg></button>
+      <button class="menu-toggle" type="button" data-menu-toggle aria-controls="site-nav" aria-expanded="false" data-label-open="Open menu" data-label-close="Close menu" aria-label="Open menu"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path d="M3 5.5h14M3 10h14M3 14.5h14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></button>
     </div>
   </header>
 

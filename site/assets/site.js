@@ -65,7 +65,9 @@
   }
   document.querySelectorAll('[data-theme-toggle]').forEach(function (button) {
     function label() {
-      button.setAttribute('aria-label', current() === 'light' ? 'Switch to dark mode' : 'Switch to light mode');
+      button.setAttribute('aria-label', current() === 'light'
+        ? button.dataset.labelDark || 'Switch to dark mode'
+        : button.dataset.labelLight || 'Switch to light mode');
     }
     label();
     // Without a stored choice the theme follows the OS, so the label must too.
@@ -197,12 +199,24 @@ function followTarget(draw, reduce) {
   function set(open) {
     header.classList.toggle('is-open', open);
     button.setAttribute('aria-expanded', String(open));
-    button.setAttribute('aria-label', open ? 'Close menu' : 'Open menu');
+    button.setAttribute('aria-label', open
+      ? button.dataset.labelClose || 'Close menu'
+      : button.dataset.labelOpen || 'Open menu');
   }
   button.addEventListener('click', function () { set(!header.classList.contains('is-open')); });
   header.querySelectorAll('.site-nav a').forEach(function (a) { a.addEventListener('click', function () { set(false); }); });
   document.addEventListener('keydown', function (e) {
     if (e.key === 'Escape' && header.classList.contains('is-open')) { set(false); button.focus(); }
+  });
+})();
+
+// Language menu: a click elsewhere or Escape closes it. It opens without JavaScript.
+(function () {
+  var menu = document.querySelector('[data-language-menu]');
+  if (!menu) return;
+  document.addEventListener('click', function (e) { if (!menu.contains(e.target)) menu.open = false; });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && menu.open) { menu.open = false; menu.querySelector('summary').focus(); }
   });
 })();
 

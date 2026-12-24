@@ -259,6 +259,13 @@ shipped without one.
 wrong claim goes live the moment it merges, and `workflow_dispatch` means a fix
 does not need a release.
 
+`site/index.html` and `site/features.html` are also published in the languages
+listed in `scripts/site_i18n.py`. Never edit the pages in `site/<code>/`. After
+changing the English text, update `scripts/site_i18n/<code>.json` and run
+`python scripts/site_i18n.py`; `tests/test_site_i18n.py` fails until every
+language matches. Use the app's own labels from `web/src/i18n/catalogs/`, and
+have a native speaker read a new language before it is published.
+
 Only its links and a few fixed strings are tested
 (`tests/test_documentation_navigation.py`). Nothing compares its claims to the code it
 describes. That is the whole argument for checking it.
