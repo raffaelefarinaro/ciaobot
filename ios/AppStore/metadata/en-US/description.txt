@@ -3,6 +3,8 @@ Ciaobot is a personal AI assistant that runs on your own Mac or Linux computer a
 Connect to your Ciaobot server by scanning the QR code shown in its Settings, or by typing its address, and you get the full Ciaobot experience on iPhone and iPad:
 
 • Chats and projects: start a task, follow a reply as it streams, and pick up any conversation where you left it on the computer.
+• Dictation: speak instead of typing. Your iPhone or iPad turns speech into text on the device, and you can edit it before you send.
+• Listen: hear any reply read aloud on your device, with the passage highlighted as it plays.
 • Memory: browse and search the notes and vault your assistant keeps.
 • Automations and tasks: check scheduled runs and the task board.
 • Notifications: get told when a chat finishes or needs your answer, and reply from the banner.

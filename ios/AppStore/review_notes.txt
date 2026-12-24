@@ -10,4 +10,6 @@ Password: {{REVIEW_PASSWORD}}
 
 The demo server answers with a free AI model, so a reply can take up to a minute. You can open the existing chats, start a new chat from Home and browse Memory. To open the server switcher, go to Home and tap the server name at the top center.
 
+To try dictation, open a chat and tap the microphone next to the send button. Tap the red square to stop, and the text appears in the message field. To hear a reply, tap Listen below it. The microphone is used only for dictation and voice mode, which you start yourself. Speech is processed on the device and audio is never sent to a server.
+
 The camera is used only to scan the pairing QR code that a Ciaobot server shows in Settings > Devices. The app collects no data.

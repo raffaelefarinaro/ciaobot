@@ -163,10 +163,11 @@ release is **submitted** when `asc state` shows a submission in
 `WAITING_FOR_REVIEW`. Report that to `/ciao-release`.
 
 Metadata that did not change (description, keywords, screenshots, age rating,
-category, price, availability) carries over from the previous version. When it
-does change, the API can write it too (`appStoreVersionLocalizations`,
-`appInfos`, `appScreenshotSets`: `APP_IPHONE_67` at 1320×2868 and
-`APP_IPAD_PRO_3GEN_129` at 2064×2752); add a subcommand rather than clicking.
+category, price, availability) carries over from the previous version. Pass
+`--description-file` to `prepare-version` when the description changed. Replace
+screenshots with `asc screenshots <version> APP_IPHONE_67 <files…>` (1320×2868)
+and `APP_IPAD_PRO_3GEN_129` (2064×2752); the files appear in the order given.
+For other fields (`appInfos`) add a subcommand rather than clicking.
 
 ## 6. After approval
 
