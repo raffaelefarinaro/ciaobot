@@ -189,10 +189,15 @@ export function conversationReducer({
     return undefined
   }
 
-  // The open card of a shell call in this turn's timeline, if there is one.
+  // The card of a shell call: in this turn's timeline, else in an earlier turn's row. A
+  // background shell can end in a later stream, and that end still belongs to its row's card.
   function _findShellCard(chatId: string, toolUseId: string): ShellCard | undefined {
     for (const entry of streamingTimeline.value[chatId] || []) {
       if (entry.kind === 'shell' && entry.card.tool_use_id === toolUseId) return entry.card
+    }
+    const rows = messages.value[chatId] || []
+    for (let index = rows.length - 1; index >= 0; index--) {
+      if (rows[index].shell?.tool_use_id === toolUseId) return rows[index].shell
     }
     return undefined
   }
