@@ -30,6 +30,11 @@
 - **Keep this Mac awake:** Turn this on to keep your Mac available for remote chats and scheduled work.
 
 ### Improvements
+- **Home chat rows:** Hover a chat to mark it read or unread, or to archive it.
+- **Artifacts in a chat** open beside the conversation and carry an **Artifact** badge.
+- **Workspace care:** Each item’s action sits on the right, as in Settings.
+- **Voice models:** **Remove** is easier to spot. If a Mac doesn’t have a model yet, the message names that Mac. On iPhone and iPad, a download shows its progress and you can cancel it (1.2.0 build 13 or later).
+- **iPhone and iPad:** The area behind the clock and battery matches your colour theme (1.2.0 build 12 or later).
 - **Long queues:** From three waiting messages, only the next one stays open above the composer. Expand the strip to see the rest.
 - **Long chats** with many tool steps open faster and keep your place while older messages load.
 - **First setup** asks for one vault folder. On Mac, folder buttons open the standard folder chooser.
@@ -68,6 +73,10 @@
 - Confirm individual facts in Memory and return to the discussion behind an unsure answer.
 
 ### Bug fixes
+- **Dictation:** On the automatic setting, Ciaobot uses Apple dictation when Fluid Speech Pro doesn’t support your interface language. Settings → Voice tells you when a model doesn’t cover it.
+- **Shared brains:** You can paste iCloud Drive folder paths copied from Terminal.
+- On touch screens, the **Comment** button no longer sits under the system’s text selection menu.
+- Background commands that ended in a later reply no longer count as running.
 - **Shared brains:** In Settings → Shared brains → Choose folder, you can paste an absolute path from macOS Terminal into Open path, including escaped spaces and parentheses.
 - On a phone, tapping the reply field no longer pulls you to the bottom if you are already scrolling.
 - **Stop** now ends a reply that Ciaobot restarted by itself after a failure.
