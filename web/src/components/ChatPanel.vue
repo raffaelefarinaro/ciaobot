@@ -8107,8 +8107,6 @@ onMounted(() => {
 /* Unsent drafts share the base chip styles; only the actual queue pairs
    a message and its state with a compact action group. */
 .queued-messages .queued-body { flex: 1 1 9em; }
-/* Opened in full, the text takes the row's width and the actions follow it. */
-.queued-list .queued-body:has(.queued-text--full) { flex-basis: 100%; }
 .queued-state { font-size: var(--text-sm); color: var(--fg2); }
 .queued-actions { display: flex; align-items: center; margin-left: auto; }
 .queued-send-all,

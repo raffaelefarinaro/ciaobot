@@ -40,12 +40,12 @@
       v-if="parsed.text"
       ref="textEl"
       class="queued-text"
-      :class="clamped && (expanded ? 'queued-text--full' : 'queued-text--clamped')"
+      :class="clamped && (expanded ? 'queued-text--full' : long === false ? 'queued-text--whole' : 'queued-text--clamped')"
     >{{ parsed.text }}</span>
     <div v-if="clamped" class="queued-attachments">
       <slot />
       <button
-        v-if="truncated"
+        v-if="long"
         type="button"
         class="queued-expand"
         :aria-expanded="expanded"
@@ -74,19 +74,29 @@ const props = defineProps<{
 const parsed = computed(() => parseQueuedMessage(props.text || ''))
 const hasChips = computed(() => Boolean(props.images?.length) || parsed.value.comments.length > 0 || parsed.value.attachments.length > 0)
 
-// Only text the two-line clamp actually cuts gets a disclosure. The width can
-// change under it (window, panes, text size), so measure on resize as well.
-// A queued row's text never changes in place, so its element outlives neither
-// the row nor this observer.
+// Text of up to three lines is shown whole: a button that reveals one more line
+// is not worth its click. Longer text is cut to two lines with a disclosure. The
+// width can change under it (window, panes, text size), so measure on resize as
+// well, and drop "Show less" once an opened text fits. A queued row's text never
+// changes in place, so its element outlives neither the row nor this observer.
+const WHOLE_LINES = 3
 const textEl = ref<HTMLElement>()
 const expanded = ref(false)
-const truncated = ref(false)
+const long = ref<boolean>()
 onMounted(() => {
   const el = textEl.value
   if (!props.clamped || !el || !window.ResizeObserver) return
-  new ResizeObserver(() => {
-    if (!expanded.value) truncated.value = el.scrollHeight > el.clientHeight + 1
-  }).observe(el)
+  const measure = () => {
+    const lineHeight = parseFloat(getComputedStyle(el).lineHeight)
+    const isLong = Math.round(el.scrollHeight / lineHeight) > WHOLE_LINES
+    // Opened text keeps its line breaks, so it is never shorter than the preview.
+    if (expanded.value && isLong) return
+    long.value = isLong
+    expanded.value = false
+  }
+  measure()
+  // On the next frame: the answer can resize the element this observer watches.
+  new ResizeObserver(() => requestAnimationFrame(measure)).observe(el)
 })
 
 function imageSource(img: string): string {
@@ -124,12 +134,18 @@ function commentTitle(comment: QueuedComment): string {
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--fg);
+  /* Explicit, because the script counts lines with it and `normal` has no number. */
+  line-height: 1.2;
 }
 .queued-text--clamped {
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
   overflow: hidden;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.queued-text--whole {
   overflow-wrap: anywhere;
   white-space: normal;
 }
