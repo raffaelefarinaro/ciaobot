@@ -3,3 +3,5 @@ Dictate a message and edit it before sending, or start voice mode for a spoken c
 Choose a dictation engine and a voice for replies in Settings → Voice. Apple dictation is built in and selected by default. To copy optional models, install them on Ciaobot for Mac 2.3.0 first, then connect over HTTPS. Your iPhone or iPad processes speech locally.
 
 The timer and microphone level mark where your words will go. Stop dictation to insert the finished text there. Settings buttons are easier to tap, and you can save large HTML files to Files.
+
+The area behind the clock and battery now matches the color theme you chose.
