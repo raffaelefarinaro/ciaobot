@@ -167,6 +167,9 @@ report or guide beside the conversation. Show **Open chat** while that
 discussion is active. Reopening it preserves the conversation and draft.
 Keep **Open note** and **See details** available for independent review.
 Proposal and Unsure actions still open their Queue sections.
+On a wide pane each item and blocked step keeps its one main action at the
+trailing edge, centred beside the text as in Settings rows; quieter links stay
+under the text. At 520px or less the action sits below the text.
 
 ## Overview
 
