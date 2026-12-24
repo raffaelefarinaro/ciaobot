@@ -40,6 +40,21 @@ final class IOSVoiceModelTests: XCTestCase {
                                     catalog: [VoiceModel.catalog[0], optional ?? model])
     }
 
+    @MainActor
+    func testTransferReportsBytesAgainstTheCatalogSize() throws {
+        let model = try XCTUnwrap(VoiceModel.catalog.first { $0.id == "phonon-13.3m-en" })
+        let transfer = VoiceTransfer(model)
+        XCTAssertEqual(transfer.total, model.files.reduce(Int64(0)) { $0 + Int64($1.size) })
+        XCTAssertEqual(transfer.fraction, 0)
+        transfer.received = transfer.total / 2
+        XCTAssertEqual(transfer.fraction, 0.5, accuracy: 0.001)
+        transfer.received = transfer.total + 10
+        XCTAssertEqual(transfer.fraction, 1)
+        let size = ByteCountFormatter.string(fromByteCount: transfer.total, countStyle: .file)
+        XCTAssertEqual(transfer.status, "\(size) of \(size)")
+        XCTAssertTrue(VoiceDownloadSheet.controller(for: transfer) {}.isModalInPresentation)
+    }
+
     func testAttributionIncludesSourceAndLicense() {
         XCTAssertTrue(IOSVoiceModelBridge.attribution(for: VoiceModel.bundled).contains("Apache 2.0"))
         let notice = IOSVoiceModelBridge.attribution(for: model.id)
