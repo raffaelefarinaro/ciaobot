@@ -16,8 +16,8 @@ import AppIcon from '../AppIcon.vue'
   align-items: center;
   gap: var(--space-2);
   min-height: 32px;
-  margin-inline: auto calc(-1 * var(--space-2));
-  padding: 0 var(--space-2);
+  margin-inline-start: auto;
+  padding: 0;
   border: 0;
   border-radius: var(--radius-sm);
   background: transparent;
@@ -26,7 +26,7 @@ import AppIcon from '../AppIcon.vue'
   font-size: var(--text-sm);
   cursor: pointer;
 }
-.model-remove:enabled:hover { background: color-mix(in srgb, var(--error) 12%, transparent); }
+.model-remove:enabled:hover { text-decoration: underline; text-underline-offset: 3px; }
 .model-remove:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .model-remove:disabled { opacity: 0.5; cursor: default; }
 @media (pointer: coarse) {
