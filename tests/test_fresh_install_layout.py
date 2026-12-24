@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import pytest
+import os
 from pathlib import Path
 
 from ciao.cli import setup_workspace
@@ -856,3 +857,38 @@ def test_api_created_workspace_gets_a_vault_index_on_the_next_refresh(
 
     assert _refresh_configured_vault_index(config)
     assert "Bea" in (beta / "INDEX.md").read_text(encoding="utf-8")
+
+
+def test_the_cli_refreshes_a_registered_index_without_an_ownership_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Workspace care runs a bare ``vault-index --write`` after renaming notes.
+
+    An older install has no ownership row, only the registered workspace, and the
+    CLI kept the index on the old names while the app refreshed the same file.
+    """
+    from ciao import vault_index
+    from ciao.config import configured_vault_index_ownership
+
+    vault = tmp_path / "personal" / "memory-vault"
+    (vault / "projects").mkdir(parents=True)
+    (vault / "projects" / "trip.md").write_text("# Trip\n", encoding="utf-8")
+    (vault / "INDEX.md").write_text("old names\n", encoding="utf-8")
+    runtime = tmp_path / ".runtime"
+    runtime.mkdir()
+    (runtime / "workspaces.json").write_text(
+        json.dumps([{"name": "personal", "vault_root": "personal/memory-vault"}]),
+        encoding="utf-8",
+    )
+    for name in ("CIAO_WORKSPACES", "CIAO_RUNTIME_ROOT"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("CIAO_WORKSPACE", str(tmp_path))
+    monkeypatch.setenv("CIAO_VAULT_ROOT", str(vault))
+
+    assert vault_index.main(["--write"]) == 0
+    assert "projects/trip" in (vault / "INDEX.md").read_text(encoding="utf-8")
+
+    # Any other folder still needs its own proof.
+    other = tmp_path / "elsewhere"
+    other.mkdir()
+    assert configured_vault_index_ownership(os.environ, other) == "ambiguous"
