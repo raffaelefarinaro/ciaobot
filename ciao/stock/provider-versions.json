@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "ciaobot": "2.3.0",
-  "recorded": "2026-12-20",
+  "recorded": "2026-12-24",
   "providers": {
     "opencode": {
       "status": "tested",
@@ -10,8 +10,8 @@
     },
     "claude": {
       "status": "tested",
-      "version": "2.1.340",
-      "source": "claude 2.1.340"
+      "version": "2.1.354",
+      "source": "claude 2.1.354"
     }
   }
 }
