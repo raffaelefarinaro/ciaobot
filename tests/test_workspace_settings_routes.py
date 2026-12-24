@@ -1736,6 +1736,22 @@ def test_saving_a_new_path_schedules_one_update(tmp_path, monkeypatch):
     assert scheduled == [str(acme.resolve())]
 
 
+def test_shared_brain_folders_offer_icloud_drive_from_home_only(tmp_path, monkeypatch):
+    client, _config, _pcm = _client(tmp_path)
+    home = _away(tmp_path) / "home"
+    (home / "Documents").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    url = "/api/shared-brain-folders"
+    assert [row["name"] for row in client.get(url).json()["dirs"]] == ["Documents"]
+
+    icloud = home / "Library" / "Mobile Documents" / "com~apple~CloudDocs"
+    (icloud / "team").mkdir(parents=True)
+    dirs = client.get(url).json()["dirs"]
+    assert dirs[0] == {"name": "iCloud Drive", "path": str(icloud.resolve())}
+    inside = client.get(url, params={"path": dirs[0]["path"]}).json()
+    assert [row["name"] for row in inside["dirs"]] == ["team"]
+
+
 def test_shared_brain_picker_keeps_exact_path_and_a_stale_save_cannot_overwrite(tmp_path, monkeypatch):
     from ciao import shared_brain
 

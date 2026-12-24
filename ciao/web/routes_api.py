@@ -8058,7 +8058,13 @@ def _dir_listing_response(request: Request, *, exact: bool = False) -> JSONRespo
     if target is None:
         return JSONResponse({"error": f"not a directory: {raw}"}, status_code=400)
     try:
-        return JSONResponse(_setup_dir_listing(target))
+        listing = _setup_dir_listing(target)
+        # iCloud Drive lives four levels down in ~/Library under a name nobody
+        # recognises, so the home listing offers it by the name Finder uses.
+        icloud = target / "Library" / "Mobile Documents" / "com~apple~CloudDocs"
+        if exact and target == Path.home().resolve() and icloud.is_dir():
+            listing["dirs"].insert(0, {"name": "iCloud Drive", "path": str(icloud)})
+        return JSONResponse(listing)
     except PermissionError:
         return JSONResponse({"error": f"permission denied: {target}"}, status_code=400)
     except OSError as exc:

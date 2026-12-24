@@ -123,6 +123,7 @@ afterEach(() => {
 describe('SettingsSharedBrains loading and failures', () => {
   it.each([
     [String.raw`/Demo/Team\ Notes\ \(West\)`, '/Demo/Team Notes (West)'],
+    [String.raw`/Demo/Library/Mobile\ Documents/com\~apple\~CloudDocs/team/`, '/Demo/Library/Mobile Documents/com~apple~CloudDocs/team/'],
     [String.raw`/Demo/Notes\archive & 100%`, String.raw`/Demo/Notes\archive & 100%`],
   ])('opens a pasted path for review without linking: %s', async (input, path) => {
     const view = await mountCard()
@@ -209,6 +210,15 @@ describe('SettingsSharedBrains loading and failures', () => {
     select('/x/y')
     await flushPromises()
     expect(apiGet).not.toHaveBeenCalledWith(expect.stringContaining('/preview?'))
+  })
+
+  it('says why Finder is not offered when the Mac app is connected to another computer', async () => {
+    vi.stubGlobal('__CIAOBOT_DESKTOP__', true)
+    const view = await mountCard()
+    apiGet.mockResolvedValueOnce({ path: '/x', display_path: '/x', parent: '/', dirs: [] })
+    await button(view, 'Choose folder')!.trigger('click')
+    await flushPromises()
+    expect(view.text()).toContain('Finder only shows folders on this Mac')
   })
 
   it('falls back to host navigation if the native bridge refuses the request', async () => {

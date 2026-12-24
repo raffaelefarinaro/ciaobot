@@ -564,6 +564,7 @@ export default {
   "Checks discovery files, vault writability, and generated asset links across this engine’s workspaces.": "Bu motorun çalışma alanlarındaki keşif dosyalarını, kasaya yazma iznini ve oluşturulan kaynak bağlantılarını denetler.",
   "Choose Workspace Folder": "Çalışma alanı klasörünü seç",
   "Choose a folder on the computer running Ciaobot.": "Ciaobot’un çalıştığı bilgisayarda bir klasör seçin.",
+  "You’re connected to another computer, and Finder only shows folders on this Mac. Choose a folder on that computer here.": "Başka bir bilgisayara bağlısınız ve Finder yalnızca bu Mac’teki klasörleri gösterir. O bilgisayardaki klasörü buradan seçin.",
   "Choose a local voice for each language. English uses Gradium Phonon 31M by default.": "Her dil için yerel bir ses seçin. İngilizce için varsayılan ses Gradium Phonon 31M’dir.",
   "Choose a model": "Model seç",
   "Choose a project": "Proje seç",

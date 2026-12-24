@@ -145,7 +145,9 @@
           </div>
         </form>
         <template v-else-if="picking">
-          <p ref="pickerHeading" class="hint hint--compact" tabindex="-1">{{ t('Choose a folder on the computer running Ciaobot.') }}</p>
+          <p ref="pickerHeading" class="hint hint--compact" tabindex="-1">{{ remoteMac
+            ? t('You’re connected to another computer, and Finder only shows folders on this Mac. Choose a folder on that computer here.')
+            : t('Choose a folder on the computer running Ciaobot.') }}</p>
           <DirectoryNavigation :listing="folderListing" :loading="browsing" :disabled="inspecting" @navigate="browse" />
           <form class="shared-brain-direct" @submit.prevent="browse(directPath, true)">
             <label>
@@ -182,6 +184,7 @@ import { t } from '../../i18n'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import DirectoryNavigation, { type DirectoryListing } from '../DirectoryNavigation.vue'
 import { hasNativeFolderPicker, pickNativeFolder } from '../../lib/nativeFolder'
+import { isDesktopClient } from '../../lib/pwaPlatform'
 import { api } from '../../lib/api'
 import { askConfirm } from '../../lib/confirm'
 import { apiErrorMessage } from '../../lib/errorMessage'
@@ -217,6 +220,8 @@ const directPath = ref('')
 const candidate = ref<SharedBrainPreview | null>(null)
 let reviewedRevision = ''
 const picking = ref(false)
+// The Mac app has its folder panel only on its own engine's window.
+const remoteMac = isDesktopClient() && !hasNativeFolderPicker()
 const browsing = ref(false)
 const inspecting = ref(false)
 const pickerError = ref('')
@@ -490,8 +495,9 @@ async function browse(path: string, typed = false): Promise<void> {
   pickerError.value = ''
   browseError.value = ''
   try {
-    // Terminal escapes spaces and punctuation in dragged paths. Picker entries are literal.
-    const folder = typed && path.startsWith('/') ? path.replace(/\\([ ()&'"[\]#$!;\\])/g, '$1') : path
+    // Terminal puts a backslash before any space or punctuation in a dragged
+    // path (iCloud's folder has two ~). Picker entries are literal.
+    const folder = typed && path.startsWith('/') ? path.replace(/\\([^A-Za-z0-9])/g, '$1') : path
     const listing = await api.get<DirectoryListing>(`/api/shared-brain-folders?path=${encodeURIComponent(folder)}`)
     if (mine === pickerTicket) {
       folderListing.value = listing
