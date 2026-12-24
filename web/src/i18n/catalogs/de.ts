@@ -1565,6 +1565,7 @@ export default {
   "Mark done…": "Als erledigt markieren…",
   "Mark the proposal rejected; nothing else changes": "Vorschlag als abgelehnt markieren, sonst nichts ändern",
   "Mark unread": "Als ungelesen markieren",
+  "Mark read": "Als gelesen markieren",
   "Mark {title} done": "{title} als erledigt markieren",
   "Markdown. Optional.": "Markdown. Optional.",
   "Markdown. What done looks like, links, notes.": "Markdown. Ziel, Links, Notizen.",

@@ -1565,6 +1565,7 @@ export default {
   "Mark done…": "Tamamlandı olarak işaretle…",
   "Mark the proposal rejected; nothing else changes": "Yalnızca öneriyi reddedildi olarak işaretle",
   "Mark unread": "Okunmadı olarak işaretle",
+  "Mark read": "Okundu olarak işaretle",
   "Mark {title} done": "{title} görevini tamamlandı olarak işaretle",
   "Markdown. Optional.": "Markdown. İsteğe bağlı.",
   "Markdown. What done looks like, links, notes.": "Markdown. Beklenen sonuç, bağlantılar, notlar.",

@@ -64,6 +64,12 @@
       <polyline points="8 17 8 20 11 17" />
     </template>
 
+    <!-- Unread: the comment window with the unread dot on its corner. -->
+    <template v-else-if="name === 'unread'">
+      <path d="M13 5H3v13h5v3l3-3h10v-6" />
+      <circle cx="19" cy="6" r="3" fill="currentColor" stroke="none" />
+    </template>
+
     <!-- Schedule: clock face with markers, matching the sidebar nav icon. -->
     <template v-else-if="name === 'clock'">
       <rect x="3" y="3" width="18" height="18" />
@@ -214,6 +220,7 @@ export type AppIconName =
   | 'model'
   | 'question'
   | 'comment'
+  | 'unread'
   | 'clock'
   | 'activity'
   | 'shield'
