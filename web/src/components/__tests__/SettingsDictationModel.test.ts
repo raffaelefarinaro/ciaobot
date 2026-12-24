@@ -31,7 +31,7 @@ it('changes the active engine without removing the model and respects a declined
   await button('apple').trigger('click')
   await flushPromises()
   expect(button('apple').attributes('aria-pressed')).toBe('true')
-  expect(button('remove').text()).toBe('Remove Fluid Speech Pro')
+  expect(button('remove').attributes('aria-label')).toBe('Remove Fluid Speech Pro')
   await button('fluid').trigger('click')
   await flushPromises()
   expect(button('fluid').attributes('aria-pressed')).toBe('true')
@@ -139,7 +139,7 @@ it('requires explicit Mac availability before an iOS dictation download', async 
   await flushPromises()
   expect(postMessage).toHaveBeenLastCalledWith({ op: 'download' })
   expect(download().attributes('disabled')).toBeDefined()
-  expect(wrapper.text()).toContain('download this model there first')
+  expect(wrapper.text()).toContain('The connected Mac doesn’t have this model yet')
 })
 
 it('uses native confirmation results and polls checking, progress and removal until settled', async () => {

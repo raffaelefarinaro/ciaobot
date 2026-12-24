@@ -55,7 +55,7 @@ it('offers only Mac-sourced downloads on iOS and keeps local choices offline', a
   expect(wrapper.text()).toContain('CC BY-NC')
   expect(wrapper.text()).not.toMatch(/Hugging Face|Terminal/)
   expect(wrapper.get('[data-voice-op="download"]').attributes('disabled')).toBeDefined()
-  expect(wrapper.text()).toContain('download this model there first')
+  expect(wrapper.text()).toContain('The connected Mac doesn’t have this model yet')
   postMessage.mockResolvedValueOnce(online)
   await click('Recheck')
   postMessage.mockResolvedValueOnce({ ...online, error: 'cancelled' })
