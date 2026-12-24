@@ -35,6 +35,7 @@
 - **First setup** asks for one vault folder. On Mac, folder buttons open the standard folder chooser.
 - **Empty chats:** Home can delete unused chats that are at least a day old. You confirm first.
 - **Project notes:** New projects keep a short main note for what is true now and a log for what happened. Workspace care asks before it sorts existing notes.
+- **Commands in automations:** The optional command now explains what it does, with an example. An agent can propose one in a draft automation for you to review and approve.
 - **Suggestions:** The agent can suggest a routine or a follow-up after finishing your work. Nothing is created until you agree.
 - **Fix this error** opens a chat that already knows which action failed and where.
 - **Back on phones:** Swipe from the edge to go back. Your draft and scroll position stay in place.

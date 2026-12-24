@@ -342,12 +342,20 @@ describe('SchedulePanel property cards', () => {
     const wrapper = await mountPanel()
     expect(wrapper.find('.full-command').exists()).toBe(false)
     await wrapper.get('.prompt-actions button:last-child').trigger('click')
-    expect(wrapper.find('.schedule-command').exists()).toBe(false)
+    expect(wrapper.get<HTMLInputElement>('.schedule-command').element.value).toBe('')
     await wrapper.get('.content-form textarea[id$="-prompt"]').setValue('Review pull requests.')
     await wrapper.get('.content-form .btn-primary').trigger('click')
     const changes = vi.mocked(useTaskStore().updateSchedule).mock.calls[0]?.[1]
     expect(changes).toMatchObject({ prompt: 'Review pull requests.' })
     expect(changes).not.toHaveProperty('command')
+  })
+
+  it('adds a command to an automation that had none', async () => {
+    const wrapper = await mountPanel()
+    await wrapper.get('.prompt-actions button:last-child').trigger('click')
+    await wrapper.get('.schedule-command').setValue('./scripts/check.sh')
+    await wrapper.get('.content-form .btn-primary').trigger('click')
+    expect(useTaskStore().updateSchedule).toHaveBeenCalledWith('sched-1', expect.objectContaining({ command: './scripts/check.sh' }))
   })
 
   it.each(['./scripts/check.sh', ''])('lets the operator change or clear an existing command to "%s"', async command => {

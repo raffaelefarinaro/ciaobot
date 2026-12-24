@@ -2106,6 +2106,9 @@ Onboarding mutations return the full receipt. Revisions are global: a successful
   dismissing a draft does not create or dispatch a schedule.
   Wall-clock cadences require a timezone; manual and interval drafts may omit it
   and use the ordinary scheduler's timezone default.
+  A command proposed for a project is returned in `fields.command` alone. The
+  operator may change or clear it; any command sent with that draft needs
+  `approve_command: true`, or the commit returns 400.
   A proposed host command is returned in `fields.command` with the source
   `fields.chat_id`. Committing it requires `approve_command: true`, the same
   command, and the original workspace and `web_chat_id`. The saved approval

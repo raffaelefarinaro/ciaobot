@@ -1351,7 +1351,11 @@ async def _op_schedule_draft(
     name an existing project in this chat's workspace. Returns a stable draft
     link: show it to the person. Opening or editing it schedules nothing; only
     their explicit Create in the signed-in browser activates a schedule.
-    For a future action the person wants to approve once, propose a fixed
+    command is an optional shell check that runs before the prompt: exit 0 with
+    empty stdout ends the run with no chat and no tokens; otherwise the output
+    goes ahead of the prompt. Propose one when a cheap check can tell that there
+    is nothing to do. The person reviews, edits and approves it on the draft.
+    For a future action the person wants to approve once in this chat, propose a fixed
     command and set target_current_chat=true. Write the exact target and
     conditions into the command; no event or model output may select either.
     The person reviews the command before it can be saved. Requires a live
@@ -1429,7 +1433,9 @@ async def _op_schedule(service: CiaoMcpService, action: str, prompt: str | None 
         command: optional shell command run before the prompt. Exit 0 with
             empty stdout records the run as done with no chat; otherwise the
             chat opens with the exit code and output ahead of the prompt.
-            Setting a new command requires Bypass mode; "" clears it.
+            Use one when a cheap check can tell there is nothing to do. Setting a
+            new command requires Bypass mode (otherwise propose it with
+            action=draft); "" clears it.
         artifact_id: artifact to refresh in this workspace instead of project_id.
             Pass "" on update to switch back to this chat's project.
         workspace: omit. Another workspace is refused: a schedule runs

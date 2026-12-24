@@ -371,7 +371,7 @@ test.describe('desktop', () => {
     await expect(target).toHaveValue('artifact:orders')
     await expect(target).toBeDisabled()
     const form = page.getByRole('form', { name: 'New automation' })
-    await expect(form.getByRole('textbox', { name: /Command/ })).toHaveCount(0)
+    await expect(form.getByRole('textbox', { name: /Command/ })).toHaveValue('')
     await form.locator('#nsf-prompt').fill(
       'Refresh Weekly orders with paid Storefront orders from last Monday through Sunday. Compare daily sales and returns with the prior week. Review customer feedback for the two most common reasons for returns, include counts, and suggest one change for the sales team. Flag missing data before updating the chart.',
     )

@@ -5962,9 +5962,10 @@ class CiaoControlPlane:
             raise ControlPlaneError(
                 "command_requires_operator",
                 "A schedule's command runs later with no permission prompt, so outside "
-                "bypass mode only the user can set it. Create the schedule without "
-                "--command and ask the user to add the command in Automations → this "
-                "schedule → Prompt → Edit → Command.",
+                "bypass mode only the user can set it. For a new schedule, propose it with "
+                "action=draft and command: the user reviews and approves it there. For an "
+                "existing one, ask the user to add it in Automations → this schedule → "
+                "Prompt → Edit → Command.",
             )
         return command
 
@@ -5986,8 +5987,8 @@ class CiaoControlPlane:
             raise ControlPlaneError("draft_unavailable", "The source chat is unavailable.")
         self._require_schedule_operator(principal)
         try:
-            if "chat_id" in values or ("command" in values and not target_current_chat):
-                raise ValueError("a command proposal must target its source chat")
+            if "chat_id" in values:
+                raise ValueError("a proposal cannot name another chat")
             if target_current_chat:
                 if schedule_id is not None or "project_id" in values or not normalize_schedule_command(values.get("command")):
                     raise ValueError("a command proposal must name only its source chat")

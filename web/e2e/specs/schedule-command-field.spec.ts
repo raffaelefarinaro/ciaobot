@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import { boot, horizontalOverflow, isolate, seedInbox, TOUCH_FLOOR } from '../support/app'
 
-const HINT = 'Runs first. If it prints nothing and exits 0, no chat is opened.'
+const HINT = 'Runs before the prompt. If it succeeds and prints nothing, no chat opens and no tokens are used.'
 const PHONE = { width: 390, height: 844 }
 // 200% page zoom is indistinguishable from halving the CSS viewport; see browser-zoom.spec.ts.
 const ZOOMED = { width: 640, height: 450 }
@@ -15,8 +15,7 @@ async function openNewForm(page: Page, mobile = false) {
   // form is what the screenshot and the measurements see.
   if (mobile) await page.mouse.click(360, 600) // the scrim to the right of the drawer
   const form = page.getByRole('form', { name: 'New automation' })
-  const field = form.getByRole('textbox', { name: 'Prompt', exact: true })
-  await expect(form.locator('#nsf-command, .nsf-command-field')).toHaveCount(0)
+  const field = form.getByRole('textbox', { name: 'Command (optional)', exact: true })
   await field.scrollIntoViewIfNeeded()
   await expect(field).toBeVisible()
   return field
@@ -36,7 +35,7 @@ async function openEditCard(page: Page, patches: Array<Record<string, unknown>>)
   await boot(page, '/schedules/alpha-daily-brief', 'text=Daily project briefing')
   await expect(page.locator('.full-command code')).toHaveText(command)
   await page.locator('.prompt-actions').getByRole('button', { name: 'Edit', exact: true }).click()
-  const field = page.locator('.content-form').getByRole('textbox', { name: 'Command', exact: true })
+  const field = page.locator('.content-form').getByRole('textbox', { name: 'Command (optional)', exact: true })
   await expect(field).toHaveValue(command)
   await field.scrollIntoViewIfNeeded()
   await expect(field).toBeVisible()
@@ -63,8 +62,8 @@ async function tabTo(page: Page, field: ReturnType<Page['getByLabel']>, from: st
   expect(reached, 'field not reached by keyboard').toBe(true)
 }
 
-test.describe('schedule instructions', () => {
-  test('new form: keyboard-accessible prompt only, no command in create body', async ({ page }, testInfo) => {
+test.describe('schedule command', () => {
+  test('new form: labelled, explained, Tab reachable, focus ring, create body', async ({ page }, testInfo) => {
     await isolate(page, `schedcmd-n-${testInfo.workerIndex}`)
     await page.setViewportSize({ width: 1280, height: 900 })
     const posts: Array<Record<string, unknown>> = []
@@ -77,16 +76,22 @@ test.describe('schedule instructions', () => {
       await route.fallback()
     })
     const field = await openNewForm(page)
-    await expect(page.getByText(HINT)).toHaveCount(0)
-    await tabTo(page, field, '.nsf-details summary', 'Shift+Tab')
+    await expect(field).toHaveAccessibleDescription(HINT)
+    await tabTo(page, field, '#nsf-prompt')
     await expectFocusRing(field)
+    await field.fill('./scripts/check.sh')
+    const help = page.locator('.command-help')
+    await expect(help.getByText('It fails: the prompt runs with the error added.')).toBeHidden()
+    await help.locator('summary').click()
+    await expect(help.getByText('It fails: the prompt runs with the error added.')).toBeVisible()
+    await page.screenshot({ path: testInfo.outputPath('new-help.png'), fullPage: true })
     const prompt = 'Check the docs and summarize any changes.'
-    await field.fill(prompt)
+    await page.locator('#nsf-prompt').fill(prompt)
     await page.locator('#nsf-frequency').selectOption('manual')
     await page.getByRole('button', { name: 'Create automation' }).click()
     await expect.poll(() => posts.length).toBeGreaterThan(0)
     expect(posts[0]).toHaveProperty('prompt', prompt)
-    expect(posts[0]).not.toHaveProperty('command')
+    expect(posts[0]).toHaveProperty('command', './scripts/check.sh')
   })
 
   test('edit an existing command: labelled, Tab reachable, focus ring, patch body', async ({ page }, testInfo) => {
@@ -100,6 +105,7 @@ test.describe('schedule instructions', () => {
     await tabTo(page, field, '.content-form textarea[id$="-description"]')
     await expectFocusRing(field)
     await field.fill('./scripts/check.sh')
+    await page.screenshot({ path: testInfo.outputPath('edit.png') })
     await page.locator('.content-form .btn-primary').click()
     await expect.poll(() => patches.length).toBeGreaterThan(0)
     expect(patches[0]).toHaveProperty('command', './scripts/check.sh')
@@ -112,6 +118,8 @@ test.describe('schedule instructions', () => {
       await isolate(page, `schedcmd-m-${surface}-${testInfo.workerIndex}`)
       const field = surface === 'new' ? await openNewForm(page, true) : await openEditCard(page, [])
       await field.fill('git -C docs pull && ./scripts/some-really-long-sync-script-name-without-breaks.sh --flag')
+      await page.locator('.command-help summary').click()
+      await page.screenshot({ path: testInfo.outputPath('phone.png') })
       const box = await field.boundingBox()
       const { overflow, culprits } = await horizontalOverflow(page)
       console.log(`MOBILE ${surface}: field ${box!.width}x${box!.height}, overflow ${overflow}`)

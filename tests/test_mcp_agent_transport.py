@@ -2056,7 +2056,7 @@ async def test_schedule_draft_sdk_and_cli_boundary(tmp_path, monkeypatch) -> Non
                     assert result.structuredContent["ok"]
                     draft_id = result.structuredContent["data"]["draft_id"]
                     assert schedules._store.get_draft(draft_id)["fields"] == {"title": "Proposal"}
-                    denied = await session.call_tool("schedule", {"action": "draft", "command": "git status"})
+                    denied = await session.call_tool("schedule", {"action": "draft", "target_current_chat": True})
                     assert denied.structuredContent["error"]["code"] == "invalid_schedule_draft"
     assert schedules.list_entries() == []
 

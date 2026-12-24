@@ -6820,11 +6820,17 @@ async def create_schedule_draft(request: Request) -> JSONResponse:
         if bool(project_id) == bool(chat_id):
             raise _DraftCreateRefused(_draft_response({"error": "choose one target"}, 400))
         proposed_command = record["fields"].get("command")
-        if proposed_command and (
+        # A proposal bound to its source chat is approved exactly as written. Any
+        # other command is an ordinary field the person may edit or clear, but one
+        # an agent proposed never runs without their explicit approval.
+        chat_command = bool(proposed_command and record["fields"].get("chat_id"))
+        if chat_command and (
             body.get("approve_command") is not True or body.get("command") != proposed_command
             or workspace != record["workspace"] or chat_id != record["source_chat_id"]
         ):
             raise _DraftCreateRefused(_draft_response({"error": "Approve the proposed command and its original target."}, 400))
+        if proposed_command and body.get("command") and body.get("approve_command") is not True:
+            raise _DraftCreateRefused(_draft_response({"error": "Approve the proposed command."}, 400))
         target_chat = pcm.get_chat(chat_id) if chat_id else None
         target_project = pcm.get_project(project_id) if project_id else (
             pcm.get_project(target_chat.project_id) if target_chat else None
@@ -6846,7 +6852,7 @@ async def create_schedule_draft(request: Request) -> JSONResponse:
         if isinstance(values, JSONResponse):
             raise _DraftCreateRefused(values)
         entry = sm._store.prepare_create(**values)
-        if proposed_command:
+        if chat_command:
             registration = pcm._config.workspace(workspace)
             if registration is None or not registration._lifetime_persisted:
                 raise _DraftCreateRefused(_draft_response({"error": "The original workspace is unavailable."}, 409))

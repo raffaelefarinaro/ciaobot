@@ -130,6 +130,10 @@ action, target and conditions. A wake, external payload or agent-written
 instruction cannot grant new authority. This rule guides the model; it does
 not turn chat text into a provider shell approval.
 
+`schedule {action:'draft'}` can propose a `command` for a project schedule in any
+permission mode. The signed-in operator can edit or clear it, and must approve it
+before Create. `create` and `update` accept a new command from Bypass chats only.
+
 For a future host action, `schedule {action:'draft'}` can propose a `command` with
 `target_current_chat: true`. The signed-in operator approves the exact command
 and creates the schedule. The scheduler can then run it without a provider
