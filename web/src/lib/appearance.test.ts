@@ -51,6 +51,28 @@ describe('font tokens', () => {
   })
 })
 
+describe('surrounding bars', () => {
+  const meta = () => document.querySelector('meta[name="theme-color"]')?.getAttribute('content')
+
+  it('gives theme-color the page colour and publishes the theme choice', () => {
+    document.head.innerHTML = '<meta name="theme-color" content="#1a1a2e">'
+      + '<style>:root { --bg: #111111 } :root.theme-light { --bg: #eeeeee }</style>'
+    const root = document.documentElement
+    const user = { label: 'Teal', dark: { bg: '#0b3b3c', fg: '#ffffff' }, light: { bg: '#d8f3f0', fg: '#102020' } }
+    applyTheme('dark')
+    expect(meta()).toBe('#111111')
+    expect(root.dataset.themeChoice).toBe('dark')
+    applyAppearanceToRoot({ color_theme: 'teal-test', custom_themes: { 'teal-test': user } }, root)
+    expect(meta()).toBe('#0b3b3c')
+    applyTheme('light')
+    applyAppearanceToRoot({ color_theme: 'teal-test' }, root)
+    expect(meta()).toBe('#d8f3f0')
+    applyAppearanceToRoot({ color_theme: 'default', custom_themes: {} }, root)
+    expect(meta()).toBe('#eeeeee')
+    document.head.innerHTML = ''
+  })
+})
+
 describe('theme', () => {
   it('applies explicit choices and caches them', () => {
     applyTheme('light')

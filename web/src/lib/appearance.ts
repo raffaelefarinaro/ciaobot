@@ -80,8 +80,16 @@ function paintColorTheme(root: HTMLElement): void {
   if (font === 'serif' || font === 'mono') root.dataset.bodyFont = font
   else delete root.dataset.bodyFont
   const palette = colorThemeTokens(root.dataset.colorTheme, mode, userThemes)
-  if (!palette) return
-  for (const [name, value] of Object.entries(palette)) root.style.setProperty(name, value)
+  if (palette) {
+    for (const [name, value] of Object.entries(palette)) root.style.setProperty(name, value)
+  }
+  syncBrowserColor(root)
+}
+
+/** Gives the browser's own bars the page colour through `theme-color`. */
+function syncBrowserColor(root: HTMLElement): void {
+  const canvas = getComputedStyle(root).getPropertyValue('--bg').trim()
+  if (canvas) document.querySelector('meta[name="theme-color"]')?.setAttribute('content', canvas)
 }
 
 /** This browser's stored theme choice, `system` when it has none. */
@@ -98,7 +106,11 @@ const DARK_SCHEME = '(prefers-color-scheme: dark)'
 
 function paintTheme(theme: Theme, scheme?: MediaQueryList): void {
   const light = theme === 'light' || (theme === 'system' && !(scheme ?? window.matchMedia(DARK_SCHEME)).matches)
-  document.documentElement.classList.toggle('theme-light', light)
+  const root = document.documentElement
+  root.classList.toggle('theme-light', light)
+  // The iOS app reads the choice to pick its own light or dark appearance.
+  root.dataset.themeChoice = theme
+  syncBrowserColor(root)
 }
 
 /** Restore before mount without writing the paint cache. */

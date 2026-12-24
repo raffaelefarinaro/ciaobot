@@ -66,4 +66,41 @@ final class ServerBridgeTests: XCTestCase {
             XCTAssertEqual(label, "", origin)
         }
     }
+
+    @MainActor
+    func testPageColourAndThemeChoiceReachTheApp() async throws {
+        let server = Server(origin: ServerOrigin("https://studio.local:8443")!)
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        var seen: [PageAppearance] = []
+        WebViewPool.installNativeBridge(in: config.userContentController, server: server,
+                                        homeSwitcher: { _ in }, appearance: { seen.append($0) }, paired: { _ in true })
+        let page = WKWebView(frame: .zero, configuration: config)
+        func wait(for canvas: String, _ theme: String) async throws {
+            let expected = try XCTUnwrap(PageAppearance(["canvas": canvas, "theme": theme]))
+            let deadline = ContinuousClock.now + .seconds(5)
+            while seen.last != expected && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+            XCTAssertEqual(seen.last, expected)
+        }
+        // A server that publishes no choice: its colour still applies.
+        page.loadSimulatedRequest(URLRequest(url: server.origin.url), responseHTML: """
+            <style>:root { --bg: #1a1a2e } :root.theme-light { --bg: #f4f4fa } body { background: var(--bg) }</style><main></main>
+            """)
+        try await wait(for: "rgb(26, 26, 46)", "")
+        XCTAssertNil(seen.last?.scheme)
+        _ = try await page.evaluateJavaScript("document.documentElement.style.setProperty('--bg', '#0b3b3c'); document.documentElement.dataset.themeChoice = 'dark'")
+        try await wait(for: "rgb(11, 59, 60)", "dark")
+        XCTAssertEqual(seen.last?.scheme, .dark)
+        // Light to System keeps the colour; only the choice changes.
+        _ = try await page.evaluateJavaScript("document.documentElement.dataset.themeChoice = 'system'")
+        try await wait(for: "rgb(11, 59, 60)", "system")
+        XCTAssertNil(seen.last?.scheme)
+    }
+
+    func testPageAppearanceRejectsAnythingButAnOpaqueColour() {
+        for canvas in ["rgba(0, 0, 0, 0)", "rgb(300, 0, 0)", "#1a1a2e", "", "red; x"] {
+            XCTAssertNil(PageAppearance(["canvas": canvas]), canvas)
+        }
+        XCTAssertNil(PageAppearance(["haptic": "selection"]))
+    }
 }

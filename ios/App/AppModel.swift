@@ -20,6 +20,8 @@ final class AppModel: ObservableObject {
         didSet { if showingServers { webViews.stopVoice() } }
     }
     @Published var serversWithHomeSwitcher = Set<UUID>()
+    /// The colours each server's page last painted, for the area around it.
+    @Published var pageAppearance: [UUID: PageAppearance] = [:]
     @Published private(set) var streamStatus: [UUID: EventStream.Status] = [:]
     /// The last chat feed per server, for the switcher's counts.
     @Published private(set) var feeds: [UUID: ChatFeed] = [:]
@@ -174,6 +176,7 @@ final class AppModel: ObservableObject {
         store.remove(id)
         feeds[id] = nil
         serversWithHomeSwitcher.remove(id)
+        pageAppearance[id] = nil
         pageState[id] = nil
         reload()
         WidgetReloads.request(WidgetSnapshot.kind, TaskGlance.kind, QuickAction.widgetKind)

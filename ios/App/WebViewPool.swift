@@ -18,6 +18,28 @@ extension ServerOrigin {
     }
 }
 
+/// The page colour and theme choice the web app paints with. A server too old to
+/// publish its choice leaves `scheme` nil, so the app keeps the device setting.
+struct PageAppearance: Equatable {
+    let canvas: UIColor
+    let scheme: ColorScheme?
+
+    /// `canvas` is a computed CSS colour: `rgb(r, g, b)` with whole channels.
+    init?(_ body: [String: Any]) {
+        guard let css = body["canvas"] as? String, css.count <= 32,
+              let match = css.wholeMatch(of: /rgb\((\d{1,3}), (\d{1,3}), (\d{1,3})\)/) else { return nil }
+        let channels = [match.1, match.2, match.3].compactMap { Int($0) }
+        guard channels.count == 3, channels.allSatisfy({ $0 <= 255 }) else { return nil }
+        canvas = UIColor(red: CGFloat(channels[0]) / 255, green: CGFloat(channels[1]) / 255,
+                         blue: CGFloat(channels[2]) / 255, alpha: 1)
+        switch body["theme"] as? String {
+        case "light": scheme = .light
+        case "dark": scheme = .dark
+        default: scheme = nil
+        }
+    }
+}
+
 /// One web view per server, each with its own persistent website data store,
 /// so every server keeps its own sign-in and switching back is instant.
 @MainActor
@@ -74,6 +96,11 @@ final class WebViewPool: NSObject {
         Self.installNativeBridge(in: controller, server: server, homeSwitcher: { available in
             if available { AppModel.shared.serversWithHomeSwitcher.insert(server.id) }
             else { AppModel.shared.serversWithHomeSwitcher.remove(server.id) }
+        }, appearance: { [weak self] appearance in
+            AppModel.shared.pageAppearance[server.id] = appearance
+            let page = self?.loadedView(for: server.id)
+            page?.backgroundColor = appearance.canvas
+            page?.underPageBackgroundColor = appearance.canvas
         }) { [weak self] page in
             self?.loadedView(for: server.id) === page && ServerStore.shared.server(id: server.id)?.origin == server.origin
         }
@@ -191,13 +218,16 @@ final class WebViewPool: NSObject {
 
     static func installNativeBridge(in controller: WKUserContentController, server: Server,
                                     store: ServerStore = .shared, homeSwitcher: @escaping (Bool) -> Void,
+                                    appearance: @escaping (PageAppearance) -> Void = { _ in },
                                     paired: @escaping (WKWebView) -> Bool) {
         let bridge = NativeReplyBridge(server: server, store: store, paired: paired)
         controller.addScriptMessageHandler(bridge, contentWorld: .page, name: "ciaoNotifications")
         controller.addScriptMessageHandler(bridge, contentWorld: .page, name: "ciaoServerLabel")
-        controller.add(ScriptBridge(origin: server.origin, paired: paired, homeSwitcher: homeSwitcher), name: "ciaobot")
+        controller.add(ScriptBridge(origin: server.origin, paired: paired, homeSwitcher: homeSwitcher,
+                                    appearance: appearance), name: "ciaobot")
         controller.addUserScript(WKUserScript(source: bridgeScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         controller.addUserScript(WKUserScript(source: homeSwitcherScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+        controller.addUserScript(WKUserScript(source: appearanceScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
     }
 
     static func notifyServerRename(in page: WKWebView) {
@@ -216,6 +246,26 @@ final class WebViewPool: NSObject {
       new MutationObserver(update).observe(document, {
         childList: true, subtree: true, attributeFilter: ['data-ios-home-switcher']
       });
+      update();
+    })();
+    """
+
+    /// Reports what the page paints rather than a theme name, so built-in and
+    /// custom themes need no list here and older servers work too.
+    private static let appearanceScript = """
+    (() => {
+      let previous;
+      const update = () => {
+        const canvas = getComputedStyle(document.body).backgroundColor;
+        const theme = document.documentElement.dataset.themeChoice || '';
+        if (previous === canvas + theme) return;
+        previous = canvas + theme;
+        window.webkit.messageHandlers.ciaobot.postMessage({canvas, theme});
+      };
+      new MutationObserver(update).observe(document.documentElement, {
+        attributes: true, attributeFilter: ['class', 'style', 'data-color-theme', 'data-theme-choice']
+      });
+      window.addEventListener('load', update);
       update();
     })();
     """
@@ -361,10 +411,13 @@ private final class ScriptBridge: NSObject, WKScriptMessageHandler {
     let origin: ServerOrigin
     let paired: (WKWebView) -> Bool
     let homeSwitcher: (Bool) -> Void
-    init(origin: ServerOrigin, paired: @escaping (WKWebView) -> Bool, homeSwitcher: @escaping (Bool) -> Void) {
+    let appearance: (PageAppearance) -> Void
+    init(origin: ServerOrigin, paired: @escaping (WKWebView) -> Bool, homeSwitcher: @escaping (Bool) -> Void,
+         appearance: @escaping (PageAppearance) -> Void) {
         self.origin = origin
         self.paired = paired
         self.homeSwitcher = homeSwitcher
+        self.appearance = appearance
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -375,6 +428,8 @@ private final class ScriptBridge: NSObject, WKScriptMessageHandler {
               let body = message.body as? [String: Any] else { return }
         if let available = body["homeSwitcher"] as? Bool {
             homeSwitcher(available)
+        } else if let painted = PageAppearance(body) {
+            appearance(painted)
         } else if body["action"] as? String == "switchServer" {
             Task { @MainActor in
                 Haptic.selection.play()
