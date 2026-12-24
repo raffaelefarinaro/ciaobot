@@ -36,7 +36,7 @@ _INLINE = frozenset({"a", "b", "code", "em", "q", "span", "strong"})
 _ATTRIBUTES = ("aria-label", "alt", "data-label-open", "data-label-close", "data-label-dark", "data-label-light")
 _META = re.compile(r'(?:name|property)="(?:description|(?:og|twitter):(?:title|description|image:alt))"')
 _TOKEN = re.compile(
-    r"(?P<raw><!--.*?-->|<!doctype[^>]*>|<script\b.*?</script>|<style\b.*?</style>)"
+    r"(?P<raw><!--.*?--!?>|<!doctype[^>]*>|<script\b.*?</script\b[^>]*>|<style\b.*?</style\b[^>]*>)"
     r"|(?P<icon><svg\b(?![^>]*class=\"diagram\").*?</svg>)"
     r"|(?P<tag></?(?P<name>[a-zA-Z][\w-]*)[^>]*>)"
     r"|(?P<text>[^<]+)",

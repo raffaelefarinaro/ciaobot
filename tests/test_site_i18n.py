@@ -63,3 +63,12 @@ def test_translation_that_drops_a_link_is_refused() -> None:
 def test_translated_attributes_are_escaped() -> None:
     result = site_i18n.translate_page('<img src="a.png" alt="A phone">', lambda _: 'Un "telefono"')
     assert result == '<img src="a.png" alt="Un &quot;telefono&quot;">'
+
+
+@pytest.mark.parametrize(
+    "raw",
+    ["<!-- note --!>", "<!-- note -->", "<script>say('hi')</script >", "<style>p {}</style\n>"],
+)
+def test_comments_scripts_and_styles_end_where_a_browser_ends_them(raw: str) -> None:
+    page = site_i18n.translate_page(f"{raw}<p>Hello</p>", str.upper)
+    assert page == f"{raw}<p>HELLO</p>"
