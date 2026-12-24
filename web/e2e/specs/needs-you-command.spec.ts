@@ -113,7 +113,7 @@ for (const { width, height, mobile } of [
       await boot(page, '/', '.home-command-review')
       const row = page.getByRole('button', { name: /Review Microphone/ })
       await settled(row)
-      await expect(page.locator('.chat-line').filter({ has: row }).getByRole('button')).toHaveCount(1)
+      await expect(page.locator('.chat-line').filter({ has: row }).locator('button:not(.home-chat-action)')).toHaveCount(1)
       expect(await row.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
       await page.locator('.home-tier--needsYou').screenshot({ path: testInfo.outputPath(`mic-${width}.png`) })
       if (mobile) await row.tap()
