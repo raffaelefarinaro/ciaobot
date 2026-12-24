@@ -5,3 +5,5 @@ Choose a dictation engine and a voice for replies in Settings → Voice. Apple d
 The timer and microphone level mark where your words will go. Stop dictation to insert the finished text there. Settings buttons are easier to tap, and you can save large HTML files to Files.
 
 The area behind the clock and battery now matches the color theme you chose.
+
+Downloading a voice model now shows a progress bar, and you can cancel it.
