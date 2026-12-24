@@ -323,7 +323,7 @@ export const NewSchedule: Story = {
   render: form,
   play: async ({ canvas, userEvent }) => {
     expect(await canvas.findByRole('form', { name: 'New automation' })).toBeTruthy()
-    expect(canvas.queryByLabelText('Command (optional)')).toBeNull()
+    expect(canvas.getByLabelText('Command (optional)')).toHaveValue('')
     expect(canvas.getByRole('textbox', { name: 'Prompt' })).toBeVisible()
     await userEvent.click(canvas.getByText('Title and description (optional)'))
     expect(canvas.getByLabelText('Title (optional)')).toBeVisible()

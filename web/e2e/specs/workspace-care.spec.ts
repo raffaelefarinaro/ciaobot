@@ -225,6 +225,24 @@ test.describe('Workspace care', () => {
     await expect(page.locator('a[href="/memory/queue"] .memory-nav-count')).toHaveText(String(waiting))
   })
 
+  test('an action trails its item on a wide pane and sits under it on a phone', async ({ page }, info) => {
+    await answerCare(page, careReports.needsYou)
+    await page.setViewportSize({ width: 1280, height: 900 })
+    await boot(page, '/memory/care', '.mc-need')
+    const rows = page.locator('.mc-need')
+    const measure = () => rows.evaluateAll(els => els.map(el => {
+      const box = (s: string) => el.querySelector(s)!.getBoundingClientRect()
+      const body = box('.mc-need-body'), action = box('.mc-action'), row = el.getBoundingClientRect()
+      return { beside: action.left >= body.right, under: action.top >= body.bottom, gapRight: Math.round(row.right - action.right) }
+    }))
+    for (const row of await measure()) expect(row).toEqual({ beside: true, under: false, gapRight: 0 })
+    await page.screenshot({ path: info.outputPath('care-wide.png') })
+    await page.setViewportSize({ width: 390, height: 844 })
+    await expect.poll(async () => (await measure()).every(row => row.under)).toBe(true)
+    expect((await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
+    await page.screenshot({ path: info.outputPath('care-phone.png') })
+  })
+
   test('what needs you leads and the steps and notes fold below it', async ({ page }) => {
     await answerCare(page, careReports.needsYou)
     await boot(page, '/memory/care', '.mc-need')
