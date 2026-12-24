@@ -1,3 +1,4 @@
+import SwiftUI
 import UIKit
 import WebKit
 
@@ -40,7 +41,8 @@ final class IOSVoiceModelBridge: NSObject, WKScriptMessageHandler, WKScriptMessa
     private var available = Set<String>()
     private var generation = 0
     private var work: Task<Void, Never>?
-    private weak var alert: UIAlertController?
+    private weak var alert: UIViewController?
+    private var transfer: VoiceTransfer?
     private var confirmation: ((Bool) -> Void)?
 
     static func attribution(for id: String) -> String {
@@ -109,6 +111,7 @@ final class IOSVoiceModelBridge: NSObject, WKScriptMessageHandler, WKScriptMessa
         confirmation = nil
         alert?.dismiss(animated: false)
         alert = nil
+        transfer = nil
     }
 
     private func request(_ message: WKScriptMessage) -> [String: String]? {
@@ -153,19 +156,22 @@ final class IOSVoiceModelBridge: NSObject, WKScriptMessageHandler, WKScriptMessa
                     replyHandler(library.snapshot(available: available, error: "cancelled"), nil)
                     return
                 }
-                if action == "download" { showProgress(on: view) }
+                if action == "download", let model = VoiceModel.catalog.first(where: { $0.id == id }) {
+                    showProgress(of: model, on: view)
+                }
             }
             var inventory = available
             let result = await library.handle(request, source: MacVoiceSource(server: server),
                                               available: &inventory) { [weak self] bytes in
                 Task { @MainActor in
                     guard let self, self.generation == generation else { return }
-                    self.alert?.message = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+                    self.transfer?.received = bytes
                 }
             }
             guard self.generation == generation else { replyHandler(nil, Self.refusal); return }
             alert?.dismiss(animated: true)
             alert = nil
+            transfer = nil
             guard valid() else { replyHandler(nil, Self.refusal); return }
             available = inventory
             replyHandler(result, nil)
@@ -180,8 +186,7 @@ final class IOSVoiceModelBridge: NSObject, WKScriptMessageHandler, WKScriptMessa
         var detail = action == "remove" ? "Remove this model from this device for all servers?"
             : "This voice will apply to all servers on this device. Apple handles unsupported languages."
         if action == "download", let model = VoiceModel.catalog.first(where: { $0.id == id }) {
-            let bytes = model.files.reduce(Int64(0)) { $0 + Int64($1.size) }
-            detail += "\n\nDownload \(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)) from \(server.origin.description)."
+            detail += "\n\nDownload \(ByteCountFormatter.string(fromByteCount: VoiceTransfer(model).total, countStyle: .file)) from \(server.origin.description)."
         }
         if id != "apple" && action != "remove" {
             detail += "\n\n" + Self.attribution(for: id)
@@ -212,10 +217,65 @@ final class IOSVoiceModelBridge: NSObject, WKScriptMessageHandler, WKScriptMessa
         }
     }
 
-    private func showProgress(on view: WKWebView) {
-        let progress = UIAlertController(title: "Downloading voice model…", message: "0 MB", preferredStyle: .alert)
-        progress.addAction(UIAlertAction(title: "Cancel", style: .cancel) { [weak self] _ in self?.work?.cancel() })
-        alert = progress
-        view.window?.rootViewController?.present(progress, animated: true)
+    private func showProgress(of model: VoiceModel, on view: WKWebView) {
+        let transfer = VoiceTransfer(model)
+        let sheet = VoiceDownloadSheet.controller(for: transfer) { [weak self] in self?.work?.cancel() }
+        self.transfer = transfer
+        alert = sheet
+        view.window?.rootViewController?.present(sheet, animated: true)
+    }
+}
+
+/// Bytes received of one voice model, against its catalog size.
+@MainActor
+final class VoiceTransfer: ObservableObject {
+    let total: Int64
+    @Published var received: Int64 = 0
+
+    init(_ model: VoiceModel) {
+        total = model.files.reduce(Int64(0)) { $0 + Int64($1.size) }
+    }
+
+    var fraction: Double { total > 0 ? min(1, max(0, Double(received) / Double(total))) : 0 }
+
+    var status: String {
+        let size = { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) }
+        return "\(size(min(received, total))) of \(size(total))"
+    }
+}
+
+struct VoiceDownloadSheet: View {
+    @ObservedObject var transfer: VoiceTransfer
+    let cancel: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Downloading voice model…").font(.headline)
+            ProgressView(value: transfer.fraction)
+                .animation(.linear(duration: 0.2), value: transfer.fraction)
+                .accessibilityLabel("Download progress")
+            HStack {
+                Text(transfer.status)
+                Spacer()
+                Text(transfer.fraction, format: .percent.precision(.fractionLength(0)))
+            }
+            .font(.subheadline.monospacedDigit())
+            .foregroundStyle(.secondary)
+            Button(role: .cancel, action: cancel) {
+                Text("Cancel").frame(maxWidth: .infinity, minHeight: 32)
+            }
+            .buttonStyle(.bordered)
+            .padding(.top, 6)
+        }
+        .padding(24)
+        .frame(maxHeight: .infinity, alignment: .top)
+    }
+
+    /// Only Cancel or the end of the transfer closes the sheet, never a swipe.
+    static func controller(for transfer: VoiceTransfer, cancel: @escaping () -> Void) -> UIViewController {
+        let host = UIHostingController(rootView: VoiceDownloadSheet(transfer: transfer, cancel: cancel))
+        host.isModalInPresentation = true
+        host.sheetPresentationController?.detents = [.custom { _ in 210 }]
+        return host
     }
 }
