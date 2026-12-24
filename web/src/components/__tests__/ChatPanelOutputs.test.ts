@@ -212,7 +212,7 @@ describe('ChatPanel Outputs section', () => {
     expect(viewer).toHaveBeenCalledWith('Workspace/wide.png', 'chat-1')
   })
 
-  it('opens the named artifact by id and keeps one latest revision in Files', async () => {
+  it('opens the named artifact in this chat, badges it and keeps one latest revision in Files', async () => {
     const { wrapper, store } = await mountPanel()
     const file_path = 'Artifacts/active/sales/index.html'
     const timestamp = '2026-09-20T09:00:00Z'
@@ -236,9 +236,12 @@ describe('ChatPanel Outputs section', () => {
       expect(rows[0].text()).toContain('Regional sales')
       expect(rows[0].text()).toContain('edited')
       expect(rows[0].text()).not.toContain('index.html')
+      expect(rows[0].get('.badge').text()).toBe('Artifact')
+      const open = vi.spyOn(useFileViewerStore(), 'open').mockResolvedValue(true)
       navigate.mockClear()
       await rows[0].trigger('click')
-      expect(navigate).toHaveBeenCalledWith('/artifacts/sales')
+      expect(open).toHaveBeenCalledWith(file_path, null, 'chat-1')
+      expect(navigate).not.toHaveBeenCalled()
     }
   })
 

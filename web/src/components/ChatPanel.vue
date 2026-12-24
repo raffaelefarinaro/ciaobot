@@ -4750,11 +4750,9 @@ function toggleLiveUpdate(): void {
 // through to `open`, which will 415 and show a clear error.
 function openFileCard(filePath: string): void {
   if (!filePath) return
+  // Archiving moves an artifact's folder, so an older link follows it.
   const artifactId = managedArtifactId(filePath)
-  if (artifactId && railFiles.value.some(row => row.artifactId === artifactId)) {
-    if (outputWorkspace.value === store.activeWorkspace) void router.push(`/artifacts/${artifactId}`)
-    return
-  }
+  filePath = (artifactId && railFiles.value.find(row => row.artifactId === artifactId)?.file_path) || filePath
   const cid = chat.value?.chat_id || ''
   if (isImageFilePath(filePath)) {
     fileViewer.openImage(filePath, cid)

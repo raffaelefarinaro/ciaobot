@@ -322,7 +322,7 @@ Reuse production spacing and radius roles. Squared tags label attributes; pills 
 
 ## Components
 
-- Chat details **Files** and turn **Outputs** share compact rows, newest change first. Show the filename, action and folder. Keep same-named files in different folders separate. Include explicit local deliverable links in final answers. Show managed artifacts by title and open their detail page; Files lists each artifact once across revisions. For older chats, use the workspace library’s origin chat when no turn recorded the save. Plain mentions stay in the answer; scratch files, ordinary preview-only actions and Code mode checkout edits stay in Activity.
+- Chat details **Files** and turn **Outputs** share compact rows, newest change first. Show the filename, action and folder. Keep same-named files in different folders separate. Include explicit local deliverable links in final answers. Show managed artifacts by title with an **Artifact** badge and open them in the same chat, like any other file; Files lists each artifact once across revisions. For older chats, use the workspace library’s origin chat when no turn recorded the save. Plain mentions stay in the answer; scratch files, ordinary preview-only actions and Code mode checkout edits stay in Activity.
 
 - Offer **Archive chat** below a completed answer only when suggested by the engine.
   **Keep chatting** permanently excludes that chat from both suggestions. Home groups
