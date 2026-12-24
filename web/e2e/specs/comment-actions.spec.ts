@@ -96,3 +96,40 @@ test('comment action labels fit their buttons on a phone with the keyboard open'
   await dialog.getByRole('button', { name: 'Cancel', exact: true }).click()
   await expect(dialog).toBeHidden()
 })
+
+test('on touch the Comment button keeps clear of the system menu around the selection', async ({ page }, info) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await isolate(page, `touch-dock-${info.project.name}`)
+  const content = Array.from({ length: 60 }, (_, i) => `Read paragraph ${i}.`).join('\n\n')
+  await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: snapshot([
+    { role: 'user', content: 'Read the notes.', turn_index: 0 },
+    { role: 'assistant', content, turn_index: 0 },
+  ]) }))
+  await boot(page, '/chat/alpha-chat-1', COMPOSER)
+  await expect(page.getByText('Read paragraph 59.', { exact: true })).toBeInViewport()
+  const area = (await page.locator('.chat-panel .messages').boundingBox())!
+  const button = page.getByTitle('Comment on this selection', { exact: true })
+  // Select a visible paragraph near the top, the middle and the bottom of the reading area.
+  for (const at of [0.15, 0.5, 0.93]) {
+    const box = await page.locator('.message .message-content p').evaluateAll((els, y) => {
+      const el = els.reduce((a, b) =>
+        Math.abs(a.getBoundingClientRect().top - y) < Math.abs(b.getBoundingClientRect().top - y) ? a : b)
+      const range = document.createRange()
+      range.selectNodeContents(el)
+      window.getSelection()?.removeAllRanges()
+      window.getSelection()?.addRange(range)
+      document.dispatchEvent(new Event('selectionchange'))
+      const r = range.getBoundingClientRect()
+      return { top: r.top, bottom: r.bottom }
+    }, area.y + area.height * at)
+    await expect(button).toBeVisible()
+    const pill = (await button.boundingBox())!
+    expect(pill.y >= box.bottom + 80 || pill.y + pill.height <= box.top - 80).toBe(true)
+    expect(pill.y).toBeGreaterThanOrEqual(area.y)
+    expect(pill.y + pill.height).toBeLessThanOrEqual(area.y + area.height)
+    expect(Math.abs(pill.x + pill.width / 2 - 195)).toBeLessThan(2)
+    if (at === 0.5) await info.attach('dock', { body: await page.screenshot({ path: info.outputPath('dock.png') }), contentType: 'image/png' })
+  }
+  await button.click()
+  await expect(page.getByRole('dialog', { name: 'Add comment', exact: true })).toBeVisible()
+})

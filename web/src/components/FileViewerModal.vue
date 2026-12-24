@@ -308,7 +308,7 @@
         <button
           v-if="commentTrigger"
           class="fv-comment-trigger"
-          :style="{ top: commentTrigger.top + 'px', left: commentTrigger.left + 'px' }"
+          :style="commentTriggerStyle(commentTrigger)"
           @mousedown.prevent
           @click="onCommentTriggerClick"
           type="button"
@@ -394,7 +394,7 @@ import { useFileComments } from '../composables/useFileComments'
 import { useTypeToComment } from '../composables/useTypeToComment'
 import { useArtifactSelection } from '../composables/useArtifactSelection'
 import { useViewportHeight } from '../composables/useViewportHeight'
-import { clampAnchorLeft, clampAnchorTop } from '../lib/popoverAnchor'
+import { clampAnchorLeft, clampAnchorTop, commentTriggerStyle } from '../lib/popoverAnchor'
 import { startFileDiscussion } from '../lib/fileDiscussion'
 import { findHeading } from '../lib/markdownHeadings'
 import type { ArtifactHighlight } from '../lib/artifactBridge'

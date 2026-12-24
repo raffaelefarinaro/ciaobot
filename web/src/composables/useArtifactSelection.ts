@@ -39,7 +39,7 @@ export function useArtifactSelection(options: UseArtifactSelectionOptions) {
       right: f.left + rect.right,
     }
     const visible = end.bottom > f.top && end.top < f.bottom && end.right > f.left && end.left < f.right
-    return visible || !hideOutside ? placeCommentTrigger(end, container) : null
+    return visible || !hideOutside ? placeCommentTrigger(end, container, f) : null
   }
 
   function onDraftMoved(rect: ArtifactRect): void {
