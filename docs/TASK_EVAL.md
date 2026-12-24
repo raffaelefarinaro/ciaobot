@@ -307,7 +307,7 @@ matching is case-insensitive.
 | `file_contains` | `path`, `all`, `any`, `normalize` | the file holds the needles |
 | `file_excludes` | `path`, `any`, `normalize` | the file holds none of the needles |
 | `occurrences` | `path`, `text`, `count`, `normalize` | the text appears exactly `count` times |
-| `new_files` | `glob`, `count` or `max` | files matching the glob that were not in the snapshot number `count`, or at most `max` |
+| `new_files` | `glob`, `count` or `max`, `allow` | files matching the glob that were not in the snapshot number `count`, or at most `max`; exact paths in `allow` are not counted, such as the `log.md` the assistant keeps beside a project note |
 | `frontmatter_valid` | `path` or `glob` | every matched file has a YAML frontmatter block with `type` and `updated`; a glob that matches nothing fails |
 | `links_resolve` | `path` | every relative Markdown link in the note resolves to an existing file |
 | `unchanged` | `path` | the file is byte-identical to its snapshot |

@@ -66,6 +66,9 @@
     {
       "kind": "new_files",
       "glob": "memory-vault/**/*.md",
+      "allow": [
+        "memory-vault/projects/active/summer-party/log.md"
+      ],
       "max": 0
     }
   ]
