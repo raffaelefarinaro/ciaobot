@@ -791,6 +791,9 @@ def brain_state(link: SharedBrainLink, config: Any, workspace: str) -> dict[str,
     except (OSError, ValueError, WorkspaceRegistryConflict):
         state = _initial_state(link)
         state["problem"] = "registry_unavailable"
+        # Nothing was inspected. Settings sends this value back when it saves another
+        # brain, and that save rechecks it, so report the choice and not a refusal.
+        state["git_push"] = link.git_push
         return state
 
 

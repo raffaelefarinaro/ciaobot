@@ -316,6 +316,8 @@ function draftRouting(): SharedBrainRouting {
 }
 
 async function editBrain(brain: SharedBrainState, event: MouseEvent) {
+  // The Mac folder panel stays open beside this page. Drop its late answer: both forms share one draft.
+  ++pickerTicket
   editButton = event.currentTarget as HTMLButtonElement
   editing.value = brain.path
   saveError.value = ''
@@ -452,28 +454,30 @@ async function closePicker(): Promise<void> {
   choose.value?.focus()
 }
 
-async function openPicker(): Promise<void> {
+/** A new folder starts a new link. Until one is chosen, the open form keeps its answers. */
+function startPicking(): void {
   draft.value = { project_ids: [] }
   limited.value = true
+  candidate.value = null
+  automaticUpdates.value = false
+  saveError.value = ''
+  picking.value = true
+}
+
+async function openPicker(): Promise<void> {
   if (hasNativeFolderPicker()) {
     const mine = ++pickerTicket
     let path: string | null | undefined
     try { path = await pickNativeFolder() } catch { /* Keep the host browser available. */ }
     if (mine !== pickerTicket || path === null) return
     if (path) {
-      candidate.value = null
-      automaticUpdates.value = false
-      saveError.value = ''
-      picking.value = true
+      startPicking()
       await inspectFolder(path)
       if (pickerError.value) directPath.value = path
       return
     }
   }
-  candidate.value = null
-  automaticUpdates.value = false
-  saveError.value = ''
-  picking.value = true
+  startPicking()
   if (!folderListing.value) void browse('~')
   await nextTick()
   pickerHeading.value?.focus()

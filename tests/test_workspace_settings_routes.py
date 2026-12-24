@@ -1671,6 +1671,17 @@ def test_brain_push_requires_exact_approved_destination_and_pin(tmp_path, monkey
     assert save(git_push=True).status_code == 200
     assert read()["shared_brains"][0]["git_push"]
     assert _client(tmp_path)[1].workspace("personal").shared_brains[0].git_push
+
+    # A checkout that is busy with its own pull was not inspected: that is no refusal,
+    # and Settings sends this value back when it saves another brain.
+    def busy(*_):
+        raise OSError("busy")
+
+    with monkeypatch.context() as pulling:
+        pulling.setattr(shared_brain, "checkout_claims_nowait", busy)
+        state = read()["shared_brains"][0]
+    assert state["problem"] == "registry_unavailable" and state["git_push"]
+    assert "push_origin" not in state
     from ciao.config import shared_brain_row, shared_brains_from_rows
 
     saved = shared_brain_row(config.workspace("personal").shared_brains[0])

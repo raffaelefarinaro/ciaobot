@@ -1350,6 +1350,8 @@ export default {
   "Insert text into draft": "Metni taslağa ekle",
   "Insert the file or folder’s path into your message. Nothing is copied.": "Mesajına dosya veya klasör yolunu ekler. Hiçbir şey kopyalanmaz.",
   "Inspect schedule in chat": "Zamanlamayı sohbette incele",
+  "Not used: overlaps another shared brain": "Kullanılmıyor: başka bir paylaşılan bellekle çakışıyor",
+  "One linked folder is inside the other. Remove one of them.": "Bağlı klasörlerden biri diğerinin içinde. Birini kaldırın.",
   "Inspection temporarily unavailable": "Kontrol geçici olarak kullanılamıyor",
   "Install": "Yükle",
   "Install Tailscale on this computer and on your iPhone, and sign in to both with the same account.": "Tailscale’i bu bilgisayara ve iPhone’unuza yükleyin. İkisinde de aynı hesapla oturum açın.",

@@ -106,6 +106,7 @@ def safe_mcp_error(code: str, retryable: bool = False) -> dict[str, Any]:
         "brain_metadata_invalid": "Check the category and public metadata. Use short single lines without credentials.",
         "brain_sync_refused": "Check Git publishing approval, origin, working tree and exact note revision.",
         "brain_git_conflict": "Overlapping edits need human review. Preserve both versions and discuss the conflict.",
+        "brain_local_commits": "This checkout has commits that are not on the remote. Ask the person to push or reconcile them, then retry.",
         "brain_push_unconfirmed": "Push not confirmed. Check upstream before retrying; the note may already be there.",
         "managed_write_forbidden": "Use the Ciaobot app for this action; managed MCP cannot perform it.",
         "task_delete_requires_user": "Deletion requires a direct request naming one exact title, task ID or internal task link. Omit permanent for review.",
@@ -841,7 +842,7 @@ async def _op_brain_sync(
     service: CiaoMcpService, brain: str, path: str, expected_sha256: str,
 ) -> dict[str, Any]:
     """Publish one authorized Markdown note to an opted-in Git brain. Supply its relative path and file SHA-256."""
-    from ciao.brain_git import BrainGitConflict, BrainPushUnconfirmed, sync_note
+    from ciao.brain_git import BrainGitConflict, BrainLocalCommits, BrainPushUnconfirmed, sync_note
 
     def prepare(cp: CiaoControlPlane, p: AgentPrincipal):
         _, link = cp.attended_brain(p, brain)
@@ -860,6 +861,8 @@ async def _op_brain_sync(
                 status = await sync_note(
                     service.config, link, path, expected_sha256=expected_sha256, before_push=verify,
                 )
+            except BrainLocalCommits as exc:
+                raise ControlPlaneError("brain_local_commits", "Unpublished local commits.") from exc
             except BrainGitConflict as exc:
                 raise ControlPlaneError("brain_git_conflict", "Overlapping changes.") from exc
             except BrainPushUnconfirmed as exc:

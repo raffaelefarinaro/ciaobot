@@ -12,7 +12,7 @@
 - **Custom integrations:** Update the web app and engine together. If you built a custom chat client, [switch to AG-UI 1.0](https://github.com/raffaelefarinaro/ciaobot/blob/v2.3.0/PWA_API.md#chat-wire-format-ag-ui-10) for live replies and read `events` instead of `items` in paginated chat history. If your scripts call Ciaobot’s MCP tools by name, refresh the tool list and use the grouped actions.
 
 ### New features
-- **Shared brains by project:** In Settings → Shared brains, link a team folder to selected projects or the whole workspace. **Open setup draft** prepares a chat to organise it. The agent writes shared notes only when you ask. Publishing to Git stays off until you turn it on.
+- **Shared brains by project:** In Settings → Shared brains, link a team folder to selected projects or the whole workspace. **Open setup draft** prepares a chat to organise it. The agent writes shared notes only when you ask. Publishing to Git stays off until you turn it on, and needs an SSH address for the repository.
 - **Colour themes:** Pick one of 14 named themes in Settings → Appearance & language, each with a light and a dark side. Choose **New theme…** to make your own.
 - **Stuck replies:** When a reply goes silent, the chat shows **Not responding**. Choose **Stop and continue** or **Stop**. If several chats are stuck, Home can restart them together.
 - **Archive suggestions:** After a completed answer, you may see **Archive chat**. Choose **Keep chatting** to stop suggestions for that chat. Home also lets you review chats quiet for at least 30 days. You choose which ones to archive. Archiving keeps the transcript and removes chat images.

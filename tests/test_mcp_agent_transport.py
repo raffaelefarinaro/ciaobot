@@ -1335,6 +1335,12 @@ async def test_brain_reads_and_pushes_recheck_turn_ownership(managed_question_tu
     monkeypatch.setattr(brain_git, "sync_note", conflict)
     assert (await dispatcher.dispatch(token, "brain_sync", args))[1]["error"]["code"] == "brain_git_conflict"
 
+    async def ahead(*args, **kwargs):
+        raise brain_git.BrainLocalCommits()
+
+    monkeypatch.setattr(brain_git, "sync_note", ahead)
+    assert (await dispatcher.dispatch(token, "brain_sync", args))[1]["error"]["code"] == "brain_local_commits"
+
     async def stale(*args, before_push, **kwargs):
         stream.user_stopped = True
         before_push()

@@ -1350,6 +1350,8 @@ export default {
   "Insert text into draft": "Text in Entwurf einfügen",
   "Insert the file or folder’s path into your message. Nothing is copied.": "Fügt den Datei- oder Ordnerpfad in die Nachricht ein. Nichts wird kopiert.",
   "Inspect schedule in chat": "Zeitplan im Chat prüfen",
+  "Not used: overlaps another shared brain": "Nicht verwendet: überschneidet sich mit einem anderen geteilten Wissensspeicher",
+  "One linked folder is inside the other. Remove one of them.": "Ein verknüpfter Ordner liegt im anderen. Entferne einen davon.",
   "Inspection temporarily unavailable": "Prüfung vorübergehend nicht verfügbar",
   "Install": "Installieren",
   "Install Tailscale on this computer and on your iPhone, and sign in to both with the same account.": "Installiere Tailscale auf diesem Rechner und deinem iPhone und melde dich auf beiden mit demselben Konto an.",

@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import SettingsSharedBrains from '../settings/SettingsSharedBrains.vue'
+import SharedBrainRoutingFields from '../settings/SharedBrainRoutingFields.vue'
 import { useProjectStore } from '../../stores/projects'
 import { SHARED_BRAIN_PRIVACY, sharedBrainStatus } from '../../lib/sharedBrain'
 import type { SharedBrainState } from '../../lib/types'
@@ -151,6 +152,50 @@ describe('SettingsSharedBrains loading and failures', () => {
     await flushPromises()
     expect(button(view, 'Link folder')).toBeDefined()
     expect(updateWorkspace).not.toHaveBeenCalled()
+  })
+
+  it('keeps the entered routing when changing the folder is cancelled, and drops it for a new folder', async () => {
+    const postMessage = vi.fn().mockResolvedValueOnce('/x/y').mockResolvedValueOnce(null).mockResolvedValueOnce('/x/z')
+    vi.stubGlobal('webkit', { messageHandlers: { ciaobotFolderPicker: { postMessage } } })
+    const view = await mountCard()
+    apiGet.mockResolvedValueOnce(CANDIDATE)
+    await button(view, 'Choose folder')!.trigger('click')
+    await flushPromises()
+    const fields = () => view.findComponent(SharedBrainRoutingFields)
+    fields().vm.$emit('update:modelValue', { project_ids: ['p1'], purpose: 'Private guidance' })
+    fields().vm.$emit('update:limited', false)
+    await flushPromises()
+    await button(view, 'Change folder')!.trigger('click')
+    await flushPromises()
+    expect(fields().props('modelValue')).toMatchObject({ project_ids: ['p1'], purpose: 'Private guidance' })
+    expect(fields().props('limited')).toBe(false)
+    apiGet.mockResolvedValueOnce({ ...CANDIDATE, path: '/x/z', name: 'z' })
+    await button(view, 'Change folder')!.trigger('click')
+    await flushPromises()
+    expect(fields().props('modelValue')).toEqual({ project_ids: [] })
+    expect(fields().props('limited')).toBe(true)
+  })
+
+  it('never links a late native selection with the routing of a brain being edited', async () => {
+    let select!: (value: string) => void
+    const pending = new Promise<string>(resolve => { select = resolve })
+    vi.stubGlobal('webkit', { messageHandlers: { ciaobotFolderPicker: { postMessage: () => pending } } })
+    apiGet.mockResolvedValue({ revision: 'rev-1', shared_brains: [state({ git_push: true, purpose: 'Private guidance' })] })
+    const view = await mountCard()
+    await button(view, 'Choose folder')!.trigger('click')
+    await button(view, 'Edit')!.trigger('click')
+    select('/x/y')
+    await flushPromises()
+    expect(apiGet).not.toHaveBeenCalledWith(expect.stringContaining('/preview?'))
+    expect(button(view, 'Link folder')).toBeUndefined()
+    expect(view.findAllComponents(SharedBrainRoutingFields)).toHaveLength(1)
+  })
+
+  it.each(['folder', 'git'] as const)('says why an overlapping %s brain is not used', async (kind) => {
+    apiGet.mockResolvedValue({ revision: 'rev-1', shared_brains: [state({ kind, problem: 'nested_brain' })] })
+    const view = await mountCard()
+    expect(view.text()).toContain('Not used: overlaps another shared brain')
+    expect(view.text()).toContain('Remove one of them.')
   })
 
   it('ignores native selection after a workspace switch', async () => {
