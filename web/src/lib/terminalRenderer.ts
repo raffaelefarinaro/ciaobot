@@ -219,6 +219,9 @@ export function readTheme(element: HTMLElement): XtermTheme | null {
   return resolved > 0 ? theme : null
 }
 
+// eslint-disable-next-line no-control-regex
+const CONTROL_KEYS = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g
+
 /**
  * One physical screen for one terminal session.
  *
@@ -382,11 +385,12 @@ export class TerminalRenderer {
   /**
    * Type clipboard text at the prompt, as a paste on the screen would: line
    * ends become Enter, and a shell that asked for bracketed paste gets it.
-   * Escape is dropped, so the text cannot close the bracket or press a key.
+   * Control characters other than tab and line ends are dropped: Escape could
+   * close the bracket, and Ctrl-C makes a shell leave it and run what follows.
    */
   paste(text: string): void {
     if (this.#disposed || !this.#inputEnabled) return
-    this.#terminal?.paste(text.replaceAll('\x1b', ''))
+    this.#terminal?.paste(text.replace(CONTROL_KEYS, ''))
   }
 
   /**
