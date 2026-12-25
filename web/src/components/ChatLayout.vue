@@ -11,8 +11,8 @@
       @chat-selected="onChatSelected"
       :can-open-beside="splitFits && !!activePinKey"
       :focused-beside-chat-id="besideInTile && focusedPane === 'beside' ? besideChat?.chat_id ?? '' : ''"
-      @new-schedule="showNewSchedule = true"
-      @new-task="taskBoardRef?.openCreate?.()"
+      @new-schedule="showNewSchedule = true; onChatSelected()"
+      @new-task="taskBoardRef?.openCreate?.(); onChatSelected()"
       @open-beside="openBeside"
       @select-beside="selectInBesidePane"
     />
@@ -1116,7 +1116,7 @@ if (window.innerWidth < 768) {
 }
 
 function onChatSelected() {
-  // On mobile, collapse sidebar when a chat is selected
+  // On mobile, collapse the sidebar once a chat, page or New action is chosen
   if (isMobile.value) {
     sidebarCollapsed.value = true
   }
