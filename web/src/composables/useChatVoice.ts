@@ -199,6 +199,7 @@ export function useChatVoice(
   // A manual turn's finished answer is playing. A later turn waits for it.
   let reading = false
   let playingSince: number | undefined
+  let playingRate = 1
   let unattended: ReturnType<typeof setTimeout> | undefined
   let loud: number[] = []
   let heldSince: number | undefined
@@ -394,7 +395,8 @@ export function useChatVoice(
       return
     }
     cancel()
-    if (session) session.unread = undefined
+    // An empty recording must not lose the answers it interrupted.
+    if (session && !capture) session.unread = undefined
     if (!voice.open) { voice.error = text; return }
     setConversation(false)
     voice.phase = 'error'
@@ -443,6 +445,7 @@ export function useChatVoice(
     }
     capture = false
     playingSince = undefined
+    playingRate = voice.rate
     const id = current = requestID()
     if (voice.open) {
       voice.phase = 'speaking'
@@ -499,7 +502,10 @@ export function useChatVoice(
     // Choosing a message to read replaces the answer that was playing.
     if (reading) session?.unread?.shift()
     speak(id, text, () => {
-      if (session?.manual && !session.waiting && !state.streaming) afterReply(false)
+      if (session?.manual && !session.waiting && !state.streaming && !session.unread?.length) {
+        session.answered = false
+        afterReply(false)
+      }
       else if (session) reconcile()
     }, false, tracker)
   }
@@ -554,7 +560,7 @@ export function useChatVoice(
     if (playingSince === undefined) return 0
     // Slower than any voice, so a word may repeat but none is lost. A digit or
     // a Chinese, Japanese or Korean character takes longer to say than a letter.
-    let time = (performance.now() - playingSince) / 1000 * 11 * voice.rate
+    let time = (performance.now() - playingSince) / 1000 * 11 * playingRate
     let length = 0
     while (length < text.length && time > 0) time -= /[\d\u3000-\u9fff\uac00-\ud7af\uff00-\uffef]/.test(text[length++]) ? 4 : 1
     return completeSentences(text.slice(0, length)).length
@@ -563,7 +569,10 @@ export function useChatVoice(
   function keepPlace() {
     if (!session || capture || !current || !automaticReply || !voice.sound) return
     const answer = reading ? session.unread?.[0] : undefined
-    if (answer) answer.text = [chunks[0].slice(played(chunks[0])), ...chunks.slice(1)].join(' ')
+    if (answer) {
+      answer.text = [chunks[0].slice(played(chunks[0])), ...chunks.slice(1)].join(' ').trim()
+      if (!answer.text) session.unread?.shift()
+    }
     else if (live?.part) live.rest = live.part.slice(played(live.part)).trim() || undefined
   }
   /**
@@ -590,7 +599,8 @@ export function useChatVoice(
   }
   /** Read the oldest unread answer. True while one is playing. */
   function readNext(): boolean {
-    if (reading) return true
+    // A message the person chose to hear plays to its end first.
+    if (reading || voice.playing) return true
     if (!voice.sound && session) session.unread = undefined
     const answer = session?.unread?.[0]
     if (!answer) return false
@@ -887,7 +897,7 @@ export function useChatVoice(
   }
   function sendVoice(words: string) {
     if (!session) return
-    if (voice.manual && voice.followUp) {
+    if (voice.manual) {
       // The answer it interrupted, or that arrived meanwhile, is read first.
       voice.followUp = false
       voice.muted = session.muted
@@ -895,12 +905,10 @@ export function useChatVoice(
       session.answered = false
       // That turn is over, with or without an answer.
       if (!state.streaming) session.narration = live = undefined
-    } else if (voice.followUp || voice.manual) {
+    } else if (voice.followUp) {
       voice.followUp = false
       voice.muted = session.muted
       session.heard = latest()
-      session.unread = undefined
-      session.answered = false
       // If the old turn settled during capture, send starts a fresh turn.
       // Otherwise ignore its eventual result and wait for the queued answer.
       if (!state.streaming) session.narration = live = undefined
@@ -1028,7 +1036,7 @@ export function useChatVoice(
     else releaseHold()
   }
   function startHold() {
-    if (!supportsTurns || !voice.manual || !voice.followUp || !capture || !current) return
+    if (!supportsTurns || !voice.manual || !capture || !current) return
     heldSince = performance.now()
     voice.holding = true
   }
@@ -1113,8 +1121,13 @@ export function useChatVoice(
       if (isIosClient() && voice.phase !== 'listening') return
       e.preventDefault()
       if (voice.phase === 'thinking' || voice.phase === 'speaking') dictateFollowUp()
-      else submit()
-      if (e.key === ' ') startHold()
+      else if (e.key === ' ' && unattended && supportsTurns) {
+        // The microphone opened by itself just before this press.
+        attended()
+        startHold()
+        return
+      } else submit()
+      if (e.key === ' ' && voice.followUp) startHold()
       return
     }
     if (e.code === 'KeyV' && e.ctrlKey && e.altKey && !e.shiftKey && !e.metaKey) {

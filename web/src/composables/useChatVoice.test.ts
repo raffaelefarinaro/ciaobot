@@ -644,6 +644,116 @@ test('an answer with nothing to say does not block the next one', async () => {
   p.close()
 })
 
+test('an answer that arrives while the reopened microphone is on survives an empty take and is read', async () => {
+  const p = await turns('while-open')
+  p.state.streaming = false
+  p.state.reply = { key: 'a', text: 'Answer one.' }
+  await nextTick()
+  event('end')
+  event('recording')
+  p.state.streaming = true
+  await nextTick()
+  p.state.streaming = false
+  p.state.reply = { key: 'b', text: 'Answer two.' }
+  await nextTick()
+  expect(last().op).toBe('listen')
+  p.voice.submit()
+  event('final', '')
+  expect(p.voice.phase).toBe('error')
+  p.voice.submit()
+  event('recording')
+  p.voice.submit()
+  event('final', 'more')
+  expect(last()).toMatchObject({ op: 'speak', text: 'Answer two.' })
+  p.voice.end()
+  p.close()
+})
+
+test('Listen on another message plays to its end, then the unread answers follow', async () => {
+  const p = await turns('listen-between')
+  p.state.streaming = false
+  p.state.reply = { key: 'a', text: 'Answer one.' }
+  await nextTick()
+  p.state.reply = { key: 'b', text: 'Answer two.' }
+  await nextTick()
+  await p.voice.read('old', 'An old message.')
+  p.state.reply = { key: 'c', text: 'Answer three.' }
+  await nextTick()
+  expect(last()).toMatchObject({ op: 'speak', text: 'An old message.' })
+  event('end')
+  expect(last()).toMatchObject({ op: 'speak', text: 'Answer two.' })
+  event('end')
+  expect(last()).toMatchObject({ op: 'speak', text: 'Answer three.' })
+  p.voice.end()
+  p.close()
+})
+
+test('a turn that finishes with nothing to read does not cut off Listen', async () => {
+  const p = await turns('listen-quiet')
+  p.voice.sound = false
+  await p.voice.read('old', 'An old message.')
+  p.state.streaming = false
+  p.state.reply = { key: 'a', text: 'Answer one.' }
+  await nextTick()
+  expect(last()).toMatchObject({ op: 'speak', text: 'An old message.' })
+  event('end')
+  expect(p.voice.phase).toBe('paused')
+  expect(last().op).toBe('speak')
+  p.voice.sound = true
+  p.voice.end()
+  p.close()
+})
+
+test('talking just before a short answer ends does not silence later answers', async () => {
+  const p = await turns('short')
+  p.state.streaming = false
+  p.state.reply = { key: 'a', text: 'はい。' }
+  await nextTick()
+  event('ready')
+  vi.advanceTimersByTime(3000)
+  followUp(p, 'next')
+  p.state.streaming = true
+  await nextTick()
+  p.state.streaming = false
+  p.state.reply = { key: 'b', text: 'Done.' }
+  await nextTick()
+  expect(last()).toMatchObject({ op: 'speak', text: 'Done.' })
+  p.voice.end()
+  p.close()
+})
+
+test('Space held just after the microphone reopened records until the release', async () => {
+  const p = await turns('late-space')
+  p.state.streaming = false
+  p.state.reply = { key: 'a', text: 'Answer one.' }
+  await nextTick()
+  event('end')
+  event('recording')
+  expect(key(' ')).toBe(true)
+  expect(last().op).toBe('listen')
+  expect(p.voice.holding).toBe(true)
+  vi.advanceTimersByTime(1000)
+  keyup(' ')
+  expect(last().op).toBe('finish')
+  p.voice.end()
+  p.close()
+})
+
+test('a speed change during playback does not skip what was not heard', async () => {
+  const p = await turns('speed')
+  p.state.streaming = false
+  p.state.reply = { key: 'a', text: 'The first meeting is at nine. The second meeting is at four.' }
+  await nextTick()
+  event('ready')
+  vi.advanceTimersByTime(2000)
+  p.voice.rate = 2
+  followUp(p, 'ok')
+  expect(last().text).toContain('The first meeting')
+  p.voice.rate = 1
+  p.voice.end()
+  p.close()
+})
+
 test('the saved text of an answer that grew is not read twice', async () => {
   const p = await turns('grew')
   p.state.streaming = false
