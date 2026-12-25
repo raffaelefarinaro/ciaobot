@@ -11322,8 +11322,9 @@ describe('retry origin on the wire', () => {
     store.connectWs(chatId)
     store.sendMessage(chatId, 'read @notes.md', {
       composed: 'read @notes.md', imageRefs: ['scan.png'], fileComments: [], chatComments: [],
-    })
+    }, undefined, [], true)
     const [original] = sentFrames()
+    expect(original.voice).toBe(true)
     fakeSockets.at(-1)!.onmessage?.({ data: JSON.stringify({ type: 'RUN_ERROR', message: 'Turn closing', ciao: { retryable: true, send_id: original.send_id } }) })
     expect(store.isChatStreaming(chatId)).toBe(false)
     expect(store.messages[chatId]).toEqual([])

@@ -1169,9 +1169,9 @@ export const useProjectStore = defineStore('projects', () => {
   // The newest ordinary frame owns an optimistic turn while its socket is
   // live. After a disconnect it becomes an uncertain draft, just like a
   // queue frame; neither transcript text nor a missing receipt proves delivery.
-  interface UnackedSend { id: string; text: string; images?: string[]; origin?: 'retry' }
+  interface UnackedSend { id: string; text: string; images?: string[]; origin?: 'retry'; voice?: true }
   function frameForUnacked(send: UnackedSend): SendFrame {
-    return { text: send.text, images: send.images, send_id: send.id, origin: send.origin }
+    return { text: send.text, images: send.images, send_id: send.id, origin: send.origin, ...(send.voice ? { voice: true } : {}) }
   }
   const unackedSends: Record<string, UnackedSend> = {}
   // One id per logical send. The engine records it per user turn, so it can
@@ -1858,6 +1858,7 @@ export const useProjectStore = defineStore('projects', () => {
                   // is dropped, never defaulted: an engine origin must not
                   // ride the wire just because a cache named one.
                   origin: row.origin === 'retry' ? 'retry' : undefined,
+                  ...(row.voice === true ? { voice: true } : {}),
                 }
                 retainFrame(cid, frameForUnacked(restored))
               }
@@ -6221,7 +6222,7 @@ export const useProjectStore = defineStore('projects', () => {
     // turn as a retry and echoes the tag back.
     if (origin) payload.origin = origin
     if (tracked && tracked.id !== sendId) retainFrame(chatId, frameForUnacked(tracked))
-    unackedSends[chatId] = { id: sendId, text: composed, images: imageRefs, origin }
+    unackedSends[chatId] = { id: sendId, text: composed, images: imageRefs, origin, ...(spoken ? { voice: true } : {}) }
     persistUnackedSends()
     ws.send(JSON.stringify(runInput(chatId, { ...payload, ...hints })))
     onSent?.()
