@@ -2471,6 +2471,18 @@ describe('unacknowledged send recovery', () => {
     expect(sessionStorage.getItem('ciao-unconfirmed-messages') ?? '').not.toContain('Moonbin')
   })
 
+  test('marks messages sent by voice mode, sent or queued', () => {
+    const store = useProjectStore()
+    const chatId = 'spoken'
+    store.activeChatId = chatId
+    store.connectWs(chatId)
+    store.sendMessage(chatId, 'Check the calendar', undefined, undefined, [], true)
+    store.sendMessage(chatId, 'And tomorrow', undefined, undefined, [], true)
+    store.sendMessage(chatId, 'Typed')
+    const frames = sentMessageFrames().map(raw => sentRun(JSON.parse(raw)))
+    expect(frames.map(frame => frame.voice)).toEqual([true, true, undefined])
+  })
+
   test('tracks a send until the server echoes it', () => {
     const store = useProjectStore()
     const chatId = 'chat-unacked'

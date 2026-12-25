@@ -216,6 +216,14 @@ def test_the_capsule_states_the_permission_mode_every_turn() -> None:
     assert "permission_mode=x" in unknown.splitlines()
 
 
+def test_the_capsule_says_when_the_reply_is_read_aloud() -> None:
+    spoken = build_context_capsule(workspace="w", spoken=True, include_stable=False)
+    assert "voice=true" in spoken and "what you are about to do" in spoken
+    assert "voice=true" not in build_context_capsule(workspace="w", include_stable=False)
+    # Nobody is listening to an automation-driven turn.
+    assert "voice=true" not in build_context_capsule(workspace="w", spoken=True, unattended=True, include_stable=False)
+
+
 def test_the_prompt_prefix_states_the_effective_permission_mode(tmp_path: Path) -> None:
     manager = _make_manager(tmp_path)
     project = manager.create_project("Ciaobot", workspace="work")

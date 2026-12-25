@@ -23,7 +23,7 @@ import {
 import { scheduleCardFromResult, type ScheduleCardRef } from './scheduleCard'
 
 export function runInput(threadId: string, { text, ...ciao }: {
-  text: string; send_id: string; images?: string[]; mode?: 'queue'; origin?: 'retry'; entry_id?: string
+  text: string; send_id: string; images?: string[]; mode?: 'queue'; origin?: 'retry'; entry_id?: string; voice?: true
 }): RunAgentInput {
   return {
     protocolVersion: PROTOCOL_VERSION,

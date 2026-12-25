@@ -225,13 +225,10 @@ export function useChatVoice(
     const update = state.update?.trim()
     const sentence = update?.match(/^.{1,180}?[.!?](?=\s|$)/u)?.[0]
     const text = sentence || (update && update.length <= 180 ? update : '')
-    if (!text && lastCue) return
-    const acknowledgement: Record<string, string> = {
-      'it-IT': 'Ci sto lavorando.', 'tr-TR': 'Üzerinde çalışıyorum.', 'es-ES': 'Estoy en ello.',
-      'de-DE': 'Ich arbeite daran.', 'fr-FR': 'Je m’en occupe.',
-    }
-    cue = { id: requestID(), text: text || acknowledgement[voice.language] || 'I’m working on it.' }
-    lastCue = state.update || cue.text
+    // Silence until the model speaks: never a stock phrase it did not write.
+    if (!text) return
+    cue = { id: requestID(), text }
+    lastCue = state.update || text
     nextCueAt = Date.now() + 20000
     bridge?.postMessage({ op: 'speak', ...cue, language: voice.language, rate: voice.rate, output: voice.output })
   }

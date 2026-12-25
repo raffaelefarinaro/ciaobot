@@ -264,6 +264,16 @@ PERMISSION_MODE_HINTS = {
 }
 
 
+# Voice mode reads the reply aloud while it is written, and says nothing of its
+# own while the model works, so the model says what it is about to do.
+SPOKEN_TURN_HINT = (
+    "voice=true: the user spoke this message and hears your text read aloud as you write it. "
+    "If you need tools, first say in one short sentence, in the user's language, what you are about to do; "
+    "say only what you then do. Say another short sentence only when you move on to a different kind of work. "
+    "If you need no tools, just answer. Use short plain sentences: no headings, lists, tables, code or links unless asked."
+)
+
+
 def build_context_capsule(
     *,
     workspace: str = "",
@@ -272,6 +282,7 @@ def build_context_capsule(
     canonical_doc: str = "",
     workspace_vault_root: str = "",
     unattended: bool = False,
+    spoken: bool = False,
     handover: str = "",
     include_stable: bool = True,
     linked_repo_block: str = "",
@@ -291,6 +302,8 @@ def build_context_capsule(
     ``permission_mode`` is the chat's effective permission mode; it is sent every
     turn with a one-line hint (see ``PERMISSION_MODE_HINTS``), since it can change
     mid-session. Empty means no line.
+
+    ``spoken`` marks a message sent from voice mode, whose reply is read aloud.
 
     Stable project facts can be omitted after the first turn of a provider
     session. The date, the unattended marker and handover
@@ -339,6 +352,8 @@ def build_context_capsule(
     dynamic: list[str] = [f"today={datetime.now(UTC).date().isoformat()}"]
     if unattended:
         dynamic.append(UNATTENDED_MARKER)
+    elif spoken:
+        dynamic.append(SPOKEN_TURN_HINT)
     if permission_mode:
         line = f"permission_mode={_field(permission_mode, limit=20)}"
         hint = PERMISSION_MODE_HINTS.get(permission_mode)

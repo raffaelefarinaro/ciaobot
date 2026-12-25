@@ -5030,7 +5030,7 @@ const voice = composerDictation.connect({
   send: text => {
     if (composerActionBlocked.value || voiceAttachmentFailed || inputText.value.trim()) return false
     inputText.value = text
-    return !!send()
+    return !!send(voice.sound)
   },
   submit: () => send(),
   persist: () => composer.persistDraft(),
@@ -5452,7 +5452,8 @@ function handleInputFocus() {
   }
 }
 
-function send() {
+/** `spoken`: voice mode sends it and reads the reply aloud. */
+function send(spoken = false) {
   if (chat.value.archived) return
   if (modeWritePending.value) return
   if (uploadsInFlight.value || reviewImages.value) return
@@ -5479,8 +5480,8 @@ function send() {
   const chatId = chat.value.chat_id
   const clear = () => composer.clearDraft(chatId)
   const corrections = composerDictation.corrections()
-  const sent = corrections.length
-    ? store.sendMessage(chatId, sendText, undefined, clear, corrections)
+  const sent = spoken || corrections.length
+    ? store.sendMessage(chatId, sendText, undefined, clear, corrections, spoken)
     : store.sendMessage(chatId, sendText, undefined, clear)
   // If the send was deferred (chat WS is down), keep the text in the composer
   // and draft so the user doesn't lose it when the page updates/reloads.
