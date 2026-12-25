@@ -8,6 +8,7 @@ import pytest
 
 from ciao import cli, learning_opportunities as learning
 from ciao.config import CiaoConfig, WorkspaceConfig
+from ciao.proposal_files import check
 from ciao.skill_proposals import learning_history, read_proposals
 from tests.test_skill_proposals import _write, proposal
 
@@ -88,12 +89,48 @@ def test_missing_or_unregistered_workspace_never_falls_back(
         learning.learning_digest(config, "unknown")
 
 
+@pytest.mark.parametrize("change", [
+    "See `/Users/someone/projects/example/Logs/Archive/`.",
+    "/home/someone/projects/example/logs/archive",
+    "/Users/alice/projects/550e8400-e29b-41d4-a716-446655440000/logs",
+])
+def test_paths_preserve_prior_decisions(config: CiaoConfig, change: str) -> None:
+    vault = config.workspace_vault_root("work")
+    text = proposal(change=change, status="rejected")
+    assert check(text, filename="prior.md") == []
+    _write(vault, "prior.md", text)
+    feedback = learning.learning_digest(config, "work")["feedback"]
+    assert not feedback["incomplete"] and feedback["remaining"] > 0
+    assert feedback["previous"][0]["rule"] == "new_evidence_required"
+
+
+@pytest.mark.parametrize("value", [
+    "YWJj/" + "ZGVm" * 11 + "abc",
+    "/Users/example/" + "a" * 44,
+    r"\x61" * 44,
+])
+def test_digest_names_file_without_token(config: CiaoConfig, value: str) -> None:
+    vault = config.workspace_vault_root("work")
+    text = proposal(change=f'"See `{value}`."', status="applied")
+    problems = check(text, filename="prior.md")
+    assert len(problems) == 1 and "credential-shaped" in problems[0]
+    _write(vault, "prior.md", text)
+    assert learning_history(vault)["items"] == []
+    feedback = learning.learning_digest(config, "work")["feedback"]
+    assert feedback["incomplete"] and feedback["remaining"] == 0
+    assert feedback["diagnostics"] == [
+        {"path": "Workspace/Proposals/prior.md", "reason": "credential-shaped text"}
+    ]
+    assert value not in repr((feedback, problems)) and "a" * 44 not in repr((feedback, problems))
+
+
 def test_incomplete_inventory_suppresses_suggestions(config: CiaoConfig) -> None:
     vault = config.workspace_vault_root("work")
     path = _write(vault, "normal.md", proposal())
     path.with_name("unsafe.md").symlink_to(path)
     result = learning.learning_digest(config, "work")
     assert result["feedback"]["incomplete"] and not result["feedback"]["remaining"]
+    assert result["feedback"]["diagnostics"][0]["path"] == "Workspace/Proposals/unsafe.md"
     assert learning.learning_summary(config, "work")["skill_proposed"] is None
 
 
@@ -102,11 +139,14 @@ def test_numeric_yaml_date_does_not_crash_changes_feed(config: CiaoConfig) -> No
     assert learning.learning_summary(config, "work")["skill_proposed"] is None
 
 
-@pytest.mark.parametrize("broken", ["---\ntype: [invalid\n---\n", proposal(status="unknown")])
+@pytest.mark.parametrize("broken", [
+    "---\ntype: [invalid\n---\n", proposal(status="unknown"), proposal(created="9999-01-01"),
+])
 def test_unreadable_prior_decisions_block_a_repeat_offer(config, broken):
     _write(config.workspace_vault_root("work"), "prior.md", broken)
     result = learning.learning_digest(config, "work")
     assert result["feedback"]["remaining"] == 0 and result["feedback"]["incomplete"]
+    assert result["feedback"]["diagnostics"][0]["path"] == "Workspace/Proposals/prior.md"
 
 
 def test_incomplete_task_history_is_not_zero(
