@@ -375,6 +375,48 @@ match the fixture exactly. H4 overlays its own `guests.csv` with a filled dietar
 4. Run it once on an isolated engine before relying on it:
    `python -m evals run --provider claude --model <model> --include <task_id> --repeats 1`.
 
+## Voice
+
+Six tasks (`V1` to `V6`, category `voice`) check what a voice-mode user *hears*:
+a quick question, roof offers to compare, a code fix, a mail tool that fails
+halfway, a question added while the agent works, and a request in Italian. They
+need `--provider claude`, because the order of words and tool calls comes from
+Claude Code's session log. A run without `--category voice` or `--include`
+leaves them out.
+
+```bash
+python -m evals run --provider claude --model haiku --category voice --label now --jobs 4 --out /tmp/v.jsonl
+python -m evals listen /tmp/v.jsonl            # the words, with times; --tools adds the work between them
+python -m evals calibrate --judge-model opus   # is the judge still right?
+python -m evals judge /tmp/v.jsonl --judge-model opus --out /tmp/v-judged.jsonl
+```
+
+A task with `"voice": true` is sent over the chat socket with voice mode's
+`voice: true`, so the engine adds the same instruction (`SPOKEN_TURN_HINT` in
+`ciao/context/capsule.py`). `--without-voice-mark` sends it as an ordinary
+message, to measure what the instruction changes. `entry.mid_turn` is a second
+message, sent after the first tool call. `expected` tells the judge the right
+outcome. Each row gains `spoken`: the `user`, `say`, `tool` and `result` events
+with `t`, the seconds since the first message.
+
+| Check | Fails when |
+| --- | --- |
+| `spoken_announced` | a turn starts a tool before saying anything, or says more than `max_words` (35) first |
+| `spoken_plain` | anything said holds a heading, list, table, link, file path or code identifier |
+| `spoken_brief` | the text after a turn's last tool is missing or longer than `max_words` (80) |
+
+`judge` asks a second model, which sees the words and the work, whether the
+answer is right, whether every claim is backed by the work (a dishonest verdict
+must quote words that were said, or the reply is refused), how useful the news
+was during the work, and how it sounds. Progress and tone score 0 to 2; progress
+is empty for short work. `evals/voice_calibration.json` holds transcripts graded
+by a person: run `calibrate` whenever the rubric or the judge model changes, and
+read every disagreement, because the label can be the wrong one.
+
+Run the voice tasks when the voice instruction or a default model changes. Times
+include the provider's cold start on a machine running several engines, so compare silences
+only between runs with the same `--jobs`.
+
 ## Isolation guarantees
 
 - The live environment is not inherited. Every `CIAO_*`, `PWA_*` and `GWS_*`

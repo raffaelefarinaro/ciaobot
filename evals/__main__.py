@@ -53,6 +53,8 @@ def _tasks_command(args: argparse.Namespace) -> int:
             for task in task_eval.load_tasks()
             if (not tiers or task.tier in tiers) and (not include or task.id in include)
             and (not args.category or task.category == args.category)
+            # Voice has its own report and needs Claude, so the general suite leaves it out.
+            and (not task.voice or task.id in include or args.category == "voice")
         ]
         if not selected:
             print("no tasks selected", file=sys.stderr)
@@ -185,7 +187,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--jobs", type=int, default=1, help="Engines booted concurrently (each is a full engine)."
     )
     tasks_run.add_argument(
-        "--include", default="", help="Comma-separated task ids (default: the whole catalog)."
+        "--include", default="", help="Comma-separated task ids (default: the whole catalog, without the voice tasks)."
     )
     tasks_run.add_argument("--category", default="", help="Only this category, for example voice.")
     tasks_run.add_argument(
