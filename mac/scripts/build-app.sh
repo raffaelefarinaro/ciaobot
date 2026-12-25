@@ -285,10 +285,12 @@ xcrun swiftc -emit-module -emit-module-path "$staging_root/CiaobotChatWidget.swi
 # Both bundles need its descriptor, but only the widget gets Edit Widget.
 quick_source="$PWD/Sources/CiaobotWidgetData/QuickActionIntent.swift"
 quick_values="$staging_root/quick.swiftconstvalues"
-xcrun swiftc -emit-module -emit-module-path "$staging_root/CiaobotWidgetData.swiftmodule" \
+# Its titles come from tr(), so that source is compiled with it.
+xcrun swiftc -wmo -emit-module -emit-module-path "$staging_root/CiaobotWidgetData.swiftmodule" \
     -parse-as-library -module-name CiaobotWidgetData -target "$triple" -sdk "$sdk" \
     -Xfrontend -const-gather-protocols-file -Xfrontend "$staging_root/widget.protocols" \
-    -Xfrontend -emit-const-values-path -Xfrontend "$quick_values" "$quick_source"
+    -Xfrontend -emit-const-values-path -Xfrontend "$quick_values" "$quick_source" \
+    "$PWD/Sources/CiaobotWidgetData/NativeLanguage.swift"
 printf '%s\n' "$quick_source" > "$staging_root/widget.sources"
 printf '%s\n' "$quick_values" > "$staging_root/widget.constants"
 extract_intents() {

@@ -142,17 +142,17 @@ final class ChatTierTests: XCTestCase {
 
 @MainActor
 final class NativeTextTests: XCTestCase {
-    override func tearDown() async throws { AppModel.shared.languageReported("auto") }
+    override func tearDown() async throws { AppModel.shared.followLanguage("auto") }
 
     func testAReportedLanguageRedrawsNativeText() async {
         let model = AppModel.shared
-        model.languageReported("en")
+        model.followLanguage("en")
         let failure = PageFailure.offline
         XCTAssertEqual(failure.message, "This phone is offline.")
         var redraws = 0
         let observer = model.objectWillChange.sink { redraws += 1 }
         defer { observer.cancel() }
-        model.languageReported("de")
+        model.followLanguage("de")
         XCTAssertEqual(model.language, "de")
         XCTAssertEqual(redraws, 1)
         XCTAssertEqual(failure.message, "Dieses iPhone ist offline.")

@@ -167,7 +167,11 @@ final class AppModel: ObservableObject {
     /// text and the widgets follow the server the app has open.
     func languageReported(_ body: Any, by id: UUID) {
         reportedLanguages[id] = body
-        guard selected?.id == id, NativeLanguage.report(body) else { return }
+        if selected?.id == id { followLanguage(body) }
+    }
+
+    func followLanguage(_ body: Any) {
+        guard NativeLanguage.report(body) else { return }
         language = NativeLanguage.current
         NotificationCenterDelegate.registerCategories()
         WidgetReloads.request(WidgetSnapshot.kind, TaskGlance.kind, QuickAction.widgetKind)
