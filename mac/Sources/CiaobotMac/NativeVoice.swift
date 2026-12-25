@@ -1,4 +1,5 @@
 import AVFoundation
+import CiaobotWidgetData
 import OSLog
 
 @MainActor
@@ -12,8 +13,8 @@ final class NativeVoice {
     typealias Listen = @MainActor (String, @escaping RecognitionCallback) -> VoiceRecording
     typealias FluidListen = @MainActor (String, @escaping RecognitionCallback) -> VoiceRecording?
 
-    static let busyText = "Ciaobot is using the microphone in another window."
-    static let notReadyText = "Dictation stopped before the microphone was ready. Please try again."
+    static var busyText: String { tr("Ciaobot is using the microphone in another window.") }
+    static var notReadyText: String { tr("Dictation stopped before the microphone was ready. Please try again.") }
     private let emit: ([String: String]) -> Void
     /// Asked once a valid `listen` or `speak` is about to start, with its
     /// activation; false refuses it (another web view holds the voice).
@@ -140,7 +141,7 @@ final class NativeVoice {
         case "listen", "speak":
             guard let language = payload["language"] as? String,
                   language.range(of: #"^(auto|[a-z]{2,3}(-[A-Za-z]{2,4}){0,2})$"#, options: .regularExpression) != nil else {
-                emit(["id": id, "type": "error", "text": "Unsupported language."])
+                emit(["id": id, "type": "error", "text": tr("Unsupported language.")])
                 return
             }
             if op == "listen" {
@@ -153,7 +154,7 @@ final class NativeVoice {
                 let continuous = manual || dictation
                 guard activated else {
                     emit(["id": id, "type": "error", "reason": "activation",
-                          "text": "Select the microphone to start dictation."])
+                          "text": tr("Select the microphone to start dictation.")])
                     return
                 }
                 guard admit(true) else { return }
@@ -184,7 +185,7 @@ final class NativeVoice {
                       let speech = SpeechPlan(text: text, phrases: payload["phrases"]),
                       let rate = (payload["rate"] ?? 1) as? NSNumber,
                       CFGetTypeID(rate) != CFBooleanGetTypeID(), rate.floatValue.isFinite else {
-                    emit(["id": id, "type": "error", "text": "Invalid speech request."])
+                    emit(["id": id, "type": "error", "text": tr("Invalid speech request.")])
                     return
                 }
                 guard admit(activated) else {
@@ -419,9 +420,9 @@ final class NativeVoice {
             guard let self, self.generation == generation, self.playback != nil, let id = self.id else { return }
             switch event {
             case .loading:
-                self.emit(["id": id, "type": "loading", "text": "Preparing Phonon…"])
+                self.emit(["id": id, "type": "loading", "text": tr("Preparing Phonon…")])
             case .fallback:
-                self.emit(["id": id, "type": "fallback", "text": "Phonon unavailable. Using Apple speech."])
+                self.emit(["id": id, "type": "fallback", "text": tr("Phonon unavailable. Using Apple speech.")])
             case .ready:
                 // Start input only once we have audio, never during model download.
                 let enabled = self.pendingMonitor == true

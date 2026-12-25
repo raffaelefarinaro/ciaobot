@@ -109,8 +109,8 @@ final class VoiceOwnership {
 
 @MainActor
 final class VoiceBridge: NSObject, WKScriptMessageHandler, VoiceSessionOwner {
-    static let movedText = "Voice moved to another Ciaobot window."
-    static let panelClosedText = "Voice stopped when the panel closed."
+    static var movedText: String { tr("Voice moved to another Ciaobot window.") }
+    static var panelClosedText: String { tr("Voice stopped when the panel closed.") }
     private static let log = Logger(subsystem: "app.ciaobot.voice", category: "handoff")
     private weak var coordinator: WebWindow.Coordinator?
     private var observations = Set<AnyCancellable>()

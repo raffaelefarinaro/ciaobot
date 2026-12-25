@@ -85,17 +85,17 @@ final class AppShareTargets: ShareTargetProviding {
             }
         }
         if id == WidgetServerChoice.thisMac.id {
-            throw ShareTargetError.unavailable("Switch Ciaobot to This Mac, then share again.")
+            throw ShareTargetError.unavailable(tr("Switch Ciaobot to This Mac, then share again."))
         }
         guard let host = hosts.hosts.first(where: { WidgetServerChoice(origin: $0.origin, label: "").id == id }),
               let origin = Origin(host.origin) else {
-            throw ShareTargetError.unavailable("That server is no longer saved in Ciaobot.")
+            throw ShareTargetError.unavailable(tr("That server is no longer saved in Ciaobot."))
         }
         let resolver = HostChatStoreResolver(hosts: hosts, signIn: signIn)
         guard let binding = resolver.binding(for: origin), let store = resolver.makeStore(for: origin, binding: binding) else {
             let label = HostRecord.sanitizedLabel(host.label, origin: host.origin)
             throw ShareTargetError.unavailable(
-                "Ciaobot has no saved sign-in for \(label). Switch to it in Ciaobot (or sign in with Keep me signed in), then share again.")
+                tr("Ciaobot has no saved sign-in for {server}. Switch to it in Ciaobot (or sign in with Keep me signed in), then share again.", ["server": label]))
         }
         return ShareTarget(origin: origin, tlsIdentity: nil) { await store.httpCookieStore.allCookies() }
     }
@@ -159,7 +159,7 @@ final class ShareInbox {
         for folder in mailbox.pendingFolders() {
             guard let id = UUID(uuidString: folder.lastPathComponent), !inFlight.contains(id),
                   mailbox.response(for: id)?.state == .accepted else { continue }
-            try? mailbox.write(.failed("Ciaobot quit while sending this. Check the server for a partial chat before sharing again."),
+            try? mailbox.write(.failed(tr("Ciaobot quit while sending this. Check the server for a partial chat before sharing again.")),
                                for: id)
         }
     }
@@ -227,7 +227,7 @@ final class ShareInbox {
 
     private func catalog(_ request: ShareRequest) async -> ShareResponse {
         let servers = targets.servers
-        guard !servers.isEmpty else { return .failed("Connect Ciaobot to a server first, then share again.") }
+        guard !servers.isEmpty else { return .failed(tr("Connect Ciaobot to a server first, then share again.")) }
         func known(_ id: String?) -> String? { id.flatMap { id in servers.contains { $0.id == id } ? id : nil } }
         if request.serverID == nil && targets.currentServerID == nil {
             // Launched by the extension: give the connection a moment so the
@@ -246,7 +246,7 @@ final class ShareInbox {
             let listed = try await ShareDelivery(transport: transport(target)).projects()
             response.projects = listed.projects
             response.defaultProjectID = listed.defaultID
-            if listed.projects.isEmpty { response.problem = "That server has no projects yet." }
+            if listed.projects.isEmpty { response.problem = tr("That server has no projects yet.") }
         } catch {
             response.problem = Self.message(for: error)
         }
@@ -255,7 +255,7 @@ final class ShareInbox {
 
     private func send(_ request: ShareRequest) async -> ShareResponse {
         guard let serverID = request.serverID, let projectID = request.projectID, !projectID.isEmpty else {
-            return .failed("Choose a server and a project.")
+            return .failed(tr("Choose a server and a project."))
         }
         let contents: [ShareContent]
         let mailbox = mailbox
@@ -269,7 +269,7 @@ final class ShareInbox {
         }
         let note = String((request.note ?? "").prefix(ShareLimits.maxTextCharacters))
         guard !contents.isEmpty || !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            return .failed("There is nothing to send.")
+            return .failed(tr("There is nothing to send."))
         }
         do {
             let target = try await resolveTarget(serverID)
@@ -305,8 +305,8 @@ final class ShareInbox {
 
     static func message(for error: Error) -> String {
         if let error = error as? ShareTargetError { return error.message }
-        if let error = error as? ShareDeliveryError { return error.errorDescription ?? "Ciaobot could not send this." }
-        return "Ciaobot could not send this."
+        if let error = error as? ShareDeliveryError { return error.errorDescription ?? tr("Ciaobot could not send this.") }
+        return tr("Ciaobot could not send this.")
     }
 }
 

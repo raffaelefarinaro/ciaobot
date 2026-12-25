@@ -1,3 +1,4 @@
+import CiaobotWidgetData
 import Combine
 import Foundation
 import Sparkle
@@ -255,18 +256,19 @@ final class ClientUpdater: ClientUpdateControlling {
     /// A reason becomes a menu tooltip; keep it one short line.
     static let maxReasonLength = 120
 
-    static let debugBuildReason = "Updates are unavailable in a debug build."
-    static let testProcessReason = "Updates are disabled during tests."
-    static let foreignBundleReasonPrefix = "Updates are only available to the Ciaobot app"
-    static let noFeedReason = "This build has no update feed configured."
-    static let noKeyReason = "This build has no update signing key configured."
+    static var debugBuildReason: String { tr("Updates are unavailable in a debug build.") }
+    static var testProcessReason: String { tr("Updates are disabled during tests.") }
+    static var noFeedReason: String { tr("This build has no update feed configured.") }
+    static var noKeyReason: String { tr("This build has no update signing key configured.") }
 
     private let makeEngine: EngineFactory
     private var engine: ClientUpdaterEngine?
     private var engineChanges: AnyCancellable?
     private let changeSubject = PassthroughSubject<Void, Never>()
     private var started = false
-    private(set) var unavailableReason: String?
+    /// Read on each use, so it follows the interface language.
+    var unavailableReason: String? { Self.unavailableReason(for: configuration) }
+    private let configuration: Configuration
     /// The install delegate the shipped initializer wired to the engine. Nil
     /// for an updater built from a test double.
     private(set) var installDelegate: ClientUpdateInstallDelegate?
@@ -303,7 +305,7 @@ final class ClientUpdater: ClientUpdateControlling {
 
     init(configuration: Configuration, makeEngine: @escaping EngineFactory) {
         self.makeEngine = makeEngine
-        self.unavailableReason = Self.unavailableReason(for: configuration)
+        self.configuration = configuration
     }
 
     var canCheckForUpdates: Bool {
@@ -375,7 +377,7 @@ final class ClientUpdater: ClientUpdateControlling {
         MenuTextSanitizer.sanitize(
             reason,
             limit: maxReasonLength,
-            fallback: "Updates are unavailable in this build."
+            fallback: tr("Updates are unavailable in this build.")
         )
     }
 
@@ -383,11 +385,11 @@ final class ClientUpdater: ClientUpdateControlling {
     /// is data the client did not author.
     static func foreignBundleReason(_ identifier: String?) -> String {
         let detail = MenuTextSanitizer.sanitize(
-            identifier ?? "this process",
+            identifier ?? tr("this process"),
             limit: 48,
-            fallback: "this process"
+            fallback: tr("this process")
         )
-        return bounded("\(foreignBundleReasonPrefix), not \(detail).")
+        return bounded(tr("Updates are only available to the Ciaobot app, not {name}.", ["name": detail]))
     }
 
     /// A feed is only usable when it is an https URL. A bare http feed would let

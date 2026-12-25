@@ -56,6 +56,8 @@ public enum NativeLanguage {
     /// region when its language is the one shown.
     public static var locale: Locale {
         let code = current
+        // The device's own locale also carries its 12- or 24-hour choice.
+        if Locale.current.language.languageCode?.identifier == code { return .current }
         return Locale.preferredLanguages.map(Locale.init(identifier:))
             .first { $0.language.languageCode?.identifier == code } ?? Locale(identifier: code)
     }

@@ -1,4 +1,5 @@
 import AppKit
+import CiaobotWidgetData
 import Foundation
 import UserNotifications
 
@@ -41,7 +42,7 @@ enum NotificationAuthorizationAssessment {
             }
             return .deliveryOff
         @unknown default:
-            return .unknown("macOS reported an unrecognized notification authorization status.")
+            return .unknown(tr("macOS reported an unrecognized notification authorization status."))
         }
     }
 }

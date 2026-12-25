@@ -1,4 +1,5 @@
 import XCTest
+@testable import CiaobotMac
 @testable import CiaobotWidgetData
 
 final class NativeLanguageTests: XCTestCase {
@@ -41,5 +42,14 @@ final class NativeLanguageTests: XCTestCase {
     func testFillsPlaceholdersOnce() {
         XCTAssertEqual(NativeLanguage.fill("{a} and {b}", ["a": "{b}", "b": 2]), "{b} and 2")
         XCTAssertEqual(NativeLanguage.fill("{missing} {n}", ["n": 1]), "{missing} 1")
+    }
+
+    func testLanguageChangeRedrawsObservingViews() {
+        let language = InterfaceLanguage()
+        var redraws = 0
+        let subscription = language.objectWillChange.sink { redraws += 1 }
+        NotificationCenter.default.post(name: NativeLanguage.changed, object: nil)
+        XCTAssertEqual(redraws, 1)
+        subscription.cancel()
     }
 }

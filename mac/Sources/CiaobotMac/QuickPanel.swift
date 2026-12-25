@@ -1,4 +1,5 @@
 import AppKit
+import CiaobotWidgetData
 import Combine
 import WebKit
 
@@ -467,6 +468,7 @@ final class QuickEntryPanelHost: NSObject, QuickPanelHosting, NSWindowDelegate {
         let showsPage = state == .page
         pageView?.isHidden = !showsPage
         stateRow?.isHidden = showsPage
+        openButton?.title = QuickPanelController.openTitle
         spinner?.isHidden = state != .loading
         if state == .loading { spinner?.startAnimation(nil) } else { spinner?.stopAnimation(nil) }
         let message: String? = switch state {
@@ -522,9 +524,9 @@ struct MainQueueQuickPanelScheduler: QuickPanelScheduling {
 final class QuickPanelController {
     static let firstHelloTimeout: TimeInterval = 8
     static let sendResultTimeout: TimeInterval = 120
-    static let unreachableText = "Ciaobot isn't responding."
-    static let signInText = "Sign in to Ciaobot to start a chat."
-    static let openTitle = "Open Ciaobot"
+    static var unreachableText: String { tr("Ciaobot isn't responding.") }
+    static var signInText: String { tr("Sign in to Ciaobot to start a chat.") }
+    static var openTitle: String { tr("Open Ciaobot") }
 
     private struct PageKey: Equatable {
         let originKey: String

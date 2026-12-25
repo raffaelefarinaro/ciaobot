@@ -1,3 +1,4 @@
+import CiaobotWidgetData
 import Foundation
 
 /// One switch the tray asks the connection screen to make. The screen owns the
@@ -43,7 +44,7 @@ final class ServerSwitchQueue {
 /// the live connection, so a test can prove the rows without a menu.
 enum ServerSwitchChoices {
     /// The This Mac row's title. A saved host with this label is disambiguated.
-    static let thisMacLabel = "This Mac"
+    static var thisMacLabel: String { tr("This Mac") }
 
     /// Whether an origin is the bundled engine's own, for presentation and
     /// polling. It is when the bundled engine is available and the origin is
