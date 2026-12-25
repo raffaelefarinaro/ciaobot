@@ -173,10 +173,10 @@ enum VoiceRecognition {
 
         var errorDescription: String? {
             switch self {
-            case .microphone: return "Allow microphone access in Settings."
-            case .speech: return "Allow speech recognition in Settings."
+            case .microphone: return tr("Allow microphone access in Settings.")
+            case .speech: return tr("Allow speech recognition in Settings.")
             case .unavailable(let language):
-                return "On-device speech recognition is unavailable for \(language). Choose a supported language installed on this device."
+                return tr("On-device speech recognition is unavailable for {language}. Choose a supported language installed on this device.", ["language": language])
             }
         }
     }
@@ -939,7 +939,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
     }
 
     nonisolated static func refusal(_ key: String) -> [String: String] {
-        ["id": key, "type": "error", "reason": "activation", "text": "Select the microphone to start dictation."]
+        ["id": key, "type": "error", "reason": "activation", "text": tr("Select the microphone to start dictation.")]
     }
 
     func locationChanged(to url: URL?) {
@@ -984,7 +984,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
         let text: String
         switch result {
         case .transcript(let transcript): (type, text) = ("final", transcript)
-        case .failure: (type, text) = ("error", "On-device dictation failed.")
+        case .failure: (type, text) = ("error", tr("On-device dictation failed."))
         }
         // Scene activation and WebKit visibility can arrive in either order.
         // Retain the result until the same visible document accepts it.
@@ -1000,7 +1000,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
                     self.activation.completed(type, text: text)
                     self.complete(type, emitted: true)
                 case .failure where !finalization.suspended:
-                    self.complete("error", text: "Could not return the dictation to this page.")
+                    self.complete("error", text: tr("Could not return the dictation to this page."))
                 default:
                     finalization.deferred()
                 }
@@ -1100,7 +1100,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
                 if let text = self.dictation?.timeoutTranscript(caption) {
                     self.complete("final", text: text)
                 } else {
-                    self.complete("error", text: "Dictation timed out.")
+                    self.complete("error", text: tr("Dictation timed out."))
                 }
             case .authorizing, .continuous, nil: break
             }
@@ -1197,7 +1197,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
             caption = gate?.transcript(text) ?? text
             partial(caption)
         case .final(let text): complete("final", text: gate?.transcript(text) ?? text)
-        case .error: complete("error", text: "On-device dictation failed.")
+        case .error: complete("error", text: tr("On-device dictation failed."))
         }
     }
 
@@ -1218,7 +1218,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
             let engine = AVAudioEngine()
             self.engine = engine
             guard capture(engine, source: source) else {
-                complete("error", text: "No microphone available.")
+                complete("error", text: tr("No microphone available."))
                 return
             }
             try engine.start()
@@ -1226,7 +1226,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
             if continuous { emit("recording", text: fluid == nil ? nil : "fluid") }
             scheduleDeadline()
         } catch {
-            complete("error", text: "Could not start the microphone.")
+            complete("error", text: tr("Could not start the microphone."))
         }
     }
 
@@ -1312,7 +1312,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
     private func terminal(_ result: SFSpeechRecognitionResult?, noSpeech: Bool = false) {
         switch transcript.terminal(final: result?.isFinal == true, phase: dictation, at: .now, noSpeech: noSpeech) {
         case .finish(let text): complete("final", text: text)
-        case .failure: complete("error", text: "On-device dictation failed.")
+        case .failure: complete("error", text: tr("On-device dictation failed."))
         case .rearm(let text):
             guard let recognizer, let inputStream else { complete("final", text: text); return }
             let next = Self.dictationRequest()
@@ -1424,7 +1424,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
             do {
                 try configureSession(.playback, mode: .spokenAudio)
                 if paused { try engine.start() }
-            } catch { complete("error", text: "Could not resume voice playback.") }
+            } catch { complete("error", text: tr("Could not resume voice playback.")) }
         }
     }
 
@@ -1439,13 +1439,14 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
         spoken = text
         engine = AVAudioEngine()
         do { try configureSession(.playback, mode: .spokenAudio) }
-        catch { complete("error", text: "Could not activate voice playback."); return }
+        catch { complete("error", text: tr("Could not activate voice playback.")); return }
         // An authorized explicit false allows a later unmute.
         conversational = monitor != nil
         let code = PhononPlayback.languageCode(tag)
         if PhononSpeech.isAvailable, let model = IOSVoiceModelLibrary.shared.selection(language: code, output: output) {
             let speed = PhononPlayback.rate(rate ?? 1)
             pendingMonitor = monitor
+            // English on purpose: the page recognises this text and translates it.
             emit("loading", text: "Preparing Phonon…")
             synthesis = Task { [weak self, token] in
                 let directory = await IOSVoiceModelLibrary.shared.directory(for: model)
@@ -1463,7 +1464,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
                 switch result {
                 case .finish: self.enqueue(nil)
                 case .fallback:
-                    self.emit("fallback", text: "Phonon unavailable. Using Apple voice.")
+                    self.emit("fallback", text: tr("Phonon unavailable. Using Apple voice."))
                     self.resumeMonitor()
                     self.speakApple(rate: rate, phrases: phrases, tag: tag)
                 case .cancelled: break
@@ -1515,7 +1516,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
     private func enqueue(_ buffer: AVAudioPCMBuffer?, rate: Float = 1, phrase: Int? = nil) {
         guard let engine, speaker != nil else { return }
         guard let buffer, buffer.frameLength > 0 else {
-            guard player != nil else { complete("error", text: "The voice produced no audio."); return }
+            guard player != nil else { complete("error", text: tr("The voice produced no audio.")); return }
             rendered = true
             if queue.isEmpty && !queue.paused { complete("end") }
             return
@@ -1540,7 +1541,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
                     try startPlayer(graph, format: buffer.format, rate: rate)
                 }
             } catch {
-                complete("error", text: "Could not start voice playback.")
+                complete("error", text: tr("Could not start voice playback."))
                 return
             }
         }

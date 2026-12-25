@@ -102,7 +102,7 @@ final class AppModel: ObservableObject {
     enum PageState: Equatable {
         case loading
         case ready
-        case failed(String)
+        case failed(PageFailure)
     }
 
     func addServer(_ start: AddServerStart) {
@@ -124,7 +124,7 @@ final class AppModel: ObservableObject {
 
     /// The server can't show its page (down, or a gateway error): cover the
     /// web view with the reason and Try Again, even if it had loaded before.
-    func pageFailed(_ reason: String, for serverID: UUID) {
+    func pageFailed(_ reason: PageFailure, for serverID: UUID) {
         if selected?.id == serverID { webViews.stopVoice() }
         pageState[serverID] = .failed(reason)
     }
@@ -169,6 +169,7 @@ final class AppModel: ObservableObject {
         reportedLanguages[id] = body
         guard selected?.id == id, NativeLanguage.report(body) else { return }
         language = NativeLanguage.current
+        NotificationCenterDelegate.registerCategories()
         WidgetReloads.request(WidgetSnapshot.kind, TaskGlance.kind, QuickAction.widgetKind)
     }
 
@@ -277,7 +278,7 @@ final class AppModel: ObservableObject {
             // rather than a page that no longer answers.
             if let server = selected, pageState[server.id] == .ready {
                 Task {
-                    if await !ServerProbe.isUp(server.origin) { pageFailed(ServerProbe.downReason(server.origin), for: server.id) }
+                    if await !ServerProbe.isUp(server.origin) { pageFailed(.notAnswering(server.origin), for: server.id) }
                 }
             }
         case .background:

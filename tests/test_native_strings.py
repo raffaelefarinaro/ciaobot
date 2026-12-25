@@ -18,8 +18,20 @@ KEYS = re.compile(
     r"|LocalizedStringResource = "
     r"|TypeDisplayRepresentation = "
     r"|IntentDescription\("
+    r"|needsValueError\("
+    r"|\bdialog: "
+    r"|\bshortTitle: "
+    r"|\bSummary\("
     r"|@Parameter\(\s*title: )" + LITERAL
 )
+
+PHRASES = re.compile(r"\bphrases: \[([^\]]*)\]")
+
+
+def _key(literal: str) -> str:
+    """The key the system looks up for an interpolated App Intents literal."""
+    literal = re.sub(r"\\\((?:\\)?\.\$?(\w+)\)", r"${\1}", literal)
+    return re.sub(r"\\\([^()]*\)", "%@", literal)
 
 
 def _strings(path: Path) -> dict[str, str]:
@@ -32,7 +44,7 @@ def _strings(path: Path) -> dict[str, str]:
 
 
 def _placeholders(text: str) -> list[str]:
-    return sorted(re.findall(r"\{\w+\}", text))
+    return sorted(re.findall(r"\$?\{\w+\}|%@", text))
 
 
 def _sources() -> list[Path]:
@@ -40,9 +52,10 @@ def _sources() -> list[Path]:
 
 
 def test_every_native_string_is_translated():
-    used = {match for path in _sources() for match in KEYS.findall(path.read_text(encoding="utf-8"))}
+    used = {_key(match) for path in _sources() for match in KEYS.findall(path.read_text(encoding="utf-8"))}
+    used.discard("%@")  # only a value, translated where it is made
     # Swift and .strings escape quotes the same way, so compare raw text.
-    assert "New chat" in used
+    assert {"New chat", "Ask Ciaobot ${message}", "Sent to %@."} <= used
     for language in LANGUAGES:
         entries = _strings(ROOT / f"mac/Localization/{language}.lproj/Localizable.strings")
         assert not sorted(used - entries.keys()), language
@@ -58,6 +71,17 @@ def test_native_catalogs_have_the_same_keys():
     }
     for language in LANGUAGES:
         assert keys[language] == keys["it"], language
+
+
+def test_siri_phrases_are_translated():
+    source = (ROOT / "ios/App/Intents.swift").read_text(encoding="utf-8")
+    used = {_key(phrase) for phrases in PHRASES.findall(source) for phrase in re.findall(LITERAL, phrases)}
+    assert "Ask ${applicationName}" in used
+    for language in ("en", *LANGUAGES):
+        entries = _strings(ROOT / f"ios/App/{language}.lproj/AppShortcuts.strings")
+        assert entries.keys() == used, language
+        # Siri drops a phrase without the app's name.
+        assert all(phrase.count("${applicationName}") == 1 for phrase in entries.values()), language
 
 
 def test_permission_prompts_are_translated():

@@ -17,8 +17,8 @@ struct WelcomeView: View {
                     .foregroundStyle(Color("InkColor"))
                     .padding(.top, 18)
                     .accessibilityAddTraits(.isHeader)
-                    .accessibilityLabel("Ciao. Welcome to Ciaobot.")
-                Text("Your Ciaobot, in your pocket.")
+                    .accessibilityLabel(tr("Ciao. Welcome to Ciaobot."))
+                Text(tr("Your Ciaobot, in your pocket."))
                     .font(.title3)
                     .foregroundStyle(Color("MutedInkColor"))
             }
@@ -27,7 +27,7 @@ struct WelcomeView: View {
                 Button {
                     model.addServer(.scan)
                 } label: {
-                    Label("Scan QR Code", systemImage: "qrcode.viewfinder")
+                    Label(tr("Scan QR Code"), systemImage: "qrcode.viewfinder")
                         .font(.headline)
                         .foregroundStyle(Color("OnAccentColor"))
                         .frame(maxWidth: .infinity, minHeight: 36)
@@ -37,14 +37,14 @@ struct WelcomeView: View {
                 Button {
                     model.addServer(.type)
                 } label: {
-                    Label("Enter Address", systemImage: "keyboard")
+                    Label(tr("Enter Address"), systemImage: "keyboard")
                         .font(.headline)
                         .frame(maxWidth: .infinity, minHeight: 36)
                 }
                 .buttonStyle(.bordered)
                 .tint(Color("InkColor"))
 
-                Text("The QR is in **Settings → Devices** on the computer running Ciaobot.")
+                Text(markdown(tr("The QR is in **Settings → Devices** on the computer running Ciaobot.")))
                     .font(.footnote)
                     .foregroundStyle(Color("MutedInkColor"))
                     .multilineTextAlignment(.center)
@@ -54,7 +54,7 @@ struct WelcomeView: View {
                 // No Ciaobot running yet: the website walks through the Mac app
                 // or a Linux server, and connecting this phone to it.
                 Link(destination: URL(string: "https://www.raffaelefarinaro.com/ciaobot/ios.html#start")!) {
-                    Text("No Ciaobot yet? **Set it up on your Mac or a server**")
+                    Text(markdown(tr("No Ciaobot yet? **Set it up on your Mac or a server**")))
                         .font(.footnote)
                         .multilineTextAlignment(.center)
                 }
@@ -67,6 +67,12 @@ struct WelcomeView: View {
         .frame(maxWidth: 520)
         .frame(maxWidth: .infinity)
         .background(Color("CanvasColor").ignoresSafeArea())
+    }
+
+    /// Not a `LocalizedStringKey`, which would look the text up again in the
+    /// system's language.
+    private func markdown(_ text: String) -> AttributedString {
+        (try? AttributedString(markdown: text)) ?? AttributedString(text)
     }
 }
 

@@ -15,6 +15,8 @@ struct RootView: View {
         }
         .sheet(isPresented: $model.showingAddServer) { AddServerView(start: model.addServerStart) }
         .fullScreenCover(isPresented: $model.showingServers) { ServerSwitcherView() }
+        // Casing and formats follow the text's language; `model.language` redraws this.
+        .environment(\.locale, NativeLanguage.locale)
     }
 
     @ViewBuilder private var content: some View {
@@ -46,7 +48,7 @@ struct RootView: View {
                                 .frame(minHeight: 44)
                                 .contentShape(Rectangle())
                             }
-                            .accessibilityLabel("Servers, current server: \(server.label)")
+                            .accessibilityLabel(tr("Servers, current server: {server}", ["server": server.label]))
                             Spacer(minLength: 0)
                         }
                         .padding(.horizontal, 16)
@@ -91,10 +93,10 @@ struct StatusDot: View {
 
     static func describe(_ status: EventStream.Status?) -> String {
         switch status {
-        case .live: return "Connected"
-        case .connecting, .none: return "Connecting"
-        case .offline: return "Offline"
-        case .signedOut: return "Not signed in"
+        case .live: return tr("Connected")
+        case .connecting, .none: return tr("Connecting")
+        case .offline: return tr("Offline")
+        case .signedOut: return tr("Not signed in")
         }
     }
 }

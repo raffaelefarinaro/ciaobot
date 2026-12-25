@@ -5,7 +5,7 @@ final class ShareViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         let model = ShareModel(context: extensionContext)
-        let host = UIHostingController(rootView: ShareView(model: model))
+        let host = UIHostingController(rootView: ShareView(model: model).environment(\.locale, NativeLanguage.locale))
         addChild(host)
         host.view.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(host.view)
@@ -138,11 +138,11 @@ struct ShareView: View {
             Form {
                 if model.servers.isEmpty {
                     Section {
-                        Label("Open Ciaobot and add your server first.", systemImage: "qrcode.viewfinder")
+                        Label(tr("Open Ciaobot and add your server first."), systemImage: "qrcode.viewfinder")
                     }
                 } else {
                     Section {
-                        TextField("Add a message (optional)", text: $model.note, axis: .vertical)
+                        TextField(tr("Add a message (optional)"), text: $model.note, axis: .vertical)
                             .lineLimit(3...8)
                             .focused($noteFocused)
                         ForEach(model.items) { item in
@@ -152,27 +152,28 @@ struct ShareView: View {
                     } footer: {
                         if model.failedCount > 0 {
                             Text(model.failedCount == 1
-                                 ? "One item couldn't be read. Swipe it away to send the rest."
-                                 : "\(model.failedCount) items couldn't be read. Swipe them away to send the rest.")
+                                 ? tr("One item couldn't be read. Swipe it away to send the rest.")
+                                 : tr("{n} items couldn't be read. Swipe them away to send the rest.", ["n": model.failedCount]))
                                 .foregroundStyle(Color("WarnColor"))
                         }
                     }
 
                     Section {
                         if model.servers.count > 1 {
-                            Picker("Server", selection: $model.serverID) {
+                            Picker(tr("Server"), selection: $model.serverID) {
                                 ForEach(model.servers) { Text($0.label).tag(Optional($0.id)) }
                             }
                         }
                         if !model.signedIn {
-                            Label("Sign in to \(model.server?.label ?? "this server") in the Ciaobot app first.", systemImage: "person.crop.circle.badge.exclamationmark")
+                            Label(model.server.map { tr("Sign in to {server} in the Ciaobot app first.", ["server": $0.label]) }
+                                    ?? tr("Sign in to this server in the Ciaobot app first."), systemImage: "person.crop.circle.badge.exclamationmark")
                                 .foregroundStyle(Color("WarnColor"))
                         } else if let problem = model.projectsProblem {
                             Label(problem, systemImage: "wifi.exclamationmark").foregroundStyle(Color("WarnColor"))
                         } else if model.projects.isEmpty {
-                            HStack { Text("Project"); Spacer(); ProgressView() }
+                            HStack { Text(tr("Project")); Spacer(); ProgressView() }
                         } else {
-                            Picker("Project", selection: $model.projectID) {
+                            Picker(tr("Project"), selection: $model.projectID) {
                                 ForEach(groupedWorkspaces, id: \.self) { workspace in
                                     Section(workspace) {
                                         ForEach(model.projects.filter { $0.workspace == workspace }) {
@@ -183,9 +184,9 @@ struct ShareView: View {
                             }
                         }
                     } header: {
-                        Text("Send to")
+                        Text(tr("Send to"))
                     } footer: {
-                        Text("Starts a new chat. The agent runs on your computer.")
+                        Text(tr("Starts a new chat. The agent runs on your computer."))
                     }
 
                     if case .failed(let message) = model.phase {
@@ -199,14 +200,14 @@ struct ShareView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { model.cancel() }
+                    Button(tr("Cancel")) { model.cancel() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     switch model.phase {
                     case .sending: ProgressView()
-                    case .sent: Image(systemName: "checkmark.circle.fill").foregroundStyle(Color("LiveColor")).accessibilityLabel("Sent")
+                    case .sent: Image(systemName: "checkmark.circle.fill").foregroundStyle(Color("LiveColor")).accessibilityLabel(tr("Sent"))
                     default:
-                        Button("Send") { Task { await model.send() } }
+                        Button(tr("Send")) { Task { await model.send() } }
                             .bold()
                             .disabled(!canSend)
                     }

@@ -391,16 +391,16 @@ private final class NativeReplyBridge: NSObject, WKScriptMessageHandlerWithReply
         let title: String
         let button: String
         switch action {
-        case .enable: (title, button) = ("Turn on chat notifications?", "Turn On")
-        case .disable: (title, button) = ("Turn off chat notifications?", "Turn Off")
-        case .openSettings: (title, button) = ("Open iOS notification settings?", "Open Settings")
+        case .enable: (title, button) = (tr("Turn on chat notifications?"), tr("Turn On"))
+        case .disable: (title, button) = (tr("Turn off chat notifications?"), tr("Turn Off"))
+        case .openSettings: (title, button) = (tr("Open iOS notification settings?"), tr("Open Settings"))
         case .status: return false
         }
-        var message = "Notification settings apply to all Ciaobot servers on this device."
-        if action == .disable { message += " This also clears existing notifications and the app badge." }
+        var message = tr("Notification settings apply to all Ciaobot servers on this device.")
+        if action == .disable { message += " " + tr("This also clears existing notifications and the app badge.") }
         return await withCheckedContinuation { reply in
             let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
-            alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in reply.resume(returning: false) })
+            alert.addAction(UIAlertAction(title: tr("Cancel"), style: .cancel) { _ in reply.resume(returning: false) })
             alert.addAction(UIAlertAction(title: button, style: action == .disable ? .destructive : .default) { _ in
                 reply.resume(returning: true)
             })
@@ -506,7 +506,7 @@ private final class NavigationDelegate: NSObject, WKNavigationDelegate, WKUIDele
         if navigationResponse.isForMainFrame, let http = navigationResponse.response as? HTTPURLResponse,
            http.statusCode >= 500 {
             let (serverID, origin) = (serverID, origin)
-            await MainActor.run { AppModel.shared.pageFailed(ServerProbe.downReason(origin), for: serverID) }
+            await MainActor.run { AppModel.shared.pageFailed(.notAnswering(origin), for: serverID) }
             return .cancel
         }
         return .allow
@@ -532,7 +532,7 @@ private final class NavigationDelegate: NSObject, WKNavigationDelegate, WKUIDele
             if await ServerProbe.isUp(origin) {
                 AppModel.shared.pageChanged(.ready, for: serverID)
             } else {
-                AppModel.shared.pageFailed(ServerProbe.downReason(origin), for: serverID)
+                AppModel.shared.pageFailed(.notAnswering(origin), for: serverID)
             }
         }
     }
@@ -551,20 +551,17 @@ private final class NavigationDelegate: NSObject, WKNavigationDelegate, WKUIDele
         let code = (error as NSError).code
         // A navigation the page replaced or that a policy cancelled is not a failure.
         guard code != NSURLErrorCancelled, code != 102 else { return }
-        let message: String
+        let reason: PageFailure
         switch code {
-        case NSURLErrorNotConnectedToInternet: message = "This phone is offline."
-        case NSURLErrorAppTransportSecurityRequiresSecureConnection:
-            message = "iOS only allows plain HTTP to addresses on your local network. Use the HTTPS (Tailscale) address."
-        case NSURLErrorCannotFindHost, NSURLErrorCannotConnectToHost, NSURLErrorTimedOut:
-            message = origin.isSecure ? "Make sure Tailscale is on and the computer is awake." : "Make sure this phone is on the same network as the computer."
-        case NSURLErrorServerCertificateUntrusted, NSURLErrorServerCertificateHasBadDate, NSURLErrorServerCertificateHasUnknownRoot:
-            message = "Its certificate isn't trusted by this phone."
-        default: message = error.localizedDescription
+        case NSURLErrorNotConnectedToInternet: reason = .offline
+        case NSURLErrorAppTransportSecurityRequiresSecureConnection: reason = .insecure
+        case NSURLErrorCannotFindHost, NSURLErrorCannotConnectToHost, NSURLErrorTimedOut: reason = .unreachable(origin)
+        case NSURLErrorServerCertificateUntrusted, NSURLErrorServerCertificateHasBadDate, NSURLErrorServerCertificateHasUnknownRoot: reason = .untrusted
+        default: reason = .other(error.localizedDescription)
         }
         Task { @MainActor in
             guard AppModel.shared.pageState[serverID] != .ready else { return }
-            AppModel.shared.pageChanged(.failed(message), for: serverID)
+            AppModel.shared.pageChanged(.failed(reason), for: serverID)
         }
     }
 

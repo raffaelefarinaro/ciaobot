@@ -1,3 +1,4 @@
+import Combine
 import UserNotifications
 import XCTest
 @testable import Ciaobot
@@ -136,6 +137,39 @@ final class ChatTierTests: XCTestCase {
         XCTAssertEqual(ChatSummary.parseTimestamp("2026-12-04T10:00:00"), ISO8601DateFormatter().date(from: "2026-12-04T10:00:00Z"))
         XCTAssertEqual(ChatSummary.parseTimestamp("2026-12-04"), ISO8601DateFormatter().date(from: "2026-12-04T00:00:00Z"))
         XCTAssertNil(ChatSummary.parseTimestamp("soon"))
+    }
+}
+
+@MainActor
+final class NativeTextTests: XCTestCase {
+    override func tearDown() async throws { AppModel.shared.languageReported("auto") }
+
+    func testAReportedLanguageRedrawsNativeText() async {
+        let model = AppModel.shared
+        model.languageReported("en")
+        let failure = PageFailure.offline
+        XCTAssertEqual(failure.message, "This phone is offline.")
+        var redraws = 0
+        let observer = model.objectWillChange.sink { redraws += 1 }
+        defer { observer.cancel() }
+        model.languageReported("de")
+        XCTAssertEqual(model.language, "de")
+        XCTAssertEqual(redraws, 1)
+        XCTAssertEqual(failure.message, "Dieses iPhone ist offline.")
+        XCTAssertEqual(CiaoClientError.server(503, "").errorDescription, "Der Server hat mit 503 geantwortet.")
+        let categories = await UNUserNotificationCenter.current().notificationCategories()
+        XCTAssertEqual(Set(categories.flatMap(\.actions).map(\.title)), ["Antworten", "Beantworten"])
+    }
+
+    func testSiriTextIsInTheAppBundle() throws {
+        for language in NativeLanguage.supported where language != "en" {
+            let path = try XCTUnwrap(Bundle.main.path(forResource: language, ofType: "lproj"))
+            let bundle = try XCTUnwrap(Bundle(path: path))
+            let phrase = bundle.localizedString(forKey: "Ask ${applicationName}", value: nil, table: "AppShortcuts")
+            XCTAssertNotEqual(phrase, "Ask ${applicationName}", language)
+            let summary = bundle.localizedString(forKey: "Ask Ciaobot ${message}", value: nil, table: nil)
+            XCTAssertNotEqual(summary, "Ask Ciaobot ${message}", language)
+        }
     }
 }
 

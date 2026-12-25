@@ -46,11 +46,11 @@ final class IOSVoiceModelBridge: NSObject, WKScriptMessageHandler, WKScriptMessa
     private var confirmation: ((Bool) -> Void)?
 
     static func attribution(for id: String) -> String {
-        if id == VoiceModel.bundled { return "Gradium Phonon 31M and Toby · Included · Apache 2.0" }
+        if id == VoiceModel.bundled { return tr("Gradium Phonon 31M and Toby · Included · Apache 2.0") }
         return """
-            Gradium · Unmodified model
+            \(tr("Gradium · Unmodified model"))
             https://huggingface.co/gradium/\(id)
-            CC BY-NC 4.0 · Noncommercial use only
+            \(tr("CC BY-NC 4.0 · Noncommercial use only"))
             https://creativecommons.org/licenses/by-nc/4.0/
             """
     }
@@ -208,16 +208,21 @@ final class IOSVoiceModelBridge: NSObject, WKScriptMessageHandler, WKScriptMessa
         guard let presenter = view.window?.rootViewController, presenter.presentedViewController == nil,
               presenter.viewIfLoaded?.window === view.window else { return false }
         let label = id == "apple" ? "Apple" : id == VoiceModel.bundled ? "Phonon · Toby" : voice.map { "\($0) · \(id)" } ?? id
-        let verb = action == "remove" ? "Remove" : action == "download" ? "Download and use" : "Use"
-        var detail = action == "remove" ? "Remove this model from this device for all servers?"
-            : "This voice will apply to all servers on this device. Apple handles unsupported languages."
+        let (title, verb) = switch action {
+        case "remove": (tr("Remove {model}?", ["model": label]), tr("Remove"))
+        case "download": (tr("Download and use {model}?", ["model": label]), tr("Download and use"))
+        default: (tr("Use {model}?", ["model": label]), tr("Use"))
+        }
+        var detail = action == "remove" ? tr("Remove this model from this device for all servers?")
+            : tr("This voice will apply to all servers on this device. Apple handles unsupported languages.")
         if action == "download", let model = VoiceModel.catalog.first(where: { $0.id == id }) {
-            detail += "\n\nDownload \(ByteCountFormatter.string(fromByteCount: VoiceTransfer(model).total, countStyle: .file)) from \(server.origin.description)."
+            detail += "\n\n" + tr("Download {size} from {server}.", ["size": VoiceTransfer.size(VoiceTransfer(model).total),
+                                                                     "server": server.origin.description])
         }
         if id != "apple" && action != "remove" {
             detail += "\n\n" + Self.attribution(for: id)
         }
-        let prompt = UIAlertController(title: "\(verb) \(label)?", message: detail, preferredStyle: .alert)
+        let prompt = UIAlertController(title: title, message: detail, preferredStyle: .alert)
         alert = prompt
         return await withCheckedContinuation { continuation in
             confirmation = { continuation.resume(returning: $0) }
@@ -235,7 +240,7 @@ final class IOSVoiceModelBridge: NSObject, WKScriptMessageHandler, WKScriptMessa
                     reply?(approved)
                 }
             }
-            prompt.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in finish(false) })
+            prompt.addAction(UIAlertAction(title: tr("Cancel"), style: .cancel) { _ in finish(false) })
             prompt.addAction(UIAlertAction(title: verb, style: action == "remove" ? .destructive : .default) { _ in
                 finish(true)
             })
@@ -273,8 +278,13 @@ final class VoiceTransfer: ObservableObject {
     var percent: Int { Int(fraction * 100) }
 
     var status: String {
-        let size = { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) }
-        return "\(size(min(received, total))) of \(size(total))"
+        tr("{done} of {total}", ["done": Self.size(min(received, total)), "total": Self.size(total)])
+    }
+
+    /// `ByteCountFormatter` has no locale: it always writes the system's.
+    static func size(_ bytes: Int64) -> String {
+        NativeLanguage.current == "en" ? ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+            : bytes.formatted(.byteCount(style: .file).locale(NativeLanguage.locale))
     }
 }
 
@@ -284,19 +294,19 @@ struct VoiceDownloadSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Downloading voice model…").font(.headline)
+            Text(tr("Downloading voice model…")).font(.headline)
             ProgressView(value: transfer.fraction)
                 .animation(.linear(duration: 0.2), value: transfer.fraction)
-                .accessibilityLabel("Download progress")
+                .accessibilityLabel(tr("Download progress"))
             HStack {
                 Text(transfer.status)
                 Spacer()
-                Text(transfer.fraction, format: .percent.precision(.fractionLength(0)))
+                Text(transfer.fraction, format: .percent.precision(.fractionLength(0)).locale(NativeLanguage.locale))
             }
             .font(.subheadline.monospacedDigit())
             .foregroundStyle(.secondary)
             Button(role: .cancel, action: cancel) {
-                Text("Cancel").frame(maxWidth: .infinity, minHeight: 32)
+                Text(tr("Cancel")).frame(maxWidth: .infinity, minHeight: 32)
             }
             .buttonStyle(.bordered)
             .padding(.top, 6)
