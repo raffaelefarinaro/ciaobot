@@ -20,6 +20,7 @@ would send (method, path, attribute names) and sends none of them.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import sys
@@ -284,19 +285,20 @@ def ensure_version(version: str) -> dict[str, Any]:
     return created
 
 
-def set_whats_new(version_id: str, text: str) -> None:
+def set_whats_new(version_id: str, text: str, description: str = "") -> None:
     if version_id == "dry-run":
         print("[dry-run] PATCH /v1/appStoreVersionLocalizations/<each locale> attributes=['whatsNew']")
         return
     locs = get(f"/v1/appStoreVersions/{version_id}/appStoreVersionLocalizations", limit=50).get("data", [])
     if not locs and not DRY_RUN:
         sys.exit("asc.py: the version has no localizations; add one in App Store Connect")
+    attributes = {"whatsNew": text, **({"description": description} if description else {})}
     for loc in locs:
         patch(
             f"/v1/appStoreVersionLocalizations/{loc['id']}",
-            {"data": {"type": "appStoreVersionLocalizations", "id": loc["id"], "attributes": {"whatsNew": text}}},
+            {"data": {"type": "appStoreVersionLocalizations", "id": loc["id"], "attributes": attributes}},
         )
-        print(f"set whatsNew for {loc['attributes']['locale']}")
+        print(f"set {' and '.join(attributes)} for {loc['attributes']['locale']}")
 
 
 def set_review_notes(version_id: str, template: str) -> None:
@@ -348,7 +350,8 @@ def cmd_prepare_version(args: argparse.Namespace) -> None:
         sys.exit(f"asc.py: build {args.build} is {build['attributes']['processingState']}; run wait-build first")
     version = ensure_version(args.version)
     version_id = version["id"]
-    set_whats_new(version_id, whats_new)
+    description = Path(args.description_file).read_text().strip() if args.description_file else ""
+    set_whats_new(version_id, whats_new, description)
     patch(
         f"/v1/appStoreVersions/{version_id}/relationships/build",
         {"data": {"type": "builds", "id": build["id"]}},
@@ -361,6 +364,51 @@ def cmd_prepare_version(args: argparse.Namespace) -> None:
     print(f"release type {args.release_type}")
     if args.review_notes_file:
         set_review_notes(version_id, Path(args.review_notes_file).read_text())
+
+
+def cmd_screenshots(args: argparse.Namespace) -> None:
+    """Replace one display type's screenshots, in the order given."""
+    version = require_version(args.version)
+    if version["attributes"]["appStoreState"] not in EDITABLE_STATES:
+        sys.exit(f"asc.py: version {args.version} is not editable")
+    files = [Path(name) for name in args.files]
+    images = [(file.name, file.read_bytes()) for file in files]
+    localizations = get(f"/v1/appStoreVersions/{version['id']}/appStoreVersionLocalizations")["data"]
+    localization = next((x for x in localizations if x["attributes"]["locale"] == LOCALE), None)
+    if localization is None:
+        sys.exit(f"asc.py: no {LOCALE} localization")
+    sets = get(f"/v1/appStoreVersionLocalizations/{localization['id']}/appScreenshotSets")["data"]
+    current = next((x for x in sets if x["attributes"]["screenshotDisplayType"] == args.display_type), None)
+    if current is None:
+        current = post("/v1/appScreenshotSets", {"data": {
+            "type": "appScreenshotSets",
+            "attributes": {"screenshotDisplayType": args.display_type},
+            "relationships": {"appStoreVersionLocalization": {
+                "data": {"type": "appStoreVersionLocalizations", "id": localization["id"]}}},
+        }})["data"]
+        old = []
+    else:
+        old = get(f"/v1/appScreenshotSets/{current['id']}/appScreenshots")["data"]
+    for shot in old:
+        call("DELETE", f"/v1/appScreenshots/{shot['id']}")
+    for name, content in images:
+        shot = post("/v1/appScreenshots", {"data": {
+            "type": "appScreenshots",
+            "attributes": {"fileName": name, "fileSize": len(content)},
+            "relationships": {"appScreenshotSet": {"data": {"type": "appScreenshotSets", "id": current["id"]}}},
+        }})["data"]
+        for part in shot["attributes"].get("uploadOperations", []):
+            chunk = content[part["offset"] : part["offset"] + part["length"]]
+            request = urllib.request.Request(part["url"], data=chunk, method=part["method"])
+            for header in part["requestHeaders"]:
+                request.add_header(header["name"], header["value"])
+            _send(request, retries=1)
+        patch(f"/v1/appScreenshots/{shot['id']}", {"data": {
+            "type": "appScreenshots",
+            "id": shot["id"],
+            "attributes": {"uploaded": True, "sourceFileChecksum": hashlib.md5(content).hexdigest()},
+        }})
+        print(f"uploaded {name}")
 
 
 def cmd_submit(args: argparse.Namespace) -> None:
@@ -454,6 +502,7 @@ def main() -> None:
     prep.add_argument("version")
     prep.add_argument("build")
     prep.add_argument("--whats-new-file", required=True)
+    prep.add_argument("--description-file", help="also replace the store description")
     prep.add_argument("--review-notes-file", help="template with {{REVIEW_PASSWORD}}; filled from IOS_REVIEW_SERVER_PASSWORD")
     prep.add_argument("--release-type", choices=["MANUAL", "AFTER_APPROVAL"], default="MANUAL")
     prep.add_argument("--dry-run", action="store_true")
@@ -463,6 +512,13 @@ def main() -> None:
     submit.add_argument("version")
     submit.add_argument("--dry-run", action="store_true")
     submit.set_defaults(func=cmd_submit)
+
+    shots = sub.add_parser("screenshots", help="replace one display type's screenshots, in order")
+    shots.add_argument("version")
+    shots.add_argument("display_type", help="APP_IPHONE_67 (1320x2868) or APP_IPAD_PRO_3GEN_129 (2064x2752)")
+    shots.add_argument("files", nargs="+")
+    shots.add_argument("--dry-run", action="store_true")
+    shots.set_defaults(func=cmd_screenshots)
 
     release = sub.add_parser("release", help="release an approved MANUAL version")
     release.add_argument("version")

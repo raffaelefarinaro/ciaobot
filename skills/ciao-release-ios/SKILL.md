@@ -60,7 +60,11 @@ The iOS version is independent of the engine version.
   `( set -a; . ~/repos/ciaobot/.env; set +a; curl -fsS "$IOS_REVIEW_SERVER_URL/api/startup-status" )`
   answers, and its `version` field is the engine version being released (update it
   over `IOS_REVIEW_SERVER_SSH` first if it does not). Apple reviews against
-  that server.
+  that server. It takes a password, not a key: feed `TEST_SERVER_PASSWORD` from
+  the same `.env` to `ssh` through an `SSH_ASKPASS` script with
+  `SSH_ASKPASS_REQUIRE=force`, never on the command line. Stop `ciaobot`, back up
+  its workspace and home, run the release's `install.sh --workspace <dir>
+  --no-service` as the service user, start it, then send one test message.
 - The privacy policy page (`site/ios.html`, linked from
   `ios/AppStore/metadata/en-US/privacy_url.txt`) is live from `main`.
 
@@ -163,10 +167,11 @@ release is **submitted** when `asc state` shows a submission in
 `WAITING_FOR_REVIEW`. Report that to `/ciao-release`.
 
 Metadata that did not change (description, keywords, screenshots, age rating,
-category, price, availability) carries over from the previous version. When it
-does change, the API can write it too (`appStoreVersionLocalizations`,
-`appInfos`, `appScreenshotSets`: `APP_IPHONE_67` at 1320×2868 and
-`APP_IPAD_PRO_3GEN_129` at 2064×2752); add a subcommand rather than clicking.
+category, price, availability) carries over from the previous version. Pass
+`--description-file` to `prepare-version` when the description changed. Replace
+screenshots with `asc screenshots <version> APP_IPHONE_67 <files…>` (1320×2868)
+and `APP_IPAD_PRO_3GEN_129` (2064×2752); the files appear in the order given.
+For other fields (`appInfos`) add a subcommand rather than clicking.
 
 ## 6. After approval
 
