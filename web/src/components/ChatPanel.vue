@@ -854,11 +854,11 @@
       <template v-for="(q, qi) in activeQuestions" :key="qi">
         <div v-if="isQuestionActive(qi, q)" class="question-block">
           <div class="question-block-header">
-          <span v-if="q.header" class="question-block-chip">{{ q.header }}</span>
+          <span v-if="q.header" class="question-block-chip">{{ q.id === '__freeform__' ? t(q.header) : q.header }}</span>
           <span v-if="q.multiSelect" class="question-block-multi">{{ t('multi-select') }}</span>
         </div>
         <div v-if="q.question || !q.header" class="question-block-prompt">
-          {{ questionPromptLabel(q, qi, t('Question {n}')) }}
+          {{ q.id === '__freeform__' ? t(q.question) : questionPromptLabel(q, qi, t('Question {n}')) }}
         </div>
         <div class="question-options">
           <button

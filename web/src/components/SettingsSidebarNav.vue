@@ -124,7 +124,7 @@ const groups = computed(() => SETTINGS_NAV_GROUPS.map(group => {
         return matches(`${hit} ${key} ${aliases ?? ''}`) ? [{ ...entry, hit, selector }] : []
       })
       if (hits.length) return hits
-      if (!matches(`${title} ${entry.label}`)) return []
+      if (!matches(`${title} ${entry.label} ${entry.name}`)) return []
     }
     return [{ ...entry, hit: '', selector: '' }]
   })

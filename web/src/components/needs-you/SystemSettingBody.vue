@@ -82,7 +82,7 @@ function openSettings(): void {
     >{{ starting ? t('Opening…') : t(copy?.primaryLabel ?? '') }}</button>
 
     <p v-else-if="showHint" class="needs-you-system-setting-hint">
-      {{ t('Open this on your Mac: System Settings → Privacy & Security') }} → {{ title ?? t('the setting the agent named') }}.
+      {{ t('Open this on your Mac: System Settings → Privacy & Security') }} → {{ title ? t(title) : t('the setting the agent named') }}.
     </p>
 
     <button

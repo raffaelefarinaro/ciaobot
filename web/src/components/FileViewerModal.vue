@@ -108,7 +108,7 @@
         <div class="fv-body" :class="{ 'fv-body-image': store.kind === 'image', 'fv-body-csv': isCsv, 'fv-body-html': store.kind === 'html', 'fv-body-folder': store.kind === 'folder' }" ref="bodyEl">
           <div v-if="store.loading" class="fv-loading">{{ t('Loading…') }}</div>
           <div v-else-if="store.error" class="fv-error">
-            {{ downloadHref && store.error === 'Unsupported file type.' ? t('No preview available for this file.') : store.error }}
+            {{ downloadHref && store.error === 'Unsupported file type.' ? t('No preview available for this file.') : t(store.error) }}
             <button v-if="store.canDisplayAnyway" type="button" class="fv-text-btn file-download-recovery" @click="store.displayAnyway">{{ t('Display anyway') }}</button>
             <a v-if="downloadHref" class="fv-text-btn file-download-recovery" :href="downloadHref" download>{{ t('Download original') }}</a>
           </div>

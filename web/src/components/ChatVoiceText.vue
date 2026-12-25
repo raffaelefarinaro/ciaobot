@@ -83,7 +83,8 @@ const showMic = computed(() => (props.phase === 'listening' && !props.muted) || 
 const visibleCaption = computed(() => {
   if (micPaused.value) return t('Unmute to continue.')
   if (props.phase === 'thinking' && !progressAudio.value) return ''
-  return props.caption.trim()
+  const caption = props.caption.trim()
+  return preparing.value ? t(caption) : caption
 })
 const editor = ref<HTMLTextAreaElement>()
 watch(editor, el => {

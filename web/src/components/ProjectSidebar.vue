@@ -1059,7 +1059,7 @@ async function askAboutSearch(query: string, workspace: string) {
         ? t('The unfinished search chat has changed. Open it from the sidebar; its draft was not replaced.')
         : t('Could not open the search draft. Try again.')
     }
-    else store.pushErrorToast(t('Could not open search draft'), error instanceof Error ? error.message : String(error))
+    else store.pushErrorToast(t('Could not open search draft'), t(error instanceof Error ? error.message : String(error)))
   } finally {
     stop()
     chatSearchAsking.value = false
