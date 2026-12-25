@@ -13,7 +13,7 @@ import { t } from '../i18n'
 import { TERMINAL_KEYS, type TerminalKey } from '../lib/terminalKeys'
 
 defineProps<{ disabled: boolean }>()
-const emit = defineEmits<{ press: [key: TerminalKey, pointer: boolean] }>()
+const emit = defineEmits<{ press: [key: TerminalKey, pointer: boolean]; paste: [pointer: boolean] }>()
 
 function onClick(key: TerminalKey, event: MouseEvent): void {
   emit('press', key, event.detail > 0)
@@ -22,6 +22,16 @@ function onClick(key: TerminalKey, event: MouseEvent): void {
 
 <template>
   <div class="tp-keys" role="toolbar" :aria-label="t('Terminal keys')">
+    <!-- First, so it is in view: the screen is a canvas a phone cannot
+         long-press to paste into. -->
+    <button
+      type="button"
+      class="tp-key"
+      :disabled="disabled"
+      @pointerdown.prevent
+      @mousedown.prevent
+      @click="emit('paste', $event.detail > 0)"
+    >{{ t('Paste') }}</button>
     <button
       v-for="def in TERMINAL_KEYS"
       :key="def.key"

@@ -380,6 +380,16 @@ export class TerminalRenderer {
   }
 
   /**
+   * Type clipboard text at the prompt, as a paste on the screen would: line
+   * ends become Enter, and a shell that asked for bracketed paste gets it.
+   * Escape is dropped, so the text cannot close the bracket or press a key.
+   */
+  paste(text: string): void {
+    if (this.#disposed || !this.#inputEnabled) return
+    this.#terminal?.paste(text.replaceAll('\x1b', ''))
+  }
+
+  /**
    * True while the program on screen has put the cursor keys in application
    * mode (DECCKM, `CSI ? 1 h`): a hardware arrow then sends SS3 (`ESC O A`)
    * rather than CSI (`ESC [ A`), and an on-screen arrow must do the same.
