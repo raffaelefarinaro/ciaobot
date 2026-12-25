@@ -106,10 +106,13 @@ enum FluidSpeechAssets {
             let handle = try FileHandle(forReadingFrom: root.appendingPathComponent(name))
             defer { try? handle.close() }
             var hash = SHA256()
-            while let chunk = try handle.read(upToCount: 1 << 20), !chunk.isEmpty {
-                try Task.checkCancellation()
+            // Each read is autoreleased. Without a pool the 613 MB encoder
+            // stays in memory until the whole file has been hashed.
+            while try autoreleasepool(invoking: {
+                guard let chunk = try handle.read(upToCount: 1 << 20), !chunk.isEmpty else { return false }
                 hash.update(data: chunk)
-            }
+                return true
+            }) { try Task.checkCancellation() }
             guard hex(hash.finalize()) == digest, try stamp(in: root) == original
             else { throw CocoaError(.fileReadCorruptFile) }
             return original
@@ -157,6 +160,8 @@ enum FluidSpeechAssets {
         private var version = 0
         private var stamps: [Entry.Stamp] = []
         private var operation: Task<Void, Never>?
+        // An installed copy whose stamps moved, until its contents are checked again.
+        private var rechecking = false
 
         init(support: URL?, manifest: String?, defaults: UserDefaults,
              fetch: @escaping Fetch = { try await transfer($0, $1, $2) }) {
@@ -246,19 +251,36 @@ enum FluidSpeechAssets {
         // changed externally, without hashing hundreds of MB on every use.
         private func currentURL() -> URL? {
             guard state == .installed, let entries else { return nil }
-            if let root = try? destination(), (try? entries.map { try $0.stamp(in: root) }) == stamps {
-                return root
+            guard let root = try? destination(),
+                  let current = try? entries.map({ try $0.stamp(in: root) }) else {
+                state = .error
+                version += 1
+                progress = 0
+                return nil
             }
-            state = .error
-            version += 1
-            progress = 0
+            if current == stamps { return root }
+            // The system can touch a file's metadata without changing it. Only
+            // the contents decide whether the model needs another download.
+            state = .checking
+            rechecking = true
+            ready.enter()
+            DispatchQueue.global(qos: .userInitiated).async { [self] in
+                defer { ready.leave() }
+                do { finish(.installed, stamps: try entries.map { try $0.verify(in: root) }) }
+                catch { finish(.error) }
+            }
             return nil
         }
 
         var generation: Int { lock.withLock { _ = currentURL(); return version } }
 
         var installedURL: URL? {
-            if !Thread.isMainThread { ready.wait() }
+            if Thread.isMainThread { return lock.withLock { currentURL() } }
+            ready.wait()
+            let (url, pending) = lock.withLock { (currentURL(), rechecking) }
+            guard pending else { return url }
+            // This read started a check of the contents. Wait for its answer once.
+            ready.wait()
             return lock.withLock { currentURL() }
         }
 
@@ -280,7 +302,7 @@ enum FluidSpeechAssets {
 
         var status: [String: Any] {
             lock.withLock {
-                let engine: Engine = currentURL() == nil ? .apple : preference
+                let engine: Engine = currentURL() == nil && !rechecking ? .apple : preference
                 var result: [String: Any] = ["state": state.rawValue, "progress": progress,
                                              "engine": engine.rawValue]
                 if state == .error {
@@ -307,7 +329,10 @@ enum FluidSpeechAssets {
                 } else if state == .removing && result == .absent {
                     defaults.set(Engine.apple.rawValue, forKey: Self.engineKey)
                 }
-                if result == .installed || (state == .removing && result == .absent) { version += 1 }
+                // Unchanged contents keep a warmed recognizer; damaged ones retire it.
+                if rechecking ? result == .error
+                    : result == .installed || (state == .removing && result == .absent) { version += 1 }
+                rechecking = false
                 state = result
                 progress = result == .installed ? 1 : 0
                 operation = nil
@@ -471,16 +496,7 @@ enum FluidSpeechAssets {
     #else
     private static func transfer(_ entry: Entry, _ target: URL,
                                  _ report: @escaping @Sendable (Int64) -> Void) async throws {
-        for attempt in 0...2 {
-            try Task.checkCancellation()
-            do {
-                try await downloadFile(entry, target, report)
-                return
-            } catch let error as URLError where attempt < 2 &&
-                [.timedOut, .networkConnectionLost, .cannotConnectToHost].contains(error.code) {
-                try await Task.sleep(for: .seconds(attempt + 1))
-            }
-        }
+        try await retrying { try await downloadFile(entry, target, report) }
     }
 
     private static func downloadFile(_ entry: Entry, _ target: URL,
@@ -492,12 +508,28 @@ enum FluidSpeechAssets {
     }
     #endif
 
+    /// Restarts one file after a dropped connection instead of failing the whole model.
+    static func retrying(pause: Duration = .seconds(1), _ transfer: () async throws -> Void) async throws {
+        for attempt in 0...2 {
+            try Task.checkCancellation()
+            do {
+                try await transfer()
+                return
+            } catch let error as URLError where attempt < 2 &&
+                [.timedOut, .networkConnectionLost, .cannotConnectToHost, .notConnectedToInternet].contains(error.code) {
+                try await Task.sleep(for: pause * (attempt + 1))
+            }
+        }
+    }
+
     static func receive(_ request: URLRequest, size: Int64, target: URL,
                         report: @escaping @Sendable (Int64) -> Void) async throws {
         try Task.checkCancellation()
         let config = URLSessionConfiguration.ephemeral
         config.urlCache = nil
-        config.timeoutIntervalForResource = 900
+        // The request timeout already ends a stalled transfer. Let a slow one
+        // finish (down to 100 kB/s) rather than time out and start over.
+        config.timeoutIntervalForResource = max(900, Double(size) / 100_000)
         config.httpCookieStorage = nil
         config.urlCredentialStorage = nil
         // URLSession.download(from:delegate:) suppresses didWriteData. Use a
