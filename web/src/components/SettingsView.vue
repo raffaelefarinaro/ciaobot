@@ -242,7 +242,7 @@
                   v-model="authNewPassword"
                   type="password"
                   class="routine-input"
-                  placeholder="at least 4 characters"
+                  :placeholder="t('at least 4 characters')"
                   autocomplete="new-password"
                   :disabled="authSettingsSaving"
                 />
@@ -292,7 +292,7 @@
               </button>
             </div>
           </div>
-          <div v-if="actionResult" class="action-result" :class="{ 'action-result--error': hasDeployError }">{{ actionResult }}</div>
+          <div v-if="actionResult" class="action-result" :class="{ 'action-result--error': hasDeployError }">{{ actionResultText }}</div>
           <div v-if="hasDeployError" class="deploy-steps">
             <div v-for="step in deploySteps.filter(s => !s.ok)" :key="step.step" class="deploy-step fail">
               <span class="step-icon">&#10007;</span>
@@ -548,18 +548,18 @@
                       @change="saveProviderDefaultMode(String(connKey) as AliasProviderKey, ($event.target as HTMLSelectElement).value)"
                     >
                       <option v-for="option in PROVIDER_MODE_OPTIONS" :key="option.value" :value="option.value">
-                        {{ option.label }}
+                        {{ t(option.label) }}
                       </option>
                     </select>
                   </label>
                   <p class="hint hint--compact set-subrow-hint" data-testid="permission-note">
-                    {{ BYPASS_NOTE }}
+                    {{ t(BYPASS_NOTE) }}
                     <a
                       v-if="permissionDocsFor(String(connKey))"
                       :href="permissionDocsFor(String(connKey))!.href"
                       target="_blank"
                       rel="noopener"
-                    >{{ permissionDocsFor(String(connKey))!.label }}</a>
+                    >{{ t(permissionDocsFor(String(connKey))!.label) }}</a>
                   </p>
                   <div data-default="thinking" class="set-subrow">
                     <span :id="`thinking-label-${connKey}`" class="ws-label set-subrow-label">{{ t('Default thinking') }}</span>
@@ -886,7 +886,7 @@
           <div v-if="showAddSubagent" class="settings-form-panel">
             <div class="settings-field-grid">
               <label class="settings-field"><span class="ws-label">{{ t('Name') }}</span>
-                <input class="routine-input" v-model="newSubagentName" :disabled="addingSubagent" placeholder="e.g. pr-reviewer" />
+                <input class="routine-input" v-model="newSubagentName" :disabled="addingSubagent" :placeholder="t('e.g. {example}').replace('{example}', 'pr-reviewer')" />
               </label>
               <div class="settings-field">
                 <label class="ws-label" :for="`${uid}-new-agent-description`">{{ t('Description') }}</label>
@@ -1010,10 +1010,10 @@
           <div v-if="showAddCommand" class="settings-form-panel">
             <div class="settings-field-grid">
               <label class="settings-field"><span class="ws-label">{{ t('Name') }}</span>
-                <input class="routine-input" v-model="newCommandName" :disabled="addingCommand" placeholder="e.g. summarize-decision" />
+                <input class="routine-input" v-model="newCommandName" :disabled="addingCommand" :placeholder="t('e.g. {example}').replace('{example}', 'summarize-decision')" />
               </label>
               <label class="settings-field"><span class="ws-label">{{ t('Argument hint') }}</span>
-                <input class="routine-input" v-model="newCommandArgumentHint" :disabled="addingCommand" placeholder="e.g. &lt;notes&gt;" />
+                <input class="routine-input" v-model="newCommandArgumentHint" :disabled="addingCommand" :placeholder="t('e.g. {example}').replace('{example}', '<notes>')" />
               </label>
               <div class="settings-field settings-field--wide">
                 <label class="ws-label" :for="`${uid}-new-command-description`">{{ t('Description') }}</label>
@@ -1207,6 +1207,7 @@ import type {
   LocalHandbackResult,
 } from '../lib/types'
 import { askConfirm } from '../lib/confirm'
+import { errorToast } from './errorToast'
 import {
   WORKSPACE_ADMIN_KEY,
   useWorkspaceAdmin,
@@ -1376,14 +1377,14 @@ async function starOnGitHub(): Promise<void> {
     if (ok) {
       projectStore.pushToast({
         chat_id: '',
-        title: '★ Starred — thank you!',
-        body: summary || 'It genuinely helps other developers discover Ciaobot.',
+        title: t('★ Starred — thank you!'),
+        body: summary || t('It genuinely helps other developers discover Ciaobot.'),
       })
     } else if (summary) {
-      projectStore.pushErrorToast('Could not star the repository', summary)
+      errorToast(projectStore, t => [t('Could not star the repository'), summary])
     }
   } catch (e) {
-    projectStore.pushErrorToast('Could not star the repository', e instanceof Error ? e.message : String(e))
+    errorToast(projectStore, t => [t('Could not star the repository'), e instanceof Error ? e.message : String(e)])
   } finally {
     starPending.value = false
   }
@@ -1472,6 +1473,15 @@ const actionPending = ref<string | null>(null)
 const actionResult = ref('')
 const deploySteps = ref<{ step: string; ok: boolean; output?: string }[]>([])
 
+// `actionResult` stays English: `hasDeployError` matches on it and the fix chat
+// quotes it. This is the text on screen.
+const actionResultText = computed(() => actionResult.value.startsWith('Error: ')
+  ? t('Error: {error}').replace('{error}', () => t(actionResult.value.slice('Error: '.length)))
+  : t(actionResult.value))
+function errorLine(e: unknown): string {
+  return t('Error: {error}').replace('{error}', () => errorMessage(e))
+}
+
 const hasDeployError = computed(() => {
   if (deploySteps.value.some(s => !s.ok)) return true
   if (!actionResult.value) return false
@@ -1554,15 +1564,16 @@ const workspaceMoveOutcome = computed(() => {
   if (!op) return null
   const age = Date.now() - Date.parse(op.updated_at)
   if (!(age < 24 * 60 * 60 * 1000)) return null
+  const outcome = (text: string) => text.replace(/\{(folder|error)\}/g, (_, key) => String(key === 'folder' ? op.target : op.error))
   switch (op.phase) {
     case 'done':
-      return { text: `Moved here from ${op.source}.`, error: false }
+      return { text: t('Moved here from {folder}.').replace('{folder}', () => op.source), error: false }
     case 'failed':
-      return { text: `The move to ${op.target} did not start: ${op.error}`, error: true }
+      return { text: outcome(t('The move to {folder} did not start: {error}')), error: true }
     case 'rolled_back':
-      return { text: `The move to ${op.target} did not finish and was undone: ${op.error}`, error: true }
+      return { text: outcome(t('The move to {folder} did not finish and was undone: {error}')), error: true }
     case 'rollback_failed':
-      return { text: `The move to ${op.target} failed and could not be undone: ${op.error}`, error: true }
+      return { text: outcome(t('The move to {folder} failed and could not be undone: {error}')), error: true }
     default:
       return null
   }
@@ -1630,8 +1641,8 @@ function providerDefaultThinkingValue(provider: AliasProviderKey): string {
 
 /** Segment label: the automatic entry is just "Auto"; levels are capitalised. */
 function thinkingOptionLabel(option: { value: string; label: string }): string {
-  if (option.value === DEFAULT_THINKING_SELECTION) return 'Auto'
-  return option.label.charAt(0).toUpperCase() + option.label.slice(1)
+  if (option.value === DEFAULT_THINKING_SELECTION) return t('Auto')
+  return t(option.label.charAt(0).toUpperCase() + option.label.slice(1))
 }
 
 async function saveProviderDefaultThinking(provider: AliasProviderKey, value: string) {
@@ -1831,7 +1842,7 @@ function providerBringsCounts(conn: ProviderConnection): string {
 
 const providerCommandCopy = useCommandCopy()
 async function providerConnectionAction(provider: string, action: 'verify' | 'logout' | 'enable' | 'disable') {
-  if (action === 'logout' && !await askConfirm(`Log out of ${provider === 'opencode' ? 'opencode' : 'Claude Code'} on this computer?`, {
+  if (action === 'logout' && !await askConfirm(t('Log out of {provider} on this computer?').replace('{provider}', provider === 'opencode' ? 'opencode' : 'Claude Code'), {
     title: t('Log out'),
     confirmLabel: t('Log out'),
     destructive: true,
@@ -1876,14 +1887,14 @@ async function providerConnectionAction(provider: string, action: 'verify' | 'lo
       }
       if (action === 'verify' && provider === 'opencode') {
         if (settingsResult === 'superseded' || sharedResult.status === 'superseded') {
-          providerConnectionResult.value = 'Model reads were superseded. Please try again.'
+          providerConnectionResult.value = t('Model reads were superseded. Please try again.')
           return
         }
         providerConnectionResult.value = settingsResult === 'success' && sharedResult.status === 'success'
-          ? 'Provider and model reads completed. Catalog availability and credential verification are unknown.'
-          : 'Model reads failed or are stale. Please try again.'
+          ? t('Provider and model reads completed. Catalog availability and credential verification are unknown.')
+          : t('Model reads failed or are stale. Please try again.')
       } else if (action === 'enable' || action === 'disable') {
-        providerConnectionResult.value = `${result.label || provider} ${action === 'enable' ? 'enabled' : 'disabled'}.`
+        providerConnectionResult.value = (action === 'enable' ? t('{provider} enabled.') : t('{provider} disabled.')).replace('{provider}', () => result.label || provider)
       } else {
         providerConnectionResult.value = action === 'logout' ? t('Logged out.')
           : result.ok ? t('Claude Code connection verified.') : t('Claude Code is not connected.')
@@ -1900,7 +1911,7 @@ async function providerConnectionAction(provider: string, action: 'verify' | 'lo
     }
   })
   if (!operation) {
-    providerConnectionResult.value = 'Another provider operation is in progress. Please try again.'
+    providerConnectionResult.value = t('Another provider operation is in progress. Please try again.')
     return
   }
   await operation
@@ -1917,7 +1928,7 @@ const assetScope = computed(() => {
 
 // Names the workspace these tabs describe, so the copy can say which one
 // rather than implying the list covers the whole install.
-const assetWorkspaceLabel = computed(() => projectStore.activeWorkspace || 'selected')
+const assetWorkspaceLabel = computed(() => projectStore.activeWorkspace || t('selected'))
 
 function readAssetInventory(response: unknown): Record<string, unknown> {
   if (!response || typeof response !== 'object' || Array.isArray(response)) {
@@ -1955,7 +1966,7 @@ async function fetchSkills() {
     }
   } catch (e) {
     if (sequence === skillsLoadSequence && scope === assetScope.value) {
-      skillsError.value = `Failed to load skills: ${errorMessage(e)}`
+      skillsError.value = t('Failed to load skills: {error}').replace('{error}', () => t(errorMessage(e)))
     }
   } finally {
     if (sequence === skillsLoadSequence && scope === assetScope.value) skillsLoaded.value = true
@@ -1974,7 +1985,7 @@ async function fetchCommands() {
     }
   } catch (e) {
     if (sequence === commandsLoadSequence && scope === assetScope.value) {
-      commandsError.value = `Failed to load commands: ${errorMessage(e)}`
+      commandsError.value = t('Failed to load commands: {error}').replace('{error}', () => errorMessage(e))
     }
   } finally {
     if (sequence === commandsLoadSequence && scope === assetScope.value) commandsLoaded.value = true
@@ -1998,7 +2009,7 @@ async function fetchAgentAssets() {
     }
   } catch (e) {
     if (sequence === agentAssetsLoadSequence && scope === assetScope.value) {
-      agentAssetsError.value = `Failed to load workspace assets: ${errorMessage(e)}`
+      agentAssetsError.value = t('Failed to load workspace assets: {error}').replace('{error}', () => t(errorMessage(e)))
     }
   } finally {
     if (sequence === agentAssetsLoadSequence && scope === assetScope.value) agentAssetsLoaded.value = true
@@ -2013,7 +2024,11 @@ const commandAssets = computed(() => agentAssets.value?.commands ?? [])
 
 function agentAssetListError(field: AgentAssetList): string {
   if (agentAssetsError.value) return agentAssetsError.value
-  return agentAssets.value?.[field] === null ? `Failed to load workspace assets: Invalid ${field} list.` : ''
+  return agentAssets.value?.[field] === null
+    ? field === 'subagents'
+      ? t('Failed to load workspace assets: Invalid subagents list.')
+      : t('Failed to load workspace assets: Invalid commands list.')
+    : ''
 }
 
 const extensionCount = computed(() => {
@@ -2123,7 +2138,7 @@ function toggleAddCommand() {
 async function addSubagent() {
   if (!newSubagentName.value.trim() || !newSubagentDescription.value.trim() || !newSubagentPrompt.value.trim()) return
   addingSubagent.value = true
-  addSubagentResult.value = 'Creating subagent...'
+  addSubagentResult.value = t('Creating subagent...')
   addSubagentError.value = false
   try {
     const res = await api.post<CreatedAgentAssetResponse<SubagentAsset>>('/api/agent-assets/subagents', {
@@ -2133,13 +2148,13 @@ async function addSubagent() {
       prompt: newSubagentPrompt.value.trim(),
     })
     addSubagentResult.value = ''
-    notifySaved(`Created ${res.path}`, 'Subagent')
+    notifySaved(t('Created {name}').replace('{name}', () => res.path), t('Subagent'))
     resetSubagentForm(false)
     showAddSubagent.value = false
     await fetchAgentAssets()
   } catch (e) {
     addSubagentError.value = true
-    addSubagentResult.value = `Error: ${errorMessage(e)}`
+    addSubagentResult.value = errorLine(e)
   } finally {
     addingSubagent.value = false
   }
@@ -2148,7 +2163,7 @@ async function addSubagent() {
 async function addCommand() {
   if (!newCommandName.value.trim() || !newCommandDescription.value.trim() || !newCommandPrompt.value.trim()) return
   addingCommand.value = true
-  addCommandResult.value = 'Creating command...'
+  addCommandResult.value = t('Creating command...')
   addCommandError.value = false
   try {
     const res = await api.post<CreatedAgentAssetResponse<CommandAsset>>('/api/agent-assets/commands', {
@@ -2159,13 +2174,13 @@ async function addCommand() {
       prompt: newCommandPrompt.value.trim(),
     })
     addCommandResult.value = ''
-    notifySaved(`Created ${res.path}`, 'Command')
+    notifySaved(t('Created {name}').replace('{name}', () => res.path), t('Command'))
     resetCommandForm(false)
     showAddCommand.value = false
     await Promise.all([fetchAgentAssets(), fetchCommands()])
   } catch (e) {
     addCommandError.value = true
-    addCommandResult.value = `Error: ${errorMessage(e)}`
+    addCommandResult.value = errorLine(e)
   } finally {
     addingCommand.value = false
   }
@@ -2195,7 +2210,7 @@ function cancelEditSubagent() {
 async function saveSubagent(agent: SubagentAsset) {
   if (!agent.editable || !editingSubagent.value) return
   savingSubagent.value = agent.name
-  assetLifecycleResult.value = 'Saving subagent...'
+  assetLifecycleResult.value = t('Saving subagent...')
   assetLifecycleError.value = false
   try {
     await api.patch<CreatedAgentAssetResponse<SubagentAsset>>(`/api/agent-assets/subagents/${encodeURIComponent(agent.name)}`, {
@@ -2204,12 +2219,12 @@ async function saveSubagent(agent: SubagentAsset) {
       content: editSubagentContent.value.trim(),
     })
     assetLifecycleResult.value = ''
-    notifySaved(`Saved ${agent.name}. Restart or sync Claude Code sessions to pick it up.`, 'Subagent')
+    notifySaved(t('Saved {name}. Restart or sync Claude Code sessions to pick it up.').replace('{name}', () => agent.name), t('Subagent'))
     cancelEditSubagent()
     await fetchAgentAssets()
   } catch (e) {
     assetLifecycleError.value = true
-    assetLifecycleResult.value = `Error: ${errorMessage(e)}`
+    assetLifecycleResult.value = errorLine(e)
   } finally {
     savingSubagent.value = null
   }
@@ -2217,23 +2232,23 @@ async function saveSubagent(agent: SubagentAsset) {
 
 async function deleteSubagent(agent: SubagentAsset) {
   if (!agent.editable) return
-  if (!await askConfirm(`Delete custom subagent "${agent.name}"?`, {
+  if (!await askConfirm(t('Delete custom subagent "{name}"?').replace('{name}', () => agent.name), {
     title: t('Delete subagent'),
     confirmLabel: t('Delete subagent'),
     destructive: true,
   })) return
   savingSubagent.value = agent.name
-  assetLifecycleResult.value = 'Deleting subagent...'
+  assetLifecycleResult.value = t('Deleting subagent...')
   assetLifecycleError.value = false
   try {
     await api.del(`/api/agent-assets/subagents/${encodeURIComponent(agent.name)}${assetScope.value}`)
     assetLifecycleResult.value = ''
-    notifySaved(`Deleted ${agent.name}. Restart or sync Claude Code sessions to pick it up.`, 'Subagent')
+    notifySaved(t('Deleted {name}. Restart or sync Claude Code sessions to pick it up.').replace('{name}', () => agent.name), t('Subagent'))
     if (editingSubagent.value === agent.name) cancelEditSubagent()
     await fetchAgentAssets()
   } catch (e) {
     assetLifecycleError.value = true
-    assetLifecycleResult.value = `Error: ${errorMessage(e)}`
+    assetLifecycleResult.value = errorLine(e)
   } finally {
     savingSubagent.value = null
   }
@@ -2264,7 +2279,7 @@ function cancelEditCommand() {
 async function saveCommand(command: CommandAsset) {
   if (!command.editable || !editingCommand.value) return
   savingCommand.value = command.name
-  assetLifecycleResult.value = 'Saving command...'
+  assetLifecycleResult.value = t('Saving command...')
   assetLifecycleError.value = false
   try {
     await api.patch<CreatedAgentAssetResponse<CommandAsset>>(`/api/agent-assets/commands/${encodeURIComponent(command.name)}`, {
@@ -2274,12 +2289,12 @@ async function saveCommand(command: CommandAsset) {
       content: editCommandContent.value.trim(),
     })
     assetLifecycleResult.value = ''
-    notifySaved(`Saved /${command.name}. Restart or sync Claude Code sessions to pick it up.`, 'Command')
+    notifySaved(t('Saved {name}. Restart or sync Claude Code sessions to pick it up.').replace('{name}', () => `/${command.name}`), t('Command'))
     cancelEditCommand()
     await Promise.all([fetchAgentAssets(), fetchCommands()])
   } catch (e) {
     assetLifecycleError.value = true
-    assetLifecycleResult.value = `Error: ${errorMessage(e)}`
+    assetLifecycleResult.value = errorLine(e)
   } finally {
     savingCommand.value = null
   }
@@ -2287,23 +2302,23 @@ async function saveCommand(command: CommandAsset) {
 
 async function deleteCommand(command: CommandAsset) {
   if (!command.editable) return
-  if (!await askConfirm(`Delete custom command "/${command.name}"?`, {
+  if (!await askConfirm(t('Delete custom command "{name}"?').replace('{name}', () => `/${command.name}`), {
     title: t('Delete command'),
     confirmLabel: t('Delete command'),
     destructive: true,
   })) return
   savingCommand.value = command.name
-  assetLifecycleResult.value = 'Deleting command...'
+  assetLifecycleResult.value = t('Deleting command...')
   assetLifecycleError.value = false
   try {
     await api.del(`/api/agent-assets/commands/${encodeURIComponent(command.name)}${assetScope.value}`)
     assetLifecycleResult.value = ''
-    notifySaved(`Deleted /${command.name}. Restart or sync Claude Code sessions to pick it up.`, 'Command')
+    notifySaved(t('Deleted {name}. Restart or sync Claude Code sessions to pick it up.').replace('{name}', () => `/${command.name}`), t('Command'))
     if (editingCommand.value === command.name) cancelEditCommand()
     await Promise.all([fetchAgentAssets(), fetchCommands()])
   } catch (e) {
     assetLifecycleError.value = true
-    assetLifecycleResult.value = `Error: ${errorMessage(e)}`
+    assetLifecycleResult.value = errorLine(e)
   } finally {
     savingCommand.value = null
   }
@@ -2341,7 +2356,7 @@ function onSkillZipSelected(event: Event) {
 async function uploadSkillZip() {
   if (!skillZipFile.value) return
   addingSkill.value = true
-  addSkillResult.value = 'Uploading...'
+  addSkillResult.value = t('Uploading...')
   addSkillError.value = false
   try {
     const form = new FormData()
@@ -2350,7 +2365,7 @@ async function uploadSkillZip() {
     const res = await api.postForm<{ ok: boolean; name?: string; message?: string; error?: string }>('/api/skills/import', form)
     if (res.ok) {
       addSkillResult.value = ''
-      notifySaved(res.message || `Skill ${res.name} added — available to all operators after next sync.`, 'Skills')
+      notifySaved(res.message || t('Skill {name} added — available to all operators after next sync.').replace('{name}', () => String(res.name)), t('Skills'))
       skillZipFile.value = null
       skillZipFileName.value = ''
       if (skillZipInput.value) skillZipInput.value.value = ''
@@ -2358,11 +2373,11 @@ async function uploadSkillZip() {
       await fetchSkills()
     } else {
       addSkillError.value = true
-      addSkillResult.value = res.error || 'Failed to add skill.'
+      addSkillResult.value = res.error || t('Failed to add skill.')
     }
   } catch (e) {
     addSkillError.value = true
-    addSkillResult.value = `Error: ${errorMessage(e)}`
+    addSkillResult.value = errorLine(e)
   } finally {
     addingSkill.value = false
   }
@@ -2401,7 +2416,7 @@ async function createAssetViaChat(kind: keyof typeof ASSET_CHAT_PROMPTS) {
     projectId = projectStore.projects[0]?.project_id
   }
   if (!projectId) {
-    notifySaved('Create a project first, then start the chat.', 'No project yet')
+    notifySaved(t('Create a project first, then start the chat.'), t('No project yet'))
     return
   }
 
@@ -2411,7 +2426,7 @@ async function createAssetViaChat(kind: keyof typeof ASSET_CHAT_PROMPTS) {
       projectStore.sendMessage(chat.chat_id, ASSET_CHAT_PROMPTS[kind].prompt)
     }
   } catch (e) {
-    notifyFailed('Could not start chat', errorMessage(e))
+    errorToast(projectStore, t => [t('Could not start chat'), errorMessage(e)])
   }
 }
 
@@ -2420,7 +2435,7 @@ async function createAssetViaChat(kind: keyof typeof ASSET_CHAT_PROMPTS) {
 // Transient success feedback. Routes through the app-wide in-app toast (the
 // same auto-dismissing popup used for routine/chat notifications) instead of
 // leaving persistent inline text under the form.
-function notifySaved(body: string, title = 'settings') {
+function notifySaved(body: string, title = t('settings')) {
   projectStore.pushToast({ chat_id: '', title, body })
 }
 
@@ -2556,7 +2571,8 @@ watch(
       workspaceModels.value = withoutProviderCatalogs(workspaceModels.value, added)
     }
     workspaceModelsError.value = uncertain.length
-      ? `Model availability is uncertain for ${uncertain.join(', ')}. Verify provider status before refreshing.`
+      ? t('Model availability is uncertain for {providers}. Verify provider status before refreshing.')
+      .replace('{providers}', () => uncertain.join(', '))
       : ''
     if (removed.length && !providerActionInProgress && currentTab.value === 'providers') {
       void fetchWorkspaceModels()
@@ -2611,14 +2627,15 @@ async function fetchWorkspaceModels(force = false, workspace = projectStore.acti
     if (!current()) return 'superseded'
     workspaceModels.value = withoutProviderCatalogs(result, taskStore.uncertainModelProviders)
     workspaceModelsError.value = taskStore.uncertainModelProviders.length
-      ? `Model availability is uncertain for ${taskStore.uncertainModelProviders.join(', ')}. Verify provider status before refreshing.`
+      ? t('Model availability is uncertain for {providers}. Verify provider status before refreshing.')
+      .replace('{providers}', () => taskStore.uncertainModelProviders.join(', '))
       : ''
     return 'success'
   } catch {
     if (!current()) return 'superseded'
     workspaceModelsError.value = workspaceModels.value
-      ? 'Could not load model and effort options; showing stale options.'
-      : 'Could not load model and effort options.'
+      ? t('Could not load model and effort options; showing stale options.')
+      : t('Could not load model and effort options.')
     return 'error'
   }
 }
@@ -2761,17 +2778,17 @@ async function doSnapshot(confirmWarnings = false) {
     const blockers = errorPayloadList(e, 'blockers')
     const warnings = errorPayloadList(e, 'warnings')
     if (blockers) {
-      notifyFailed('Snapshot blocked by secrets', blockers.join('\n'))
-      actionResult.value = t('Blocked by secrets.')
+      errorToast(projectStore, t => [t('Snapshot blocked by secrets'), blockers.join('\n')])
+      actionResult.value = 'Blocked by secrets.'
     } else if (warnings) {
-      if (await askConfirm(`Warnings found:\n\n${warnings.join('\n')}\n\nDo you want to proceed anyway?`, {
+      if (await askConfirm(`${t('Warnings found:')}\n\n${warnings.join('\n')}\n\n${t('Do you want to proceed anyway?')}`, {
         title: t('Snapshot warnings'),
         confirmLabel: t('Proceed anyway'),
       })) {
         actionPending.value = null
         return doSnapshot(true)
       }
-      actionResult.value = t('Cancelled by user due to warnings.')
+      actionResult.value = 'Cancelled by user due to warnings.'
     } else {
       actionResult.value = `Error: ${errorMessage(e)}`
     }
@@ -2823,7 +2840,7 @@ async function doDeploy(confirmWarnings = false) {
       actionResult.value = 'Restart complete. Waiting for server to come back, then reloading...'
       projectStore.beginServerRestart(restartOnly ? 'Waiting for active chats, then restarting Ciaobot…' : 'Deploy complete. Restarting Ciaobot…')
     } else {
-      actionResult.value = t('Restart failed. See steps below.')
+      actionResult.value = 'Restart failed. See steps below.'
     }
   } catch (e) {
     const payload = errorPayload(e)
@@ -2831,23 +2848,23 @@ async function doDeploy(confirmWarnings = false) {
     const warnings = errorPayloadList(e, 'warnings')
     if (Array.isArray(payload?.steps)) deploySteps.value = payload.steps
     if (blockers) {
-      notifyFailed('Restart blocked by secrets', blockers.join('\n'))
-      actionResult.value = t('Blocked by secrets.')
+      errorToast(projectStore, t => [t('Restart blocked by secrets'), blockers.join('\n')])
+      actionResult.value = 'Blocked by secrets.'
     } else if (warnings) {
-      if (await askConfirm(`Warnings found:\n\n${warnings.join('\n')}\n\nDo you want to proceed anyway?`, {
+      if (await askConfirm(`${t('Warnings found:')}\n\n${warnings.join('\n')}\n\n${t('Do you want to proceed anyway?')}`, {
         title: t('Deploy warnings'),
         confirmLabel: t('Proceed anyway'),
       })) {
         actionPending.value = null
         return doDeploy(true)
       }
-      actionResult.value = t('Cancelled by user due to warnings.')
+      actionResult.value = 'Cancelled by user due to warnings.'
     } else if (deploySteps.value.some(s => !s.ok)) {
       // The failed-step cards below already show the step name and its full
       // output. Repeating the server's error string here rendered the same
       // failure twice: once as an unstyled truncated wall of red text, once in
       // the readable card. Keep the headline, drop the duplicate.
-      actionResult.value = t('Restart failed. See steps below.')
+      actionResult.value = 'Restart failed. See steps below.'
     } else {
       actionResult.value = `Error: ${errorMessage(e, 'unknown error')}`
     }
@@ -2877,7 +2894,7 @@ async function fixDeployErrorInChat() {
     try {
       project = await projectStore.createProject('General')
     } catch (e) {
-      notifyFailed('Could not create project', errorMessage(e))
+      errorToast(projectStore, t => [t('Could not create project'), errorMessage(e)])
       return
     }
   }
@@ -2891,7 +2908,7 @@ async function fixDeployErrorInChat() {
       router.push(`/chat/${chat.chat_id}`)
     }
   } catch (e) {
-    notifyFailed('Could not start chat', errorMessage(e))
+    errorToast(projectStore, t => [t('Could not start chat'), errorMessage(e)])
   }
 }
 
@@ -2954,22 +2971,22 @@ async function saveAuthSettings() {
     }
     authCurrentPassword.value = ''
     authNewPassword.value = ''
-    authSettingsResult.value = 'Password saved. Other devices have to log in again.'
+    authSettingsResult.value = t('Password saved. Other devices have to log in again.')
   } catch (e) {
     const code = (e as { payload?: { code?: unknown } } | null)?.payload?.code
     if (code === 'wrong_current_password' || code === 'current_password_required' || code === 'rate_limited') {
       authCurrentPasswordError.value = code === 'wrong_current_password'
-        ? 'Current password is incorrect.'
+        ? t('Current password is incorrect.')
         : code === 'rate_limited'
-          ? apiErrorMessage(e, 'Too many wrong attempts. Wait a few minutes and try again.')
-          : 'Enter your current password.'
+          ? apiErrorMessage(e, t('Too many wrong attempts. Wait a few minutes and try again.'))
+          : t('Enter your current password.')
       authSettingsSaving.value = false
       await nextTick()
       document.getElementById('auth-current-password')?.focus()
       return
     }
     authSettingsError.value = true
-    authSettingsResult.value = apiErrorMessage(e, 'Could not save password settings')
+    authSettingsResult.value = apiErrorMessage(e, t('Could not save password settings'))
   }
   authSettingsSaving.value = false
 }
@@ -2988,7 +3005,7 @@ async function localHandback(confirmWarnings = false) {
     if (r?.ok === false) {
       actionResult.value = `${r.step}: ${r.error}`
     } else if (r?.merged === true) {
-      actionResult.value = t('Synced with remote repository.')
+      actionResult.value = 'Synced with remote repository.'
     } else if (r?.conflict === true) {
       actionResult.value = 'Sync conflict — opened a chat to resolve it. Answer it, then Sync again.'
     }
@@ -2997,17 +3014,17 @@ async function localHandback(confirmWarnings = false) {
     const blockers = errorPayloadList(e, 'blockers')
     const warnings = errorPayloadList(e, 'warnings')
     if (blockers) {
-      notifyFailed('Sync blocked by secrets', blockers.join('\n'))
-      actionResult.value = t('Blocked by secrets.')
+      errorToast(projectStore, t => [t('Sync blocked by secrets'), blockers.join('\n')])
+      actionResult.value = 'Blocked by secrets.'
     } else if (warnings) {
-      if (await askConfirm(`Warnings found:\n\n${warnings.join('\n')}\n\nDo you want to proceed anyway?`, {
+      if (await askConfirm(`${t('Warnings found:')}\n\n${warnings.join('\n')}\n\n${t('Do you want to proceed anyway?')}`, {
         title: t('Sync warnings'),
         confirmLabel: t('Proceed anyway'),
       })) {
         actionPending.value = null
         return localHandback(true)
       }
-      actionResult.value = t('Cancelled by user due to warnings.')
+      actionResult.value = 'Cancelled by user due to warnings.'
     } else {
       actionResult.value = `Error: ${errorMessage(e, 'sync failed')}`
     }
@@ -3050,7 +3067,7 @@ async function openUpdatePanel() {
   try {
     changelog.value = await api.get<PackageChangelog>('/api/package/changelog')
   } catch (e) {
-    changelog.value = { commits: [], compare_url: '', error: errorMessage(e, 'unknown error') }
+    changelog.value = { commits: [], compare_url: '', error: errorMessage(e, t('unknown error')) }
   } finally {
     changelogLoading.value = false
   }
@@ -3069,12 +3086,12 @@ async function doPackageUpdate() {
       await restartAndReload(t('Update complete. Restarting Ciaobot with the latest version…'))
     } else {
       failed = true
-      packageResult.value = `Update failed: ${res.error || 'unknown error'}`
+      packageResult.value = t('Update failed: {error}').replace('{error}', () => res.error || t('unknown error'))
       await fetchPackageStatus()
     }
   } catch (e) {
     failed = true
-    packageResult.value = `Update failed: ${errorMessage(e, 'unknown error')}`
+    packageResult.value = t('Update failed: {error}').replace('{error}', () => errorMessage(e, t('unknown error')))
     await fetchPackageStatus()
   } finally {
     packageUpdating.value = false

@@ -7,8 +7,8 @@
       class="workspace-color-swatch"
       role="radio"
       :aria-checked="modelValue === preset.id"
-      :aria-label="preset.label"
-      :title="preset.label"
+      :aria-label="t(preset.label)"
+      :title="t(preset.label)"
       :disabled="disabled"
       :class="{ active: modelValue === preset.id }"
       :style="{ '--swatch': preset.swatch }"
@@ -18,8 +18,8 @@
       type="button"
       class="workspace-color-swatch workspace-color-swatch--more"
       :aria-expanded="expanded"
-      :aria-label="expanded ? 'Show fewer colours' : 'More colours'"
-      :title="expanded ? 'Show fewer colours' : 'More colours'"
+      :aria-label="expanded ? t('Show fewer colours') : t('More colours')"
+      :title="expanded ? t('Show fewer colours') : t('More colours')"
       :disabled="disabled"
       @click="expanded = !expanded"
     >{{ expanded ? '\u2212' : '+' }}</button>
@@ -28,6 +28,7 @@
 
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import { t } from '../../i18n'
 import { WORKSPACE_COLOR_PRESETS, type WorkspaceColorId } from '../../lib/workspaceColors'
 
 const props = defineProps<{

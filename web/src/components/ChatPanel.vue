@@ -322,7 +322,7 @@
                 <span
                   class="unattended-mark"
                   :title="t('Sent automatically by an automation')"
-                >&#10227; auto</span>
+                >&#10227; {{ t('auto') }}</span>
               </div>
             </div>
             <!-- Copy and the send time for a request, under the bubble and in
@@ -432,8 +432,8 @@
                 >
                   <span class="outputs-chevron" aria-hidden="true">{{ openOutputs[i] ? '▾' : '▸' }}</span>
                   <span class="outputs-label">{{ t('Outputs') }}</span>
-                  <span class="outputs-count">&middot; {{ item.outputs.length }} {{ item.outputs.length === 1 ? 'file' : 'files' }}</span>
-                  <span class="sr-only">, {{ openOutputs[i] ? 'expanded' : 'collapsed' }}</span>
+                  <span class="outputs-count">&middot; {{ item.outputs.length === 1 ? t('1 file') : t('{n} files').replace('{n}', String(item.outputs.length)) }}</span>
+                  <span class="sr-only">, {{ openOutputs[i] ? t('expanded') : t('collapsed') }}</span>
                 </button>
                 <ul v-if="openOutputs[i]" :id="domId(`outputs-${i}`)" class="outputs-list">
                   <li v-for="file in item.outputs" :key="file.file_path" class="outputs-row">
@@ -606,7 +606,7 @@
               <span class="part-text-short">{{ part.shortText || part.text }}</span>
             </span>
           </span>
-          <span class="sr-only">, {{ liveTraceOpen ? 'expanded' : 'collapsed' }}</span>
+          <span class="sr-only">, {{ liveTraceOpen ? t('expanded') : t('collapsed') }}</span>
         </button>
         <!-- The agent's latest text step, readable under the Working line while
              the trace is closed, from its first streamed word. An open trace
@@ -694,7 +694,7 @@
                 <span class="file-card-main">
                   <span class="file-card-name">{{ fileCardBasename(entry.file_path) }}</span>
                   <span class="file-card-meta">
-                    <span class="file-card-action">{{ entry.action }}</span>
+                    <span class="file-card-action">{{ t(entry.action) }}</span>
                     <span v-if="fileCardDirname(entry.file_path)" class="file-card-dir"> · {{ fileCardDirname(entry.file_path) }}</span>
                   </span>
                 </span>
@@ -858,7 +858,7 @@
           <span v-if="q.multiSelect" class="question-block-multi">{{ t('multi-select') }}</span>
         </div>
         <div v-if="q.question || !q.header" class="question-block-prompt">
-          {{ questionPromptLabel(q, qi) }}
+          {{ questionPromptLabel(q, qi, t('Question {n}')) }}
         </div>
         <div class="question-options">
           <button
@@ -1117,7 +1117,7 @@
         @mouseenter="mentionHighlightIdx = i"
       >
         <div class="commands-picker-head">
-          <span class="mention-picker-kind">{{ item.kind }}</span>
+          <span class="mention-picker-kind">{{ t(item.kind) }}</span>
           <span class="commands-picker-name" :title="`@${item.insertText}`">@{{ item.label }}</span>
         </div>
         <div class="commands-picker-desc">{{ item.description }}</div>
@@ -1522,7 +1522,7 @@
             <AppIcon class="cd-icon" name="clock" />
             <span class="cd-main">
               <span class="cd-primary">{{ s.title || t('Automation') }}</span>
-              <span class="cd-detail">{{ isOwnedLoop(s) ? `Loop · ${loopEndsLabel(s, Date.now())}` : t('Automation') }}</span>
+              <span class="cd-detail">{{ isOwnedLoop(s) ? t('Loop · {summary}').replace('{summary}', () => loopEndsLabel(s, Date.now())) : t('Automation') }}</span>
             </span>
             <span class="cd-trail" aria-hidden="true"><AppIcon name="arrow" /></span>
           </router-link>
@@ -1597,7 +1597,7 @@
               <span class="cd-primary">{{ tool.name }}</span>
               <span class="cd-detail">{{ tool.kind === 'skill' ? t('Skill') : t('MCP server') }}</span>
             </span>
-            <span v-if="tool.count > 1" class="cd-trail cd-value" :title="`${tool.count} calls`">×{{ tool.count }}</span>
+            <span v-if="tool.count > 1" class="cd-trail cd-value" :title="t('{n} calls').replace('{n}', String(tool.count))">×{{ tool.count }}</span>
           </div>
         </div>
         <button
@@ -1685,6 +1685,7 @@ import { DropdownMenuRoot, DropdownMenuTrigger } from 'reka-ui'
 import QueuedMessageContent from './QueuedMessageContent.vue'
 import QueuedMessageMenu from './QueuedMessageMenu.vue'
 import ChatHeaderMoreMenu from './ChatHeaderMoreMenu.vue'
+import { errorToast } from './errorToast'
 import RecentChatList from './RecentChatList.vue'
 import ComposerAttachButton from './ComposerAttachButton.vue'
 import ComposerAttachmentChip from './ComposerAttachmentChip.vue'
@@ -2210,18 +2211,18 @@ function sendNow(event: Event, ids: string[]) {
 
 function startEditQueue(entry: { id: string; text: string; images?: string[] }) {
   if (inputText.value || view.pendingImages.length || view.pendingFiles.length || view.pendingComments.length || view.pendingChatComments.length) {
-    queueEditNotice.value = 'Please delete the current draft and remove its attachments before editing a queued message.'
+    queueEditNotice.value = t('Please delete the current draft and remove its attachments before editing a queued message.')
     return
   }
   if (!store.requestQueuedEdit(chat.value.chat_id, entry.id)) {
-    queueEditNotice.value = 'Could not move the queued message. Check the connection and try again.'
+    queueEditNotice.value = t('Could not move the queued message. Check the connection and try again.')
     return
   }
   queueEditNotice.value = ''
 }
 
 watch(() => store.queueTakeFailures[chat.value.chat_id], () => {
-  queueEditNotice.value = 'Could not move the queued message. It may already have been sent.'
+  queueEditNotice.value = t('Could not move the queued message. It may already have been sent.')
 })
 // The engine has already taken the entry out of the queue when it answers, so
 // its text lives only in the take receipt until this applies it. A draft that
@@ -2237,7 +2238,8 @@ watch(
     const entry = store.pendingQueueTakes[chatId]?.[0]
     if (!entry) return
     if (inputText.value || view.pendingImages.length || view.pendingFiles.length || view.pendingComments.length || view.pendingChatComments.length) {
-      queueEditNotice.value = `“${queuedExcerpt(entry.text)}” was taken out of the queue. Delete the current draft and its attachments to edit it.`
+      queueEditNotice.value = t('“{message}” was taken out of the queue. Delete the current draft and its attachments to edit it.')
+        .replace('{message}', () => queuedExcerpt(entry.text))
       return
     }
     // A queued message that carried staged files gets its chips back, not its raw block.
@@ -2321,14 +2323,14 @@ const dockDeferred = computed<DockItem[]>(() => {
   const items: DockItem[] = []
   const extraApprovals = pendingApprovals.value.length - 1
   if (!dockExpanded.value && extraApprovals > 0) {
-    items.push({ key: 'permissions', label: `${extraApprovals} more permission${extraApprovals === 1 ? '' : 's'}`, blocking: true })
+    items.push({ key: 'permissions', label: extraApprovals === 1 ? t('1 more permission') : t('{n} more permissions').replace('{n}', String(extraApprovals)), blocking: true })
   }
   if (!dockExpanded.value && dockPrimary.value === 'permission' && activeQuestions.value.length) {
-    items.push({ key: 'question', label: 'a question waiting', blocking: true })
+    items.push({ key: 'question', label: t('a question waiting'), blocking: true })
   }
   if (!dockExpanded.value && dockPrimary.value && view.currentQueued.length) {
     const n = view.currentQueued.length
-    items.push({ key: 'queued', label: `${n} queued` })
+    items.push({ key: 'queued', label: t('{n} queued').replace('{n}', String(n)) })
   } else if (!dockExpanded.value && queueFolds.value) {
     const more = view.currentQueued.length - 1
     items.push({ key: 'queued', label: t('{n} more queued').replace('{n}', `${more}`) })
@@ -2361,7 +2363,7 @@ const headerItems = computed<RailItem[]>(() => {
   const { chat_id: id, title, title_status } = chat.value
   const subtitle = project.value?.name ?? ''
   const titlePending = title_status === 'pending'
-  const label = [titlePending ? 'Naming conversation' : title, subtitle].filter(Boolean).join(', ')
+  const label = [titlePending ? t('Naming conversation') : title, subtitle].filter(Boolean).join(', ')
   return [{ id, title, subtitle, titlePending, label, mark: null }]
 })
 
@@ -3343,14 +3345,16 @@ const allQuestionsAnswered = computed(() => {
   ))
 })
 
+// The reply sent to the agent keeps the English fallback; the card passes its own.
 // Prefer the model's header/question; fall back to "Question N" so an empty
 // AskUserQuestion payload never renders as broken markdown (`****: …`) or a
 // blank prompt above the option list.
 function questionPromptLabel(
   q: { header?: string; question?: string },
   index: number,
+  fallback = 'Question {n}',
 ): string {
-  return (q.question || q.header || `Question ${index + 1}`).trim()
+  return (q.question || q.header || fallback.replace('{n}', String(index + 1))).trim()
 }
 
 function submitQuestionAnswers() {
@@ -3516,7 +3520,7 @@ const chatModelSections = computed(() => {
     return {
       ...section,
       models: [...section.models, AGENT_DEFAULT_MODEL],
-      modelLabels: { ...section.modelLabels, [AGENT_DEFAULT_MODEL]: `Use ${agentPickLabel(response, provider)}` },
+      modelLabels: { ...section.modelLabels, [AGENT_DEFAULT_MODEL]: t('Use {model}').replace('{model}', () => agentPickLabel(response, provider)) },
     }
   })
 })
@@ -4450,9 +4454,9 @@ async function forkConversation(message: ChatMessage, key: string): Promise<void
   if (!sourceChatId || forkLoadingKey.value) return
   const snapshot = buildForkSnapshot(view.activeMessages, message)
   if (!snapshot) {
-    store.pushErrorToast(
-      t('Could not fork conversation'),
-      'This answer is no longer available as a fork point.',
+    errorToast(
+      store,
+      t => [t('Could not fork conversation'), t('This answer is no longer available as a fork point.')],
       { source: { chatId: sourceChatId } },
     )
     return
@@ -4505,7 +4509,7 @@ function handleFileLinkClick(e: MouseEvent): void {
 function handlePanelClick(e: MouseEvent): void {
   if (handleCodeCopyClick(e)) return
   if (handleAppLinkClick(e)) return
-  if (handleOpenLocalFileClick(e, (m) => store.pushErrorToast('Could not open file', m))) return
+  if (handleOpenLocalFileClick(e, (m) => errorToast(store, t => [t('Could not open file'), m]))) return
   handleFileLinkClick(e)
 }
 
@@ -4722,7 +4726,7 @@ watch(() => [props.chatId, liveCommittedIndex.value] as const, ([chatId, index],
   const entry = view.currentTimeline[index]
   const words = plainText(entry?.kind === 'text' ? entry.content : '')
   const clipped = words.length > LIVE_UPDATE_ANNOUNCE_CHARS ? `${words.slice(0, LIVE_UPDATE_ANNOUNCE_CHARS).trimEnd()}…` : words
-  liveUpdateAnnouncement.value = clipped ? `Update: ${clipped}` : ''
+  liveUpdateAnnouncement.value = clipped ? t('Update: {text}').replace('{text}', () => clipped) : ''
 })
 watch([liveUpdateBodyEl, liveUpdateKey, () => showLiveUpdate.value ? liveUpdateSource.value : ''], measureLiveUpdate, { flush: 'post' })
 
@@ -5097,7 +5101,7 @@ async function stopComposerLoop() {
     await taskStore.deleteSchedule(loop.schedule_id)
   } catch (error) {
     if ((error as { status?: number } | null)?.status === 404) await taskStore.fetchSchedules().catch(() => undefined)
-    else store.pushErrorToast('Could not stop the loop', 'Try again.', { source })
+    else errorToast(store, t => [t('Could not stop the loop'), t('Try again.')], { source })
   }
 }
 
@@ -5681,22 +5685,23 @@ async function checkUnknownRecovery() {
   const chatId = chat.value.chat_id
   try {
     const status = await store.checkRecoveryStatus(chatId)
-    store.pushToast({ chat_id: chatId, title: 'Recovery status', body: `Status: ${status.status}; mode: ${status.mode}; state: ${status.recovery_state || 'not reported'}. Refresh and reconcile the chat before taking further action.` })
+    store.pushToast({ chat_id: chatId, title: t('Recovery status'), body: t('Status: {status}; mode: {mode}; state: {state}. Refresh and reconcile the chat before taking further action.')
+      .replace(/\{(status|mode|state)\}/g, (_, key) => String(key === 'state' ? status.recovery_state || t('not reported') : status[key as 'status' | 'mode'])) })
   } catch (e) {
-    store.pushErrorToast('Recovery status unavailable', `Do not retry yet. Refresh and reconcile the chat. ${errorMessage(e)}`, { source: { chatId } })
+    errorToast(store, t => [t('Recovery status unavailable'), `${t('Do not retry yet. Refresh and reconcile the chat.')} ${errorMessage(e)}`], { source: { chatId } })
   }
 }
 async function acknowledgeUnknownRecovery() {
   const chatId = chat.value.chat_id
-  if (!await askConfirm('Check the chat history and recovery status first. A continuation may already have run. Clear this warning only after reconciling its effects.', {
-    title: 'Clear recovery warning?', confirmLabel: 'I checked the chat',
+  if (!await askConfirm(t('Check the chat history and recovery status first. A continuation may already have run. Clear this warning only after reconciling its effects.'), {
+    title: t('Clear recovery warning?'), confirmLabel: t('I checked the chat'),
   })) return
   if (chat.value?.chat_id !== chatId) return
   try {
     await store.acknowledgeRecoveryReconciled(chatId)
-    store.pushToast({ chat_id: chatId, title: 'Recovery warning cleared', body: 'Refresh the chat to verify the current failure before continuing.' })
+    store.pushToast({ chat_id: chatId, title: t('Recovery warning cleared'), body: t('Refresh the chat to verify the current failure before continuing.') })
   } catch (e) {
-    store.pushErrorToast('Recovery is not reconciled', errorMessage(e), { source: { chatId } })
+    errorToast(store, t => [t('Recovery is not reconciled'), errorMessage(e)], { source: { chatId } })
   }
 }
 // The next row that is not a trace, or -1.
@@ -5772,9 +5777,9 @@ async function retryFromError(errorIdx: number) {
   try {
     await sendRecovery(ready)
   } catch (e) {
-    store.pushErrorToast(ready.mode === 'continue' ? 'Could not continue' : 'Could not retry', store.unknownRecoveryOutcomes[ready.chatId]
-      ? 'The outcome is unknown. Check recovery status and reconcile the chat; do not retry yet.'
-      : `The failure may have changed or another retry is pending. Inspect the saved schedule. ${errorMessage(e)}`, { source: { chatId: ready.chatId } })
+    errorToast(store, t => [ready.mode === 'continue' ? t('Could not continue') : t('Could not retry'), store.unknownRecoveryOutcomes[ready.chatId]
+      ? t('The outcome is unknown. Check recovery status and reconcile the chat; do not retry yet.')
+      : `${t('The failure may have changed or another retry is pending. Inspect the saved schedule.')} ${errorMessage(e)}`], { source: { chatId: ready.chatId } })
   }
 }
 
@@ -5808,9 +5813,9 @@ async function retryHourlyFromError(errorIdx: number) {
   try {
     await store.continueRecovery(ready.chatId, ready.failureId, false)
   } catch (e) {
-    store.pushErrorToast('Could not schedule the retry', store.unknownRecoveryOutcomes[ready.chatId]
-      ? 'The outcome is unknown. Check recovery status and reconcile the chat; do not retry yet.'
-      : `The failure may have changed or another retry is pending. Inspect the saved schedule. ${errorMessage(e)}`, { source: { chatId: ready.chatId } })
+    errorToast(store, t => [t('Could not schedule the retry'), store.unknownRecoveryOutcomes[ready.chatId]
+      ? t('The outcome is unknown. Check recovery status and reconcile the chat; do not retry yet.')
+      : `${t('The failure may have changed or another retry is pending. Inspect the saved schedule.')} ${errorMessage(e)}`], { source: { chatId: ready.chatId } })
   }
 }
 
@@ -5825,7 +5830,7 @@ async function openFixChat(errorIdx: number) {
   try {
     await store.fixError({ errorText, context, chatId: props.chatId })
   } catch (e) {
-    store.pushErrorToast('Could not open fix chat', `${(e as Error)?.message || e}`)
+    errorToast(store, t => [t('Could not open fix chat'), `${(e as Error)?.message || e}`])
   }
 }
 
@@ -5833,30 +5838,30 @@ async function tryRetryNow() {
   if (!chat.value || view.isStreaming) return
   const chatId = chat.value.chat_id
   if (store.recoveryOutcomeStorageUnavailable || store.unknownRecoveryOutcomes[chatId]) {
-    store.pushErrorToast('Recovery outcome unknown', 'Check recovery status and reconcile the chat; do not retry yet.', { source: { chatId } })
+    errorToast(store, t => [t('Recovery outcome unknown'), t('Check recovery status and reconcile the chat; do not retry yet.')], { source: { chatId } })
     return
   }
   const ready = readyRecovery.value
   if (chat.value.retry?.mode === 'continue_recovery') {
     if (!ready || ready.chatId !== chatId) {
-      store.pushErrorToast('Cannot continue yet', 'Refresh the chat to verify the current failure.', { source: { chatId } })
+      errorToast(store, t => [t('Cannot continue yet'), t('Refresh the chat to verify the current failure.')], { source: { chatId } })
       return
     }
     try { await store.continueRecovery(chatId, ready.failureId, true) }
-    catch (e) { store.pushErrorToast('Could not continue', errorMessage(e), { source: { chatId } }) }
+    catch (e) { errorToast(store, t => [t('Could not continue'), errorMessage(e)], { source: { chatId } }) }
     return
   }
   const scheduleId = chat.value.retry?.schedule_id
   if (!scheduleId) {
-    store.pushErrorToast('Cannot run scheduled prompt', 'The saved schedule cannot be verified safely.', { source: { chatId } })
+    errorToast(store, t => [t('Cannot run scheduled prompt'), t('The saved schedule cannot be verified safely.')], { source: { chatId } })
     return
   }
-  if (!await askConfirm('This repeats the saved prompt and may repeat actions already performed.', {
-    title: 'Run scheduled prompt?', confirmLabel: t('Run scheduled prompt'),
+  if (!await askConfirm(t('This repeats the saved prompt and may repeat actions already performed.'), {
+    title: t('Run scheduled prompt?'), confirmLabel: t('Run scheduled prompt'),
   })) return
   if (chat.value?.chat_id !== chatId) return
   try { await store.tryChatRetryNow(chatId, scheduleId) }
-  catch (e) { store.pushErrorToast('Could not run scheduled prompt', `The schedule may have changed. Inspect it before trying again. ${errorMessage(e)}`, { source: { chatId, scheduleId } }) }
+  catch (e) { errorToast(store, t => [t('Could not run scheduled prompt'), `${t('The schedule may have changed. Inspect it before trying again.')} ${errorMessage(e)}`], { source: { chatId, scheduleId } }) }
 }
 
 async function stopRetry() {
@@ -5865,16 +5870,16 @@ async function stopRetry() {
     const chatId = chat.value.chat_id
     const scheduleId = chat.value.retry?.schedule_id
     if (!scheduleId) {
-      store.pushErrorToast('Cannot stop scheduled prompt', 'The saved schedule cannot be verified safely.', { source: { chatId } })
+      errorToast(store, t => [t('Cannot stop scheduled prompt'), t('The saved schedule cannot be verified safely.')], { source: { chatId } })
       return
     }
     if (!await askConfirm(t('Stop this scheduled prompt? A replacement schedule will not be stopped.'), {
-      title: 'Stop scheduled prompt?', confirmLabel: t('Stop trying'),
+      title: t('Stop scheduled prompt?'), confirmLabel: t('Stop trying'),
     })) return
     if (chat.value?.chat_id !== chatId) return
     stopFocusPending = true
     try { await store.stopChatRetry(chatId, scheduleId) }
-    catch (e) { stopFocusPending = false; store.pushErrorToast('Could not stop scheduled prompt', `The schedule may have changed. Inspect it before trying again. ${errorMessage(e)}`, { source: { chatId, scheduleId } }) }
+    catch (e) { stopFocusPending = false; errorToast(store, t => [t('Could not stop scheduled prompt'), `${t('The schedule may have changed. Inspect it before trying again.')} ${errorMessage(e)}`], { source: { chatId, scheduleId } }) }
     return
   }
   await stopObservedRecovery()
@@ -5888,15 +5893,15 @@ async function stopObservedRecovery() {
       throw new Error('The saved recovery changed. Refresh the chat before stopping it.')
     }
     const recoveryId = status.recovery_id
-    if (!await askConfirm('Stop the currently observed continuation schedule? An in-flight or replaced recovery cannot be stopped here.', {
-      title: 'Stop continuation?', confirmLabel: t('Stop trying'),
+    if (!await askConfirm(t('Stop the currently observed continuation schedule? An in-flight or replaced recovery cannot be stopped here.'), {
+      title: t('Stop continuation?'), confirmLabel: t('Stop trying'),
     })) return
     if (chat.value?.chat_id === chatId) {
       stopFocusPending = true
       try { await store.stopRecovery(chatId, recoveryId) } catch (e) { stopFocusPending = false; throw e }
     }
   } catch (e) {
-    store.pushErrorToast('Could not stop continuation', errorMessage(e), { source: { chatId } })
+    errorToast(store, t => [t('Could not stop continuation'), t(errorMessage(e))], { source: { chatId } })
   }
 }
 
@@ -5970,9 +5975,9 @@ async function selectPermissionMode(mode: BridgeMode) {
   try {
     await store.updateChat(chatId, { mode })
   } catch (e) {
-    store.pushErrorToast(
-      t('Could not change permission mode'),
-      `${errorMessage(e)} The server may have saved it. Reopen the chat to check.`,
+    errorToast(
+      store,
+      t => [t('Could not change permission mode'), `${errorMessage(e)} ${t('The server may have saved it. Reopen the chat to check.')}`],
       { source: { chatId } },
     )
   }
@@ -6029,7 +6034,7 @@ async function applyModelChoice(
         try {
           await store.updateChat(chatId, { thinking_level: updates.thinking_level ?? '' })
         } catch (e) {
-          store.pushErrorToast('Could not apply the thinking level', errorMessage(e), { source: { chatId } })
+          errorToast(store, t => [t('Could not apply the thinking level'), errorMessage(e)], { source: { chatId } })
         }
       }
     } else {
@@ -6037,7 +6042,7 @@ async function applyModelChoice(
     }
     return true
   } catch (e) {
-    store.pushErrorToast('Could not switch model', errorMessage(e), { source: { chatId } })
+    errorToast(store, t => [t('Could not switch model'), errorMessage(e)], { source: { chatId } })
     return false
   }
 }
@@ -6097,7 +6102,7 @@ async function selectModel(value: string | string[], sectionKey = '') {
   const currentRoute = activeBucket.value
   if (recovery && targetRoute !== currentRoute) {
     showModelPicker.value = false
-    store.pushErrorToast('Cannot continue with another provider', 'The original provider session is required to continue this failure.', { source: { chatId } })
+    errorToast(store, t => [t('Cannot continue with another provider'), t('The original provider session is required to continue this failure.')], { source: { chatId } })
     return
   }
   const updates: {
@@ -6115,12 +6120,12 @@ async function selectModel(value: string | string[], sectionKey = '') {
   const staged = recovery ? stagedThinkingLevel.value : null
   if (recovery && (recovery.chatId !== chatId || chat.value.failure_id !== recovery.failureId)) {
     showModelPicker.value = false
-    store.pushErrorToast('Cannot continue this failure', 'The failure has changed. Refresh the chat before continuing.', { source: { chatId } })
+    errorToast(store, t => [t('Cannot continue this failure'), t('The failure has changed. Refresh the chat before continuing.')], { source: { chatId } })
     return
   }
   if (recovery && (!sameModelAndRoute || staged !== null)) {
     showModelPicker.value = false
-    store.pushErrorToast('Cannot change model during recovery', 'Model and thinking changes cannot yet be guarded against a newer turn. Choose the current model to continue.', { source: { chatId } })
+    errorToast(store, t => [t('Cannot change model during recovery'), t('Model and thinking changes cannot yet be guarded against a newer turn. Choose the current model to continue.')], { source: { chatId } })
     return
   }
   if (staged !== null) {
@@ -6141,10 +6146,11 @@ async function selectModel(value: string | string[], sectionKey = '') {
     if (!sameModelAndRoute || staged !== null) {
       if (bucketLocked.value && targetRoute !== currentRoute) {
         const ok = await askConfirm(
-          `Hand over this chat to ${bucketLabel(targetBucket)} / ${model}? The same visible chat will continue with a fresh provider session.`,
+          t('Hand over this chat to {provider} / {model}? The same visible chat will continue with a fresh provider session.')
+            .replace(/\{(provider|model)\}/g, (_, key) => key === 'model' ? model : bucketLabel(targetBucket)),
           {
-            title: 'Hand over chat',
-            confirmLabel: 'Hand over',
+            title: t('Hand over chat'),
+            confirmLabel: t('Hand over'),
           },
         )
         // A cancelled handover changes no model and retries nothing.
@@ -6165,7 +6171,7 @@ async function selectModel(value: string | string[], sectionKey = '') {
       try {
         await runRecovery(recovery)
       } catch (e) {
-        store.pushErrorToast('Could not retry the failed turn', errorMessage(e), { source: { chatId } })
+        errorToast(store, t => [t('Could not retry the failed turn'), errorMessage(e)], { source: { chatId } })
       }
     }
   } finally {
@@ -6194,7 +6200,7 @@ async function selectThinking(level: string) {
       showModelPicker.value = false
     }
   } catch (e) {
-    store.pushErrorToast('Could not change the thinking level', errorMessage(e), { source: { chatId: intentChatId } })
+    errorToast(store, t => [t('Could not change the thinking level'), errorMessage(e)], { source: { chatId: intentChatId } })
   }
 }
 
@@ -6290,7 +6296,7 @@ async function continueChat() {
     await store.continueArchivedChat(chatId)
   } catch (e) {
     console.error('Failed to continue archived chat:', e)
-    store.pushErrorToast('Could not continue chat', `${errorMessage(e)}`, {
+    errorToast(store, t => [t('Could not continue chat'), errorMessage(e)], {
       source: task ? { chatId, taskId: task.id, attemptId: task.attempt_id || undefined } : { chatId },
     })
   } finally {

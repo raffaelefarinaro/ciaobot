@@ -406,9 +406,11 @@ const inheritedModelLabel = computed(() => {
   const workspace = activeWorkspaceConfig.value
   const provider = projectStore.workspaceProviderOptions.find(
     option => option.value === workspace?.default_provider,
-  )?.label || workspace?.default_provider || 'provider'
+  )?.label || workspace?.default_provider || t('provider')
   const model = effectiveWorkspaceDefaultModel(workspace, props.draft ? localModels.value : store.models)
-  return model ? `Inherit ${provider} / ${model}` : `Inherit ${provider} default`
+  return model
+    ? t('Inherit {provider} / {model}').replace(/\{(provider|model)\}/g, (_, key) => key === 'model' ? model : provider)
+    : t('Inherit {provider} default').replace('{provider}', () => provider)
 })
 
 const selectedProvider = ref<RuntimeProvider | undefined>(seed?.provider)

@@ -282,7 +282,7 @@ const runChanges = computed(() => {
 const stepsCount = computed(() => (report.value ? stepsCountWords(report.value) : ''))
 
 const retryWords = computed(() => (report.value?.weekly_retry ?? [])
-  .map(r => `${stepName(r.id)} (run ${r.runs} of 3)`).join(', '))
+  .map(r => `${stepName(r.id)} (${t('run {n} of {total}').replace('{n}', String(r.runs)).replace('{total}', '3')})`).join(', '))
 
 // The disclosures start from the run's state; once the person opens or closes
 // one, that choice holds for the rest of the browser session.

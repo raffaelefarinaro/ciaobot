@@ -1,5 +1,5 @@
 <template>
-  <SkeletonLoader label="Loading workspace" variant="custom">
+  <SkeletonLoader :label="t('Loading workspace')" variant="custom">
     <div v-if="page === 'workspace'" class="card">
       <div class="settings-card-header">
         <div class="overview-title">
@@ -33,6 +33,7 @@
 </template>
 
 <script setup lang="ts">
+import { t } from '../../i18n'
 import SkeletonLoader from '../SkeletonLoader.vue'
 withDefaults(defineProps<{ page?: string }>(), { page: 'workspace' })
 </script>

@@ -16,7 +16,7 @@
       <!-- A phone cannot scan its own screen: it gets the address to type in. -->
       <div v-if="!phone" class="devices-qr">
         <!-- Generated locally; nothing is sent anywhere to render it. -->
-        <div class="devices-qr-code" role="img" :aria-label="`QR code for ${primary.url}`" v-html="qrSvg"></div>
+        <div class="devices-qr-code" role="img" :aria-label="t('QR code for {url}').replace('{url}', () => primary!.url)" v-html="qrSvg"></div>
         <span class="devices-qr-mark" aria-hidden="true"><CiaoMark /></span>
       </div>
       <div class="devices-pair-body">
@@ -170,7 +170,7 @@ const sameNetwork = computed(() => {
 })
 
 /** The machine's name as the address carries it: the first label of the host. */
-const serverName = computed(() => hostname(primary.value?.url ?? '').split('.')[0] || 'This computer')
+const serverName = computed(() => hostname(primary.value?.url ?? '').split('.')[0] || t('This computer'))
 const serverInitial = computed(() => serverName.value.charAt(0).toUpperCase())
 
 const qrSvg = computed(() => {
@@ -194,7 +194,7 @@ async function load() {
     addresses.value = res.addresses || []
     loaded.value = true
   } catch (e) {
-    error.value = 'Could not read addresses: ' + errorMessage(e)
+    error.value = t('Could not read addresses: {error}').replace('{error}', () => errorMessage(e))
   } finally {
     loading.value = false
   }

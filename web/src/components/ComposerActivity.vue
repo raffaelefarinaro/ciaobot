@@ -114,10 +114,10 @@ const openedBy = ref<'agents' | 'shells' | null>(null)
 let trigger: HTMLElement | null = null
 const popoverId = computed(() => `composer-activity-${props.chatId}`)
 
-const agentsLabel = computed(() => (props.agents.length === 1 ? '1 agent' : `${props.agents.length} agents`))
-const agentsTitle = computed(() => (props.agents.length === 1 ? '1 agent running' : `${props.agents.length} agents running`))
-const shellsLabel = computed(() => (props.shells.length === 1 ? '1 shell' : `${props.shells.length} shells`))
-const shellsTitle = computed(() => (props.shells.length === 1 ? '1 shell running' : `${props.shells.length} shells running`))
+const agentsLabel = computed(() => (props.agents.length === 1 ? t('1 agent') : t('{n} agents').replace('{n}', String(props.agents.length))))
+const agentsTitle = computed(() => (props.agents.length === 1 ? t('1 agent running') : t('{n} agents running').replace('{n}', String(props.agents.length))))
+const shellsLabel = computed(() => (props.shells.length === 1 ? t('1 shell') : t('{n} shells').replace('{n}', String(props.shells.length))))
+const shellsTitle = computed(() => (props.shells.length === 1 ? t('1 shell running') : t('{n} shells running').replace('{n}', String(props.shells.length))))
 const hasActivity = computed(() => props.agents.length > 0 || props.shells.length > 0)
 
 function elapsed(row: RunningWorkRow): string {

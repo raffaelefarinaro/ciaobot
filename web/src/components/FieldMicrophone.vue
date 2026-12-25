@@ -63,7 +63,7 @@ function publish(text: string) {
     failed = true
     draft.value = lastValue
     if (voice.inline) voice.end()
-    el.setCustomValidity(`Dictation exceeds the ${el.maxLength} character limit.`)
+    el.setCustomValidity(t('Dictation exceeds the {n} character limit.').replace('{n}', String(el.maxLength)))
     el.reportValidity()
     el.setCustomValidity('')
     return

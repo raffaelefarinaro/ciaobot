@@ -84,7 +84,7 @@ async function loadSummary(): Promise<void> {
     // The folder is only verified by the setup read; without it the state is
     // unknown even when the workspace registry answered.
     !setupRow
-      ? row('location', 'Folder and workspace', 'Could not read the folder', 'unknown', SETTINGS_HREF)
+      ? row('location', 'Folder and workspace', t('Could not read the folder'), 'unknown', SETTINGS_HREF)
       : row(
           'location',
           'Folder and workspace',
@@ -95,49 +95,49 @@ async function loadSummary(): Promise<void> {
   )
 
   if (!value(backup)) {
-    rows.push(row('backup', 'Git and backup', 'Could not read Git or backup state', 'unknown', BACKUP_HREF))
+    rows.push(row('backup', 'Git and backup', t('Could not read Git or backup state'), 'unknown', BACKUP_HREF))
   } else if (backupContext.has_remote) {
-    rows.push(row('backup', 'Git and backup', 'A backup remote is set; not checked yet', 'attention', BACKUP_HREF))
+    rows.push(row('backup', 'Git and backup', t('A backup remote is set; not checked yet'), 'attention', BACKUP_HREF))
   } else if (backupContext.has_commits) {
-    rows.push(row('backup', 'Git and backup', 'Saved on this computer only; no backup elsewhere', 'attention', BACKUP_HREF))
+    rows.push(row('backup', 'Git and backup', t('Saved on this computer only; no backup elsewhere'), 'attention', BACKUP_HREF))
   } else if (backupContext.has_repo) {
-    rows.push(row('backup', 'Git and backup', 'Git is set up; nothing saved yet', 'attention', BACKUP_HREF))
+    rows.push(row('backup', 'Git and backup', t('Git is set up; nothing saved yet'), 'attention', BACKUP_HREF))
   } else {
-    rows.push(row('backup', 'Git and backup', 'No history or backup yet', 'deferred', BACKUP_HREF))
+    rows.push(row('backup', 'Git and backup', t('No history or backup yet'), 'deferred', BACKUP_HREF))
   }
 
   const readyConnections = connections
     ? Object.entries(connections).filter(([, status]) => status?.ok)
     : []
   if (!connections) {
-    rows.push(row('runtime', 'AI tool', 'Couldn\'t check the AI tools', 'unknown', SETTINGS_HREF))
+    rows.push(row('runtime', 'AI tool', t('Couldn\'t check the AI tools'), 'unknown', SETTINGS_HREF))
   } else if (readyConnections.length) {
-    rows.push(row('runtime', 'AI tool', `${readyConnections.map(([id]) => id).join(', ')} ready on this computer`, 'ready', SETTINGS_HREF))
+    rows.push(row('runtime', 'AI tool', t('{tools} ready on this computer').replace('{tools}', () => readyConnections.map(([id]) => id).join(', ')), 'ready', SETTINGS_HREF))
   } else {
-    rows.push(row('runtime', 'AI tool', 'No AI tool is ready yet', 'deferred', SETTINGS_HREF))
+    rows.push(row('runtime', 'AI tool', t('No AI tool is ready yet'), 'deferred', SETTINGS_HREF))
   }
 
   // Without the workspace read, a missing value is unknown, not "not chosen".
   const overrides = wsRow?.provider_overrides ?? {}
   const chosenModel = Object.values(overrides).map(entry => entry?.model).find(Boolean)
   if (!wsRow) {
-    rows.push(row('model', 'Model', 'Could not read the workspace settings', 'unknown', SETTINGS_HREF))
+    rows.push(row('model', 'Model', t('Could not read the workspace settings'), 'unknown', SETTINGS_HREF))
   } else {
     rows.push(
       chosenModel
         ? row('model', 'Model', chosenModel, 'ready', SETTINGS_HREF)
-        : row('model', 'Model', 'No model chosen yet', 'deferred', SETTINGS_HREF),
+        : row('model', 'Model', t('No model chosen yet'), 'deferred', SETTINGS_HREF),
     )
   }
 
   const explicitMode = Object.values(overrides).map(entry => entry?.permission_mode).find(Boolean)
   if (!wsRow) {
-    rows.push(row('approvals', 'Approvals', 'Could not read the workspace settings', 'unknown', SETTINGS_HREF))
+    rows.push(row('approvals', 'Approvals', t('Could not read the workspace settings'), 'unknown', SETTINGS_HREF))
   } else {
     rows.push(
       explicitMode
-        ? row('approvals', 'Approvals', APPROVAL_LABELS[explicitMode] ?? explicitMode, 'ready', SETTINGS_HREF)
-        : row('approvals', 'Approvals', 'Default', 'deferred', SETTINGS_HREF),
+        ? row('approvals', 'Approvals', t(APPROVAL_LABELS[explicitMode] ?? explicitMode), 'ready', SETTINGS_HREF)
+        : row('approvals', 'Approvals', t('Default'), 'deferred', SETTINGS_HREF),
     )
   }
 
@@ -145,12 +145,12 @@ async function loadSummary(): Promise<void> {
     entry => entry.scope === 'system' && entry.schedule_id === `system-memory-curation@${props.context.workspace}`,
   )
   if (!scheduleRows) {
-    rows.push(row('care', 'Care timing', 'Could not read care timing', 'unknown', AUTOMATIONS_HREF))
+    rows.push(row('care', 'Care timing', t('Could not read care timing'), 'unknown', AUTOMATIONS_HREF))
   } else if (!routine) {
-    rows.push(row('care', 'Care timing', 'No care routine for this workspace', 'deferred', AUTOMATIONS_HREF))
+    rows.push(row('care', 'Care timing', t('No care routine for this workspace'), 'deferred', AUTOMATIONS_HREF))
   } else {
-    const timing = `${routine.daily_time_utc || 'unknown time'} ${routine.timezone_name || ''}`.trim()
-    rows.push(row('care', 'Care timing', routine.enabled ? `${timing} (on)` : `${timing} (paused)`, 'ready', AUTOMATIONS_HREF))
+    const timing = `${routine.daily_time_utc || t('unknown time')} ${routine.timezone_name || ''}`.trim()
+    rows.push(row('care', 'Care timing', (routine.enabled ? t('{time} (on)') : t('{time} (paused)')).replace('{time}', () => timing), 'ready', AUTOMATIONS_HREF))
   }
 
   items.value = rows

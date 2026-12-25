@@ -332,7 +332,7 @@
             <div class="prop-row">
               <dt>{{ t('Last run') }}</dt>
               <dd>
-                {{ schedule.last_dispatched_at ? formatWhen(schedule.last_dispatched_at) : (schedule.last_triggered_on || 'never') }}
+                {{ schedule.last_dispatched_at ? formatWhen(schedule.last_dispatched_at) : (schedule.last_triggered_on || t('never')) }}
                 <span
                   v-if="showRunning && (schedule.last_dispatched_at || schedule.last_run_chat_id)"
                   class="spinner-dot"
@@ -1120,17 +1120,20 @@ function formatWhen(iso: string | null): string {
   const diffMs = d.getTime() - Date.now()
   const past = diffMs < 0
   const absMin = Math.round(Math.abs(diffMs) / 60000)
-  let rel: string
-  if (absMin < 1) rel = 'now'
-  else if (absMin < 60) rel = `${absMin}m`
-  else if (absMin < 60 * 24) rel = `${Math.round(absMin / 60)}h`
-  else rel = `${Math.round(absMin / 1440)}d`
+  const [amount, unit] = absMin < 60 ? [absMin, 'minute'] as const
+    : absMin < 60 * 24 ? [Math.round(absMin / 60), 'hour'] as const
+      : [Math.round(absMin / 1440), 'day'] as const
   const clock = d.toLocaleString(formatLocale.value, {
     weekday: 'short',
     hour: '2-digit',
     minute: '2-digit',
   })
-  if (rel === 'now') return clock
+  if (absMin < 1) return clock
+  if (locale.value !== 'en') {
+    const offset = new Intl.RelativeTimeFormat(formatLocale.value, { style: 'short' }).format(past ? -amount : amount, unit)
+    return `${clock} (${offset})`
+  }
+  const rel = `${amount}${unit[0]}`
   return past ? `${clock} (${rel} ago)` : `${clock} (in ${rel})`
 }
 
@@ -1184,9 +1187,11 @@ const editInheritedModelLabel = computed(() => {
   const workspace = editWorkspaceConfig.value
   const provider = projectStore.workspaceProviderOptions.find(
     option => option.value === workspace?.default_provider,
-  )?.label || workspace?.default_provider || 'provider'
+  )?.label || workspace?.default_provider || t('provider')
   const model = effectiveWorkspaceDefaultModel(workspace, editModelWorkspaceMatches.value ? store.models : null)
-  return model ? `Inherit ${provider} / ${model}` : `Inherit ${provider} default`
+  return model
+    ? t('Inherit {provider} / {model}').replace(/\{(provider|model)\}/g, (_, key) => key === 'model' ? model : provider)
+    : t('Inherit {provider} default').replace('{provider}', () => provider)
 })
 
 function selectScheduleModel(value: string | string[], sectionKey: string) {
@@ -1241,7 +1246,7 @@ function nextRunLabel(s: Schedule): string {
   // the chat was busy leaves next_run in the past. Say "as soon as the chat is
   // free" rather than rendering a stale absolute time as if it were upcoming.
   if (isIntervalSchedule(s) && new Date(s.next_run).getTime() <= Date.now()) {
-    return s.last_status === 'busy' ? 'when the chat is free' : 'due now'
+    return s.last_status === 'busy' ? t('when the chat is free') : t('due now')
   }
   try {
     const d = new Date(s.next_run)
@@ -1256,19 +1261,21 @@ function nextRunLabel(s: Schedule): string {
   }
 }
 
+function inheritedLabel(value: string | undefined, fromChat: boolean): string {
+  return (fromChat ? t('{value} · inherits the target chat') : t('{value} · inherits the workspace default'))
+    .replace('{value}', () => value ?? '')
+}
+
 function modelLabel(s: Schedule): string {
   if (isIntervalSchedule(s) && s.web_chat_id) {
     // A chat-bound interval run always uses the chat's own settings; the
     // backend ignores a model stored here, so never present one as active.
     return s.effective_model
-      ? `${s.effective_model} (from the target chat)`
+      ? t('{model} (from the target chat)').replace('{model}', () => s.effective_model!)
       : t('From the target chat')
   }
   if (s.model) return s.model
-  const source = s.web_chat_id ? 'the target chat' : 'the workspace default'
-  return s.effective_model
-    ? `${s.effective_model} · inherits ${source}`
-    : `Provider default · inherits ${source}`
+  return inheritedLabel(s.effective_model || t('Provider default'), Boolean(s.web_chat_id))
 }
 
 function workspaceDisplayName(workspace?: string): string {
@@ -1286,8 +1293,8 @@ function providerLabel(s: Schedule): string {
   const label = projectStore.workspaceProviderOptions.find(
     option => option.value === providerValue,
   )?.label || providerValue
-  if (s.web_chat_id) return `${label} · inherits the target chat`
-  return s.provider ? label || s.provider : `${label} · inherits the workspace default`
+  if (s.web_chat_id) return inheritedLabel(label, true)
+  return s.provider ? label || s.provider : inheritedLabel(label, false)
 }
 
 // An interval entry bound to one existing chat runs inside it and inherits its
@@ -1359,7 +1366,7 @@ function intervalStatusLabel(s: Schedule): string {
   if (s.last_status === 'skipped') return t('last run needs you — check the chat')
   // schedules.RUN_STATUS_RETRYING: a network retry is armed in the run chat.
   if (s.last_status === 'retrying') return t('retrying automatically')
-  if (s.last_status === 'ok') return 'ok'
+  if (s.last_status === 'ok') return t('ok')
   return s.enabled ? t('waiting for first run') : t('never ran')
 }
 
@@ -1379,11 +1386,11 @@ function contextLabel(s: Schedule): string {
   if (s.artifact_id) return `${t('Artifacts')}: ${s.context_label || s.artifact_id}`
   if (s.web_project_id) {
     const proj = projectStore.projects.find(p => p.project_id === s.web_project_id)
-    if (proj) return `A new chat in ${proj.name} each run`
+    if (proj) return t('A new chat in {project} each run').replace('{project}', () => proj.name)
   }
   if (s.web_chat_id) {
     const chat = projectStore.chats.find(c => c.chat_id === s.web_chat_id)
-    if (chat) return `Continues “${chat.title || t('Untitled chat')}”`
+    if (chat) return t('Continues “{chat}”').replace('{chat}', () => chat.title || t('Untitled chat'))
   }
   if (s.context_label) return s.context_label
   return t('General')
@@ -1496,7 +1503,8 @@ async function onSystemWorkspaceChange(event: Event) {
       await router.push(`/schedules/${scheduleId}`)
     }
   } catch (error: unknown) {
-    if (current()) systemWorkspaceError.value = `Could not confirm the routine move: ${error instanceof Error ? error.message : t('Please try again.')} Check the routine before retrying; the active workspace may have changed.`
+    if (current()) systemWorkspaceError.value = t('Could not confirm the routine move: {error} Check the routine before retrying; the active workspace may have changed.')
+      .replace('{error}', () => error instanceof Error ? error.message : t('Please try again.'))
   } finally {
     store.releaseScheduleUpdate(scheduleId, owner)
     systemWorkspacePending.value = false
@@ -1517,7 +1525,7 @@ function ownerChatTitle(s: Schedule): string {
   const chat = projectStore.chats.find(c => c.chat_id === s.owner_chat_id)
   if (chat) return chat.title || t('Untitled chat')
   // Not in the loaded chats yet: the engine's label is the owner's title.
-  return s.context_label || 'chat no longer exists'
+  return s.context_label || t('chat no longer exists')
 }
 
 const stoppingLoop = ref(false)
@@ -1740,7 +1748,7 @@ function showCardError(error: unknown) {
   editConflict.value = (error as { status?: number } | null)?.status === 409
   cardSaveError.value = editConflict.value
     ? t('This automation changed. Review the updated row, then cancel and restart the edit before saving.')
-    : `Could not save automation: ${error instanceof Error ? error.message : t('Please try again.')}`
+    : t('Could not save automation: {error}').replace('{error}', () => error instanceof Error ? error.message : t('Please try again.'))
 }
 
 async function onRunButtonClick() {
@@ -1787,7 +1795,7 @@ async function runNow(s: Schedule) {
       const snapshot = { ...s }
       const trigger = document.activeElement
       if (!await askConfirm(t('This starts a new run with the saved prompt. It may duplicate work the previous run already completed.'), {
-        title: `Run “${scheduleTitle(s)}” again?`, confirmLabel: t('Run again'),
+        title: t('Run “{title}” again?').replace('{title}', () => scheduleTitle(s)), confirmLabel: t('Run again'),
       })) {
         // The initiating button is disabled until cleanup; menu items unmount.
         restoreFocus = trigger instanceof HTMLElement && trigger.isConnected
@@ -1888,8 +1896,10 @@ async function runAllMissed() {
     if (started > 0) {
       projectStore.pushToast({
         chat_id: firstChatId,
-        title: failed ? `Started ${started} of ${total}` : `Started ${started} schedules`,
-        body: failed ? `${failed} failed to start` : t('Missed schedules are running'),
+        title: failed
+          ? t('Started {n} of {total}').replace('{n}', String(started)).replace('{total}', String(total))
+          : t(started === 1 ? 'Started 1 schedules' : 'Started {n} schedules').replace('{n}', String(started)),
+        body: failed ? t(failed === 1 ? '1 failed to start' : '{n} failed to start').replace('{n}', String(failed)) : t('Missed schedules are running'),
       })
     } else {
       projectStore.pushErrorToast(
@@ -1930,7 +1940,7 @@ async function onDelete() {
   } catch (error: unknown) {
     deleteError.value = (error as { status?: number } | null)?.status === 409
       ? t('This automation changed. Review the updated automation, then choose Delete again to confirm.')
-      : `Could not delete the automation: ${error instanceof Error ? error.message : t('Please try again.')}`
+      : t('Could not delete the automation: {error}').replace('{error}', () => error instanceof Error ? error.message : t('Please try again.'))
   } finally {
     deletingSchedule.value = false
   }
