@@ -60,7 +60,11 @@ The iOS version is independent of the engine version.
   `( set -a; . ~/repos/ciaobot/.env; set +a; curl -fsS "$IOS_REVIEW_SERVER_URL/api/startup-status" )`
   answers, and its `version` field is the engine version being released (update it
   over `IOS_REVIEW_SERVER_SSH` first if it does not). Apple reviews against
-  that server.
+  that server. It takes a password, not a key: feed `TEST_SERVER_PASSWORD` from
+  the same `.env` to `ssh` through an `SSH_ASKPASS` script with
+  `SSH_ASKPASS_REQUIRE=force`, never on the command line. Stop `ciaobot`, back up
+  its workspace and home, run the release's `install.sh --workspace <dir>
+  --no-service` as the service user, start it, then send one test message.
 - The privacy policy page (`site/ios.html`, linked from
   `ios/AppStore/metadata/en-US/privacy_url.txt`) is live from `main`.
 
