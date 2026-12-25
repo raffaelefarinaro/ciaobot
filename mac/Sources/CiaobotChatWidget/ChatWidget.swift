@@ -77,7 +77,7 @@ private struct ChatWidgetView: View {
                     VStack(spacing: 8) {
                         Divider()
                         HStack {
-                            if let count = entry.content.attention { Text(ChatGlanceWords.attention(count)).font(.caption2).foregroundStyle(.secondary).lineLimit(1) }
+                            if let count = entry.content.attention { Text(ChatGlanceWords.attention(count)).font(.caption2).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8) }
                             Spacer(minLength: 3)
                             if let key = entry.routeKey { Link(tr("New chat"), destination: WidgetLink.newChat(key).url).font(.caption.weight(.semibold)).foregroundStyle(.primary) }
                         }
@@ -109,7 +109,7 @@ private struct ChatWidgetView: View {
             if row.section != .earlier {
                 HStack(spacing: 6) {
                     glyph(row.section)
-                    Text(row.section.heading).font(.caption.monospaced()).foregroundStyle(row.section == .needsYou ? accent : Color.secondary)
+                    Text(row.section.heading).font(.caption.monospaced()).lineLimit(1).minimumScaleFactor(0.8).foregroundStyle(row.section == .needsYou ? accent : Color.secondary)
                 }
             }
             Text(row.title).font(.headline).lineLimit(2).privacySensitive()

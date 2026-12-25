@@ -29,7 +29,7 @@ public struct QuickActionsView: View {
                     HStack(spacing: 12) {
                         Image(systemName: action.symbol).font(.system(size: 18, weight: .medium))
                             .foregroundStyle(accent).frame(width: 22).accessibilityHidden(true)
-                        Text(action.label).font(.system(size: 15, weight: .medium)).lineLimit(1)
+                        Text(action.label).font(.system(size: 15, weight: .medium)).lineLimit(2)
                     }
                     .padding(.horizontal, 6)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)

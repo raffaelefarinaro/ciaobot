@@ -21,7 +21,7 @@ struct QuickActionsView: View {
                             .foregroundStyle(accent)
                         Text(action.label)
                             .font(.system(size: 16, weight: .medium))
-                            .lineLimit(1)
+                            .lineLimit(2)
                             .minimumScaleFactor(0.8)
                             .foregroundStyle(.primary)
                     }

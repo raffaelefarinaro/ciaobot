@@ -97,6 +97,34 @@ final class ServerBridgeTests: XCTestCase {
         XCTAssertNil(seen.last?.scheme)
     }
 
+    @MainActor
+    func testOnlyTheServersOwnPageReportsItsLanguage() async throws {
+        let server = Server(origin: ServerOrigin("https://studio.local:8443")!)
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        var reports: [String] = []
+        WebViewPool.installNativeBridge(in: config.userContentController, server: server, homeSwitcher: { _ in },
+                                        language: { reports.append($0 as? String ?? "") }, paired: { _ in true })
+        let page = WKWebView(frame: .zero, configuration: config)
+        for origin in ["https://other.local:8443", server.origin.description] {
+            page.loadSimulatedRequest(URLRequest(url: ServerOrigin(origin)!.url), responseHTML: "<main></main>")
+            let deadline = ContinuousClock.now + .seconds(5)
+            while page.isLoading && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+            _ = try await page.evaluateJavaScript("window.webkit.messageHandlers.ciaobotLanguage.postMessage('\(origin == server.origin.description ? "tr" : "de")'); true")
+        }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while reports.isEmpty && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(reports, ["tr"])
+    }
+
+    func testEveryLanguageShipsWithTheAppAndItsExtensions() {
+        defer { _ = NativeLanguage.report("auto") }
+        for (language, label) in ["it": "Nuova chat", "de": "Neuer Chat", "fr": "Nouvelle discussion", "es": "Nuevo chat", "tr": "Yeni sohbet"] {
+            _ = NativeLanguage.report(language)
+            XCTAssertEqual(QuickAction.chat.label, label)
+        }
+    }
+
     func testPageAppearanceRejectsAnythingButAnOpaqueColour() {
         for canvas in ["rgba(0, 0, 0, 0)", "rgb(300, 0, 0)", "#1a1a2e", "", "red; x"] {
             XCTAssertNil(PageAppearance(["canvas": canvas]), canvas)

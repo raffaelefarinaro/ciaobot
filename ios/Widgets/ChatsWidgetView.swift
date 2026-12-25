@@ -85,7 +85,7 @@ struct ChatsWidgetView: View {
                     Divider().padding(.vertical, 3)
                     HStack {
                         if !live { Text(updatedAt, style: .relative).environment(\.locale, NativeLanguage.locale).accessibilityLabel(tr("Last updated")) }
-                        else { Text(ChatGlanceWords.attention(attention)).lineLimit(1) }
+                        else { Text(ChatGlanceWords.attention(attention)).lineLimit(1).minimumScaleFactor(0.8) }
                         Spacer(minLength: 3)
                         Link(tr("New chat"), destination: DeepLink.newChat(server: server.id).url)
                             .font(.caption.weight(.semibold)).foregroundStyle(.primary)
@@ -341,6 +341,7 @@ private struct SmallFocus: View {
                         .font(.caption.monospaced())
                         .foregroundStyle(top.tier == .needsYou ? Color("AccentColor") : Color("MutedInkColor"))
                         .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                 }
             }
             Text(top.chat.title)

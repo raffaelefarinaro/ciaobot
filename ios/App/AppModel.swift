@@ -33,6 +33,7 @@ final class AppModel: ObservableObject {
     @Published var visibleChatID: String?
     /// Published so native screens redraw when the page's language changes.
     @Published private(set) var language = NativeLanguage.current
+    private var reportedLanguages: [UUID: Any] = [:]
 
     private let store = ServerStore.shared
     private var streams: [UUID: EventStream] = [:]
@@ -156,14 +157,17 @@ final class AppModel: ObservableObject {
         guard selectedID != id else { return }
         selectedID = id
         store.selectedID = id
+        if let language = reportedLanguages[id] { languageReported(language, by: id) }
         WidgetReloads.request(QuickAction.widgetKind)
         visibleChatID = nil
         Haptic.selection.play()
     }
 
-    /// The selected server's page reported its interface language.
-    func languageReported(_ body: Any) {
-        guard NativeLanguage.report(body) else { return }
+    /// Each server's page keeps its own choice of interface language. Native
+    /// text and the widgets follow the server the app has open.
+    func languageReported(_ body: Any, by id: UUID) {
+        reportedLanguages[id] = body
+        guard selected?.id == id, NativeLanguage.report(body) else { return }
         language = NativeLanguage.current
         WidgetReloads.request(WidgetSnapshot.kind, TaskGlance.kind, QuickAction.widgetKind)
     }
@@ -186,6 +190,7 @@ final class AppModel: ObservableObject {
         feeds[id] = nil
         serversWithHomeSwitcher.remove(id)
         pageAppearance[id] = nil
+        reportedLanguages[id] = nil
         pageState[id] = nil
         reload()
         WidgetReloads.request(WidgetSnapshot.kind, TaskGlance.kind, QuickAction.widgetKind)

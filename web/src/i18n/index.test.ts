@@ -132,3 +132,17 @@ it('keeps the picker usable when storage is blocked', async () => {
     wrapper.unmount()
   }
 })
+
+it('tells the native app about the choice now and on every change', async () => {
+  const postMessage = vi.fn()
+  vi.stubGlobal('webkit', { messageHandlers: { ciaobotLanguage: { postMessage } } })
+  const wrapper = await picker()
+  try {
+    await wrapper.get('select').setValue('es')
+    await wrapper.get('select').setValue('auto')
+    expect(postMessage.mock.calls).toEqual([['auto'], ['es'], ['auto']])
+  } finally {
+    wrapper.unmount()
+    vi.unstubAllGlobals()
+  }
+})

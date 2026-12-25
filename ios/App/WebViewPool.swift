@@ -101,7 +101,7 @@ final class WebViewPool: NSObject {
             let page = self?.loadedView(for: server.id)
             page?.backgroundColor = appearance.canvas
             page?.underPageBackgroundColor = appearance.canvas
-        }) { [weak self] page in
+        }, language: { AppModel.shared.languageReported($0, by: server.id) }) { [weak self] page in
             self?.loadedView(for: server.id) === page && ServerStore.shared.server(id: server.id)?.origin == server.origin
         }
         let voice = VoiceBridge(server: server)
@@ -220,13 +220,14 @@ final class WebViewPool: NSObject {
     static func installNativeBridge(in controller: WKUserContentController, server: Server,
                                     store: ServerStore = .shared, homeSwitcher: @escaping (Bool) -> Void,
                                     appearance: @escaping (PageAppearance) -> Void = { _ in },
+                                    language: @escaping (Any) -> Void = { _ in },
                                     paired: @escaping (WKWebView) -> Bool) {
         let bridge = NativeReplyBridge(server: server, store: store, paired: paired)
         controller.addScriptMessageHandler(bridge, contentWorld: .page, name: "ciaoNotifications")
         controller.addScriptMessageHandler(bridge, contentWorld: .page, name: "ciaoServerLabel")
         controller.add(ScriptBridge(origin: server.origin, paired: paired, homeSwitcher: homeSwitcher,
                                     appearance: appearance), name: "ciaobot")
-        controller.add(LanguageBridge(server: server, paired: paired), name: NativeLanguage.messageName)
+        controller.add(LanguageBridge(origin: server.origin, paired: paired, report: language), name: NativeLanguage.messageName)
         controller.addUserScript(WKUserScript(source: bridgeScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         controller.addUserScript(WKUserScript(source: homeSwitcherScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         controller.addUserScript(WKUserScript(source: appearanceScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
@@ -443,24 +444,24 @@ private final class ScriptBridge: NSObject, WKScriptMessageHandler {
     }
 }
 
-/// The page's interface language. Each server's page keeps its own choice, so
-/// native text and the widgets follow the server the app has open.
+/// The page's interface language, which native text and the widgets follow.
 @MainActor
 private final class LanguageBridge: NSObject, WKScriptMessageHandler {
-    let server: Server
+    let origin: ServerOrigin
     let paired: (WKWebView) -> Bool
-    init(server: Server, paired: @escaping (WKWebView) -> Bool) {
-        self.server = server
+    let report: (Any) -> Void
+    init(origin: ServerOrigin, paired: @escaping (WKWebView) -> Bool, report: @escaping (Any) -> Void) {
+        self.origin = origin
         self.paired = paired
+        self.report = report
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         let frame = message.frameInfo
         let source = frame.securityOrigin
-        guard server.origin.allowsBridge(mainFrame: frame.isMainFrame, scheme: source.protocol, host: source.host, port: source.port),
-              let page = message.webView, paired(page), page.url.map(server.origin.matches) == true,
-              AppModel.shared.selected?.id == server.id else { return }
-        AppModel.shared.languageReported(message.body)
+        guard origin.allowsBridge(mainFrame: frame.isMainFrame, scheme: source.protocol, host: source.host, port: source.port),
+              let page = message.webView, paired(page), page.url.map(origin.matches) == true else { return }
+        report(message.body)
     }
 }
 
