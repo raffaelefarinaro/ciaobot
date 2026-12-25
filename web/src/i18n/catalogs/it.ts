@@ -4441,4 +4441,7 @@ export default {
   "Select the microphone to start dictation.": "Seleziona il microfono per iniziare la dettatura.",
   "Unsupported language.": "Lingua non supportata.",
   "Invalid speech request.": "Richiesta vocale non valida.",
+  "Release to send": "Rilascia per inviare",
+  "Hold the microphone to talk": "Tieni premuto il microfono per parlare",
+  "Hold Space to talk": "Tieni premuto Spazio per parlare",
 }

@@ -4441,4 +4441,7 @@ export default {
   "Unsupported language.": "Langue non prise en charge.",
   "Invalid speech request.": "Requête vocale non valide.",
   "Fix in Settings": "Corriger dans les paramètres",
+  "Release to send": "Relâchez pour envoyer",
+  "Hold the microphone to talk": "Maintenez le micro pour parler",
+  "Hold Space to talk": "Maintenez Espace pour parler",
 }

@@ -1446,6 +1446,7 @@
           v-if="voiceDockOpen"
           :mac="voice.supportsManual ? voice : undefined"
           @hands-free="voice.handsFree = !voice.handsFree"
+          @hold="voice.hold"
           v-model:follow="voice.follow"
           v-model:language="voice.language"
           v-model:output="voice.output"
@@ -7912,6 +7913,8 @@ onMounted(() => {
   .input-actions { flex-wrap: wrap; }
 }
 .composer-bar--voice .composer-kbd { display: none; }
+/* Voice mode parks focus here for Space and Enter. The bar itself is not a control. */
+.composer-bar--voice:focus-visible { outline: none; }
 
 /* Compact composer: only when the full control row does not fit on one line,
    keep the primary action and move the other controls into one options menu. */
