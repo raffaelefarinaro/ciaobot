@@ -545,7 +545,7 @@ test.describe('on a touch screen wide enough for the tile', () => {
     // A shell starts with the pane, and the row follows the screen.
     const keys = pane.getByRole('toolbar', { name: 'Terminal keys' })
     await expect(keys).toBeVisible()
-    await expect(keys.getByRole('button')).toHaveCount(9)
+    await expect(keys.getByRole('button')).toHaveCount(10)
     await expect(keys.getByRole('button', { name: 'Enter' })).toBeEnabled()
 
     // The row is under the screen, not beside it or above it. The tile slides
@@ -559,7 +559,7 @@ test.describe('on a touch screen wide enough for the tile', () => {
     expect(rowBox.y).toBeGreaterThanOrEqual(surfaceBox.y + surfaceBox.height - 0.5)
 
     // Every key is a 44px target.
-    for (let i = 0; i < 9; i += 1) {
+    for (let i = 0; i < 10; i += 1) {
       const box = (await keys.getByRole('button').nth(i).boundingBox())!
       expect(box.height, `key ${i} is ${box.height}px tall`).toBeGreaterThanOrEqual(TOUCH_FLOOR)
       expect(box.width, `key ${i} is ${box.width}px wide`).toBeGreaterThanOrEqual(TOUCH_FLOOR)
@@ -603,7 +603,7 @@ test.describe('on a phone', () => {
     const keys = pane.getByRole('toolbar', { name: 'Terminal keys' })
     await expect(keys).toBeVisible()
     await expect(pane.locator('.tp-hint-touch')).toBeVisible()
-    await expect(keys.getByRole('button')).toHaveCount(9)
+    await expect(keys.getByRole('button')).toHaveCount(10)
     const field = pane.locator('.tp-surface textarea')
     await expect(field).toBeEditable()
     await expect(keys.getByRole('button', { name: 'Enter' })).toBeEnabled()
@@ -621,6 +621,23 @@ test.describe('on a phone', () => {
     await page.keyboard.type(`echo ${OUTPUT}-after`)
     await keys.getByRole('button', { name: 'Enter' }).click()
     await expect(pane.locator('.tp-surface')).toContainText(`${OUTPUT}-after`)
+
+    // The clipboard is refused here, so Paste opens a field, and what is
+    // pasted there reaches the prompt.
+    await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true }))
+    await keys.getByRole('button', { name: 'Paste' }).click()
+    const paste = pane.getByRole('textbox', { name: 'Paste into the terminal' })
+    await expect(paste).toBeFocused()
+    await page.screenshot({ path: test.info().outputPath('paste.png') })
+    await paste.evaluate((el, text) => {
+      const clipboardData = new DataTransfer()
+      clipboardData.setData('text/plain', text)
+      el.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }))
+    }, `echo ${OUTPUT}-pasted`)
+    await expect(paste).toHaveCount(0)
+    await expect(field).toBeFocused()
+    await keys.getByRole('button', { name: 'Enter' }).click()
+    await expect(pane.locator('.tp-surface')).toContainText(`${OUTPUT}-pasted`)
 
     // Every control in it is a 44px target, the key row included.
     const controls = pane.locator('button')

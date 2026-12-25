@@ -235,6 +235,47 @@ function pressKey(key: TerminalKey, pointer: boolean): void {
   if (pointer && keyRowHasFocus()) focusScreen()
 }
 
+/** The field a person pastes into when the page may not read the clipboard. */
+const pasteField = ref(false)
+const pasteFieldEl = ref<HTMLTextAreaElement | null>(null)
+
+/**
+ * Paste the clipboard at the prompt. Reading it needs a secure page and the
+ * person's consent; without either, a plain field takes the paste instead.
+ */
+async function pasteClipboard(pointer: boolean): Promise<void> {
+  const current = renderer.value
+  if (!current || !keysEnabled.value) return
+  let text: string
+  try {
+    text = await navigator.clipboard.readText()
+  } catch {
+    if (renderer.value !== current) return
+    pasteField.value = true
+    await nextTick()
+    pasteFieldEl.value?.focus()
+    return
+  }
+  // The answer may arrive after another shell took the screen.
+  if (renderer.value !== current || !keysEnabled.value) return
+  current.paste(text)
+  if (pointer && keyRowHasFocus()) focusScreen()
+}
+
+function onPasteField(event: ClipboardEvent): void {
+  const text = event.clipboardData?.getData('text/plain')
+  if (!text || !keysEnabled.value) return
+  renderer.value?.paste(text)
+  closePasteField()
+}
+
+function closePasteField(): void {
+  pasteField.value = false
+  focusScreen()
+}
+
+watch([renderer, keysEnabled], () => { pasteField.value = false })
+
 /** True when the focus sits on one of the on-screen keys. */
 function keyRowHasFocus(): boolean {
   const active = document.activeElement
@@ -562,7 +603,21 @@ onBeforeUnmount(() => {
 
       <!-- The keys a soft keyboard cannot produce. Rendered only with a
            screen, and shown only under a coarse pointer (see TerminalKeyRow). -->
-      <TerminalKeyRow v-if="renderer" :disabled="!keysEnabled" @press="pressKey" />
+      <div v-if="pasteField" class="tp-paste">
+        <textarea
+          ref="pasteFieldEl"
+          class="tp-paste-field"
+          rows="1"
+          autocomplete="off"
+          autocapitalize="off"
+          spellcheck="false"
+          :aria-label="t('Paste into the terminal')"
+          :placeholder="t('Touch and hold to paste')"
+          @paste.prevent="onPasteField"
+        />
+        <button type="button" class="btn-small tp-paste-cancel" @click="closePasteField">{{ t('Cancel') }}</button>
+      </div>
+      <TerminalKeyRow v-if="renderer" :disabled="!keysEnabled" @press="pressKey" @paste="pasteClipboard" />
 
       </div>
     </template>
@@ -676,6 +731,24 @@ onBeforeUnmount(() => {
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
 }
+.tp-paste { display: flex; flex: 0 0 auto; gap: var(--space-2); }
+.tp-paste-field {
+  flex: 1;
+  min-width: 0;
+  min-height: var(--touch);
+  padding: var(--space-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  color: var(--fg);
+  /* Below 16px iOS zooms the page when the field takes the focus. */
+  font-family: inherit;
+  font-size: 16px;
+  line-height: 1.5;
+  resize: none;
+}
+.tp-paste-field:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.tp-paste-cancel { min-width: var(--touch); min-height: var(--touch); }
 .tp-phase {
   position: absolute;
   inset: auto var(--space-2) var(--space-2) var(--space-2);

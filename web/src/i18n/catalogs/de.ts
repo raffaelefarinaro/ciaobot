@@ -4441,4 +4441,7 @@ export default {
   "Select the microphone to start dictation.": "Wähle das Mikrofon, um das Diktat zu starten.",
   "Unsupported language.": "Nicht unterstützte Sprache.",
   "Invalid speech request.": "Ungültige Sprachanfrage.",
+  "Paste": "Einfügen",
+  "Paste into the terminal": "In das Terminal einfügen",
+  "Touch and hold to paste": "Zum Einfügen gedrückt halten",
 }

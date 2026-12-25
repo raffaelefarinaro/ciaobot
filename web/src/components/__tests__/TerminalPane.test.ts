@@ -173,6 +173,8 @@ const screen = vi.hoisted(() => {
     // A plain public field, not a private one: the test flips it the way the
     // program on screen flips DECCKM, and the pane must read it from the screen.
     applicationCursorKeys = false
+    pasted: string[] = []
+    paste(text: string): void { this.pasted.push(text) }
     writes: Uint8Array[] = []
     onInput: ((bytes: Uint8Array) => void) | null
     onResize: ((cols: number, rows: number) => void) | null
@@ -726,7 +728,8 @@ describe('TerminalPane', () => {
       ['Right arrow', '\x1b[C'],
       ['Enter', '\r'],
     ]
-    const keys = row.findAll('button')
+    const [paste, ...keys] = row.findAll('button')
+    expect(paste.text()).toBe('Paste')
     expect(keys.map((k) => k.attributes('aria-label'))).toEqual(expected.map(([name]) => name))
     for (const [name, bytes] of expected) {
       const key = keys.find((k) => k.attributes('aria-label') === name)!
@@ -857,6 +860,42 @@ describe('TerminalPane', () => {
     expect(sockets[0].ofType('input').at(-1)?.data).toBe(btoa('\x1bOD'))
     await wrapper.get('[aria-label="Escape"]').trigger('click')
     expect(sockets[0].ofType('input').at(-1)?.data).toBe(btoa('\x1b'))
+    wrapper.unmount()
+  })
+
+  async function livePane() {
+    serve([sessionInfo('s1')])
+    const store = useTerminalStore()
+    const wrapper = await mountPane()
+    await store.open({ chatId: 'c1' })
+    await flushPromises()
+    sockets[0].receive({
+      type: 'ready', session_id: 's1', folder: '/tmp/work', cols: 80, rows: 24,
+      seq: 0, replay_start: 0, truncated: false,
+    })
+    await flushPromises()
+    expect(store.phase).toBe('live')
+    return wrapper
+  }
+
+  it('pastes the clipboard from the key row', async () => {
+    vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { clipboard: { readText: async () => 'https://a.test/?code=1' } }))
+    const wrapper = await livePane()
+    await wrapper.findAll('.tp-key').find(key => key.text() === 'Paste')!.trigger('click')
+    await flushPromises()
+    expect(screen.FakeScreen.instances.at(-1)!.pasted).toEqual(['https://a.test/?code=1'])
+    expect(wrapper.find('.tp-paste').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('takes the paste in a field when the clipboard cannot be read', async () => {
+    vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { clipboard: undefined }))
+    const wrapper = await livePane()
+    await wrapper.findAll('.tp-key').find(key => key.text() === 'Paste')!.trigger('click')
+    await flushPromises()
+    await wrapper.get('.tp-paste-field').trigger('paste', { clipboardData: { getData: () => 'pasted by hand' } })
+    expect(screen.FakeScreen.instances.at(-1)!.pasted).toEqual(['pasted by hand'])
+    expect(wrapper.find('.tp-paste').exists()).toBe(false)
     wrapper.unmount()
   })
 

@@ -4441,4 +4441,7 @@ export default {
   "Unsupported language.": "Langue non prise en charge.",
   "Invalid speech request.": "Requête vocale non valide.",
   "Fix in Settings": "Corriger dans les paramètres",
+  "Paste": "Coller",
+  "Paste into the terminal": "Coller dans le terminal",
+  "Touch and hold to paste": "Appui long pour coller",
 }
