@@ -89,6 +89,40 @@ test('Mac voice keeps keyboard control across recording and sending', async ({ p
   await expect(toggle).toHaveAttribute('aria-checked', 'true')
 })
 
+test.describe('iPhone voice mode', () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true })
+  test('records without live words until Send and takes a follow-up by tap', async ({ page, browserName }) => {
+    await isolate(page, `ios-manual-voice-${browserName}`)
+    await page.addInitScript(() => {
+      const postMessage = ({ op, id, manual }: { op: string; id: string; manual?: boolean }) => {
+        const emit = (type: string, text = '') => window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id, type, text } }))
+        if (op === 'listen' && manual) {
+          emit('recording', 'fluid')
+          emit('partial', 'Unconfirmed speech')
+          emit('silence', '3350')
+        }
+        if (op === 'finish') emit('final', 'Check the calendar')
+        if (op === 'speak') setTimeout(() => emit('end'))
+      }
+      Object.assign(window, {
+        ciaoManualVoice: true, ciaobotNative: { platform: 'ios' },
+        webkit: { messageHandlers: { ciaoVoice: { postMessage } } },
+      })
+    })
+    await boot(page, '/chat/alpha-chat-1', COMPOSER)
+    await page.getByRole('button', { name: 'Start voice mode' }).tap()
+    const dock = page.locator('.voice-text')
+    await expect(dock).toContainText('Tap Send when you finish')
+    await expect(dock).not.toContainText(/Unconfirmed speech|Enter or Space/)
+    await expect(dock.locator('.countdown')).toHaveCount(0)
+    await page.screenshot({ path: test.info().outputPath('ios-listening.png') })
+    await page.getByRole('button', { name: 'Send', exact: true }).tap()
+    await expect(dock).toContainText('Tap the microphone to speak')
+    await page.getByRole('button', { name: 'Dictate follow-up' }).tap()
+    await expect(dock).toContainText('Tap Send when you finish')
+  })
+})
+
 for (const phone of [true, false]) {
   test.describe(phone ? 'Phone Listen' : 'Desktop Listen', () => {
     test.use({ viewport: phone ? { width: 375, height: 812 } : { width: 1280, height: 800 }, hasTouch: phone })

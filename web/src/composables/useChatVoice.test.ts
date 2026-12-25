@@ -90,6 +90,45 @@ test('Mac waits through silence and queues repeated confirmed takes while work c
   p.close()
 })
 
+test('iOS turns wait for Send, use the dictation language and need a tap to speak again', async () => {
+  vi.stubGlobal('ciaoManualVoice', true)
+  vi.stubGlobal('ciaobotNative', { platform: 'ios' })
+  languagePreference.value = 'tr'
+  const p = pane('ios-manual')
+  try {
+    p.voice.start()
+    expect(last()).toMatchObject({ op: 'listen', manual: true, language: 'tr-TR' })
+    event('preparing')
+    event('recording', 'fluid')
+    event('partial', 'private')
+    event('silence', '3350')
+    expect(p.voice.caption).toBe('')
+    expect(p.voice.countdown).toBe(0)
+    p.voice.submit()
+    expect(last().op).toBe('finish')
+    event('final', 'first')
+    expect(send).toHaveBeenCalledWith('first')
+    p.state.streaming = true
+    await nextTick()
+    const calls = post.mock.calls.length
+    expect(key('Enter')).toBe(false)
+    expect(post).toHaveBeenCalledTimes(calls)
+    p.state.streaming = false
+    p.state.reply = { key: 'new', text: 'Answer' }
+    await nextTick()
+    expect(last()).not.toHaveProperty('monitor')
+    event('end')
+    expect(last().op).toBe('speak')
+    expect(p.voice.idle).toBe(true)
+    p.voice.submit()
+    expect(last()).toMatchObject({ op: 'listen', manual: true })
+  } finally {
+    p.voice.end()
+    p.close()
+    languagePreference.value = 'auto'
+  }
+})
+
 test('manual keys respect focus, composition, mute and activation loss', () => {
   vi.stubGlobal('ciaoManualVoice', true)
   const p = pane('manual-focus')

@@ -20,7 +20,8 @@
         :tabindex="canExtend ? undefined : 0" @scroll="trackScroll">{{ visibleCaption }}</span>
       <span v-if="showPause || holding" class="pause-hint">{{ holding ? t('Still listening…') : t('Speak or hold here') }}</span>
       <span v-else-if="mac?.manual && !muted && !mac.preparing && !mac.finishing" class="pause-hint">
-        {{ capturing ? t('Enter or Space to send') : mac.idle || phase === 'thinking' || phase === 'speaking' ? t('Enter or Space to speak') : '' }}
+        {{ capturing ? (touch ? t('Tap Send when you finish') : t('Enter or Space to send'))
+          : mac.idle || phase === 'thinking' || phase === 'speaking' ? (touch ? t('Tap the microphone to speak') : t('Enter or Space to speak')) : '' }}
       </span>
     </component>
   </div>
@@ -32,6 +33,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useResizeObserver } from '@vueuse/core'
 import DictationWave from './DictationWave.vue'
 import type { MacVoiceControls } from '../composables/useChatVoice'
+import { isIosClient } from '../lib/pwaPlatform'
 
 const props = defineProps<{
   mac?: MacVoiceControls
@@ -50,6 +52,7 @@ const emit = defineEmits<{
   extend: []
 }>()
 
+const touch = isIosClient()
 const dictating = computed(() => props.phase === 'dictating')
 const capturing = computed(() => dictating.value || (props.phase === 'listening' && !props.muted))
 const canExtend = computed(() => capturing.value && !props.editing && !!props.caption.trim())

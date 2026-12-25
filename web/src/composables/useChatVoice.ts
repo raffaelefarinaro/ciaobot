@@ -398,7 +398,8 @@ export function useChatVoice(
     current = requestID()
     if (voice.manual) voice.preparing = true
     bridge.postMessage({ op: 'listen', id: current,
-      language: session ? voice.language : dictationLanguage(voice.language, locale.value),
+      // A manual turn uses the dictation model, so it needs the same language choice.
+      language: session && !voice.manual ? voice.language : dictationLanguage(voice.language, locale.value),
       ...(!session ? { continuous: true } : voice.manual ? { manual: true } : {}) })
   }
   function nextChunk() {
@@ -920,6 +921,8 @@ export function useChatVoice(
           !manualKeyTarget(e) ||
           document.querySelector('[aria-modal="true"], dialog[open]')) return
       if (voice.phase === 'error' || (voice.phase === 'paused' && !voice.idle)) return
+      // The iOS app opens the microphone only for a tap. A key can still send.
+      if (isIosClient() && voice.phase !== 'listening') return
       e.preventDefault()
       if (voice.phase === 'thinking' || voice.phase === 'speaking') dictateFollowUp()
       else submit()
