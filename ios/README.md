@@ -120,8 +120,12 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
 - **Manual conversation turns.** The page sees `window.ciaoManualVoice = true` and
   voice mode adds `manual: true` to `listen` by default. The turn uses the dictation
   model (Fluid or Apple), sends no partial words or `silence` events and has no
-  60-second cap. It ends on `finish`. The final never authorizes another recording,
-  so each turn needs a tap. `manual` and `continuous` cannot be combined. Turn on
+  60-second cap. It ends on `finish`. With `window.ciaoVoiceTurns`, a
+  nonempty final allows one more `manual` recording within 30 minutes, so the page can
+  reopen the microphone after the answer. `cancel`, ending the conversation and any
+  reset revoke it. In the background the listen is refused and the page offers
+  **Resume**. Pressing a `data-voice-hold` button counts as a tap when the finger goes
+  down, so holding records and releasing sends. `manual` and `continuous` cannot be combined. Turn on
   **Hands-free mode for future conversations** in Voice settings for the turns below.
 - **Hands-free conversation turns.** After the first words, the native bridge sends
   `ciao-voice` events with `{id, type: "silence", text: "3350"}`. `text` is

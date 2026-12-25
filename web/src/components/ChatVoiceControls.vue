@@ -3,10 +3,14 @@
     <button v-if="!embedded && (dictating || editing)" class="btn-icon" type="button" :aria-label="t('Cancel')" :title="t('Cancel dictation')" @click="emit('end')">
       <AppIcon name="close" :size="20" />
     </button>
-    <button v-if="(phase === 'thinking' || (mac?.manual && phase === 'speaking')) && !(mac?.manual && muted)" class="btn-icon" type="button"
-      :aria-label="t('Dictate follow-up')" :title="t('Dictate follow-up')" @click="emit('followUp')">
+    <button v-if="pressing || ((phase === 'thinking' || (mac?.manual && phase === 'speaking')) && !(mac?.manual && muted))" class="btn-icon" type="button"
+      :class="{ 'voice-hold': holds, 'voice-send': pressing }" :data-voice-hold="holds ? '' : undefined"
+      :aria-label="t('Dictate follow-up')" :title="t('Dictate follow-up')"
+      @pointerdown="press" @pointerup="release(true)" @pointercancel="release(false)" @lostpointercapture="release(false)"
+      @contextmenu="holds && $event.preventDefault()" @click="tapFollowUp">
       <svg viewBox="0 0 24 24" aria-hidden="true">
-        <path d="M2 2l20 20M9 9v3a3 3 0 0 0 5 2M15 10V5a3 3 0 0 0-6 0M5 11v1a7 7 0 0 0 12 5M12 19v3" />
+        <path v-if="holds" d="M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0ZM5 11v1a7 7 0 0 0 14 0v-1M12 19v3" />
+        <path v-else d="M2 2l20 20M9 9v3a3 3 0 0 0 5 2M15 10V5a3 3 0 0 0-6 0M5 11v1a7 7 0 0 0 12 5M12 19v3" />
       </svg>
     </button>
     <button v-if="editing" class="btn-icon" type="button" :aria-label="t('Continue dictating')" :title="t('Continue dictating')" @click="emit('resume')">
@@ -32,7 +36,7 @@
       :aria-label="t('Interrupt')" :title="t('Skip narration')" @click="emit('interrupt')">
       {{ t('Skip') }}
     </button>
-    <button v-else-if="!reviewing && phase !== 'thinking' && !dictating && !micPaused" type="button" class="btn-icon"
+    <button v-else-if="!pressing && !reviewing && phase !== 'thinking' && !dictating && !micPaused" type="button" class="btn-icon"
       :class="{ 'voice-send': embedded && (phase === 'listening' || speakNext) }"
       :disabled="mac?.preparing || mac?.finishing"
       :aria-label="submitLabel" :title="submitLabel" @click="emit('submit')">
@@ -92,7 +96,7 @@
                 <option v-for="speed in rates" :key="speed" :value="speed">{{ speed }}×</option>
               </select>
             </label>
-            <div v-if="!mac?.manual" class="row">{{ t('Listen after replies') }}
+            <div v-if="!mac?.manual || mac.turns" class="row">{{ t('Listen after replies') }}
               <SettingsSwitch :aria-label="t('Listen after replies')" :checked="follow" @toggle="emit('update:follow', !follow)" />
             </div>
           </DialogContent>
@@ -122,7 +126,7 @@
 
 <script setup lang="ts">
 import { t } from '../i18n'
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, ref } from 'vue'
 import {
   DialogClose, DialogContent, DialogDescription, DialogOverlay, DialogPortal, DialogRoot, DialogTitle, DialogTrigger,
 } from 'reka-ui'
@@ -149,11 +153,39 @@ const props = defineProps<{
   rate: number
 }>()
 const emit = defineEmits<{
-  handsFree: []
+  handsFree: []; hold: [boolean | null]
   edit: []; resume: []; followUp: []
   mute: []; sound: []; end: []; submit: []; send: []; interrupt: []; extend: []
   'update:follow': [boolean]; 'update:language': [string]; 'update:rate': [number]
 }>()
+
+// Hold to talk while the agent works. The apps that support it start recording
+// on the press; a short press leaves it on, like a click elsewhere.
+const holds = computed(() => !!props.mac?.manual && props.mac.turns)
+const pressing = ref(false)
+let pressed = false
+let releasedAt = 0
+function press(event: PointerEvent) {
+  pressed = false
+  if (!holds.value || event.button !== 0 || event.isPrimary === false) return
+  ;(event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId)
+  pressed = pressing.value = true
+  emit('hold', true)
+}
+/** `lifted` is false when the system took the touch away: keep recording until Send. */
+function release(lifted: boolean) {
+  if (!pressing.value) return
+  pressing.value = false
+  releasedAt = performance.now()
+  emit('hold', lifted ? false : null)
+}
+function tapFollowUp() {
+  // The press already started this recording. Keyboard and VoiceOver only click.
+  // A press whose click never came must not swallow a later one.
+  if (!pressed || performance.now() - releasedAt > 500) emit('followUp')
+  pressed = false
+}
+onBeforeUnmount(() => release(false))
 
 const settings = ref(false)
 useOverlayBackEntry(() => settings.value, async () => { settings.value = false; return true })
@@ -201,6 +233,7 @@ const submitLabel = computed(() => {
   width: var(--touch); height: var(--touch); padding: 0;
   background: var(--accent); color: var(--on-accent); border-radius: 50%;
 }
+.controls .voice-hold { touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 .controls .voice-send:hover { background: var(--accent-strong); }
 .controls .voice-send svg { stroke-linejoin: round; }
 .controls button svg:not(.app-icon) {

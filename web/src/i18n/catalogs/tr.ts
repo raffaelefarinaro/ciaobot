@@ -4444,4 +4444,7 @@ export default {
   "Paste": "Yapıştır",
   "Paste into the terminal": "Terminale yapıştır",
   "Touch and hold to paste": "Yapıştırmak için basılı tut",
+  "Release to send": "Göndermek için bırak",
+  "Hold the microphone to talk": "Konuşmak için mikrofonu basılı tut",
+  "Hold Space to talk": "Konuşmak için Boşluk tuşunu basılı tut",
 }

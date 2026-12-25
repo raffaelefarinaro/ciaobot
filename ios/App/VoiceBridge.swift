@@ -70,6 +70,10 @@ struct VoiceActivation {
     private var preparation = Preparation.none
     private var followUp: Date?
     private var renewAfterPlayback = false
+    private var manualCapture = false
+    private var manualTurn: Date?
+    /// A manual turn's answer can take a long task to arrive.
+    private static let manualTurnInterval: TimeInterval = 1800
     private static let gestureInterval: TimeInterval = 1
     private static let followUpInterval: TimeInterval = 300
 
@@ -86,16 +90,17 @@ struct VoiceActivation {
     }
 
     mutating func consume(at url: URL? = nil, continuous: Bool = false,
-                          conversational: Bool = false, now: Date = Date()) -> Bool {
+                          conversational: Bool = false, manual: Bool = false, now: Date = Date()) -> Bool {
         let intent = quickAction
         let gesture = gestureAt.map { (0...Self.gestureInterval).contains(now.timeIntervalSince($0)) } ?? false
         gestureAt = nil
         quickAction = nil
         if let intent, intent.url != url || intent.continuous != continuous { return false }
         let session = conversational && !continuous
-        guard gesture || (session && canMonitor(now: now)) else { return false }
+        guard gesture || (session && canMonitor(now: now)) || (manual && canListenAgain(now: now)) else { return false }
         endConversation()
         conversationalCapture = session
+        manualCapture = manual
         preparation = intent == nil ? .ordinary : .widget
         return true
     }
@@ -117,6 +122,8 @@ struct VoiceActivation {
         conversationalCapture = false
         followUp = nil
         renewAfterPlayback = false
+        manualCapture = false
+        manualTurn = nil
     }
 
     mutating func beginPlayback(conversational: Bool, now: Date = Date()) {
@@ -134,6 +141,10 @@ struct VoiceActivation {
         case "final":
             followUp = conversationalCapture && text?.isEmpty == false ? now : nil
             conversationalCapture = false
+            // One more manual recording may follow the answer to these words.
+            // It never allows hands-free or monitored capture.
+            manualTurn = manualCapture && text?.isEmpty == false ? now : nil
+            manualCapture = false
             preparation = .none
         case "end":
             if renewAfterPlayback { followUp = now }
@@ -141,6 +152,11 @@ struct VoiceActivation {
         case "error": renewAfterPlayback = false
         default: break
         }
+    }
+
+    func canListenAgain(now: Date = Date()) -> Bool {
+        guard let manualTurn else { return false }
+        return (0...Self.manualTurnInterval).contains(now.timeIntervalSince(manualTurn))
     }
 
     func canMonitor(now: Date = Date()) -> Bool {
@@ -153,6 +169,8 @@ struct VoiceActivation {
             followUp = nil
             renewAfterPlayback = false
         }
+        // Skipping an answer keeps the turn; dropping a recording ends it.
+        if op == "cancel" { manualTurn = nil }
     }
 
     mutating func clear() {
@@ -698,6 +716,10 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
     (() => {
       const send = value => window.webkit.messageHandlers.ciaoVoiceIntent.postMessage(value);
       addEventListener('click', e => { if (e.isTrusted) send('activate'); }, true);
+      // Hold to talk: this button records from the press, not the click.
+      addEventListener('pointerdown', e => {
+        if (e.isTrusted && e.button === 0 && e.target.closest?.('button[data-voice-hold]')) send('activate');
+      }, true);
       addEventListener('keydown', e => {
         if (e.isTrusted && e.code === 'KeyV' && e.ctrlKey && e.altKey &&
             !e.shiftKey && !e.metaKey && !e.repeat) send('activate');
@@ -716,7 +738,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
     }
 
     /// A conversation turn that the person ends. Like dictation it waits for
-    /// `finish`, uses the chosen model and never opens the microphone again itself.
+    /// `finish` and uses the chosen model. Its words allow one more manual turn.
     nonisolated static func manual(_ body: [String: Any]) -> Bool { body["manual"] as? Bool == true }
 
     private let server: Server
@@ -887,14 +909,19 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
         case "cancel" where key == id && speaker == nil:
             complete("error", cancelled: true)
         case "listen", "speak":
-            guard foreground else { return }
+            guard foreground else {
+                // An answer can end under Control Center: let the page offer Resume.
+                if op == "listen" { refuse(key, on: page) }
+                return
+            }
             let language: String
             if op == "listen" {
                 guard let selected = Self.listenLanguage(body) else { return }
                 language = selected
                 // Do not even interrupt playback for an unauthorized start.
                 guard activation.consume(at: page.url, continuous: body["continuous"] as? Bool == true,
-                                         conversational: conversation && !Self.manual(body)) else {
+                                         conversational: conversation && !Self.manual(body),
+                                         manual: conversation && Self.manual(body)) else {
                     refuse(key, on: page)
                     return
                 }

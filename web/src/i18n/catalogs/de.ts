@@ -4444,4 +4444,7 @@ export default {
   "Paste": "Einfügen",
   "Paste into the terminal": "In das Terminal einfügen",
   "Touch and hold to paste": "Zum Einfügen gedrückt halten",
+  "Release to send": "Zum Senden loslassen",
+  "Hold the microphone to talk": "Mikrofon zum Sprechen gedrückt halten",
+  "Hold Space to talk": "Leertaste zum Sprechen gedrückt halten",
 }

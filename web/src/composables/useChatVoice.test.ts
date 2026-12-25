@@ -44,7 +44,9 @@ test('Mac waits through silence and queues repeated confirmed takes while work c
   const first = last().id
   key('Enter')
   expect(last().op).toBe('listen')
+  expect(p.voice.recordingSince).toBeUndefined()
   event('recording')
+  expect(p.voice.recordingSince).toBeTypeOf('number')
   event('partial', 'private')
   event('silence', '3350')
   event('final', 'early')
@@ -54,6 +56,7 @@ test('Mac waits through silence and queues repeated confirmed takes while work c
   key('Enter')
   expect(post).toHaveBeenCalledTimes(2)
   expect(last()).toEqual({ op: 'finish', id: first })
+  expect(p.voice.recordingSince).toBeUndefined()
   event('final', 'first')
   event('final', 'duplicate', first)
   p.state.streaming = true
@@ -311,6 +314,484 @@ test('Listen completion leaves a paused manual session waiting for explicit Resu
     expect(last()).toMatchObject({ op: 'listen', manual: true })
     p.voice.end()
   } finally { p.close() }
+})
+
+/** A manual conversation in an app that can reopen the microphone, up to the first answer. */
+async function turns(name: string) {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance', 'Date'] })
+  vi.stubGlobal('ciaoManualVoice', true)
+  vi.stubGlobal('ciaoVoiceTurns', true)
+  const p = pane(name)
+  p.voice.start()
+  event('recording')
+  p.voice.submit()
+  event('final', 'first')
+  p.state.streaming = true
+  await nextTick()
+  return p
+}
+function level(mic: number) {
+  window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id: last().id, type: 'level', mic } }))
+}
+function keyup(key: string) {
+  window.dispatchEvent(new KeyboardEvent('keyup', { key, cancelable: true }))
+}
+
+test('the microphone opens again after the answer, records until Send, and closes if nobody speaks', async () => {
+  const p = await turns('again')
+  p.state.streaming = false
+  p.state.reply = { key: 'a', text: 'Answer one.' }
+  await nextTick()
+  expect(last()).toMatchObject({ op: 'speak', text: 'Answer one.' })
+  event('end')
+  expect(last()).toMatchObject({ op: 'listen', manual: true })
+  event('recording')
+  expect(p.voice.phase).toBe('listening')
+  // A door is not a person; a person is never cut off.
+  level(0.9)
+  for (let i = 0; i < 4; i++) level(0.5)
+  vi.advanceTimersByTime(55_000)
+  for (let i = 0; i < 5; i++) { level(0.5); vi.advanceTimersByTime(100) }
+  vi.advanceTimersByTime(600_000)
+  expect(last().op).toBe('listen')
+  expect(send).toHaveBeenCalledTimes(1)
+  p.voice.submit()
+  event('final', 'second')
+  p.state.streaming = true
+  await nextTick()
+  p.state.streaming = false
+  p.state.reply = { key: 'b', text: 'Answer two.' }
+  await nextTick()
+  event('end')
+  event('recording')
+  const open = last()
+  vi.advanceTimersByTime(60_000)
+  expect(last()).toEqual({ op: 'cancel', id: open.id })
+  expect(p.voice.idle).toBe(true)
+  expect(send.mock.calls).toEqual([['first'], ['second']])
+  p.voice.end()
+  p.close()
+})
+
+test.each(['follow off', 'muted', 'older app'])('the microphone stays closed after the answer: %s', async reason => {
+  const p = await turns(`closed-${reason}`)
+  if (reason === 'follow off') p.voice.follow = false
+  if (reason === 'muted') p.voice.mute()
+  if (reason === 'older app') {
+    p.voice.end()
+    p.close()
+    vi.stubGlobal('ciaoVoiceTurns', false)
+  }
+  const q = reason === 'older app' ? pane('closed-old') : p
+  if (q !== p) {
+    q.voice.start()
+    event('recording')
+    q.voice.submit()
+    event('final', 'first')
+  }
+  q.state.streaming = false
+  q.state.reply = { key: 'a', text: 'Answer one.' }
+  await nextTick()
+  event('end')
+  expect(last()).toMatchObject({ op: 'speak', text: 'Answer one.' })
+  expect(q.voice.phase).toBe('paused')
+  q.voice.end()
+  q.close()
+})
+
+test('holding Space records while the agent works, and the answer waits for the release', async () => {
+  const p = await turns('hold')
+  expect(key(' ')).toBe(true)
+  expect(last()).toMatchObject({ op: 'listen', manual: true })
+  expect(p.voice.holding).toBe(true)
+  event('recording')
+  expect(key(' ', { repeat: true })).toBe(true)
+  p.state.streaming = false
+  p.state.queued = false
+  p.state.reply = { key: 'a', text: 'Answer one.' }
+  await nextTick()
+  expect(last().op).toBe('listen')
+  vi.advanceTimersByTime(2000)
+  keyup(' ')
+  expect(last().op).toBe('finish')
+  event('final', 'also Friday')
+  expect(send.mock.calls).toEqual([['first'], ['also Friday']])
+  // The answer that arrived meanwhile is read, and the next turn waits for it.
+  expect(last()).toMatchObject({ op: 'speak', text: 'Answer one.' })
+  p.state.streaming = true
+  p.state.liveText = 'Friday is free. '
+  await nextTick()
+  expect(last()).toMatchObject({ op: 'speak', text: 'Answer one.' })
+  event('end')
+  expect(last()).toMatchObject({ op: 'speak', text: 'Friday is free.' })
+  event('end')
+  p.state.liveText = ''
+  p.state.streaming = false
+  p.state.reply = { key: 'b', text: 'Friday is free.' }
+  await nextTick()
+  expect(last()).toMatchObject({ op: 'listen', manual: true })
+  p.voice.end()
+  p.close()
+})
+
+test('a short press, or a release before the microphone is ready, keeps recording until Send', async () => {
+  const p = await turns('tap')
+  p.voice.hold(true)
+  event('recording')
+  vi.advanceTimersByTime(100)
+  p.voice.hold(false)
+  expect(last().op).toBe('listen')
+  p.voice.submit()
+  expect(last().op).toBe('finish')
+  event('final', 'tapped')
+  p.voice.hold(true)
+  event('preparing')
+  vi.advanceTimersByTime(2000)
+  p.voice.hold(false)
+  expect(last().op).toBe('listen')
+  event('recording')
+  expect(p.voice.phase).toBe('listening')
+  p.voice.end()
+  p.close()
+})
+
+test('talking over a finished answer picks it up again where it stopped', async () => {
+  const p = await turns('rest')
+  p.state.streaming = false
+  const text = 'You have two meetings. The first is at nine. The second is at four. Nothing else is planned.'
+  p.state.reply = { key: 'a', text }
+  await nextTick()
+  event('ready')
+  vi.advanceTimersByTime(4500)
+  p.voice.hold(true)
+  event('recording')
+  vi.advanceTimersByTime(1000)
+  p.voice.hold(false)
+  event('final', 'move the second one')
+  expect(last()).toMatchObject({ op: 'speak', text: 'The second is at four. Nothing else is planned.' })
+  p.state.streaming = true
+  await nextTick()
+  event('end')
+  expect(p.voice.phase).toBe('thinking')
+  p.state.streaming = false
+  p.state.reply = { key: 'b', text: 'Moved.' }
+  await nextTick()
+  expect(last()).toMatchObject({ op: 'speak', text: 'Moved.' })
+  event('end')
+  expect(last().op).toBe('listen')
+  p.voice.end()
+  p.close()
+})
+
+test('live narration resumes after a follow-up, and each queued answer is read in order', async () => {
+  const p = await turns('order')
+  p.state.liveText = 'I am checking the calendar. '
+  await nextTick()
+  expect(last().op).toBe('speak')
+  p.voice.hold(true)
+  event('recording')
+  vi.advanceTimersByTime(1000)
+  p.voice.hold(false)
+  event('final', 'and Friday')
+  expect(last()).toMatchObject({ op: 'speak', text: 'I am checking the calendar.' })
+  event('end')
+  p.state.queued = true
+  p.state.liveText = ''
+  p.state.streaming = false
+  p.state.reply = { key: 'a', text: 'I am checking the calendar. Monday is free.' }
+  await nextTick()
+  expect(last()).toMatchObject({ op: 'speak', text: 'Monday is free.' })
+  p.state.queued = false
+  p.state.streaming = true
+  await nextTick()
+  event('end')
+  expect(p.voice.phase).toBe('thinking')
+  p.state.streaming = false
+  p.state.reply = { key: 'b', text: 'Friday is busy.' }
+  await nextTick()
+  expect(last()).toMatchObject({ op: 'speak', text: 'Friday is busy.' })
+  event('end')
+  expect(last().op).toBe('listen')
+  p.voice.end()
+  p.close()
+})
+
+/** Hold to talk for a second, starting while something may be playing. */
+function followUp(p: Awaited<ReturnType<typeof turns>>, words: string) {
+  p.voice.hold(true)
+  event('recording')
+  vi.advanceTimersByTime(1000)
+  p.voice.hold(false)
+  event('final', words)
+}
+
+test('a sentence being read is finished when its turn settles with another one queued', async () => {
+  const p = await turns('finish-sentence')
+  p.state.liveText = 'One is done. Two is done. '
+  await nextTick()
+  const part = last()
+  p.state.queued = true
+  p.state.streaming = false
+  p.state.liveText = ''
+  p.state.reply = { key: 'a', text: 'One is done. Two is done. Three is left.' }
+  await nextTick()
+  expect(last()).toEqual(part)
+  event('end')
+  expect(last()).toMatchObject({ op: 'speak', text: 'Three is left.' })
+  p.voice.end()
+  p.close()
+})
+
+test('every answer that arrives during a long one is read before the microphone opens', async () => {
+  const p = await turns('backlog')
+  p.state.streaming = false
+  p.state.reply = { key: 'a', text: 'Answer one.' }
+  await nextTick()
+  for (const [key, text] of [['b', 'Answer two.'], ['c', 'Answer three.']]) {
+    p.state.streaming = true
+    await nextTick()
+    p.state.streaming = false
+    p.state.reply = { key, text }
+    await nextTick()
+  }
+  expect(last()).toMatchObject({ op: 'speak', text: 'Answer one.' })
+  event('end')
+  expect(last()).toMatchObject({ op: 'speak', text: 'Answer two.' })
+  event('end')
+  expect(last()).toMatchObject({ op: 'speak', text: 'Answer three.' })
+  event('end')
+  expect(last()).toMatchObject({ op: 'listen', manual: true })
+  p.voice.end()
+  p.close()
+})
+
+test('an interrupted passage is read even if the agent moved on to its next step', async () => {
+  const p = await turns('next-step')
+  p.state.liveText = 'The date is wrong. The price is wrong. '
+  await nextTick()
+  p.voice.hold(true)
+  event('recording')
+  p.state.liveText = 'I fixed both. '
+  await nextTick()
+  vi.advanceTimersByTime(1000)
+  p.voice.hold(false)
+  event('final', 'thanks')
+  expect(last()).toMatchObject({ op: 'speak', text: 'The date is wrong. The price is wrong.' })
+  event('end')
+  expect(last()).toMatchObject({ op: 'speak', text: 'I fixed both.' })
+  p.voice.end()
+  p.close()
+})
+
+test('talking over a Japanese answer repeats a sentence rather than losing one', async () => {
+  const p = await turns('japanese')
+  const [one, two] = ['今日の会議は午前九時に始まる予定です。', '次の会議は午後四時に始まる予定です。']
+  p.state.streaming = false
+  p.state.reply = { key: 'a', text: one + two }
+  await nextTick()
+  event('ready')
+  vi.advanceTimersByTime(4000)
+  followUp(p, 'はい')
+  expect(last().op).toBe('speak')
+  expect(last().text).toContain(two)
+  p.voice.end()
+  p.close()
+})
+
+test('a skipped turn that ends without an answer does not silence the next one', async () => {
+  const p = await turns('skipped')
+  p.state.liveText = 'Working on it now. '
+  await nextTick()
+  p.voice.interrupt()
+  p.voice.hold(true)
+  event('recording')
+  p.state.streaming = false
+  p.state.liveText = ''
+  await nextTick()
+  vi.advanceTimersByTime(1000)
+  p.voice.hold(false)
+  event('final', 'try again')
+  p.state.streaming = true
+  await nextTick()
+  p.state.streaming = false
+  p.state.reply = { key: 'b', text: 'It worked.' }
+  await nextTick()
+  expect(last()).toMatchObject({ op: 'speak', text: 'It worked.' })
+  p.voice.end()
+  p.close()
+})
+
+test('an answer with nothing to say does not block the next one', async () => {
+  const p = await turns('silent-answer')
+  p.voice.hold(true)
+  event('recording')
+  p.state.streaming = false
+  p.state.reply = { key: 'a', text: '![](chart.png)' }
+  await nextTick()
+  vi.advanceTimersByTime(1000)
+  p.voice.hold(false)
+  event('final', 'and now')
+  p.state.streaming = true
+  p.state.liveText = 'Here it is. '
+  await nextTick()
+  event('end')
+  p.state.liveText = ''
+  p.state.streaming = false
+  p.state.reply = { key: 'b', text: 'Here it is. All good.' }
+  await nextTick()
+  expect(last()).toMatchObject({ op: 'speak', text: 'All good.' })
+  p.voice.end()
+  p.close()
+})
+
+test('an answer that arrives while the reopened microphone is on survives an empty take and is read', async () => {
+  const p = await turns('while-open')
+  p.state.streaming = false
+  p.state.reply = { key: 'a', text: 'Answer one.' }
+  await nextTick()
+  event('end')
+  event('recording')
+  p.state.streaming = true
+  await nextTick()
+  p.state.streaming = false
+  p.state.reply = { key: 'b', text: 'Answer two.' }
+  await nextTick()
+  expect(last().op).toBe('listen')
+  p.voice.submit()
+  event('final', '')
+  expect(p.voice.phase).toBe('error')
+  p.voice.submit()
+  event('recording')
+  p.voice.submit()
+  event('final', 'more')
+  expect(last()).toMatchObject({ op: 'speak', text: 'Answer two.' })
+  p.voice.end()
+  p.close()
+})
+
+test('Listen on another message plays to its end, then the unread answers follow', async () => {
+  const p = await turns('listen-between')
+  p.state.streaming = false
+  p.state.reply = { key: 'a', text: 'Answer one.' }
+  await nextTick()
+  p.state.reply = { key: 'b', text: 'Answer two.' }
+  await nextTick()
+  await p.voice.read('old', 'An old message.')
+  p.state.reply = { key: 'c', text: 'Answer three.' }
+  await nextTick()
+  expect(last()).toMatchObject({ op: 'speak', text: 'An old message.' })
+  event('end')
+  expect(last()).toMatchObject({ op: 'speak', text: 'Answer two.' })
+  event('end')
+  expect(last()).toMatchObject({ op: 'speak', text: 'Answer three.' })
+  p.voice.end()
+  p.close()
+})
+
+test('a turn that finishes with nothing to read does not cut off Listen', async () => {
+  const p = await turns('listen-quiet')
+  p.voice.sound = false
+  await p.voice.read('old', 'An old message.')
+  p.state.streaming = false
+  p.state.reply = { key: 'a', text: 'Answer one.' }
+  await nextTick()
+  expect(last()).toMatchObject({ op: 'speak', text: 'An old message.' })
+  event('end')
+  expect(p.voice.phase).toBe('paused')
+  expect(last().op).toBe('speak')
+  p.voice.sound = true
+  p.voice.end()
+  p.close()
+})
+
+test('talking just before a short answer ends does not silence later answers', async () => {
+  const p = await turns('short')
+  p.state.streaming = false
+  p.state.reply = { key: 'a', text: 'はい。' }
+  await nextTick()
+  event('ready')
+  vi.advanceTimersByTime(3000)
+  followUp(p, 'next')
+  p.state.streaming = true
+  await nextTick()
+  p.state.streaming = false
+  p.state.reply = { key: 'b', text: 'Done.' }
+  await nextTick()
+  expect(last()).toMatchObject({ op: 'speak', text: 'Done.' })
+  p.voice.end()
+  p.close()
+})
+
+test('Space held just after the microphone reopened records until the release', async () => {
+  const p = await turns('late-space')
+  p.state.streaming = false
+  p.state.reply = { key: 'a', text: 'Answer one.' }
+  await nextTick()
+  event('end')
+  event('recording')
+  expect(key(' ')).toBe(true)
+  expect(last().op).toBe('listen')
+  expect(p.voice.holding).toBe(true)
+  vi.advanceTimersByTime(1000)
+  keyup(' ')
+  expect(last().op).toBe('finish')
+  p.voice.end()
+  p.close()
+})
+
+test('a speed change during playback does not skip what was not heard', async () => {
+  const p = await turns('speed')
+  p.state.streaming = false
+  p.state.reply = { key: 'a', text: 'The first meeting is at nine. The second meeting is at four.' }
+  await nextTick()
+  event('ready')
+  vi.advanceTimersByTime(2000)
+  p.voice.rate = 2
+  followUp(p, 'ok')
+  expect(last().text).toContain('The first meeting')
+  p.voice.rate = 1
+  p.voice.end()
+  p.close()
+})
+
+test('the saved text of an answer that grew is not read twice', async () => {
+  const p = await turns('grew')
+  p.state.streaming = false
+  p.state.reply = { key: '1:10', text: 'All done.' }
+  await nextTick()
+  p.state.reply = { key: '1:20', text: 'All done. See the file.' }
+  await nextTick()
+  event('end')
+  expect(last()).toMatchObject({ op: 'speak', text: 'See the file.' })
+  p.voice.end()
+  p.close()
+})
+
+test('a held Space that starts an idle turn does not send it, and a lost touch keeps recording', async () => {
+  const p = await turns('idle-space')
+  p.voice.follow = false
+  p.state.streaming = false
+  p.state.reply = { key: 'a', text: 'Answer one.' }
+  await nextTick()
+  event('end')
+  expect(p.voice.idle).toBe(true)
+  key(' ')
+  event('recording')
+  vi.advanceTimersByTime(800)
+  keyup(' ')
+  expect(last().op).toBe('listen')
+  p.voice.submit()
+  event('final', 'second')
+  p.state.streaming = true
+  await nextTick()
+  p.voice.hold(true)
+  event('recording')
+  vi.advanceTimersByTime(1000)
+  p.voice.hold(null)
+  expect(p.voice.holding).toBe(false)
+  expect(last().op).toBe('listen')
+  p.voice.end()
+  p.close()
 })
 
 test('Mac hands-free preference applies next session and standalone remains continuous', () => {

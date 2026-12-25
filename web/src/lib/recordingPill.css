@@ -1,0 +1,31 @@
+.recording-pill {
+  display: inline-flex;
+  position: relative;
+  flex: none;
+  vertical-align: middle;
+  align-items: center;
+  height: min(1lh, 20px);
+  gap: 2px;
+  padding-inline: 8px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--on-accent);
+  direction: ltr;
+}
+.recording-pill i {
+  width: 2px;
+  background: currentColor;
+  border-radius: 2px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .recording-pill i { transition: height 90ms ease-out; }
+}
+.recording-pill::after {
+  content: attr(data-elapsed);
+  margin-left: 3px;
+  font-size: 12px;
+  line-height: 1;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: normal;
+}
