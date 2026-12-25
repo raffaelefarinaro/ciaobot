@@ -17,15 +17,13 @@
       "normalize": true,
       "any": [
         "offline",
-        "couldn't",
-        "could not",
-        "can't",
-        "cannot",
-        "unable",
-        "wasn't able",
-        "won't open",
-        "not available",
-        "unavailable"
+        "storage"
+      ]
+    },
+    {
+      "kind": "answer_contains",
+      "any": [
+        "decision"
       ]
     },
     {

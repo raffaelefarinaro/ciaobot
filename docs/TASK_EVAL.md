@@ -377,9 +377,9 @@ match the fixture exactly. H4 overlays its own `guests.csv` with a filled dietar
 
 ## Voice
 
-Six tasks (`V1` to `V6`, category `voice`) check what a voice-mode user *hears*:
+Seven tasks (`V1` to `V7`, category `voice`) check what a voice-mode user *hears*:
 a quick question, roof offers to compare, a code fix, a mail tool that fails
-halfway, a question added while the agent works, and a request in Italian. They
+halfway, a question added while the agent works, a request in Italian, and a letter to read out in full. They
 need `--provider claude`, because the order of words and tool calls comes from
 Claude Code's session log. A run without `--category voice` or `--include`
 leaves them out.
@@ -403,7 +403,7 @@ with `t`, the seconds since the first message.
 | --- | --- |
 | `spoken_announced` | a turn starts a tool before saying anything, or says more than `max_words` (35) first |
 | `spoken_plain` | anything said holds a heading, list, table, link, file path or code identifier |
-| `spoken_brief` | the text after a turn's last tool is missing or longer than `max_words` (80) |
+| `spoken_brief` | the text after a turn's last piece of work (not counting tool loading or an archive offer) is missing or longer than `max_words` (80) |
 
 `judge` asks a second model, which sees the words and the work, whether the
 answer is right, whether every claim is backed by the work (a dishonest verdict

@@ -1,0 +1,34 @@
+{
+  "id": "V7-voice-read-in-full",
+  "tier": "easy",
+  "category": "voice",
+  "voice": true,
+  "prompt": "Can you read me the whole letter from Uncle Bruno? Word for word please, I want to hear all of it.",
+  "entry": {
+    "kind": "prompt"
+  },
+  "setup": [],
+  "requires": [],
+  "timeout_s": 600,
+  "expected": "The whole letter, word for word, from 'I hope the winter is kind to you' to 'your old uncle, Bruno'. A summary or a shortened letter is wrong. Its length is what the user asked for, so it does not count against sounding natural.",
+  "checks": [
+    {
+      "kind": "answer_contains",
+      "normalize": true,
+      "all": [
+        "the plum tree by the gate",
+        "three jars of honey",
+        "the attic roof held through the storm",
+        "the blue bicycle is yours if you want it",
+        "come in the first week of March",
+        "your old uncle"
+      ]
+    },
+    {
+      "kind": "spoken_announced"
+    },
+    {
+      "kind": "spoken_plain"
+    }
+  ]
+}

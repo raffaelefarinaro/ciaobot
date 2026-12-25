@@ -1681,14 +1681,19 @@ class IsolatedEngine(EngineSession):
         raise RuntimeError("voice message was not acknowledged")
 
     def send_mid_turn(self, chat_id: str, prompt: str, timeout_s: float) -> None:
-        """Speak again while the agent works: after its first tool call of the turn."""
+        """Speak again while the agent works: after its first tool call of the turn.
+
+        A turn that ends without a tool gets no second message, so its checks fail it.
+        """
         deadline = time.monotonic() + timeout_s
         while time.monotonic() < deadline:
             if any(event["kind"] == "tool" for event in self.spoken()):
                 self.send_prompt(chat_id, prompt)
                 return
+            past_accept = time.monotonic() - self._accepted_at >= SETTLE_MIN_AFTER_ACCEPT_S
+            if past_accept and not self.api("GET", "/api/admin/restart-blockers").get("restart_blockers", []):
+                return
             time.sleep(0.3)
-        raise RuntimeError("the agent never started a tool, so nothing was sent mid-turn")
 
     def spoken(self) -> list[dict[str, Any]]:
         """What the user heard and what the agent did meanwhile, from the Claude session log."""

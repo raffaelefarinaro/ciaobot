@@ -67,7 +67,7 @@ def _tasks_command(args: argparse.Namespace) -> int:
             selected,
             provider=args.provider,
             model=args.model,
-            label=args.label,
+            label=args.label + (" (no voice mark)" if args.without_voice_mark else ""),
             repeats=args.repeats,
             jobs=args.jobs,
             out=out,
@@ -134,24 +134,32 @@ def _voice_command(args: argparse.Namespace) -> int:
             print(f"{'DIFFERS' if problems else 'agrees '} {case['id']}" + "".join(f"\n    {p}" for p in problems))
         print(f"{args.judge_model} agrees with the hand labels on {len(cases) - wrong} of {len(cases)} transcripts")
         return 1 if wrong else 0
-    rows = [row for row in task_eval.read_jsonl(args.files) if row.get("spoken")]
-    if not rows:
+    every_row = task_eval.read_jsonl(args.files)
+    rows = [row for row in every_row if row.get("category") == "voice" or row.get("spoken")]
+    heard = [row for row in rows if row.get("spoken")]
+    lost = 0
+    if not heard:
         print("no voice runs in these reports", file=sys.stderr)
         return 2
     if args.voice_action == "judge":
-        items = [(row["spoken"], row["expected"]) for row in rows]
-        for row, verdict in zip(rows, asyncio.run(
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        items = [(row["spoken"], row["expected"]) for row in heard]
+        for row, verdict in zip(heard, asyncio.run(
             voice.judge_all(items, voice.model_asker(args.judge_model), args.jobs)), strict=True):
             row["judge"] = {**verdict, "model": args.judge_model}
-        args.out.write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows), encoding="utf-8")
-        print(f"wrote {len(rows)} judged run(s) to {args.out}")
+        args.out.write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in every_row), encoding="utf-8")
+        problems = [f"{row['task_id']} run {row['repeat']}: {row['judge']['error']}" for row in heard if "error" in row["judge"]]
+        lost = len(problems)
+        print(f"wrote {len(heard) - lost} verdict(s) to {args.out}")
+        for problem in problems:
+            print(f"no verdict for {problem}", file=sys.stderr)
     else:
         for row in rows:
             print(f"\n## {row['task_id']} run {row['repeat']} ({row['model']}, {row['label']}): {row['status']}")
-            print(voice.render(row["spoken"], tools=args.tools))
+            print(voice.render(row.get("spoken", []), tools=args.tools) or f"not run: {row['error'] or row['skip_reason']}")
         print()
     print(voice.summarize(rows))
-    return 0
+    return 1 if lost else 0
 
 
 def _build_parser() -> argparse.ArgumentParser:

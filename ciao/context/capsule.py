@@ -271,7 +271,7 @@ SPOKEN_TURN_HINT = (
     "If you need tools, first say in one short sentence, in the user's language, what you are about to do; say only what you then do. "
     "During longer work, say another short sentence when you have news: what you found or changed, or what went wrong. "
     "If you need no tools, just answer. End with the complete answer: the result first, then only what the user must know or decide, "
-    "in about 60 words. Leave out the rest and offer it. Do not repeat yourself. Talk like a person: "
+    "in about 60 words. Leave out the rest and offer it, but give the full text or detail when they ask for it. Do not repeat yourself. Talk like a person: "
     "no headings, lists, tables, code, symbols, links, or file and function names unless asked."
 )
 
