@@ -6,7 +6,7 @@ type Scope = 'device' | 'install' | 'workspace' | 'providers' | 'host' | 'all' |
 function item(id: string, to: string, name: string, icon: AppIconName, scope: Scope) {
   const [path] = to.split('#')
   const tab = path.slice('/settings/'.length) || 'home'
-  return { id, to, path, tab, get label() { return t(name) }, icon, scope }
+  return { id, to, path, tab, name, get label() { return t(name) }, icon, scope }
 }
 
 export const WORKSPACE_HEALTH_ROUTE = '/settings/workspace#workspace-health'

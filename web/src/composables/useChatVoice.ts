@@ -1,4 +1,4 @@
-import { locale } from '../i18n'
+import { locale, t } from '../i18n'
 import { dictationLanguage } from '../lib/voiceLanguages'
 import { onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useStorage } from '@vueuse/core'
@@ -329,10 +329,10 @@ export function useChatVoice(
     // A native final can arrive while the dialog is open, even after Send.
     if (finishAction === 'send') finishAction = 'draft'
     const answer = discard
-      ? askConfirm('Your dictated words will be lost. Your original draft will stay.', {
+      ? askConfirm(t('Your dictated words will be lost. Your original draft will stay.'), {
           title: 'Discard dictation?', confirmLabel: 'Discard', cancelLabel: voice.reviewing ? 'Keep editing' : 'Keep dictating', destructive: true,
         })
-      : askConfirm('The words recognized so far will stay in this chat as an unsent draft.', {
+      : askConfirm(t('The words recognized so far will stay in this chat as an unsent draft.'), {
           title: 'Stop dictation and leave?', confirmLabel: 'Stop and leave', cancelLabel: voice.reviewing ? 'Keep editing' : 'Keep dictating',
         })
     const prompt = exitPrompt = pendingConfirm.value
@@ -381,7 +381,7 @@ export function useChatVoice(
     setConversation(!!session)
     if (voice.muted || session?.needsGesture) {
       voice.phase = 'paused'
-      voice.caption = voice.muted ? 'Microphone muted' : 'Select Resume to keep talking.'
+      voice.caption = voice.muted ? t('Microphone muted') : t('Select Resume to keep talking.')
       return
     }
     voice.phase = dictation && !voice.manual ? 'dictating' : 'listening'
@@ -586,13 +586,13 @@ export function useChatVoice(
       else finish()
     } else if (session.waiting === 'running') {
       session.waiting = false
-      fail('The turn ended without a reply. Tap to resume listening.')
+      fail(t('The turn ended without a reply. Tap to resume listening.'))
     } else if (session.waiting === 'queued') {
       voice.phase = 'thinking'
       voice.caption = ''
       clearTimeout(timer)
       timer = setTimeout(() => {
-        if (session?.waiting) fail('Still waiting for a reply. Check the chat before trying again.')
+        if (session?.waiting) fail(t('Still waiting for a reply. Check the chat before trying again.'))
       }, 30000)
     } else if (!current && !voice.idle) listen()
   }
@@ -651,9 +651,10 @@ export function useChatVoice(
     }
     if (!capture && (type === 'loading' || type === 'ready' || type === 'fallback')) {
       // Keep playback interruptible while native prepares the current chunk.
+      // This caption stays English: the voice components match its opening words.
       voice.progress = type === 'loading' ? text || 'Preparing voice…' : ''
       if (voice.open) voice.caption = voice.progress || chunks[0]
-      if (type === 'fallback') voice.error = text || 'Phonon unavailable. Using Apple instead.'
+      if (type === 'fallback') voice.error = text || t('Phonon unavailable. Using Apple instead.')
       return
     }
     if (type === 'interrupt') {
@@ -679,7 +680,7 @@ export function useChatVoice(
       listen()
       return
     }
-    if (type === 'error') { fail(text || 'Audio unavailable. Check device permissions.'); return }
+    if (type === 'error') { fail(text || t('Audio unavailable. Check device permissions.')); return }
     if (!capture && type === 'end') {
       current = ''
       pendingMarker = undefined
@@ -732,7 +733,7 @@ export function useChatVoice(
         return
       }
     }
-    if (!words) { fail('No speech detected. Try again.'); return }
+    if (!words) { fail(t('No speech detected. Try again.')); return }
     if (!session || (voice.followUp && (finishAction === 'draft' || exitPrompt))) {
       const action = exitPrompt ? 'recover' : finishAction === 'send' ? 'send' : undefined
       const hints = !exitPrompt && edited ? inline?.corrections : undefined

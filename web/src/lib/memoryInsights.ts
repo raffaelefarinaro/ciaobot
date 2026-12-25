@@ -9,6 +9,7 @@
 // Vue-free and store-free: every signal arrives as an argument, so the ordering,
 // the phase precedence and the wording are testable without Pinia or a mount.
 
+import { t } from '../i18n'
 import { chatActivityTimestamp } from './homeLanes'
 import {
   isMemoryPassChat,
@@ -117,7 +118,7 @@ export function memoryInsights(input: MemoryInsightInput): MemoryInsight[] {
     if (!rows.has(source.chatId)) {
       rows.set(source.chatId, origin
         ? createRow(source.chatId, origin.title, chatActivityTimestamp(origin))
-        : createRow(source.chatId, source.title || 'Archived conversation', chatActivityTimestamp(chat)))
+        : createRow(source.chatId, source.title || t('Archived conversation'), chatActivityTimestamp(chat)))
     }
     const row = rows.get(source.chatId)!
 

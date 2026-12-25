@@ -1,3 +1,4 @@
+import { t } from '../i18n'
 import { computed } from 'vue'
 import { useRouter } from 'vue-router'
 import { useProjectStore } from '../stores/projects'
@@ -29,16 +30,16 @@ export function scheduleRailLabel(
 ): string {
   const parts = [title, group]
   if (when) parts.push(when)
-  if (mark === 'needs') parts.push(failed ? 'last run failed' : 'missed a run')
-  else if (mark === 'working') parts.push('working')
+  if (mark === 'needs') parts.push(failed ? t('last run failed') : t('missed a run'))
+  else if (mark === 'working') parts.push(t('working'))
   return parts.join(', ')
 }
 
 /** The group an automation is named by on the rail. */
 function railGroup(s: Schedule): string {
-  if (isOwnedLoop(s)) return 'Loop'
-  if (s.scope === 'system') return 'System'
-  return s.frequency === 'once' ? 'One-off' : 'Routine'
+  if (isOwnedLoop(s)) return t('Loop')
+  if (s.scope === 'system') return t('System')
+  return s.frequency === 'once' ? t('One-off') : t('Routine')
 }
 
 /**

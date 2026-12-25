@@ -1,3 +1,5 @@
+import { t } from '../i18n'
+
 /* ------------------------------------------------------------------ *
  * One subagent call as one card: the shape the live trace and the
  * history renderer both produce (`ciao/web/transcript_service.py`,
@@ -94,8 +96,11 @@ export function settleSubagentCard(
 }
 
 /** The header text: "Subagent: <description>", or "Subagent" with none. */
-export function subagentTitle(card: Pick<SubagentCard, 'description'>): string {
-  return card.description ? `Subagent: ${card.description}` : 'Subagent'
+export function subagentTitle(
+  card: Pick<SubagentCard, 'description'>,
+  words: (english: string) => string = t,
+): string {
+  return card.description ? words('Subagent: {name}').replace('{name}', () => card.description) : words('Subagent')
 }
 
 /** Wire-shaped card from a history row, tolerant of journals written before

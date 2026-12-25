@@ -43,12 +43,12 @@ export function useChatActions() {
       const lastUser = [...(store.messages[chatId] || [])].reverse().find(message => message.role === 'user')
       const text = lastUser?.content?.trim()
       if (!text) {
-        store.pushToast({ chat_id: '', title: 'Nothing to retry', body: 'Open the chat or send a message first — there is no user turn to retry.' })
+        store.pushToast({ chat_id: '', title: t('Nothing to retry'), body: t('Open the chat or send a message first — there is no user turn to retry.') })
         return
       }
       await store.setChatRetry(chatId, text, lastUser?.images)
     } catch (e) {
-      store.pushErrorToast('Could not schedule rerun', `The retry slot may have changed. Inspect the saved schedule. ${errorMessage(e)}`, { source: { chatId } })
+      store.pushErrorToast(t('Could not schedule rerun'), `${t('The retry slot may have changed. Inspect the saved schedule.')} ${errorMessage(e)}`, { source: { chatId } })
     }
   }
 
@@ -59,7 +59,7 @@ export function useChatActions() {
     try {
       await store.stopChatRetry(chatId, scheduleId)
     } catch (e) {
-      store.pushErrorToast('Could not stop scheduled prompt', `The schedule may have changed. Inspect it before trying again. ${errorMessage(e)}`, { source: { chatId, scheduleId } })
+      store.pushErrorToast(t('Could not stop scheduled prompt'), `${t('The schedule may have changed. Inspect it before trying again.')} ${errorMessage(e)}`, { source: { chatId, scheduleId } })
     }
   }
 

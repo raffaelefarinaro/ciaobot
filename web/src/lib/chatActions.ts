@@ -5,6 +5,7 @@
  * composes all card copy here from kind and params; the engine sends no
  * display prose except `error` and `note`.
  */
+import { t } from '../i18n'
 import { isBridgeMode, PERMISSION_MODE_COPY } from './permissionModes'
 import type { ChatAction, ChatActionKind, ChatActionState } from './types'
 import { cloneMailDraft, isMailDraft } from './mailDraftHandoff'
@@ -66,34 +67,34 @@ const DEVICE_TOOL_NAMES: Record<string, string> = { gh: 'GitHub CLI', az: 'Azure
 function deviceCodeCopy(action: ChatAction): ActionCopy {
   const tool = action.params.tool ?? ''
   const name = DEVICE_TOOL_NAMES[tool] ?? tool
-  const meta = `${tool} · device code`
+  const meta = `${tool} · ${t('device code')}`
   switch (action.state) {
     case 'open':
       return {
-        title: `Sign in to ${name}`,
-        why: `The agent needs ${tool} signed in to continue.`,
+        title: t('Sign in to {name}').replace('{name}', () => name),
+        why: t('The agent needs {tool} signed in to continue.').replace('{tool}', () => tool),
         primaryLabel: 'Start sign-in',
         meta,
       }
     case 'working':
       return {
-        title: `Starting ${name} sign-in…`,
+        title: t('Starting {name} sign-in…').replace('{name}', () => name),
         why: 'Starting a sign-in terminal for this chat.',
         primaryLabel: '',
         meta,
       }
     case 'waiting':
       return {
-        title: `Enter the code to sign in to ${name}`,
+        title: t('Enter the code to sign in to {name}').replace('{name}', () => name),
         why: 'Enter this code on the page, then come back. The card updates by itself.',
         primaryLabel: '',
         meta,
       }
     case 'done':
-      return { title: `Signed in to ${name}`, why: `The agent can use ${tool} now.`, primaryLabel: 'Continue the chat', meta }
+      return { title: t('Signed in to {name}').replace('{name}', () => name), why: t('The agent can use {tool} now.').replace('{tool}', () => tool), primaryLabel: 'Continue the chat', meta }
     case 'failed':
       return {
-        title: `Couldn't sign in to ${name}`,
+        title: t('Couldn\'t sign in to {name}').replace('{name}', () => name),
         why: action.error || 'The sign-in did not finish.',
         primaryLabel: 'Try again',
         meta,
@@ -129,7 +130,7 @@ function commandCopy(action: ChatAction): ActionCopy {
 }
 
 /** Every restart card says what the restart costs, in the words Settings uses. */
-const RESTART_COST = ' Restarting waits for running chats to finish, and closes any open question or approval cards.'
+const RESTART_COST = 'Restarting waits for running chats to finish, and closes any open question or approval cards.'
 
 /** Where a restart card's button leads: the Settings control that restarts or updates. */
 export function restartTarget(reason: string): string {
@@ -142,21 +143,21 @@ function restartCopy(action: ChatAction): ActionCopy {
     case 'config':
       return {
         title: 'Restart Ciaobot to apply a setting',
-        why: `Ciao changed a setting that takes effect after Ciaobot restarts.${RESTART_COST}`,
+        why: `${t('Ciao changed a setting that takes effect after Ciaobot restarts.')} ${t(RESTART_COST)}`,
         primaryLabel: 'Open Settings',
         meta,
       }
     case 'update':
       return {
         title: 'Update Ciaobot',
-        why: `An update is ready. Installing it restarts Ciaobot.${RESTART_COST}`,
+        why: `${t('An update is ready. Installing it restarts Ciaobot.')} ${t(RESTART_COST)}`,
         primaryLabel: 'Open Updates',
         meta,
       }
     default:
       return {
         title: 'Restart requested',
-        why: `Ciaobot needs a restart to apply a change.${RESTART_COST}`,
+        why: `${t('Ciaobot needs a restart to apply a change.')} ${t(RESTART_COST)}`,
         primaryLabel: 'Open Settings',
         meta,
       }
@@ -171,19 +172,20 @@ function permissionModeCopy(action: ChatAction): ActionCopy {
     // A mode the PWA does not know is shown, never offered: no Start.
     return { title: 'Permission change requested', why: '', primaryLabel: '', meta: PERMISSION_MODE_META }
   }
-  const { name, allows } = PERMISSION_MODE_COPY[mode]
+  const name = t(PERMISSION_MODE_COPY[mode].name)
+  const allows = t(PERMISSION_MODE_COPY[mode].allows)
   if (action.state === 'done') {
     return {
-      title: `Switched to ${name}. It applies from the next turn.`,
+      title: t('Switched to {name}. It applies from the next turn.').replace('{name}', () => name),
       why: 'Continue starts that turn.',
       primaryLabel: 'Continue the chat',
       meta: PERMISSION_MODE_META,
     }
   }
   return {
-    title: `Switch this chat to ${name}?`,
+    title: t('Switch this chat to {name}?').replace('{name}', () => name),
     why: action.state === 'failed' && action.error ? action.error : `${name}: ${allows}.`,
-    primaryLabel: `Switch to ${name}`,
+    primaryLabel: t('Switch to {name}').replace('{name}', () => name),
     meta: PERMISSION_MODE_META,
   }
 }
@@ -204,10 +206,10 @@ export const SYSTEM_SETTING_TITLES: Readonly<Record<string, string>> = {
 
 function systemSettingCopy(action: ChatAction): ActionCopy {
   const setting = action.params.setting ?? ''
-  const title: string | undefined = SYSTEM_SETTING_TITLES[setting]
-  const meta = 'macOS · Privacy & Security'
+  const english: string | undefined = SYSTEM_SETTING_TITLES[setting]
+  const meta = `macOS · ${t('Privacy & Security')}`
   const fda = setting === 'full_disk_access'
-  if (title === undefined) {
+  if (english === undefined) {
     return {
       title: 'Change a macOS privacy setting',
       why: action.params.note || 'Ciaobot needs a macOS privacy permission for what the agent is doing.',
@@ -215,6 +217,7 @@ function systemSettingCopy(action: ChatAction): ActionCopy {
       meta,
     }
   }
+  const title = t(english)
   if (action.state === 'done') {
     return {
       title: 'Turn it on in System Settings, then continue',
@@ -233,11 +236,11 @@ function systemSettingCopy(action: ChatAction): ActionCopy {
       meta,
     }
   }
-  const reason = action.params.note || `Ciaobot needs ${title} permission on this Mac for what the agent is doing.`
+  const reason = action.params.note || t('Ciaobot needs {permission} permission on this Mac for what the agent is doing.').replace('{permission}', () => title)
   return {
-    title: `Allow ${title} in System Settings`,
+    title: t('Allow {permission} in System Settings').replace('{permission}', () => title),
     why: fda
-      ? `${reason} Turn on Ciaobot Server in the list. If it is not listed, add it with +. The change applies after Ciaobot restarts.`
+      ? `${reason} ${t('Turn on Ciaobot Server in the list. If it is not listed, add it with +. The change applies after Ciaobot restarts.')}`
       : reason,
     primaryLabel: 'Open System Settings',
     meta,

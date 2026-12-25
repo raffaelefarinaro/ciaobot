@@ -1,3 +1,5 @@
+import { t } from '../i18n'
+
 /**
  * Where a listed agent asset came from, and how Settings labels it.
  *
@@ -11,10 +13,10 @@
 export type AssetOrigin = 'builtin' | 'custom' | 'installed' | 'global'
 
 export function assetOriginLabel(origin: AssetOrigin): string {
-  if (origin === 'custom') return 'Custom'
-  if (origin === 'installed') return 'Installed'
-  if (origin === 'global') return 'Global'
-  return 'Built-in'
+  if (origin === 'custom') return t('Custom')
+  if (origin === 'installed') return t('Installed')
+  if (origin === 'global') return t('Global')
+  return t('Built-in')
 }
 
 export function assetOriginClass(origin: AssetOrigin): string {

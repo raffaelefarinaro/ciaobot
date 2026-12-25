@@ -1,3 +1,4 @@
+import { t } from '../i18n'
 import { ref } from 'vue'
 import { defineStore } from 'pinia'
 import { api } from '../lib/api'
@@ -29,7 +30,7 @@ export const useOnboardingStore = defineStore('onboarding', () => {
     loadFlight = api.get<OnboardingReceipt>('/api/onboarding').then(value => {
       if (ticket === generation) adopt(value)
     }).catch(reason => {
-      if (ticket === generation) error.value = reason instanceof Error ? reason.message : 'Could not load onboarding progress.'
+      if (ticket === generation) error.value = reason instanceof Error ? reason.message : t('Could not load onboarding progress.')
     }).finally(() => {
       if (ticket === generation) loading.value = false
       if (mine === flight) loadFlight = null
@@ -62,7 +63,7 @@ export const useOnboardingStore = defineStore('onboarding', () => {
         conflict.value = true
         await load()
         if (ticket === generation) conflict.value = true
-      } else error.value = reason instanceof Error ? reason.message : 'Could not save onboarding progress.'
+      } else error.value = reason instanceof Error ? reason.message : t('Could not save onboarding progress.')
       return false
     } finally { if (ticket === generation) saving.value = false }
   }

@@ -1,3 +1,5 @@
+import { t } from '../i18n'
+
 /**
  * Copy affordance for fenced code blocks in rendered chat markdown.
  *
@@ -27,7 +29,8 @@ const revertTimers = new WeakMap<HTMLButtonElement, number>()
 
 /** Markup for the per-block copy button, emitted by the markdown renderer. */
 export function codeCopyButtonHtml(): string {
-  const { label, aria } = STATE_TEXT.idle
+  const label = t(STATE_TEXT.idle.label)
+  const aria = t(STATE_TEXT.idle.aria)
   return (
     `<button type="button" class="${CODE_COPY_CLASS}" data-copy-state="idle"`
     + ` aria-label="${aria}" title="${aria}">${label}</button>`
@@ -46,7 +49,8 @@ function codeBlockText(block: Element | null | undefined): string {
 }
 
 function setState(button: HTMLButtonElement, state: CopyState): void {
-  const { label, aria } = STATE_TEXT[state]
+  const label = t(STATE_TEXT[state].label)
+  const aria = t(STATE_TEXT[state].aria)
   button.dataset.copyState = state
   button.textContent = label
   button.setAttribute('aria-label', aria)

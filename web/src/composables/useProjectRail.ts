@@ -1,3 +1,4 @@
+import { t } from '../i18n'
 import { computed } from 'vue'
 import { useRouter } from 'vue-router'
 import { inCodeMode, projectCodeTitle } from '../lib/repo'
@@ -11,17 +12,17 @@ export const takeProjectRailArrival = (): -1 | 1 | 0 => takeRailArrival(KEY)
 
 /** "N chats", or "no chats": what the rail says under a project's name. */
 export function projectRailSubtitle(chatCount: number): string {
-  if (chatCount === 0) return 'no chats'
-  return chatCount === 1 ? '1 chat' : `${chatCount} chats`
+  if (chatCount === 0) return t('no chats')
+  return chatCount === 1 ? t('1 chat') : t('{n} chats').replace('{n}', String(chatCount))
 }
 
 /** "<name>, <N chats>" plus ", needs you" | ", working" | ", unread". */
 export function projectRailLabel(name: string, subtitle: string, mark: RailMark | null, code = ''): string {
   const parts = [name, subtitle]
   if (code) parts.push(code)
-  if (mark === 'needs') parts.push('needs you')
-  else if (mark === 'working') parts.push('working')
-  else if (mark === 'unread') parts.push('unread')
+  if (mark === 'needs') parts.push(t('needs you'))
+  else if (mark === 'working') parts.push(t('working'))
+  else if (mark === 'unread') parts.push(t('unread'))
   return parts.join(', ')
 }
 

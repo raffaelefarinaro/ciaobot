@@ -1,3 +1,4 @@
+import { t } from '../i18n'
 import { defineStore } from 'pinia'
 import { computed, ref, watch } from 'vue'
 import { api } from '../lib/api'
@@ -147,19 +148,19 @@ export const useCareReportStore = defineStore('careReport', () => {
     try {
       await load(ws)
       const current = report.value
-      if (!current?.schedule) return { ok: false, message: 'Workspace care is not set up for this workspace.' }
-      if (current.running) return { ok: true, message: 'Care is already running.' }
+      if (!current?.schedule) return { ok: false, message: t('Workspace care is not set up for this workspace.') }
+      if (current.running) return { ok: true, message: t('Care is already running.') }
       try {
         await tasks.runScheduleNow(current.schedule.id)
       } catch (cause) {
-        return { ok: false, message: `Care did not start: ${cause instanceof Error ? cause.message : String(cause)}` }
+        return { ok: false, message: t('Care did not start: {error}').replace('{error}', () => cause instanceof Error ? cause.message : String(cause)) }
       }
       void tasks.fetchSchedules().catch(() => {})
       await load(ws)
       // "Started" is what the engine says, not what was asked: the dispatch
       // stamps the schedule running before it answers, so the re-read shows it.
-      if (workspace.value === ws && report.value?.running) return { ok: true, message: 'Care started.' }
-      return { ok: true, message: 'Care was asked to run but has not started yet.' }
+      if (workspace.value === ws && report.value?.running) return { ok: true, message: t('Care started.') }
+      return { ok: true, message: t('Care was asked to run but has not started yet.') }
     } finally {
       starting.value = false
     }
