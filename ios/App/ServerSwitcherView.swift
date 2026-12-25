@@ -13,38 +13,38 @@ struct ServerSwitcherView: View {
         NavigationStack {
             List {
                 if let current = model.selected {
-                    Section("Current server") { row(current, current: true) }
+                    Section(tr("Current server")) { row(current, current: true) }
                 }
                 let others = model.servers.filter { $0.id != model.selected?.id }
                 if !others.isEmpty {
-                    Section("Other servers") {
+                    Section(tr("Other servers")) {
                         ForEach(others) { row($0, current: false) }
                     }
                 }
                 if model.servers.count > 1 {
-                    NavigationLink("Manage server order") { ServersView() }
+                    NavigationLink(tr("Manage server order")) { ServersView() }
                 }
             }
-            .navigationTitle("Servers")
+            .navigationTitle(tr("Servers"))
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button(tr("Done")) { dismiss() } }
                 ToolbarItem(placement: .primaryAction) {
-                    Button("Add Server", systemImage: "plus") { adding = true }
+                    Button(tr("Add Server"), systemImage: "plus") { adding = true }
                 }
             }
             .sheet(isPresented: $adding) { AddServerView(start: .scan) }
-            .alert("Rename Server", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
-                TextField("Name", text: $name)
-                Button("Cancel", role: .cancel) {}
-                Button("Save") { if let renaming { model.rename(renaming.id, to: name) } }
+            .alert(tr("Rename Server"), isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+                TextField(tr("Name"), text: $name)
+                Button(tr("Cancel"), role: .cancel) {}
+                Button(tr("Save")) { if let renaming { model.rename(renaming.id, to: name) } }
             }
-            .alert("Forget \(forgetting?.label ?? "server")?", isPresented: Binding(get: { forgetting != nil }, set: { if !$0 { forgetting = nil } }), presenting: forgetting) { server in
-                Button("Cancel", role: .cancel) {}
-                Button("Forget Server", role: .destructive) {
+            .alert(forgetting.map { tr("Forget {server}?", ["server": $0.label]) } ?? "", isPresented: Binding(get: { forgetting != nil }, set: { if !$0 { forgetting = nil } }), presenting: forgetting) { server in
+                Button(tr("Cancel"), role: .cancel) {}
+                Button(tr("Forget Server"), role: .destructive) {
                     model.remove(server.id)
                     if model.servers.isEmpty { dismiss() }
                 }
-            } message: { _ in Text("This signs you out on this iPhone. The server and its chats are unchanged.") }
+            } message: { _ in Text(tr("This signs you out on this iPhone. The server and its chats are unchanged.")) }
         }
     }
 
@@ -56,10 +56,10 @@ struct ServerSwitcherView: View {
             } label: { SwitcherRow(server: server, current: current) }
             .buttonStyle(.plain)
             Menu {
-                Button("Rename", systemImage: "pencil") { name = server.label; renaming = server }
-                Button("Forget Server…", systemImage: "trash", role: .destructive) { forgetting = server }
+                Button(tr("Rename"), systemImage: "pencil") { name = server.label; renaming = server }
+                Button(tr("Forget Server…"), systemImage: "trash", role: .destructive) { forgetting = server }
             } label: { Image(systemName: "ellipsis").frame(width: 44, height: 44) }
-            .accessibilityLabel("Options for \(server.label)")
+            .accessibilityLabel(tr("Options for {server}", ["server": server.label]))
         }
         .listRowInsets(EdgeInsets(top: 4, leading: 4, bottom: 4, trailing: 4))
     }
@@ -105,7 +105,7 @@ private struct SwitcherRow: View {
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(current ? .isSelected : [])
-        .accessibilityHint(current ? "Current server" : "Switch to this server")
+        .accessibilityHint(current ? tr("Current server") : tr("Switch to this server"))
     }
 
     private var status: EventStream.Status? {
@@ -117,20 +117,20 @@ private struct SwitcherRow: View {
         let working = model.working[server.id]?.count ?? 0
         switch status {
         case .signedOut:
-            Text("Not signed in").foregroundStyle(Color("MutedInkColor"))
+            Text(tr("Not signed in")).foregroundStyle(Color("MutedInkColor"))
         case .offline:
-            Text("Offline").foregroundStyle(Color("MutedInkColor"))
+            Text(tr("Offline")).foregroundStyle(Color("MutedInkColor"))
         case .connecting, .none:
-            Text("Connecting…").foregroundStyle(Color("MutedInkColor"))
+            Text(tr("Connecting…")).foregroundStyle(Color("MutedInkColor"))
         case .live:
             if needs > 0 {
-                Text("\(needs) need\(needs == 1 ? "s" : "") you").fontWeight(.semibold).foregroundStyle(Color.accentColor)
+                Text(needs == 1 ? tr("1 needs you") : tr("{n} need you", ["n": needs])).fontWeight(.semibold).foregroundStyle(Color.accentColor)
             }
             if working > 0 {
-                Text("\(working) working").foregroundStyle(Color("IndigoColor"))
+                Text(tr("{n} working", ["n": working])).foregroundStyle(Color("IndigoColor"))
             }
             if needs == 0, working == 0 {
-                Text(model.feeds[server.id] == nil ? "Loading activity…" : "Connected").foregroundStyle(Color("MutedInkColor"))
+                Text(model.feeds[server.id] == nil ? tr("Loading activity…") : tr("Connected")).foregroundStyle(Color("MutedInkColor"))
             }
         }
     }

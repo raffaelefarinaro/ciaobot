@@ -25,7 +25,7 @@ struct AskCiaobotIntent: AppIntent {
         guard !text.isEmpty else { throw $message.needsValueError("What should Ciaobot do?") }
         let client = CiaoClient(server: target)
         guard let project = try await client.defaultProject() else {
-            throw CiaoClientError.server(404, "\(target.label) has no project to start a chat in.")
+            throw CiaoClientError.server(404, tr("{server} has no project to start a chat in.", ["server": target.label]))
         }
         let chatID = try await client.createChat(projectID: project.projectID, title: ShareTitle.make(from: text))
         try await client.sendPrompt(text, chatID: chatID)
