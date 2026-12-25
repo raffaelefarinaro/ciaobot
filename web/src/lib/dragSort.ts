@@ -1,3 +1,5 @@
+import { t } from '../i18n'
+
 // Pure geometry and wording for the shared drag-sort engine
 // (composables/useDragSort.ts). No Vue imports, no DOM access.
 
@@ -85,15 +87,11 @@ export function exceedsThreshold(dx: number, dy: number, px = 5): boolean {
   return Math.hypot(dx, dy) > px
 }
 
-const ANNOUNCEMENTS: Record<
-  MoveAnnouncementKind,
-  (label: string, scope: string, position: number, total: number) => string
-> = {
-  pickup: (label, scope, p, t) => `Picked up ${label}, position ${p} of ${t} in ${scope}.`,
-  drop: (label, scope, p, t) => `Dropped ${label} at position ${p} of ${t} in ${scope}.`,
-  cancel: (label, scope, p, t) =>
-    `Move cancelled. ${label} is back at position ${p} of ${t} in ${scope}.`,
-  fail: () => 'Could not save the new order.',
+const ANNOUNCEMENTS: Record<MoveAnnouncementKind, string> = {
+  pickup: 'Picked up {name}, position {position} of {total} in {place}.',
+  drop: 'Dropped {name} at position {position} of {total} in {place}.',
+  cancel: 'Move cancelled. {name} is back at position {position} of {total} in {place}.',
+  fail: 'Could not save the new order.',
 }
 
 /** The polite live-region text for a step of a move; `position` is one-based. */
@@ -104,5 +102,8 @@ export function moveAnnouncement(
   position: number,
   total: number,
 ): string {
-  return ANNOUNCEMENTS[kind](label, scopeLabel, position, total)
+  const values: Record<string, string> = {
+    name: label, place: scopeLabel, position: String(position), total: String(total),
+  }
+  return t(ANNOUNCEMENTS[kind]).replace(/\{(name|place|position|total)\}/g, (_, key: string) => values[key])
 }

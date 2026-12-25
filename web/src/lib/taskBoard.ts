@@ -1,4 +1,4 @@
-import { formatLocale } from '../i18n'
+import { formatLocale, t } from '../i18n'
 
 /**
  * The task board's pure half: the four columns, how rows are bucketed and
@@ -248,17 +248,17 @@ export interface TaskReconcileNote {
 export function taskReconcileLabel(code: TaskReconcileCode | string): string {
   switch (code) {
     case 'settled_attempt_holds_task':
-      return 'Out of step'
+      return t('Out of step')
     case 'review_without_result':
-      return 'No result to review'
+      return t('No result to review')
     case 'result_without_review':
-      return 'Result not flagged'
+      return t('Result not flagged')
     case 'done_while_live':
-      return 'Done but running'
+      return t('Done but running')
     case 'chat_not_visible':
-      return 'Chat not here'
+      return t('Chat not here')
     default:
-      return 'Out of step'
+      return t('Out of step')
   }
 }
 
@@ -304,9 +304,9 @@ export function taskReconcileNotes(
     notes.push({
       code: 'settled_attempt_holds_task',
       text:
-        `This card is In progress for the agent, but its last attempt ended `
-        + `${taskAttemptLabel(task.attempt_state).toLowerCase()}.`,
-      actions: 'Resume continues that attempt, Retry starts a new one, Detach releases the card.',
+        t('This card is In progress for the agent, but its last attempt ended {state}.')
+          .replace('{state}', () => t(taskAttemptLabel(task.attempt_state)).toLocaleLowerCase(formatLocale.value)),
+      actions: t('Resume continues that attempt, Retry starts a new one, Detach releases the card.'),
     })
   }
   // A card you moved to In review yourself is ordinary; one an attempt still
@@ -314,8 +314,8 @@ export function taskReconcileNotes(
   if (task.status === 'in_review' && task.live_attempt_id && task.attempt_state !== 'ready_for_review') {
     notes.push({
       code: 'review_without_result',
-      text: 'This card is In review, but its attempt has no result waiting to be reviewed.',
-      actions: 'Open the chat to see where it is; Detach releases the card.',
+      text: t('This card is In review, but its attempt has no result waiting to be reviewed.'),
+      actions: t('Open the chat to see where it is; Detach releases the card.'),
     })
   }
   // A released attempt keeps `attempt_state: ready_for_review` forever, so the
@@ -329,15 +329,15 @@ export function taskReconcileNotes(
   ) {
     notes.push({
       code: 'result_without_review',
-      text: 'An attempt has a result waiting, but this card is not In review.',
-      actions: 'Open the chat to read it, then Approve Done to close the card.',
+      text: t('An attempt has a result waiting, but this card is not In review.'),
+      actions: t('Open the chat to read it, then Approve Done to close the card.'),
     })
   }
   if (task.status === 'done' && task.live_attempt_id) {
     notes.push({
       code: 'done_while_live',
-      text: 'This card is in Done while an attempt still holds it.',
-      actions: 'Detach releases the card without rewriting the attempt history.',
+      text: t('This card is in Done while an attempt still holds it.'),
+      actions: t('Detach releases the card without rewriting the attempt history.'),
     })
   }
   const known = options.knownChatIds
@@ -347,9 +347,8 @@ export function taskReconcileNotes(
     notes.push({
       code: 'chat_not_visible',
       text:
-        'The chat this card names is not in this browser\'s chat list — it may have '
-        + 'been archived or deleted.',
-      actions: 'Open chat still tries it; Detach releases the card either way.',
+        t('The chat this card names is not in this browser\'s chat list — it may have been archived or deleted.'),
+      actions: t('Open chat still tries it; Detach releases the card either way.'),
     })
   }
   return notes
@@ -422,8 +421,8 @@ export function formatTaskDue(due: unknown): string {
 /** The due date as a card's meta line reads it: Today, Tomorrow, otherwise the short date. */
 export function formatCardDue(due: unknown, today: string = localDateKey()): string {
   if (!isDueDate(due)) return ''
-  if (due === today) return 'Today'
-  if (due === addDays(today, 1)) return 'Tomorrow'
+  if (due === today) return t('Today')
+  if (due === addDays(today, 1)) return t('Tomorrow')
   return formatTaskDue(due)
 }
 
@@ -447,17 +446,17 @@ export function cardAgentStatus(
   if (task.status === 'done') return null
   switch (task.attempt_state) {
     case 'running':
-      return { word: 'Agent working', tone: 'running' }
+      return { word: t('Agent working'), tone: 'running' }
     case 'needs_you':
-      return { word: 'Needs you', tone: 'needs' }
+      return { word: t('Needs you'), tone: 'needs' }
     case 'ready_for_review':
-      return { word: 'Ready to review', tone: 'review' }
+      return { word: t('Ready to review'), tone: 'review' }
     case 'failed':
-      return { word: 'Agent failed', tone: 'settled' }
+      return { word: t('Agent failed'), tone: 'settled' }
     case 'interrupted':
-      return { word: 'Agent interrupted', tone: 'settled' }
+      return { word: t('Agent interrupted'), tone: 'settled' }
     case 'stopped':
-      return { word: 'Agent stopped', tone: 'settled' }
+      return { word: t('Agent stopped'), tone: 'settled' }
     default:
       return null
   }
@@ -479,9 +478,9 @@ export function taskRailMark(task: Pick<Task, 'status' | 'attempt_state'>): Rail
 /** The rail's accessible name: "<title>, <lane>" plus ", needs you" | ", working" | ", ready to review". */
 export function taskRailLabel(title: string, lane: string, mark: RailMark | null): string {
   const parts = [title, lane]
-  if (mark === 'needs') parts.push('needs you')
-  else if (mark === 'working') parts.push('working')
-  else if (mark === 'unread') parts.push('ready to review')
+  if (mark === 'needs') parts.push(t('needs you'))
+  else if (mark === 'working') parts.push(t('working'))
+  else if (mark === 'unread') parts.push(t('ready to review'))
   return parts.join(', ')
 }
 

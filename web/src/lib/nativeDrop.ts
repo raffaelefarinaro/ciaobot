@@ -1,3 +1,5 @@
+import { t } from '../i18n'
+
 /**
  * "Use in place" for a file dropped on a chat, on the machine that runs the
  * engine. Pure helpers: no Vue, no store.
@@ -57,7 +59,7 @@ export function parseNativeDropGrant(value: unknown): NativeDropGrant | null {
   if (value === null || value === undefined) return null
   const reply = value as { grantId?: unknown; names?: unknown }
   if (typeof reply.grantId !== 'string' || !GRANT_ID_RE.test(reply.grantId)) {
-    throw new Error('The app answered with an invalid file grant.')
+    throw new Error(t('The app answered with an invalid file grant.'))
   }
   const names = Array.isArray(reply.names)
     ? reply.names.filter((name): name is string => typeof name === 'string')
@@ -75,12 +77,12 @@ export async function requestNativeDropGrant(
   win: HostWindow | undefined = globalThis as unknown as HostWindow,
 ): Promise<NativeDropGrant | null> {
   const bridge = handler(win)
-  if (!bridge) throw new Error('Only the Ciaobot app can use a file where it is.')
+  if (!bridge) throw new Error(t('Only the Ciaobot app can use a file where it is.'))
   let reply: unknown
   try {
     reply = await bridge.postMessage({ op })
   } catch {
-    throw new Error('The app would not hand over the files.')
+    throw new Error(t('The app would not hand over the files.'))
   }
   return parseNativeDropGrant(reply)
 }

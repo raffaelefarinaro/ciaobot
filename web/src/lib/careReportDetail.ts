@@ -1,5 +1,5 @@
 // Only the full Workspace care panel needs the step, action and chat copy.
-import { formatLocale } from '../i18n'
+import { formatLocale, t } from '../i18n'
 import {
   blockedIds, careState, closed, fenceData, needAction, openNeeds, stampWords, STEP_NAMES, stepName,
   type CareGlyphKind, type CareNeed, type CareNeedAction, type CareNeedChat, type CareReport, type CareStep,
@@ -11,7 +11,10 @@ export function careLastRunWords(report: CareReport): string {
   const stamp = stampWords(report.modified_at)
   if (!stamp) return ''
   const n = openNeeds(report).length
-  return `Previous run: ${stamp} · ${n ? `${plural(n, 'thing')} needed you` : 'nothing needed you'}`
+  const text = n === 0 ? t('Previous run: {when} · nothing needed you')
+    : n === 1 ? t('Previous run: {when} · 1 thing needed you')
+      : t('Previous run: {when} · {n} things needed you')
+  return text.replace('{when}', stamp).replace('{n}', String(n))
 }
 
 export function stepGlyph(step: CareStep, running: CareReport['running']): CareGlyphKind {
@@ -22,15 +25,15 @@ export function stepGlyph(step: CareStep, running: CareReport['running']): CareG
 
 /** The word beside a step: its state in words, never colour alone. */
 export function stepWord(step: CareStep, running: CareReport['running']): string {
-  if (step.state === 'done') return 'done'
-  if (step.state === 'blocked') return 'blocked'
-  if (running && running.step === step.id) return 'running'
-  return running ? 'waiting' : 'not done'
+  if (step.state === 'done') return t('done')
+  if (step.state === 'blocked') return t('blocked')
+  if (running && running.step === step.id) return t('running')
+  return running ? t('waiting') : t('not done')
 }
 
 /** The step's one line: what it found or why it stopped, else what it was for. */
 export function stepLine(step: CareStep): string {
-  if (step.state === 'blocked') return step.evidence ? `Blocked: ${step.evidence}` : 'Blocked'
+  if (step.state === 'blocked') return step.evidence ? t('Blocked: {reason}').replace('{reason}', () => step.evidence) : t('Blocked')
   return step.evidence || step.what
 }
 
@@ -44,25 +47,24 @@ export function stepCanFix(step: CareStep): boolean {
   return step.state === 'blocked' || stepNeedsYou(step)
 }
 
-function plural(n: number, one: string, many = `${one}s`): string {
-  return `${n} ${n === 1 ? one : many}`
-}
-
 /** The report page's summary heading. */
 export function careSummaryTitle(report: CareReport): string {
   const { total, done } = report.counts
   switch (careState(report)) {
     case 'running': {
       const r = report.running!
-      return r.index > 0 ? `Running: step ${r.index} of ${r.total}` : 'Running now'
+      return r.index > 0 ? t('Running: step {n} of {total}').replace('{n}', String(r.index)).replace('{total}', String(r.total)) : t('Running now')
     }
-    case 'never': return 'Not run yet'
-    case 'failed': return 'Last attempt failed'
-    case 'unreadable': return 'Could not read the report'
-    case 'interrupted': return `Cut off after ${closed(report)} of ${total} steps`
-    case 'blocked': return `Did not finish: ${done} of ${total} steps`
-    case 'needs_you': return `Done with ${plural(openNeeds(report).length, 'thing')} for you`
-    default: return total ? 'Done' : 'Nothing was due'
+    case 'never': return t('Not run yet')
+    case 'failed': return t('Last attempt failed')
+    case 'unreadable': return t('Could not read the report')
+    case 'interrupted': return t('Cut off after {done} of {total} steps').replace('{done}', String(closed(report))).replace('{total}', String(total))
+    case 'blocked': return t('Did not finish: {done} of {total} steps').replace('{done}', String(done)).replace('{total}', String(total))
+    case 'needs_you': {
+      const n = openNeeds(report).length
+      return n === 1 ? t('Done with 1 thing for you') : t('Done with {n} things for you').replace('{n}', String(n))
+    }
+    default: return total ? t('Done') : t('Nothing was due')
   }
 }
 
@@ -73,30 +75,30 @@ export function careSummaryMeta(report: CareReport): string {
   const parts: string[] = []
   if (state === 'running') {
     const since = stampWords(report.running!.since)
-    return since ? `Started ${since}` : 'Started just now'
+    return since ? t('Started {when}').replace('{when}', since) : t('Started just now')
   }
   if (state === 'failed') return stampWords(report.schedule?.last_run_at ?? '')
   if (state === 'never') {
-    if (!report.schedule) return 'Care is not set up for this workspace, so there is no report to show.'
+    if (!report.schedule) return t('Care is not set up for this workspace, so there is no report to show.')
     return report.schedule.enabled
-      ? 'It runs every day. Its report will show here.'
-      : 'Care is paused in Automations. Its report will show here once it runs.'
+      ? t('It runs every day. Its report will show here.')
+      : t('Care is paused in Automations. Its report will show here once it runs.')
   }
   if (state === 'unreadable') {
     return report.status === 'too_large'
-      ? 'Care-Report.md is larger than the app reads. Open the file to see it.'
-      : 'Care-Report.md is not in the checklist format. Open the file to see it.'
+      ? t('Care-Report.md is larger than the app reads. Open the file to see it.')
+      : t('Care-Report.md is not in the checklist format. Open the file to see it.')
   }
   if (stamp) parts.push(stamp)
   if (state === 'blocked') {
-    parts.push(`blocked: ${blockedIds(report).join(', ')}`)
+    parts.push(t('blocked: {steps}').replace('{steps}', () => blockedIds(report).join(', ')))
   } else if (state === 'interrupted') {
     const next = report.steps.find(s => s.state === 'open')
-    if (next) parts.push(`stopped before ${stepName(next.id)}`)
+    if (next) parts.push(t('stopped before {step}').replace('{step}', () => stepName(next.id)))
   } else if (report.counts.total) {
-    parts.push(`${report.counts.done} of ${report.counts.total} steps ticked`)
+    parts.push(t('{done} of {total} steps ticked').replace('{done}', String(report.counts.done)).replace('{total}', String(report.counts.total)))
   }
-  if (report.weekly_done && report.weekly_done === report.updated) parts.push('weekly checks done')
+  if (report.weekly_done && report.weekly_done === report.updated) parts.push(t('weekly checks done'))
   return parts.join(' · ')
 }
 
@@ -115,7 +117,7 @@ export function needChat(item: CareNeed): CareNeedChat {
 
 /** The label of an item's chat button; '' when it offers none. */
 export function needChatLabel(chat: CareNeedChat): string {
-  return chat === 'decide' ? 'Decide in a chat' : chat === 'fix' ? 'Fix with a chat' : ''
+  return chat === 'decide' ? t('Decide in a chat') : chat === 'fix' ? t('Fix with a chat') : ''
 }
 
 const ACTION_LABELS: Record<'proposal' | 'unsure' | 'optimize' | 'file', string> = {
@@ -136,7 +138,7 @@ const ACTION_LABELS: Record<'proposal' | 'unsure' | 'optimize' | 'file', string>
  */
 export function needActionLabel(action: CareNeedAction, waiting = 0): string {
   if (action === 'none' || action === 'report') return ''
-  return action === 'unsure' && waiting > 0 ? `${ACTION_LABELS.unsure} · ${waiting.toLocaleString(formatLocale.value)}` : ACTION_LABELS[action]
+  return action === 'unsure' && waiting > 0 ? `${t(ACTION_LABELS.unsure)} · ${waiting.toLocaleString(formatLocale.value)}` : t(ACTION_LABELS[action])
 }
 
 /**
@@ -150,9 +152,9 @@ export function needHasDetails(item: CareNeed): boolean {
 /** "8: 7 done, 1 blocked" for the collapsed Steps disclosure. */
 export function stepsCountWords(report: CareReport): string {
   const { total, done, blocked, open } = report.counts
-  const parts = [`${done} done`]
-  if (blocked) parts.push(`${blocked} blocked`)
-  if (open) parts.push(`${open} ${report.running ? 'to go' : 'not done'}`)
+  const parts = [t('{n} done').replace('{n}', String(done))]
+  if (blocked) parts.push(t('{n} blocked').replace('{n}', String(blocked)))
+  if (open) parts.push((report.running ? t('{n} to go') : t('{n} not done')).replace('{n}', String(open)))
   return `${total}: ${parts.join(', ')}`
 }
 

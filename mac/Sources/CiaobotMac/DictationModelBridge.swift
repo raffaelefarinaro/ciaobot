@@ -4,6 +4,9 @@ import UIKit
 #else
 import AppKit
 #endif
+#if canImport(CiaobotWidgetData)
+import CiaobotWidgetData
+#endif
 
 enum DictationModelOperation: String {
     case status, download, cancel, remove, apple, fluid
@@ -216,16 +219,19 @@ final class DictationModelBridge: NSObject, WKScriptMessageHandler, WKScriptMess
     }
 
     private func confirm(removing: Bool, on view: WKWebView, completion: @escaping (Bool) -> Void) {
-        let action = removing ? "Remove" : "Download"
-        let title = "\(action) Fluid Speech Pro?"
+        let action = removing ? tr("Remove") : tr("Download")
+        let title = removing ? tr("Remove Fluid Speech Pro?") : tr("Download Fluid Speech Pro?")
         #if os(iOS)
         let detail = removing
-            ? "All servers on this device will use Apple dictation. You can copy the model again from your Mac."
-            : "Copy about 652 MB from \(source?.server.origin.description ?? "your Mac")? Dictation runs on this device for all servers."
+            ? tr("All servers on this device will use Apple dictation. You can copy the model again from your Mac.")
+            : source.map {
+                tr("Copy about 652 MB from {server}? Dictation runs on this device for all servers.",
+                   ["server": $0.server.origin.description])
+            } ?? tr("Copy about 652 MB from your Mac? Dictation runs on this device for all servers.")
         #else
         let detail = removing
-            ? "All servers on this device will use Apple dictation. You can download the model again."
-            : "Download about 652 MB from Hugging Face for on-device dictation across all servers? Wi-Fi is recommended."
+            ? tr("All servers on this device will use Apple dictation. You can download the model again.")
+            : tr("Download about 652 MB from Hugging Face for on-device dictation across all servers? Wi-Fi is recommended.")
         #endif
         #if os(iOS)
         guard let presenter = view.window?.rootViewController, presenter.presentedViewController == nil,
@@ -234,7 +240,7 @@ final class DictationModelBridge: NSObject, WKScriptMessageHandler, WKScriptMess
             return
         }
         let alert = UIAlertController(title: title, message: detail, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in completion(false) })
+        alert.addAction(UIAlertAction(title: tr("Cancel"), style: .cancel) { _ in completion(false) })
         alert.addAction(UIAlertAction(title: action, style: removing ? .destructive : .default) { _ in completion(true) })
         presenter.present(alert, animated: true)
         #else
@@ -243,7 +249,7 @@ final class DictationModelBridge: NSObject, WKScriptMessageHandler, WKScriptMess
         alert.messageText = title
         alert.informativeText = detail
         alert.addButton(withTitle: action).hasDestructiveAction = removing
-        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: tr("Cancel"))
         alert.beginSheetModal(for: window) { completion($0 == .alertFirstButtonReturn) }
         #endif
     }

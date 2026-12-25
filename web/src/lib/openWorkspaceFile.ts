@@ -1,3 +1,5 @@
+import { t } from '../i18n'
+
 export type OpenWorkspaceFileResult =
   | { ok: true }
   | { ok: false; error: string }
@@ -22,7 +24,7 @@ export const DEAD_LINK_PATH_ATTR = 'data-local-path'
 /** Ask the local Ciao server to open a file with the OS default application. */
 export async function openWorkspaceFileExternally(path: string): Promise<OpenWorkspaceFileResult> {
   const cleaned = path.replace(/:\d+$/, '').trim()
-  if (!cleaned) return { ok: false, error: 'No file selected.' }
+  if (!cleaned) return { ok: false, error: t('No file selected.') }
   try {
     const resp = await fetch('/api/workspace-open', {
       method: 'POST',
@@ -32,7 +34,7 @@ export async function openWorkspaceFileExternally(path: string): Promise<OpenWor
     })
     if (resp.ok) return { ok: true }
     const body = await resp.json().catch(() => ({}))
-    const message = typeof body.error === 'string' ? body.error : `Failed (HTTP ${resp.status})`
+    const message = typeof body.error === 'string' ? body.error : t('Failed (HTTP {status})').replace('{status}', String(resp.status))
     return { ok: false, error: message }
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : String(e) }

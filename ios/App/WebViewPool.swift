@@ -101,7 +101,7 @@ final class WebViewPool: NSObject {
             let page = self?.loadedView(for: server.id)
             page?.backgroundColor = appearance.canvas
             page?.underPageBackgroundColor = appearance.canvas
-        }) { [weak self] page in
+        }, language: { AppModel.shared.languageReported($0, by: server.id) }) { [weak self] page in
             self?.loadedView(for: server.id) === page && ServerStore.shared.server(id: server.id)?.origin == server.origin
         }
         let voice = VoiceBridge(server: server)
@@ -207,6 +207,7 @@ final class WebViewPool: NSObject {
             controller.removeScriptMessageHandler(forName: "ciaoVoiceIntent",
                                                   contentWorld: .world(name: VoiceBridge.intentWorldName))
             controller.removeScriptMessageHandler(forName: "ciaobot")
+            controller.removeScriptMessageHandler(forName: NativeLanguage.messageName)
             controller.removeScriptMessageHandler(forName: "ciaoServerLabel", contentWorld: .page)
             controller.removeScriptMessageHandler(forName: "ciaoNotifications", contentWorld: .page)
             if let observer = observers[serverID] { view.configuration.websiteDataStore.httpCookieStore.remove(observer) }
@@ -219,12 +220,14 @@ final class WebViewPool: NSObject {
     static func installNativeBridge(in controller: WKUserContentController, server: Server,
                                     store: ServerStore = .shared, homeSwitcher: @escaping (Bool) -> Void,
                                     appearance: @escaping (PageAppearance) -> Void = { _ in },
+                                    language: @escaping (Any) -> Void = { _ in },
                                     paired: @escaping (WKWebView) -> Bool) {
         let bridge = NativeReplyBridge(server: server, store: store, paired: paired)
         controller.addScriptMessageHandler(bridge, contentWorld: .page, name: "ciaoNotifications")
         controller.addScriptMessageHandler(bridge, contentWorld: .page, name: "ciaoServerLabel")
         controller.add(ScriptBridge(origin: server.origin, paired: paired, homeSwitcher: homeSwitcher,
                                     appearance: appearance), name: "ciaobot")
+        controller.add(LanguageBridge(origin: server.origin, paired: paired, report: language), name: NativeLanguage.messageName)
         controller.addUserScript(WKUserScript(source: bridgeScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         controller.addUserScript(WKUserScript(source: homeSwitcherScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         controller.addUserScript(WKUserScript(source: appearanceScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
@@ -388,16 +391,16 @@ private final class NativeReplyBridge: NSObject, WKScriptMessageHandlerWithReply
         let title: String
         let button: String
         switch action {
-        case .enable: (title, button) = ("Turn on chat notifications?", "Turn On")
-        case .disable: (title, button) = ("Turn off chat notifications?", "Turn Off")
-        case .openSettings: (title, button) = ("Open iOS notification settings?", "Open Settings")
+        case .enable: (title, button) = (tr("Turn on chat notifications?"), tr("Turn On"))
+        case .disable: (title, button) = (tr("Turn off chat notifications?"), tr("Turn Off"))
+        case .openSettings: (title, button) = (tr("Open iOS notification settings?"), tr("Open Settings"))
         case .status: return false
         }
-        var message = "Notification settings apply to all Ciaobot servers on this device."
-        if action == .disable { message += " This also clears existing notifications and the app badge." }
+        var message = tr("Notification settings apply to all Ciaobot servers on this device.")
+        if action == .disable { message += " " + tr("This also clears existing notifications and the app badge.") }
         return await withCheckedContinuation { reply in
             let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
-            alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in reply.resume(returning: false) })
+            alert.addAction(UIAlertAction(title: tr("Cancel"), style: .cancel) { _ in reply.resume(returning: false) })
             alert.addAction(UIAlertAction(title: button, style: action == .disable ? .destructive : .default) { _ in
                 reply.resume(returning: true)
             })
@@ -438,6 +441,27 @@ private final class ScriptBridge: NSObject, WKScriptMessageHandler {
         } else if let kind = (body["haptic"] as? String).flatMap(Haptic.init(rawValue:)) {
             Task { @MainActor in kind.play() }
         }
+    }
+}
+
+/// The page's interface language, which native text and the widgets follow.
+@MainActor
+private final class LanguageBridge: NSObject, WKScriptMessageHandler {
+    let origin: ServerOrigin
+    let paired: (WKWebView) -> Bool
+    let report: (Any) -> Void
+    init(origin: ServerOrigin, paired: @escaping (WKWebView) -> Bool, report: @escaping (Any) -> Void) {
+        self.origin = origin
+        self.paired = paired
+        self.report = report
+    }
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        let frame = message.frameInfo
+        let source = frame.securityOrigin
+        guard origin.allowsBridge(mainFrame: frame.isMainFrame, scheme: source.protocol, host: source.host, port: source.port),
+              let page = message.webView, paired(page), page.url.map(origin.matches) == true else { return }
+        report(message.body)
     }
 }
 
@@ -482,7 +506,7 @@ private final class NavigationDelegate: NSObject, WKNavigationDelegate, WKUIDele
         if navigationResponse.isForMainFrame, let http = navigationResponse.response as? HTTPURLResponse,
            http.statusCode >= 500 {
             let (serverID, origin) = (serverID, origin)
-            await MainActor.run { AppModel.shared.pageFailed(ServerProbe.downReason(origin), for: serverID) }
+            await MainActor.run { AppModel.shared.pageFailed(.notAnswering(origin), for: serverID) }
             return .cancel
         }
         return .allow
@@ -508,7 +532,7 @@ private final class NavigationDelegate: NSObject, WKNavigationDelegate, WKUIDele
             if await ServerProbe.isUp(origin) {
                 AppModel.shared.pageChanged(.ready, for: serverID)
             } else {
-                AppModel.shared.pageFailed(ServerProbe.downReason(origin), for: serverID)
+                AppModel.shared.pageFailed(.notAnswering(origin), for: serverID)
             }
         }
     }
@@ -527,20 +551,17 @@ private final class NavigationDelegate: NSObject, WKNavigationDelegate, WKUIDele
         let code = (error as NSError).code
         // A navigation the page replaced or that a policy cancelled is not a failure.
         guard code != NSURLErrorCancelled, code != 102 else { return }
-        let message: String
+        let reason: PageFailure
         switch code {
-        case NSURLErrorNotConnectedToInternet: message = "This phone is offline."
-        case NSURLErrorAppTransportSecurityRequiresSecureConnection:
-            message = "iOS only allows plain HTTP to addresses on your local network. Use the HTTPS (Tailscale) address."
-        case NSURLErrorCannotFindHost, NSURLErrorCannotConnectToHost, NSURLErrorTimedOut:
-            message = origin.isSecure ? "Make sure Tailscale is on and the computer is awake." : "Make sure this phone is on the same network as the computer."
-        case NSURLErrorServerCertificateUntrusted, NSURLErrorServerCertificateHasBadDate, NSURLErrorServerCertificateHasUnknownRoot:
-            message = "Its certificate isn't trusted by this phone."
-        default: message = error.localizedDescription
+        case NSURLErrorNotConnectedToInternet: reason = .offline
+        case NSURLErrorAppTransportSecurityRequiresSecureConnection: reason = .insecure
+        case NSURLErrorCannotFindHost, NSURLErrorCannotConnectToHost, NSURLErrorTimedOut: reason = .unreachable(origin)
+        case NSURLErrorServerCertificateUntrusted, NSURLErrorServerCertificateHasBadDate, NSURLErrorServerCertificateHasUnknownRoot: reason = .untrusted
+        default: reason = .other(error.localizedDescription)
         }
         Task { @MainActor in
             guard AppModel.shared.pageState[serverID] != .ready else { return }
-            AppModel.shared.pageChanged(.failed(message), for: serverID)
+            AppModel.shared.pageChanged(.failed(reason), for: serverID)
         }
     }
 

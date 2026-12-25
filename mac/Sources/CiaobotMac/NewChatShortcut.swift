@@ -1,3 +1,4 @@
+import CiaobotWidgetData
 import Foundation
 import Carbon.HIToolbox
 
@@ -36,7 +37,7 @@ enum NewChatShortcut: String, CaseIterable {
         case .optionCommandK: return "⌥⌘K"
         case .optionCommandJ: return "⌥⌘J"
         case .optionCommandN: return "⌥⌘N"
-        case .off: return "Off"
+        case .off: return tr("Off")
         }
     }
 

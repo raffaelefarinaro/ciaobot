@@ -14,7 +14,7 @@ struct ConnectingView: View {
             Spacer(minLength: 24)
             VStack(spacing: 8) {
                 RingMark(size: 112, animating: !failed)
-                    .accessibilityLabel(failed ? "" : "Connecting")
+                    .accessibilityLabel(failed ? "" : tr("Connecting"))
                 Text(title)
                     .font(.title2.weight(.semibold))
                     .foregroundStyle(Color("InkColor"))
@@ -30,14 +30,14 @@ struct ConnectingView: View {
             Spacer(minLength: 24)
             VStack(spacing: 12) {
                 if case .failed(let reason) = state {
-                    Text(reason)
+                    Text(reason.message)
                         .font(.subheadline)
                         .foregroundStyle(Color("MutedInkColor"))
                         .multilineTextAlignment(.center)
                     Button {
                         model.retryPage(server.id)
                     } label: {
-                        Text("Try Again").font(.headline)
+                        Text(tr("Try Again")).font(.headline)
                         .foregroundStyle(Color("OnAccentColor")).frame(maxWidth: .infinity, minHeight: 36)
                     }
                     .buttonStyle(.borderedProminent)
@@ -51,7 +51,7 @@ struct ConnectingView: View {
                 Button {
                     model.showingServers = true
                 } label: {
-                    Label(model.servers.count > 1 ? "Switch Server" : "Servers", systemImage: "square.stack.3d.up")
+                    Label(model.servers.count > 1 ? tr("Switch Server") : tr("Servers"), systemImage: "square.stack.3d.up")
                         .font(.headline)
                         .frame(maxWidth: .infinity, minHeight: 36)
                 }
@@ -75,10 +75,10 @@ struct ConnectingView: View {
 
     private var failed: Bool { if case .failed = state { return true } else { return false } }
 
-    private var title: String { failed ? "Can't reach \(server.label)" : "Saying ciao to \(server.label)…" }
+    private var title: String { failed ? tr("Can't reach {server}", ["server": server.label]) : tr("Saying ciao to {server}…", ["server": server.label]) }
 
     private var hint: String {
-        server.origin.isSecure ? "Taking a while? Check that Tailscale is on and the computer is awake."
-            : "Taking a while? Check that this phone is on the same network as the computer."
+        server.origin.isSecure ? tr("Taking a while? Check that Tailscale is on and the computer is awake.")
+            : tr("Taking a while? Check that this phone is on the same network as the computer.")
     }
 }

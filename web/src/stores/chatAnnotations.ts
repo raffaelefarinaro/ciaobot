@@ -1,3 +1,4 @@
+import { t } from '../i18n'
 import { computed, ref, type Ref } from 'vue'
 import { getPendingBucket, normalizePendingBuckets, setPendingBucket } from '../lib/pendingBuckets'
 import { formatChatComments, formatFileComments, type ChatCommentAnchor } from '../lib/commentContext'
@@ -495,7 +496,7 @@ export function createChatAnnotations(deps: ChatAnnotationsDeps) {
         // action lost the race. No retry — resubmitting the same stale
         // revision would 409 again.
         applyChatPinState(chatId, e.pin, { source: 'conflict' })
-        notifyPinError(chatId, 'Pinned file was changed on another device')
+        notifyPinError(chatId, t('Pinned file was changed on another device'))
       } else {
         // Leave the acknowledged state intact and surface the failure; an
         // explicit retry re-presents the same acknowledged revision.

@@ -9,11 +9,11 @@ enum CiaoClientError: LocalizedError, Equatable {
 
     var errorDescription: String? {
         switch self {
-        case .signedOut: return "Signed out. Open Ciaobot and sign in to this server again."
-        case .server(let status, let message): return message.isEmpty ? "The server answered \(status)." : message
-        case .unreachable(let reason): return "Can't reach the server. \(reason)"
-        case .invalidResponse: return "The server sent something Ciaobot doesn't understand."
-        case .notAttached(let problems): return "Not sent. Couldn't attach " + problems.joined(separator: "; ") + "."
+        case .signedOut: return tr("Signed out. Open Ciaobot and sign in to this server again.")
+        case .server(let status, let message): return message.isEmpty ? tr("The server answered {status}.", ["status": status]) : message
+        case .unreachable(let reason): return tr("Can't reach the server. {reason}", ["reason": reason])
+        case .invalidResponse: return tr("The server sent something Ciaobot doesn't understand.")
+        case .notAttached(let problems): return tr("Not sent. Couldn't attach {files}.", ["files": problems.joined(separator: "; ")])
         }
     }
 }
@@ -110,9 +110,9 @@ struct CiaoClient {
             let result: AttachmentResult = try await multipart("/api/chats/\(escape(chatID))/attachments", files: others)
             refs += result.file_refs
             let errors = result.errors ?? []
-            problems += errors.map { Self.problem($0.filename ?? "a file", $0.error) }
+            problems += errors.map { Self.problem($0.filename ?? tr("a file"), $0.error) }
             let missing = others.count - result.file_refs.count - errors.count
-            if missing > 0 { problems.append("\(missing) more file\(missing == 1 ? "" : "s")") }
+            if missing > 0 { problems.append(missing == 1 ? tr("1 more file") : tr("{n} more files", ["n": missing])) }
         }
         if !problems.isEmpty { throw CiaoClientError.notAttached(problems) }
         return (images, refs)

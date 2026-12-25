@@ -128,7 +128,7 @@ const nextWhen = computed(() => {
   return stamped(scheduleRow.value?.next_run ?? '') || '—'
 })
 
-const weeklyWhen = computed(() => (report.value ? dayWords(report.value.weekly_done) : '') || 'Not done yet')
+const weeklyWhen = computed(() => (report.value ? dayWords(report.value.weekly_done) : '') || t('Not done yet'))
 
 const runLabel = computed(() => {
   if (care.starting) return t('Starting…')

@@ -1,3 +1,4 @@
+import CiaobotWidgetData
 import Foundation
 
 /// The local-mode connection decisions (#3129 S5b), kept free of any view so
@@ -103,7 +104,7 @@ final class LocalConnectionModel {
     }
 
     static func probeFailureMessage(_ origin: Origin) -> String {
-        "The Ciaobot engine started, but it did not answer the connection check at \(origin.canonicalKey). Try again, open the log, or connect to another server."
+        tr("The Ciaobot engine started, but it did not answer the connection check at {server}. Try again, open the log, or connect to another server.", ["server": origin.canonicalKey])
     }
 }
 
@@ -131,9 +132,9 @@ struct LocalEnginePresentation: Equatable {
         case .portInUse(let port):
             return LocalEnginePresentation(message: portInUseMessage(port), showsProgress: false, actions: allActions)
         case .stopping:
-            return LocalEnginePresentation(message: "Stopping the Ciaobot engine…", showsProgress: true, actions: [])
+            return LocalEnginePresentation(message: tr("Stopping the Ciaobot engine…"), showsProgress: true, actions: [])
         case .stopped, .starting:
-            return LocalEnginePresentation(message: "Starting Ciaobot…", showsProgress: true, actions: [])
+            return LocalEnginePresentation(message: tr("Starting Ciaobot…"), showsProgress: true, actions: [])
         case .running:
             if case .failed(_, let message) = connection {
                 return LocalEnginePresentation(
@@ -142,12 +143,12 @@ struct LocalEnginePresentation: Equatable {
                     actions: canRetry ? allActions : [.showLog, .connectElsewhere]
                 )
             }
-            return LocalEnginePresentation(message: "Connecting to the Ciaobot engine…", showsProgress: true, actions: [])
+            return LocalEnginePresentation(message: tr("Connecting to the Ciaobot engine…"), showsProgress: true, actions: [])
         }
     }
 
     static func portInUseMessage(_ port: Int) -> String {
-        "The Ciaobot engine could not start: port \(port) on this Mac is already in use. Quit the program using that port, then try again."
+        tr("The Ciaobot engine could not start: port {port} on this Mac is already in use. Quit the program using that port, then try again.", ["port": port])
     }
 
     /// Whether the engine itself is down and the web view should give way to

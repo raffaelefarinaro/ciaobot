@@ -1,5 +1,8 @@
 import AVFoundation
 import os
+#if canImport(CiaobotWidgetData)
+import CiaobotWidgetData
+#endif
 
 /// Tap buffers are reused. Copy only one bounded buffer on the tap; a single
 /// consumer downmixes, resamples and collects the turn off the audio thread.
@@ -9,9 +12,9 @@ final class FluidInput: Sendable {
 
         var message: String {
             switch self {
-            case .format: "Could not process microphone audio. Check the input device and try again."
-            case .overload: "The microphone audio could not be processed in time. Please dictate again."
-            case .limit: "Dictation exceeded the 30-minute audio limit. Please record a shorter message."
+            case .format: tr("Could not process microphone audio. Check the input device and try again.")
+            case .overload: tr("The microphone audio could not be processed in time. Please dictate again.")
+            case .limit: tr("Dictation exceeded the 30-minute audio limit. Please record a shorter message.")
             }
         }
     }

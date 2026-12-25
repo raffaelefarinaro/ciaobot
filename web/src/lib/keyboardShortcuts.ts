@@ -1,3 +1,4 @@
+import { t } from '../i18n'
 import { isDesktopClient } from './pwaPlatform'
 
 export type ShortcutId = 'newChat' | 'archiveChat' | 'toggleSidebar' | 'modelPicker' | 'fontIncrease' | 'fontDecrease' | 'closeChat' | 'previousChat' | 'nextChat' | 'recentChats' | 'splitChat' | 'focusPaneLeft' | 'focusPaneRight' | `workspace${1|2|3|4|5|6|7|8|9}`
@@ -120,7 +121,7 @@ export function ariaBinding(binding: string, apple: boolean): string | undefined
 }
 
 export function displayBinding(binding: string, apple: boolean): string {
-  if (binding === 'disabled') return 'Off'
+  if (binding === 'disabled') return t('Off')
   const symbols: Record<string, string> = apple
     ? { Mod: '⌘', Alt: '⌥', Shift: '⇧', Backspace: '⌫', Equal: '=', Minus: '-', Backslash: '\\', BracketLeft: '[', BracketRight: ']', ArrowLeft: '←', ArrowRight: '→' }
     : { Mod: 'Ctrl+', Alt: 'Alt+', Shift: 'Shift+', Backspace: 'Backspace', Equal: '=', Minus: '-', Backslash: '\\', BracketLeft: '[', BracketRight: ']', ArrowLeft: '←', ArrowRight: '→' }

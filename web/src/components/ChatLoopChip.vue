@@ -80,19 +80,19 @@ const stopError = ref('')
 const loops = computed<Schedule[]>(() => (props.archived ? [] : loopsForChat(taskStore.schedules, props.chatId)))
 
 const fullText = computed(() => {
-  if (loops.value.length > 1) return `Loops · ${loops.value.length}`
+  if (loops.value.length > 1) return t('Loops · {n}').replace('{n}', String(loops.value.length))
   const [only] = loops.value
-  return only ? `Loop · ${loopCadenceLabel(only)} · ${loopEndsLabel(only, Date.now())}` : ''
+  return only ? t('Loop · {summary}').replace('{summary}', () => `${loopCadenceLabel(only)} · ${loopEndsLabel(only, Date.now())}`) : ''
 })
 const shortText = computed(() => {
-  if (loops.value.length > 1) return `Loops · ${loops.value.length}`
+  if (loops.value.length > 1) return t('Loops · {n}').replace('{n}', String(loops.value.length))
   const [only] = loops.value
   return only ? loopShortLabel(only) : ''
 })
 const fullLabel = computed(() => {
-  if (loops.value.length > 1) return `${loops.value.length} loops in this chat`
+  if (loops.value.length > 1) return t('{n} loops in this chat').replace('{n}', String(loops.value.length))
   const [only] = loops.value
-  return only ? `Loop: ${loopSummary(only, Date.now())}` : ''
+  return only ? t('Loop: {summary}').replace('{summary}', () => loopSummary(only, Date.now())) : ''
 })
 
 function openLoop(id: string) {
@@ -115,7 +115,7 @@ async function onStop(event: Event, id: string) {
       await taskStore.fetchSchedules().catch(() => undefined)
       menuOpen.value = false
     } else {
-      stopError.value = 'Could not stop the loop. Try again.'
+      stopError.value = t('Could not stop the loop. Try again.')
     }
   } finally {
     stopping.value = false

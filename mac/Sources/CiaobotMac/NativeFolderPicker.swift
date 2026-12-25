@@ -1,4 +1,5 @@
 import AppKit
+import CiaobotWidgetData
 
 /// Path selection only. No workspace, grant writer or engine action is involved.
 @MainActor
@@ -14,7 +15,7 @@ enum NativeFolderPicker {
         panel.canChooseDirectories = true
         panel.canCreateDirectories = true
         panel.resolvesAliases = true
-        panel.prompt = "Choose Folder"
+        panel.prompt = tr("Choose Folder")
         panel.begin { response in
             panelOpen = false
             completion(response == .OK ? panel.url : nil)

@@ -1,3 +1,4 @@
+import { t } from '../i18n'
 import { INSTALLED_RELEASE_KEY, UPDATE_TOAST_SEEN_KEY } from './releaseKeys'
 import { api } from './api'
 import { askConfirm, pendingConfirm } from './confirm'
@@ -38,8 +39,8 @@ export async function offerRelease(version: string, cancelled: () => boolean) {
     || document.querySelector('[data-dismissable-layer], [aria-modal="true"], dialog[open]')) return
 
   localStorage.setItem(INSTALLED_RELEASE_KEY, version)
-  void askConfirm('Watch short demos of what’s new in this release.', {
-    title: `Ciaobot ${version} is installed`,
+  void askConfirm(t('Watch short demos of what’s new in this release.'), {
+    title: t('Ciaobot {version} is installed').replace('{version}', () => version),
     cancelLabel: 'Dismiss',
     confirmLabel: 'See what’s possible now',
     confirmHref: `https://www.raffaelefarinaro.com/ciaobot/releases.html#v${version.replaceAll('.', '-')}`,

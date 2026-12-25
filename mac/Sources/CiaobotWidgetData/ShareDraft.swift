@@ -90,7 +90,7 @@ public enum ShareDraft {
     public static func contents(of request: ShareRequest, mailbox: ShareMailbox) -> Result<[ShareContent], ShareDeliveryError> {
         let items = request.items ?? []
         guard items.count <= ShareLimits.maxItems else {
-            return .failure(.files([.init(name: "\(items.count) items", reason: "Share at most \(ShareLimits.maxItems) items at once.")]))
+            return .failure(.files([.init(name: tr("{n} items", ["n": items.count]), reason: tr("Share at most {max} items at once.", ["max": ShareLimits.maxItems]))]))
         }
         var contents: [ShareContent] = []
         var failures: [ShareFailure] = []
@@ -101,14 +101,14 @@ public enum ShareDraft {
                 contents.append(.text(String(text.prefix(ShareLimits.maxTextCharacters))))
             case .link:
                 guard let text = item.text, let url = URL(string: text), ["http", "https"].contains(url.scheme?.lowercased() ?? "") else {
-                    failures.append(.init(name: "Link", reason: "Not a web link."))
+                    failures.append(.init(name: tr("Link"), reason: tr("Not a web link.")))
                     continue
                 }
                 contents.append(.link(url.absoluteString))
             case .file:
                 let name = sanitizedFilename(item.filename ?? "")
                 guard let staged = item.staged, let data = mailbox.stagedFile(staged, request: request.id) else {
-                    failures.append(.init(name: name, reason: "Ciaobot could not read this file (missing or larger than 50 MB)."))
+                    failures.append(.init(name: name, reason: tr("Ciaobot could not read this file (missing or larger than 50 MB).")))
                     continue
                 }
                 contents.append(.file(.init(filename: name, mimeType: sanitizedMIME(item.mimeType), data: data)))
@@ -122,7 +122,7 @@ public enum ShareDraft {
             }
         }
         guard characters <= ShareLimits.maxPromptCharacters else {
-            return .failure(.server(413, "The message is too long to send."))
+            return .failure(.server(413, tr("The message is too long to send.")))
         }
         return .success(contents)
     }
@@ -161,17 +161,17 @@ public struct ShareItemLoader {
         }
         if providers.count > ShareLimits.maxItems {
             let extra = providers.count - ShareLimits.maxItems
-            items.append(.init(kind: .failed(name: extra == 1 ? "1 more item" : "\(extra) more items",
-                                             reason: "Ciaobot takes at most \(ShareLimits.maxItems) items at once.")))
+            items.append(.init(kind: .failed(name: extra == 1 ? tr("1 more item") : tr("{n} more items", ["n": extra]),
+                                             reason: tr("Ciaobot takes at most {max} items at once.", ["max": ShareLimits.maxItems]))))
         }
         return items
     }
 
     func load(_ provider: NSItemProvider, staged: String) async -> ShareDraftItem {
-        let fallbackName = provider.suggestedName ?? "Shared item"
+        let fallbackName = provider.suggestedName ?? tr("Shared item")
         if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
             guard let url = await Self.url(provider, type: .fileURL), url.isFileURL else {
-                return failed(fallbackName, "Ciaobot could not open this file.")
+                return failed(fallbackName, tr("Ciaobot could not open this file."))
             }
             return stageFile(at: url, staged: staged)
         }
@@ -190,13 +190,13 @@ public struct ShareItemLoader {
                !trimmed.contains(where: \.isWhitespace) {
                 return .init(kind: .link(url))
             }
-            guard !trimmed.isEmpty else { return failed(fallbackName, "The shared text is empty.") }
+            guard !trimmed.isEmpty else { return failed(fallbackName, tr("The shared text is empty.")) }
             return .init(kind: .text(String(trimmed.prefix(ShareLimits.maxTextCharacters))))
         }
         if let type = Self.firstType(provider, conformingTo: .data) {
             return await stageRepresentation(provider, type: type, staged: staged, fallbackName: fallbackName)
         }
-        return failed(fallbackName, "Ciaobot can't read this kind of item.")
+        return failed(fallbackName, tr("Ciaobot can't read this kind of item."))
     }
 
     // MARK: - Staging
@@ -214,18 +214,18 @@ public struct ShareItemLoader {
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         let name = ShareDraft.sanitizedFilename(url.lastPathComponent)
         guard let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey, .isRegularFileKey]) else {
-            return failed(name, "Ciaobot could not open this file.")
+            return failed(name, tr("Ciaobot could not open this file."))
         }
-        if values.isDirectory == true { return failed(name, "Folders can't be shared. Share the files inside it.") }
+        if values.isDirectory == true { return failed(name, tr("Folders can't be shared. Share the files inside it.")) }
         guard values.isRegularFile == true, let size = values.fileSize else {
-            return failed(name, "Ciaobot could not open this file.")
+            return failed(name, tr("Ciaobot could not open this file."))
         }
-        guard size <= ShareLimits.maxFileBytes else { return failed(name, "Larger than 50 MB.") }
+        guard size <= ShareLimits.maxFileBytes else { return failed(name, tr("Larger than 50 MB.")) }
         do {
             try? FileManager.default.removeItem(at: destination(staged))
             try FileManager.default.copyItem(at: url, to: destination(staged))
         } catch {
-            return failed(name, "Ciaobot could not read this file.")
+            return failed(name, tr("Ciaobot could not read this file."))
         }
         let type = UTType(filenameExtension: url.pathExtension)
         return .init(kind: .file(.init(filename: name, mimeType: type?.preferredMIMEType ?? "application/octet-stream",
@@ -267,8 +267,8 @@ public struct ShareItemLoader {
             }
         }
         let name = Self.filename(suggested: provider.suggestedName, type: type, fallback: fallbackName)
-        guard let size else { return failed(name, "Ciaobot could not read this item from the app that shared it.") }
-        guard size >= 0 else { return failed(name, "Larger than 50 MB.") }
+        guard let size else { return failed(name, tr("Ciaobot could not read this item from the app that shared it.")) }
+        guard size >= 0 else { return failed(name, tr("Larger than 50 MB.")) }
         return .init(kind: .file(.init(filename: name, mimeType: type.preferredMIMEType ?? "application/octet-stream",
                                        staged: staged, size: size)))
     }

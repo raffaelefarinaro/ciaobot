@@ -38,7 +38,7 @@ enum BackgroundRefresh {
                 current.insert(key)
                 if !seen.contains(key) {
                     await Notifications.postResult(server: server, chatID: chat.chatID, title: chat.title,
-                                             snippet: chat.needsInput ? "Ciaobot is waiting for your answer." : "New result.",
+                                             snippet: chat.needsInput ? tr("Ciaobot is waiting for your answer.") : tr("New result."),
                                              workspace: chat.workspace, needsYou: chat.needsInput)
                 }
             }

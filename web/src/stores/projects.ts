@@ -185,7 +185,7 @@ export const useProjectStore = defineStore('projects', () => {
 
   function workspaceRegistryFailure(epoch: number): void {
     if (epoch !== workspaceRegistryEpoch || workspaceMutationsPending) return
-    workspaceRegistryError.value = 'Could not load workspaces.'
+    workspaceRegistryError.value = t('Could not load workspaces.')
     if (epoch === workspaceRegistryEpoch && !workspaceMutationsPending) workspaceRegistryStatus.value = 'error'
   }
 
@@ -395,7 +395,7 @@ export const useProjectStore = defineStore('projects', () => {
     ownerOf: (id) => (chats.value.some(c => c.chat_id === id) ? 'chat' : 'project'),
     mutateChatPin: (chatId, path, expectedRevision) => patchChatPin(chatId, path, expectedRevision),
     notifyPinError: (chatId, message) => {
-      pushErrorToast('Could not update pinned file', message, { source: { chatId } })
+      pushErrorToast(t('Could not update pinned file'), message, { source: { chatId } })
     },
   })
   const {
@@ -597,7 +597,7 @@ export const useProjectStore = defineStore('projects', () => {
     connectWs(chatId)
     const ws = sockets.value[chatId]
     if (ws?.readyState !== WebSocket.OPEN) {
-      pushErrorToast('Message not sent', 'The chat is reconnecting. Retry once connected.', { source: { chatId } })
+      pushErrorToast(t('Message not sent'), t('The chat is reconnecting. Retry once connected.'), { source: { chatId } })
       return
     }
     const { rejection, ...payload } = frame
@@ -625,7 +625,7 @@ export const useProjectStore = defineStore('projects', () => {
       retainFrame(chatId, frame)
     }
     if (!frame) return
-    frame.rejection = reason || 'The engine did not accept this message.'
+    frame.rejection = reason || t('The engine did not accept this message.')
     persistFrames()
     sendingIds.value.delete(id)
     if (frame.entry_id) removeQueuedById(chatId, frame.entry_id)
@@ -860,7 +860,7 @@ export const useProjectStore = defineStore('projects', () => {
           // Keep the in-memory frame queued. A reconnect after this timeout must
           // still deliver it; timeout only makes the card explicitly retryable.
           queued: true,
-          error: 'No acknowledgement arrived; try again.',
+          error: t('No acknowledgement arrived; try again.'),
         }
       },
     )
@@ -1600,7 +1600,7 @@ export const useProjectStore = defineStore('projects', () => {
     // handoff arrives before the events socket.
     if (kind === 'result' && !isNotice(eventId)) return document.visibilityState === 'visible' && document.hasFocus()
     const title = typeof push.title === 'string' && push.title ? push.title : 'ciaobot'
-    const body = typeof push.body === 'string' && push.body ? push.body : 'New message'
+    const body = typeof push.body === 'string' && push.body ? push.body : t('New message')
     const decision = foregroundPushDecision({
       visible: document.visibilityState === 'visible',
       focused: document.hasFocus(),
@@ -1654,10 +1654,10 @@ export const useProjectStore = defineStore('projects', () => {
         if (seen !== status.latest_version) {
           pushToast({
             chat_id: '',
-            title: 'Update available',
-            body: `Ciaobot ${status.latest_version} is ready to install — see Settings.`,
+            title: t('Update available'),
+            body: t('Ciaobot {version} is ready to install — see Settings.').replace('{version}', () => status.latest_version ?? ''),
             linkUrl: status.source || undefined,
-            linkLabel: 'What\u2019s new',
+            linkLabel: t('What’s new'),
           })
           if (typeof localStorage !== 'undefined') {
             localStorage.setItem(UPDATE_TOAST_SEEN_KEY, status.latest_version)
@@ -1719,8 +1719,8 @@ export const useProjectStore = defineStore('projects', () => {
     const general = generalProject(source.workspace)
     if (!general) {
       pushErrorToast(
-        'Cannot open fix chat',
-        'No General project found in this workspace to open a fix chat in.',
+        t('Cannot open fix chat'),
+        t('No General project found in this workspace to open a fix chat in.'),
       )
       return
     }
@@ -1735,7 +1735,7 @@ export const useProjectStore = defineStore('projects', () => {
   async function newChatInGeneral(): Promise<ChatInfo | undefined> {
     const general = generalProject()
     if (!general) {
-      pushErrorToast('Cannot open a new chat', 'No General project found in this workspace.')
+      pushErrorToast(t('Cannot open a new chat'), t('No General project found in this workspace.'))
       return
     }
     return createChat(general.project_id)
@@ -1751,7 +1751,7 @@ export const useProjectStore = defineStore('projects', () => {
   ): Promise<ChatInfo | undefined> {
     const project = projects.value.find(p => p.project_id === projectId)
     if (!project) {
-      pushErrorToast('Cannot open a new chat', 'No project found to create the chat in.')
+      pushErrorToast(t('Cannot open a new chat'), t('No project found to create the chat in.'))
       return
     }
     const previousWorkspace = activeWorkspace.value
@@ -1796,7 +1796,7 @@ export const useProjectStore = defineStore('projects', () => {
     const project =
       projects.value.find(p => p.project_id === payload.projectId) ??
       generalProject((payload.workspace as WorkspaceName) || activeWorkspace.value)
-    if (!project) throw new Error('No project available to restore into')
+    if (!project) throw new Error(t('No project available to restore into'))
     if (project.workspace !== activeWorkspace.value) {
       if (!(await switchWorkspace(project.workspace))) return
     }
@@ -2354,12 +2354,12 @@ export const useProjectStore = defineStore('projects', () => {
   async function offerOrphanDrafts(validIds: Set<string>) {
     for (const orphan of await unrecoverableOrphans(readOrphanCandidates(validIds))) {
       const project = projects.value.find(p => p.project_id === orphan.projectId)
-      const origin = project ? `${project.workspace}/${project.name}` : 'a deleted project'
+      const origin = project ? `${project.workspace}/${project.name}` : t('a deleted project')
       const preview = orphan.text.length > 80 ? `${orphan.text.slice(0, 80)}…` : orphan.text
       pushToast({
         chat_id: '',
-        title: 'Recovered an unsent draft',
-        body: `From ${origin}: ${preview}`,
+        title: t('Recovered an unsent draft'),
+        body: t('From {place}: {text}').replace(/\{(place|text)\}/g, (_, key) => key === 'place' ? origin : preview),
         variant: 'error',
         restoreDraft: {
           originalChatId: orphan.chatId,
@@ -3154,8 +3154,8 @@ export const useProjectStore = defineStore('projects', () => {
         ok: false,
         conflict,
         message: conflict
-          ? 'The project order changed elsewhere. It has been refreshed; try the move again.'
-          : apiErrorMessage(e, 'Could not save the project order.'),
+          ? t('The project order changed elsewhere. It has been refreshed; try the move again.')
+          : apiErrorMessage(e, t('Could not save the project order.')),
       }
     } finally {
       reorderInFlight = false
@@ -3275,10 +3275,10 @@ export const useProjectStore = defineStore('projects', () => {
       if (findingKey || pendingFindingKeys.has(projectId)) {
         if (findingKey === pendingFindingKeys.get(projectId)) return pending
         await pending.catch(() => undefined)
-        if (options?.shouldOpen && !options.shouldOpen()) throw new Error('The discussion is no longer selected.')
+        if (options?.shouldOpen && !options.shouldOpen()) throw new Error(t('The discussion is no longer selected.'))
         return createChat(projectId, title, seedDraft, runtime, options)
       }
-      if (options?.requireNew || options?.shouldOpen) throw new Error('A chat is already opening in this project. Try again.')
+      if (options?.requireNew || options?.shouldOpen) throw new Error(t('A chat is already opening in this project. Try again.'))
       if (options?.deferOpen || isolatedChatCreations.has(projectId)) {
         await pending.catch(() => undefined)
         return createChat(projectId, title, seedDraft, runtime, options)
@@ -3313,6 +3313,7 @@ export const useProjectStore = defineStore('projects', () => {
             && !readChatDraft(id) && !(messages.value[id]?.length)
             && !annotations.hasStagedAttachments(id)
             && !streaming.value[id] && !projectStreaming.value[id]
+          // ProjectSidebar compares this text, so it stays English here.
           const changed = () => new Error('The unfinished chat has changed; its draft was not replaced.')
           // Yield so finally cannot run before the in-flight entry is installed.
           await Promise.resolve()
@@ -3335,7 +3336,7 @@ export const useProjectStore = defineStore('projects', () => {
         // A scoped draft may become invalid while the create request is in flight.
         if (options?.shouldSeed && (!options.shouldSeed(c) || readChatDraft(c.chat_id)
           || mountedChats.has(c.chat_id) || messages.value[c.chat_id]?.length || annotations.hasStagedAttachments(c.chat_id))) {
-          throw new Error('Could not open the chat draft.')
+          throw new Error(t('Could not open the chat draft.'))
         }
         if ('discussion_reused' in c && c.discussion_reused) {
           // Another tab or device opened it first. Preserve its draft and loaded history.
@@ -3345,7 +3346,7 @@ export const useProjectStore = defineStore('projects', () => {
           return c
         }
         const initialDraft = options?.memoryCaptureId ? c.draft_prompt : seedDraft
-        if (options?.memoryCaptureId && !initialDraft) throw new Error('The engine did not return the Queue draft.')
+        if (options?.memoryCaptureId && !initialDraft) throw new Error(t('The engine did not return the Queue draft.'))
         // The server also broadcasts chat_created for this same chat. The
         // broadcast can arrive before the POST response, so reconcile through
         // the ID-aware helper instead of pushing a possible duplicate.
@@ -3361,7 +3362,7 @@ export const useProjectStore = defineStore('projects', () => {
           writeChatDraft(c.chat_id, initialDraft, undefined, { projectId, workspace: seedWorkspace })
           if (options?.requireNew && readChatDraft(c.chat_id) !== initialDraft) {
             unsavedAttendedChats.set(attendedDraftKey, { ...c })
-            throw new Error('Could not save the draft on this device. Try again.')
+            throw new Error(t('Could not save the draft on this device. Try again.'))
           }
           if (partial) unsavedAttendedChats.delete(attendedDraftKey)
         }
@@ -3747,7 +3748,7 @@ export const useProjectStore = defineStore('projects', () => {
   }
 
   async function literalRetryAction(chatId: string, scheduleId: string, action: 'stop' | 'try_now') {
-    if (!scheduleId) throw new Error('The saved schedule has no verified identity.')
+    if (!scheduleId) throw new Error(t('The saved schedule has no verified identity.'))
     const readStart = chatReadStart()
     try {
       const c = await api.post<ChatInfo>(`/api/chats/${encodeURIComponent(chatId)}/retry`, { action, schedule_id: scheduleId })
@@ -3782,9 +3783,9 @@ export const useProjectStore = defineStore('projects', () => {
   async function tryChatRetryNow(chatId: string, scheduleId: string) { return literalRetryAction(chatId, scheduleId, 'try_now') }
 
   async function withRecoveryLock<T>(chatId: string, action: () => Promise<T>): Promise<T> {
-    if (!navigator.locks?.request) throw new Error('Recovery is unavailable because cross-tab coordination is not supported.')
+    if (!navigator.locks?.request) throw new Error(t('Recovery is unavailable because cross-tab coordination is not supported.'))
     return navigator.locks.request(`ciao-recovery:${chatId}`, { ifAvailable: true }, async lock => {
-      if (!lock) throw new Error('A recovery request or reconciliation is already in progress in another tab.')
+      if (!lock) throw new Error(t('A recovery request or reconciliation is already in progress in another tab.'))
       return action()
     })
   }
@@ -3794,15 +3795,15 @@ export const useProjectStore = defineStore('projects', () => {
   }
 
   async function continueRecoveryLocked(chatId: string, failureId: string, now: boolean) {
-    if (recoveryOutcomeStorageUnavailable.value) throw new Error('Recovery outcome is unknown. Check recovery status before trying again.')
+    if (recoveryOutcomeStorageUnavailable.value) throw new Error(t('Recovery outcome is unknown. Check recovery status before trying again.'))
     let marker: string
     try {
       refreshRecoveryOutcomes()
-      if (unknownRecoveryOutcomes.value[chatId]) throw new Error('Recovery outcome is unknown. Check recovery status before trying again.')
+      if (unknownRecoveryOutcomes.value[chatId]) throw new Error(t('Recovery outcome is unknown. Check recovery status before trying again.'))
     } catch {
-      if (unknownRecoveryOutcomes.value[chatId]) throw new Error('Recovery outcome is unknown. Check recovery status before trying again.')
+      if (unknownRecoveryOutcomes.value[chatId]) throw new Error(t('Recovery outcome is unknown. Check recovery status before trying again.'))
       recoveryOutcomeStorageUnavailable.value = true
-      throw new Error('Recovery is unavailable because its safety state cannot be read.')
+      throw new Error(t('Recovery is unavailable because its safety state cannot be read.'))
     }
     const receipt = await api.post<{ request_id: string; expires: number }>(`/api/chats/${encodeURIComponent(chatId)}/retry`, {
       action: 'issue_recovery_request',
@@ -3810,7 +3811,7 @@ export const useProjectStore = defineStore('projects', () => {
     const requestId = receipt?.request_id
     if (typeof requestId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(requestId) ||
         typeof receipt.expires !== 'number' || !Number.isFinite(receipt.expires) || receipt.expires * 1000 <= Date.now()) {
-      throw new Error('The recovery receipt is invalid or expired. No recovery was submitted.')
+      throw new Error(t('The recovery receipt is invalid or expired. No recovery was submitted.'))
     }
     try {
       marker = `${recoveryKeyPrefix}${encodeURIComponent(chatId)}:${requestId}`
@@ -3820,9 +3821,9 @@ export const useProjectStore = defineStore('projects', () => {
       refreshRecoveryOutcomes()
     } catch {
       recoveryInFlight.value.delete(chatId)
-      if (unknownRecoveryOutcomes.value[chatId]) throw new Error('Recovery outcome is unknown. Check recovery status before trying again.')
+      if (unknownRecoveryOutcomes.value[chatId]) throw new Error(t('Recovery outcome is unknown. Check recovery status before trying again.'))
       recoveryOutcomeStorageUnavailable.value = true
-      throw new Error('Recovery is unavailable because its safety state cannot be saved.')
+      throw new Error(t('Recovery is unavailable because its safety state cannot be saved.'))
     }
     const readStart = chatReadStart()
     let completed = false
@@ -3833,11 +3834,11 @@ export const useProjectStore = defineStore('projects', () => {
         request_id: requestId,
       })
       if (response.request_id !== requestId || response.status !== 'completed' || typeof response.result?.http_status !== 'number') {
-        throw new Error('Recovery outcome is unknown. Check recovery status before trying again.')
+        throw new Error(t('Recovery outcome is unknown. Check recovery status before trying again.'))
       }
       completed = true
       if (response.result.http_status < 200 || response.result.http_status >= 300) {
-        throw Object.assign(new Error('Recovery was not accepted; the failure or schedule may have changed.'), { status: response.result.http_status })
+        throw Object.assign(new Error(t('Recovery was not accepted; the failure or schedule may have changed.')), { status: response.result.http_status })
       }
       const c = await api.get<ChatInfo>(`/api/chats/${encodeURIComponent(chatId)}`)
       replaceChat(c, readStart)
@@ -3885,17 +3886,17 @@ export const useProjectStore = defineStore('projects', () => {
     const observedKeys = recoveryKeys(chatId)
     for (const key of observedKeys) {
       const requestId = key.slice(`${recoveryKeyPrefix}${encodeURIComponent(chatId)}:`.length)
-      if (!/^[A-Za-z0-9_-]{1,128}$/.test(requestId)) throw new Error('Invalid recovery request identity; the warning cannot be cleared.')
+      if (!/^[A-Za-z0-9_-]{1,128}$/.test(requestId)) throw new Error(t('Invalid recovery request identity; the warning cannot be cleared.'))
       const request = await api.post<{ request_id: string; status: string }>(`/api/chats/${encodeURIComponent(chatId)}/retry`, {
         action: 'recovery_request_status', request_id: requestId,
       })
       if (request.request_id !== requestId || !['cancelled', 'completed'].includes(request.status)) {
-        throw new Error('The recovery request is still in progress or its outcome is unknown.')
+        throw new Error(t('The recovery request is still in progress or its outcome is unknown.'))
       }
     }
     const status = await checkRecoveryStatus(chatId)
     if (!['', 'stopped'].includes(status.status) || status.recovery_state !== '') {
-      throw new Error('A recovery is still pending. Inspect and stop it before clearing this warning.')
+      throw new Error(t('A recovery is still pending. Inspect and stop it before clearing this warning.'))
     }
     for (const key of observedKeys) localStorage.removeItem(key)
     refreshRecoveryOutcomes()
@@ -5658,7 +5659,7 @@ export const useProjectStore = defineStore('projects', () => {
             pushToast({
               chat_id: msg.chat_id, project_id: msg.project_id,
               notificationEventId: msg.event_id, notificationKind: 'result',
-              title: msg.title || 'ciaobot', body: msg.snippet || 'New message',
+              title: msg.title || 'ciaobot', body: msg.snippet || t('New message'),
             })
           }
         }
@@ -6039,9 +6040,9 @@ export const useProjectStore = defineStore('projects', () => {
     if (existing && toasts.value.some(t => t.id === existing)) return
     questionBlockToastIds[chatId] = pushToast({
       chat_id: chatId,
-      title: 'Answer the open question first',
-      body: 'The model is waiting for the question above before it can continue.',
-      actionLabel: 'Show question',
+      title: t('Answer the open question first'),
+      body: t('The model is waiting for the question above before it can continue.'),
+      actionLabel: t('Show question'),
       onAction: revealQuestionCard,
     }).id
   }
@@ -6119,7 +6120,7 @@ export const useProjectStore = defineStore('projects', () => {
         const errorMsgs = messages.value[chatId] || []
         errorMsgs.push({
           role: 'system',
-          content: 'Error: Could not send — chat connection is down. Please retry.',
+          content: `Error: ${t('Could not send — chat connection is down. Please retry.')}`,
           timestamp: new Date().toISOString(),
         })
         messages.value[chatId] = errorMsgs
@@ -6328,7 +6329,7 @@ export const useProjectStore = defineStore('projects', () => {
         // The socket closed between the state check and the write.
       }
     }
-    reportQueueError(chatId, 'The chat is reconnecting. Retry once connected.', ids)
+    reportQueueError(chatId, t('The chat is reconnecting. Retry once connected.'), ids)
   }
 
   function queueErrorFor(chatId: string) {
@@ -6347,7 +6348,7 @@ export const useProjectStore = defineStore('projects', () => {
       return
     }
     pushToast({
-      chat_id: chatId, queueEntryIds, title: 'Queued messages not sent', body: message,
+      chat_id: chatId, queueEntryIds, title: t('Queued messages not sent'), body: message,
       variant: 'error', errorText: message, noFix: true,
     })
   }
@@ -6402,7 +6403,7 @@ export const useProjectStore = defineStore('projects', () => {
       await api.post(`/api/chats/${chatId}/compact`, {})
       reattachActiveChatSocket(chatId)
     } catch (e) {
-      pushErrorToast('Could not compact chat', errorMessage(e), { source: { chatId } })
+      pushErrorToast(t('Could not compact chat'), errorMessage(e), { source: { chatId } })
     } finally {
       delete compactRequests.value[chatId]
     }
@@ -6439,7 +6440,7 @@ export const useProjectStore = defineStore('projects', () => {
           ...current,
           pending: false,
           queued: true,
-          error: 'No acknowledgement arrived; try again.',
+          error: t('No acknowledgement arrived; try again.'),
         }
       },
     )
@@ -6554,7 +6555,7 @@ export const useProjectStore = defineStore('projects', () => {
     clearQuestionSubmissionTimer(chatId, response.requestId, response.sessionId)
     questionSubmissions.value[chatId] = {
       ...response, pending: false, queued: false, retryable: false,
-      error: 'Answer not confirmed. Check the chat before trying again.',
+      error: t('Answer not confirmed. Check the chat before trying again.'),
     }
   }
 
@@ -6744,7 +6745,7 @@ export const useProjectStore = defineStore('projects', () => {
   function reportImageFailures(result: ImageUploadResult): void {
     // A refused image is an input limit, not an engine fault.
     for (const failure of result.failures) {
-      pushErrorToast(`Could not attach ${failure.filename}`, failure.error, { noFix: true })
+      pushErrorToast(t('Could not attach {name}').replace('{name}', () => failure.filename), failure.error, { noFix: true })
     }
   }
 
@@ -6756,8 +6757,8 @@ export const useProjectStore = defineStore('projects', () => {
     for (const notice of result.notices) {
       pushToast({
         chat_id: '',
-        title: `${notice.filename} not attached`,
-        body: 'Comments take images only, and this photo could not be converted to one. Attach it to the message instead.',
+        title: t('{name} not attached').replace('{name}', () => notice.filename),
+        body: t('Comments take images only, and this photo could not be converted to one. Attach it to the message instead.'),
       })
     }
     return result.refs
@@ -6775,7 +6776,7 @@ export const useProjectStore = defineStore('projects', () => {
     const { status, body } = await postFormWithProgress(`/api/chats/${chatId}/images`, form, onProgress)
     // The status lets a caller tell a 401 (sign-in) or 404 (chat gone) apart:
     // XHR uploads never pass through api.ts's 401 handler.
-    if (status < 200 || status >= 300) throw Object.assign(new Error('Image upload failed'), { status })
+    if (status < 200 || status >= 300) throw Object.assign(new Error(t('Image upload failed')), { status })
     return parseImageUploadResults(body, files.length)
   }
 
@@ -6789,11 +6790,11 @@ export const useProjectStore = defineStore('projects', () => {
     text: string,
     attachments: { imageRefs?: string[]; files?: AttachedFile[] } = {},
   ): Promise<void> {
-    if (needsImageReview(chatId)) throw new Error('Review the attachments and try again.')
+    if (needsImageReview(chatId)) throw new Error(t('Review the attachments and try again.'))
     const typed = trimPrompt(text)
     const block = composeAttachmentBlock(attachments.files ?? [])
     const prompt = [typed, block].filter(Boolean).join('\n\n')
-    if (!prompt) throw new Error('Type a message to send.')
+    if (!prompt) throw new Error(t('Type a message to send.'))
     const images = attachments.imageRefs?.length ? attachments.imageRefs : undefined
     await api.post<{ ok: boolean }>(`/api/chats/${encodeURIComponent(chatId)}/prompt`, images ? { prompt, images } : { prompt })
   }
@@ -6809,7 +6810,7 @@ export const useProjectStore = defineStore('projects', () => {
   }
 
   function pushUploadNotice(notice: UploadNotice): InAppToast {
-    return pushToast({ chat_id: '', title: `${notice.filename} attached as a file`, body: notice.message })
+    return pushToast({ chat_id: '', title: t('{name} attached as a file').replace('{name}', () => notice.filename), body: notice.message })
   }
 
   // ── Event handling ──────────────────────────────────────────────────
@@ -6918,8 +6919,8 @@ export const useProjectStore = defineStore('projects', () => {
               const first = qs[0]
               pushToast({
                 chat_id: chatId,
-                title: 'ciaobot has a question',
-                body: first?.question || first?.header || 'The model needs your input',
+                title: t('ciaobot has a question'),
+                body: first?.question || first?.header || t('The model needs your input'),
               })
             }
             return true
@@ -7139,7 +7140,7 @@ export const useProjectStore = defineStore('projects', () => {
                 ...submission,
                 pending: false,
                 queued: false,
-                error: event.error || 'OpenCode rejected the answer; retry the form.',
+                error: event.error || t('OpenCode rejected the answer; retry the form.'),
                 retryable: event.retryable !== false,
               }
             }
@@ -7269,8 +7270,8 @@ export const useProjectStore = defineStore('projects', () => {
                 // The turn that asked is gone (engine restart): the approval could not be applied.
                 pushToast({
                   chat_id: chatId,
-                  title: 'Approval not applied',
-                  body: 'That request belonged to a turn that is no longer running, so the tool did not run. Send a message to continue.',
+                  title: t('Approval not applied'),
+                  body: t('That request belonged to a turn that is no longer running, so the tool did not run. Send a message to continue.'),
                 })
               }
             } else {
@@ -7278,7 +7279,7 @@ export const useProjectStore = defineStore('projects', () => {
                 ...submission,
                 pending: false,
                 queued: false,
-                error: event.error || 'The permission reply failed; retry the request.',
+                error: event.error || t('The permission reply failed; retry the request.'),
                 retryable: event.retryable !== false,
               }
             }
@@ -7338,8 +7339,8 @@ export const useProjectStore = defineStore('projects', () => {
             ) {
               pushToast({
                 chat_id: chatId,
-                title: event.shell_command ? 'Shell command needs approval' : 'ciaobot needs approval',
-                body: event.shell_command ? 'Review the command in the active chat.' : `${event.tool_name}: ${event.message}`,
+                title: event.shell_command ? t('Shell command needs approval') : t('ciaobot needs approval'),
+                body: event.shell_command ? t('Review the command in the active chat.') : `${event.tool_name}: ${event.message}`,
               })
             }
             break

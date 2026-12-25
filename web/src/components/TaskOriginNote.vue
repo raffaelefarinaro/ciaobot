@@ -246,7 +246,7 @@ function submitNote(): void {
           type="button"
           class="btn-small btn-primary task-origin-approve"
           :disabled="approving"
-          :aria-label="`Approve the result of ${task!.title} and mark it done`"
+          :aria-label="t('Approve the result of {title} and mark it done').replace('{title}', () => task!.title)"
           @click="beginClosure"
         >{{ t('Approve Done') }}</button>
         <button
@@ -255,7 +255,7 @@ function submitNote(): void {
           type="button"
           class="btn-small task-origin-approve"
           :disabled="approving"
-          :aria-label="`Mark ${task!.title} done and archive this chat`"
+          :aria-label="t('Mark {title} done and archive this chat').replace('{title}', () => task!.title)"
           @click="beginClosure"
         >{{ t('Mark done…') }}</button>
         <p v-if="approveError" class="task-origin-error" role="alert">{{ approveError }}</p>

@@ -14,7 +14,7 @@ public struct TaskGlanceView: View {
     }
     public var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            GlanceHeader("Tasks", source: source, accent: GlancePalette.color(workspaceColor ?? glance?.workspaceColor, scheme: scheme))
+            GlanceHeader(tr("Tasks"), source: source, accent: GlancePalette.color(workspaceColor ?? glance?.workspaceColor, scheme: scheme))
             if let glance, let first = glance.cards.first {
                 let visible = family == .systemLarge ? glance.cards : [first]
                 ForEach(TaskGlance.orderedLanes, id: \.self) { status in
@@ -27,20 +27,20 @@ public struct TaskGlanceView: View {
                 }
             } else {
                 Spacer(minLength: 0)
-                Text(glance == nil ? message : glance?.hasUnreadableRows == true ? "Check task board" : "No open tasks").font(.headline)
+                Text(glance == nil ? message : glance?.hasUnreadableRows == true ? tr("Check task board") : tr("No open tasks")).font(.headline)
             }
             Spacer(minLength: 0)
             if let glance {
                 if family != .systemSmall { Divider() }
                 HStack {
-                    let count = Text("\(glance.working) in progress").font(.caption2).foregroundStyle(.secondary)
+                    let count = Text(tr("{n} in progress", ["n": glance.working])).font(.caption2).foregroundStyle(.secondary)
                     if family != .systemSmall, let board = destination(nil) {
                         Link(destination: board) { count }
-                            .accessibilityLabel("Task board, \(glance.working) in progress")
+                            .accessibilityLabel(tr("Task board, {n} in progress", ["n": glance.working]))
                     } else { count }
                     Spacer(minLength: 0)
                     if family != .systemSmall, let url = destination(TaskGlance.compose) {
-                        Link("New task", destination: url).font(.caption.weight(.semibold))
+                        Link(tr("New task"), destination: url).font(.caption.weight(.semibold))
                     }
                 }
             }

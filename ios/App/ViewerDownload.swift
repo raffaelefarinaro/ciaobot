@@ -160,8 +160,8 @@ final class ViewerDownload: NSObject, WKScriptMessageHandler, WKDownloadDelegate
         let root = presenter
         transfer = nil
         cancel()
-        let alert = UIAlertController(title: "Could not download file", message: "Please try again.", preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "OK", style: .default))
+        let alert = UIAlertController(title: tr("Could not download file"), message: tr("Please try again."), preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: tr("OK"), style: .default))
         root?.present(alert, animated: true)
     }
 

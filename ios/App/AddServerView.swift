@@ -25,7 +25,7 @@ struct AddServerView: View {
                         QRScannerView { payload in
                             guard !scannedOnce, !checking else { return }
                             guard let origin = PairingCode.origin(from: payload) else {
-                                problem = "That QR code isn't a Ciaobot address. Use the QR code in Settings → Devices."
+                                problem = tr("That QR code isn't a Ciaobot address. Use the QR code in Settings → Devices.")
                                 Haptic.error.play()
                                 return
                             }
@@ -36,14 +36,14 @@ struct AddServerView: View {
                         .frame(height: 300)
                         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                         .listRowInsets(EdgeInsets())
-                        .accessibilityLabel("Camera viewfinder. Point it at the QR code in Ciaobot Settings.")
+                        .accessibilityLabel(tr("Camera viewfinder. Point it at the QR code in Ciaobot Settings."))
                     } else {
-                        Label("The camera isn't available here. Type or paste the address instead.", systemImage: "camera.metering.unknown")
+                        Label(tr("The camera isn't available here. Type or paste the address instead."), systemImage: "camera.metering.unknown")
                             .foregroundStyle(.secondary)
                     }
                 } footer: {
                     if scannerAvailable {
-                        Text("Point the camera at the QR code in Settings → Devices.")
+                        Text(tr("Point the camera at the QR code in Settings → Devices."))
                     }
                 } }
 
@@ -57,15 +57,15 @@ struct AddServerView: View {
                         .submitLabel(.go)
                         .onSubmit(connectTyped)
                     if UIPasteboard.general.hasURLs || UIPasteboard.general.hasStrings {
-                        Button("Paste Address", systemImage: "doc.on.clipboard") {
+                        Button(tr("Paste Address"), systemImage: "doc.on.clipboard") {
                             address = UIPasteboard.general.url?.absoluteString ?? UIPasteboard.general.string ?? ""
                         }
                     }
                 } header: {
-                    Text(showScanner ? "Or enter the address" : "Address")
+                    Text(showScanner ? tr("Or enter the address") : tr("Address"))
                 } footer: {
                     if let origin = ServerOrigin(address), !origin.isSecure {
-                        Text("This address only works on the same network as your computer, and it is not encrypted. The HTTPS (Tailscale) address works anywhere.")
+                        Text(tr("This address only works on the same network as your computer, and it is not encrypted. The HTTPS (Tailscale) address works anywhere."))
                             .foregroundStyle(Color("WarnColor"))
                     }
                 }
@@ -77,17 +77,17 @@ struct AddServerView: View {
                     }
                 }
             }
-            .navigationTitle("Add Server")
+            .navigationTitle(tr("Add Server"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    Button(tr("Cancel")) { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     if checking {
                         ProgressView()
                     } else {
-                        Button("Connect", action: connectTyped)
+                        Button(tr("Connect"), action: connectTyped)
                             .disabled(ServerOrigin(address) == nil)
                     }
                 }
@@ -98,7 +98,8 @@ struct AddServerView: View {
 
     private func connectTyped() {
         guard let origin = ServerOrigin(address) else {
-            problem = "Enter an address like https://my-mac.tailnet.ts.net or http://192.168.1.20:8443."
+            problem = tr("Enter an address like {https} or {http}.",
+                         ["https": "https://my-mac.tailnet.ts.net", "http": "http://192.168.1.20:8443"])
             return
         }
         Task { await connect(origin) }

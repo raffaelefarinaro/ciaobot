@@ -30,7 +30,7 @@
     </button>
     <button v-if="phase === 'speaking'" class="btn-icon" type="button"
       :aria-label="t('Interrupt')" :title="t('Skip narration')" @click="emit('interrupt')">
-      Skip
+      {{ t('Skip') }}
     </button>
     <button v-else-if="!reviewing && phase !== 'thinking' && !dictating && !micPaused" type="button" class="btn-icon"
       :class="{ 'voice-send': embedded && (phase === 'listening' || speakNext) }"

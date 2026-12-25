@@ -1,10 +1,13 @@
+import { t } from '../i18n'
+
 /** Human message for a failed workspace file/image load. `limit` is the size cap shown for 413. */
 export function fileLoadErrorMessage(status: number, limit = '2 MB'): string {
-  if (status === 404) return 'File not found.'
-  if (status === 403) return 'Forbidden — path is outside the workspace.'
-  if (status === 413) return `File is too large to preview (>${limit}).`
+  if (status === 404) return t('File not found.')
+  if (status === 403) return t('Forbidden — path is outside the workspace.')
+  if (status === 413) return t('File is too large to preview (>{limit}).').replace('{limit}', limit)
+  // Both file viewers compare this one, so they translate it when they show it.
   if (status === 415) return 'Unsupported file type.'
-  return `Failed to load file (HTTP ${status}).`
+  return t('Failed to load file (HTTP {status}).').replace('{status}', String(status))
 }
 
 /** Message for an <img> that failed: fetches `url` once to learn why. Never throws. */
@@ -13,9 +16,9 @@ export async function imageLoadErrorMessage(url: string): Promise<string> {
   try {
     resp = await fetch(url, { credentials: 'same-origin' })
   } catch {
-    return 'Could not load this image.'
+    return t('Could not load this image.')
   }
-  if (resp.ok) return 'This image could not be displayed (unsupported or damaged file).'
+  if (resp.ok) return t('This image could not be displayed (unsupported or damaged file).')
   return fileLoadErrorMessage(resp.status, '15 MB')
 }
 

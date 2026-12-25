@@ -77,6 +77,14 @@ export function t(english: string): string {
   return messages && Object.hasOwn(messages, english) ? messages[english] : english
 }
 
+/** Tell the Mac or iPhone app, whose own text and widgets follow this choice. */
+function reportPreference() {
+  try {
+    const { webkit } = window as unknown as { webkit?: { messageHandlers?: Record<string, { postMessage(value: string): void } | undefined> } }
+    webkit?.messageHandlers?.ciaobotLanguage?.postMessage(preferred.value)
+  } catch { /* Older apps and browsers keep the system language. */ }
+}
+
 export function installI18n(app: App) {
   preferred.value = readPreference()
   function refresh() { browser.value = browserLanguages() }
@@ -86,8 +94,10 @@ export function installI18n(app: App) {
     document.documentElement.lang = language
     if (language !== 'en') void loadCatalog(language)
   }, { immediate: true, flush: 'sync' })
+  const stopReporting = watch(preferred, reportPreference, { immediate: true })
   app.onUnmount(() => {
     stop()
+    stopReporting()
     window.removeEventListener('languagechange', refresh)
   })
 }

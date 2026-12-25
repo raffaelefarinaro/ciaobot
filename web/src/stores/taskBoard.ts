@@ -1,3 +1,4 @@
+import { t } from '../i18n'
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { api } from '../lib/api'
@@ -196,7 +197,7 @@ export const useTaskBoardStore = defineStore('taskBoard', () => {
       attemptsLoaded.value = true
     } catch (e) {
       if (seq !== attemptsSeq) return
-      attemptsError.value = taskApiErrorMessage(e, 'Could not load the delegation history')
+      attemptsError.value = taskApiErrorMessage(e, t('Could not load the delegation history'))
     } finally {
       if (seq === attemptsSeq) attemptsLoading.value = false
     }
@@ -279,7 +280,7 @@ export const useTaskBoardStore = defineStore('taskBoard', () => {
       if (!switched && !own && boardSignature() !== before) remoteChangeEpoch.value++
     } catch (e) {
       if (seq !== requestSeq) return
-      loadError.value = taskApiErrorMessage(e, 'Could not load tasks')
+      loadError.value = taskApiErrorMessage(e, t('Could not load tasks'))
     } finally {
       if (seq === requestSeq) loading.value = false
     }
@@ -349,7 +350,7 @@ export const useTaskBoardStore = defineStore('taskBoard', () => {
   async function recover(workspace: string, e: unknown, fallback: string): Promise<{ conflict: boolean; message: string }> {
     const conflict = isWriteConflict(e)
     if (conflict) conflictEpoch++
-    const message = conflict ? ORDER_CONFLICT_MESSAGE : taskApiErrorMessage(e, fallback)
+    const message = conflict ? t(ORDER_CONFLICT_MESSAGE) : taskApiErrorMessage(e, fallback)
     await readBoard(workspace, true)
     error.value = message
     return { conflict, message }
@@ -456,7 +457,7 @@ export const useTaskBoardStore = defineStore('taskBoard', () => {
       return task
     } catch (e) {
       if (!current()) return null
-      error.value = taskApiErrorMessage(e, 'Could not read the task')
+      error.value = taskApiErrorMessage(e, t('Could not read the task'))
       return null
     }
   }
@@ -494,7 +495,7 @@ export const useTaskBoardStore = defineStore('taskBoard', () => {
       described.value = task
       return task
     } catch (e) {
-      error.value = taskApiErrorMessage(e, 'Could not create the task')
+      error.value = taskApiErrorMessage(e, t('Could not create the task'))
       return null
     } finally {
       saving.value = false
@@ -551,8 +552,8 @@ export const useTaskBoardStore = defineStore('taskBoard', () => {
         if (task.id && described.value?.id === task.id) described.value = task
         return task
       } catch (e) {
-        if (placed) await recover(workspace, e, 'Could not save the task')
-        else error.value = taskApiErrorMessage(e, 'Could not save the task')
+        if (placed) await recover(workspace, e, t('Could not save the task'))
+        else error.value = taskApiErrorMessage(e, t('Could not save the task'))
         return null
       } finally {
         saving.value = false
@@ -570,7 +571,7 @@ export const useTaskBoardStore = defineStore('taskBoard', () => {
       return null
     }
     return enqueue(() => sendUpdate(placement), () => {
-      error.value = ORDER_CONFLICT_MESSAGE
+      error.value = t(ORDER_CONFLICT_MESSAGE)
       return null
     })
   }
@@ -625,8 +626,8 @@ export const useTaskBoardStore = defineStore('taskBoard', () => {
         if (task.id && described.value?.id === task.id) described.value = task
         return task
       } catch (e) {
-        if (placed) await recover(workspace, e, 'Could not complete the task')
-        else error.value = taskApiErrorMessage(e, 'Could not complete the task')
+        if (placed) await recover(workspace, e, t('Could not complete the task'))
+        else error.value = taskApiErrorMessage(e, t('Could not complete the task'))
         return null
       } finally {
         saving.value = false
@@ -639,7 +640,7 @@ export const useTaskBoardStore = defineStore('taskBoard', () => {
       return null
     }
     return enqueue(() => sendComplete(placement), () => {
-      error.value = ORDER_CONFLICT_MESSAGE
+      error.value = t(ORDER_CONFLICT_MESSAGE)
       return null
     })
   }
@@ -681,13 +682,13 @@ export const useTaskBoardStore = defineStore('taskBoard', () => {
         }
         return { ok: true }
       } catch (e) {
-        return { ok: false, ...(await recover(workspace, e, 'Could not move the task')) }
+        return { ok: false, ...(await recover(workspace, e, t('Could not move the task'))) }
       } finally {
         saving.value = false
       }
     }, () => {
-      error.value = ORDER_CONFLICT_MESSAGE
-      return { ok: false, conflict: true, message: ORDER_CONFLICT_MESSAGE }
+      error.value = t(ORDER_CONFLICT_MESSAGE)
+      return { ok: false, conflict: true, message: t(ORDER_CONFLICT_MESSAGE) }
     })
   }
 
@@ -720,7 +721,7 @@ export const useTaskBoardStore = defineStore('taskBoard', () => {
       if (task.id && described.value?.id === task.id) described.value = task
       return task
     } catch (e) {
-      error.value = taskApiErrorMessage(e, 'Could not save the progress note')
+      error.value = taskApiErrorMessage(e, t('Could not save the progress note'))
       return null
     } finally {
       saving.value = false
@@ -754,7 +755,7 @@ export const useTaskBoardStore = defineStore('taskBoard', () => {
       if (task.id && described.value?.id === task.id) described.value = task
       return task
     } catch (e) {
-      error.value = taskApiErrorMessage(e, 'Could not update the linked chats')
+      error.value = taskApiErrorMessage(e, t('Could not update the linked chats'))
       return null
     } finally {
       saving.value = false
@@ -783,7 +784,7 @@ export const useTaskBoardStore = defineStore('taskBoard', () => {
       if (task.id && described.value?.id === task.id) described.value = task
       return task
     } catch (e) {
-      error.value = taskApiErrorMessage(e, 'Could not save the progress note')
+      error.value = taskApiErrorMessage(e, t('Could not save the progress note'))
       return null
     } finally {
       saving.value = false
@@ -836,7 +837,7 @@ export const useTaskBoardStore = defineStore('taskBoard', () => {
       if (described.value?.id === taskId) described.value = null
       return true
     } catch (e) {
-      error.value = taskApiErrorMessage(e, 'Could not delete the task')
+      error.value = taskApiErrorMessage(e, t('Could not delete the task'))
       return false
     } finally {
       saving.value = false
@@ -896,7 +897,7 @@ export const useTaskBoardStore = defineStore('taskBoard', () => {
       const attempt = taskAttemptFrom(data?.attempt)
       return attempt.attempt_id ? attempt : null
     } catch (e) {
-      error.value = taskApiErrorMessage(e, 'Could not delegate the task')
+      error.value = taskApiErrorMessage(e, t('Could not delegate the task'))
       return null
     } finally {
       saving.value = false
@@ -946,7 +947,7 @@ export const useTaskBoardStore = defineStore('taskBoard', () => {
       const attempt = taskAttemptFrom(data?.attempt)
       return attempt.attempt_id ? attempt : null
     } catch (e) {
-      error.value = taskApiErrorMessage(e, 'Could not act on the delegation')
+      error.value = taskApiErrorMessage(e, t('Could not act on the delegation'))
       return null
     } finally {
       saving.value = false

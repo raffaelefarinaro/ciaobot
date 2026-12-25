@@ -1,3 +1,4 @@
+import { t } from '../i18n'
 import { modelDisplayName, modelProviderPrefix } from './modelLabels'
 import type { ModelsResponse, RuntimeProvider } from './types'
 
@@ -168,7 +169,7 @@ export function defaultEquivalent(response: ModelsResponse | null | undefined, p
  */
 export function agentPickLabel(response: ModelsResponse | null | undefined, provider: string): string {
   const name = agentDefaultModelName(response, provider)
-  const pick = `${providerShortLabel(response, provider)}'s pick`
+  const pick = t('{agent}\'s pick').replace('{agent}', () => providerShortLabel(response, provider))
   return name ? `${pick} (${name})` : pick
 }
 

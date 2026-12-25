@@ -1,3 +1,4 @@
+import { t } from '../i18n'
 import DOMPurify from 'dompurify'
 import { Marked, Renderer, type Tokens } from 'marked'
 
@@ -123,7 +124,7 @@ function deadLinkHtml(renderer: Renderer, token: Tokens.Link): string {
   if (path && openLocalFiles && isLoopbackPage() && !/^\/\/[^/]+$/.test(path)) {
     return (
       `<button type="button" class="${DEAD_LINK_CLASS} ${DEAD_LINK_OPENABLE_CLASS}"`
-      + ` ${DEAD_LINK_PATH_ATTR}="${escapeAttr(path)}" title="Open on this computer">`
+      + ` ${DEAD_LINK_PATH_ATTR}="${escapeAttr(path)}" title="${escapeAttr(t('Open on this computer'))}">`
       + `${label} (${escapeAttr(path)})</button>`
     )
   }
@@ -134,7 +135,7 @@ function deadLinkHtml(renderer: Renderer, token: Tokens.Link): string {
 const chatMarkdownRenderer = new Renderer()
 chatMarkdownRenderer.table = function table(token: Tokens.Table): string {
   return [
-    '<div class="markdown-table-scroll" role="region" aria-label="Scrollable table" tabindex="0">',
+    `<div class="markdown-table-scroll" role="region" aria-label="${escapeAttr(t('Scrollable table'))}" tabindex="0">`,
     Renderer.prototype.table.call(this, token),
     '</div>',
   ].join('')
@@ -368,7 +369,7 @@ export function isChatImageSource(src: string): boolean {
 // all follow the same rule without fetching pixels or nesting links.
 function replaceChatImage(img: HTMLImageElement): void {
   const src = img.getAttribute('src') || ''
-  const name = img.alt.trim() || img.title || 'Image'
+  const name = img.alt.trim() || img.title || t('Image')
   if (img.closest('a,button')) {
     img.replaceWith(name)
     return

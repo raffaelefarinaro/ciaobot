@@ -1,3 +1,4 @@
+import { t } from '../i18n'
 import { apiErrorMessage } from './errorMessage'
 
 /**
@@ -32,6 +33,6 @@ export function failedHealth(prev: SourceHealth, error: unknown): SourceHealth {
   return {
     status: prev.lastSuccessAt ? 'stale' : 'unavailable',
     lastSuccessAt: prev.lastSuccessAt,
-    error: apiErrorMessage(error, 'The check could not be completed'),
+    error: apiErrorMessage(error, t('The check could not be completed')),
   }
 }

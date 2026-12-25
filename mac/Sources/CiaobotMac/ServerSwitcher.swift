@@ -1,3 +1,4 @@
+import CiaobotWidgetData
 import SwiftUI
 
 extension ServerSwitchChoices.Row: Identifiable {
@@ -100,23 +101,23 @@ struct ServerSwitcher: ToolbarContent {
                 .menuStyle(.borderlessButton)
                 .frame(width: compactWidth + 24)
                 .disabled(!rows.contains { $0.switchRequest(offersThisMac: offersThisMac) != nil })
-                .accessibilityLabel("Switch server")
-                .accessibilityValue(current?.label ?? "Not connected")
-                .help(current?.serverHelp ?? "Switch server")
+                .accessibilityLabel(tr("Switch server"))
+                .accessibilityValue(current?.label ?? tr("Not connected"))
+                .help(current?.serverHelp ?? tr("Switch server"))
             } else if let current {
-                compactTitle.accessibilityLabel("Current server: \(current.label)").help(current.serverHelp)
+                compactTitle.accessibilityLabel(tr("Current server: {server}", ["server": current.label])).help(current.serverHelp)
             }
             Button(action: manage) { Image(systemName: "gearshape") }
-                .accessibilityLabel("Manage servers")
-                .help("Manage servers")
+                .accessibilityLabel(tr("Manage servers"))
+                .help(tr("Manage servers"))
         }
         .disabled(busy)
     }
 
     var title: String {
         if let current { return current.label }
-        if !offersThisMac && rows.contains(.thisMac(checked: false)) { return "Not connected" }
-        return "Servers"
+        if !offersThisMac && rows.contains(.thisMac(checked: false)) { return tr("Not connected") }
+        return tr("Servers")
     }
 
     private var compactWidth: CGFloat {
@@ -180,7 +181,7 @@ struct ServerSegments: View {
         .padding(3)
         .background(.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 9))
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Switch server")
+        .accessibilityLabel(tr("Switch server"))
         .font(.system(size: 13, weight: .regular))
         .fixedSize()
     }

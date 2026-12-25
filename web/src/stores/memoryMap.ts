@@ -1,3 +1,4 @@
+import { t } from '../i18n'
 import { defineStore } from 'pinia'
 import { computed, reactive, ref, watch } from 'vue'
 import { api } from '../lib/api'
@@ -159,7 +160,8 @@ export function categoryColorFor(key: string): string {
   return MEMORY_TYPE_META[key]?.color || '#8892a6'
 }
 export function categoryLabelFor(n: { type: string; tags: string[] }): string {
-  return MEMORY_TYPE_META[catKeyFor(n)]?.label || (n.type || 'note')
+  const label = MEMORY_TYPE_META[catKeyFor(n)]?.label
+  return label ? t(label) : n.type || t('note')
 }
 
 function matchesSearch(n: MemoryGraphNode, term: string): boolean {
@@ -282,7 +284,7 @@ export const useMemoryMapStore = defineStore('memoryMap', () => {
       counts.set(key, (counts.get(key) || 0) + 1)
     }
     return [...counts.entries()]
-      .map(([key, count]) => ({ key, count, label: MEMORY_TYPE_META[key]?.label || key, color: categoryColorFor(key) }))
+      .map(([key, count]) => ({ key, count, label: MEMORY_TYPE_META[key] ? t(MEMORY_TYPE_META[key].label) : key, color: categoryColorFor(key) }))
       .sort((a, b) => b.count - a.count)
   })
 
@@ -539,7 +541,7 @@ export const useMemoryMapStore = defineStore('memoryMap', () => {
       // an error card; the data we are showing is still the data we had. Nor
       // may a superseded load report a failure for a scope nobody is on.
       if (!background && seq === graphRequestSeq) {
-        loadError.value = err instanceof Error ? err.message : 'Failed to load the vault graph.'
+        loadError.value = err instanceof Error ? err.message : t('Failed to load the vault graph.')
       }
       return false
     } finally {

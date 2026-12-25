@@ -1,3 +1,4 @@
+import { t } from '../i18n'
 import { computed, type Ref } from 'vue'
 import { AGENT_DEFAULT_MODEL, defaultEquivalent, modelName, providerShortLabel, type ModelSection } from '../lib/modelSections'
 import { modelProviderPrefix } from '../lib/modelLabels'
@@ -24,10 +25,10 @@ export const DEFAULT_INSIGHTS_SELECTION = '__ciao_insights_default__'
 
 // PWA-facing names; "manual" maps to the BridgeMode "normal" on the backend.
 export const PROVIDER_MODE_OPTIONS = [
-  { value: DEFAULT_MODE_SELECTION, label: 'Automatic (app default)' },
-  { value: 'manual', label: modeLabel('normal') },
-  { value: 'auto', label: modeLabel('auto') },
-  { value: 'bypass', label: modeLabel('bypass') },
+  { value: DEFAULT_MODE_SELECTION, get label() { return t('Automatic (app default)') } },
+  { value: 'manual', get label() { return modeLabel('normal') } },
+  { value: 'auto', get label() { return modeLabel('auto') } },
+  { value: 'bypass', get label() { return modeLabel('bypass') } },
 ]
 
 /**
@@ -196,7 +197,7 @@ export function useProviderChoices(deps: {
     return [
       {
         value: DEFAULT_THINKING_SELECTION,
-        label: 'Automatic (provider default)',
+        label: t('Automatic (provider default)'),
       },
       ...levels.map((level) => ({ value: level, label: level })),
     ]

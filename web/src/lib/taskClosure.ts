@@ -1,3 +1,4 @@
+import { t } from '../i18n'
 import { api } from './api'
 import { taskApiErrorMessage } from './taskBoard'
 import type { Task } from './types'
@@ -34,8 +35,8 @@ export async function markTaskDone(task: Task, workspace: string, resolution: st
 export function taskClosureErrorMessage(e: unknown, kind: TaskClosureKind): string {
   if ((e as { status?: number } | null)?.status === 409) {
     return kind === 'approve'
-      ? 'This task changed since it was read. Check it and approve again.'
-      : 'This task changed since it was read. Check it and try again.'
+      ? t('This task changed since it was read. Check it and approve again.')
+      : t('This task changed since it was read. Check it and try again.')
   }
-  return taskApiErrorMessage(e, kind === 'approve' ? 'Could not approve the task' : 'Could not mark the task done')
+  return taskApiErrorMessage(e, kind === 'approve' ? t('Could not approve the task') : t('Could not mark the task done'))
 }

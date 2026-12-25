@@ -543,7 +543,7 @@ function select(item: UnsureItem): void {
 }
 
 function rowSub(item: UnsureItem): string {
-  const reason = item.reason ? `Unsure because ${item.reason.replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')}` : ''
+  const reason = item.reason ? t('Unsure because {reason}').replace('{reason}', () => item.reason.replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')) : ''
   const chats = unsureSources(item).filter(s => s.kind === 'chat').map(s => (s as { id: string }).id)
   return [reason, chats.join(', ')].filter(Boolean).join(' · ')
 }
@@ -594,8 +594,9 @@ function say(text: string): void {
 function where(): string {
   const item = selected.value
   if (!item) return t('Nothing else is waiting.')
-  if (item.checked) return `Showing an approved item: “${item.title}”.`
-  return `Now ${position.value} of ${waiting.value.length}: “${item.title}”.`
+  if (item.checked) return t('Showing an approved item: “{title}”.').replace('{title}', () => item.title)
+  const values: Record<string, string> = { n: String(position.value), total: String(waiting.value.length), title: item.title }
+  return t('Now {n} of {total}: “{title}”.').replace(/\{(n|total|title)\}/g, (_, key) => values[key])
 }
 
 function ticked(raw: string): string {
@@ -678,8 +679,8 @@ async function decide(op: 'approve' | 'dismiss', item: UnsureItem): Promise<void
   pick('')
   selectedPlace.value = place
   const done = op === 'approve'
-    ? `Approved “${item.title}”. The next Workspace care run saves it.`
-    : `Dismissed “${item.title}”.`
+    ? t('Approved “{title}”. The next Workspace care run saves it.').replace('{title}', () => item.title)
+    : t('Dismissed “{title}”.').replace('{title}', () => item.title)
   notice.value = { text: done, undo: true }
   say(`${done} ${where()}`)
   await settleFocus()
@@ -710,16 +711,17 @@ function skip(): void {
   const at = all.indexOf(item)
   const next = all[(at + 1) % all.length]
   select(next)
-  say(`Skipped. ${where()}`)
+  say(`${t('Skipped.')} ${where()}`)
 }
 
 async function unapprove(item: UnsureItem): Promise<void> {
   const problem = await unsure.act('untick', item)
   if (problem) { notice.value = { text: problem, undo: false }; say(problem); return }
+  const undone = t('Approval undone for “{title}”.').replace('{title}', () => item.title)
   pick(item.raw.replace(/^(\s*[-*]\s*\[)[xX]\]/, '$1 ]'))
-  notice.value = { text: `Approval undone for “${item.title}”.`, undo: false }
+  notice.value = { text: undone, undo: false }
   lastAction.value = null
-  say(`Approval undone for “${item.title}”. ${where()}`)
+  say(`${undone} ${where()}`)
   await settleFocus()
 }
 
@@ -739,7 +741,7 @@ async function undo(): Promise<void> {
   if (problem) { notice.value = { text: problem, undo: false }; say(problem); return }
   lastAction.value = null
   pick(action.raw)
-  const text = action.op === 'approve' ? `Approval undone for “${action.title}”.` : `“${action.title}” is back on the list.`
+  const text = (action.op === 'approve' ? t('Approval undone for “{title}”.') : t('“{title}” is back on the list.')).replace('{title}', () => action.title)
   notice.value = { text, undo: false }
   say(`${text} ${where()}`)
   await nextTick()

@@ -39,9 +39,9 @@ enum ShareItemError: LocalizedError, Equatable {
 
     var errorDescription: String? {
         switch self {
-        case .unreadable: return "Couldn't read it from the app that shared it."
-        case .tooLarge(let limit): return "It's larger than \(limit) MB."
-        case .notAnImage: return "It isn't an image Ciaobot can read."
+        case .unreadable: return tr("Couldn't read it from the app that shared it.")
+        case .tooLarge(let limit): return tr("It's larger than {n} MB.", ["n": limit])
+        case .notAnImage: return tr("It isn't an image Ciaobot can read.")
         }
     }
 }
@@ -77,7 +77,8 @@ enum ShareItemLoader {
             // photo, named as the photo ("IMG_4242.jpg"). Read that once rather
             // than asking Photos to export it again for the data.
             let itemURL = sharedName == nil ? (try? await provider.loadItem(forTypeIdentifier: type)) as? URL : nil
-            let name = sharedName ?? itemURL?.lastPathComponent ?? "Image"
+            let given = sharedName ?? itemURL?.lastPathComponent
+            let name = given ?? "Image"
             do {
                 let data: Data
                 if let read = itemURL.flatMap(readFile) { data = read } else { data = try await loadData(provider, type: type) }
@@ -87,7 +88,7 @@ enum ShareItemLoader {
                    let upload = try? ShareImage.prepare(data, name: name) {
                     return .init(kind: .file(upload, preview: ShareImage.thumbnail(data)))
                 }
-                return .init(kind: .failed(name: name, reason: error.localizedDescription))
+                return .init(kind: .failed(name: given ?? tr("Image"), reason: error.localizedDescription))
             }
         }
         if let fileURL, fileType(provider) == nil { return fileItem(at: fileURL) }
@@ -95,7 +96,7 @@ enum ShareItemLoader {
             return .init(kind: .link(url))
         }
         if let type = fileType(provider) {
-            let name = sharedName ?? "File"
+            let name = sharedName ?? tr("File")
             do {
                 let (data, filename) = try await loadFile(provider, type: type, name: sharedName)
                 let utType = UTType(filenameExtension: (filename as NSString).pathExtension) ?? UTType(type)

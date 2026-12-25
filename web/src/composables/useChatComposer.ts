@@ -1,3 +1,4 @@
+import { t } from '../i18n'
 import { computed, reactive, ref, toValue, watch, nextTick, getCurrentScope, onScopeDispose, type MaybeRefOrGetter, type Ref } from 'vue'
 import {
   importDesktopDrop,
@@ -204,7 +205,7 @@ export function useChatComposer(options: ChatComposerOptions): ChatComposer {
     if (!batches) return fileUploads.value
     let index = store.pendingImagesFor(chatId()).length
     return [...batches.flatMap(batch => batch.images.map((image, i) => ({
-      id: batch.keys[i], label: `Image ${++index}`, image, loaded: batch.loaded, total: batch.total,
+      id: batch.keys[i], label: t('Image {n}').replace('{n}', String(++index)), image, loaded: batch.loaded, total: batch.total,
     }))), ...fileUploads.value]
   })
 
@@ -212,7 +213,7 @@ export function useChatComposer(options: ChatComposerOptions): ChatComposer {
   const imageKeys = new Map<string, number>()
   const imageChips = computed<ImageChip[]>(() => [
     ...store.pendingImagesFor(chatId()).map((ref, i) => ({
-      key: imageKeys.get(ref) ?? ref, source: `/api/images/${ref}`, ref, label: `Image ${i + 1}`,
+      key: imageKeys.get(ref) ?? ref, source: `/api/images/${ref}`, ref, label: t('Image {n}').replace('{n}', String(i + 1)),
     })),
     ...uploads.value.flatMap(upload => upload.image === undefined ? [] : [{
       key: upload.id, source: upload.image, label: upload.label, upload,
@@ -341,7 +342,7 @@ export function useChatComposer(options: ChatComposerOptions): ChatComposer {
         () => readDesktopPaths(grant.grantId, { chatId: id, projectId: projectId || '' }, doFetch))
       // A named file the engine refused is the file's own limit, not an engine
       // fault, so the toast offers no fix chat (as the image path does).
-      for (const failure of result.failures) store.pushErrorToast(`Could not use ${failure.filename}`, failure.error, { noFix: true })
+      for (const failure of result.failures) store.pushErrorToast(t('Could not use {name}').replace('{name}', () => failure.filename), failure.error, { noFix: true })
       if (!result.token) return
       const insert = mountedDrafts.get(id)?.insertPaths ?? (!disposed && id === chatId() ? insertPaths : undefined)
       if (insert) insert(result.token, selection)
@@ -364,7 +365,7 @@ export function useChatComposer(options: ChatComposerOptions): ChatComposer {
   }
 
   function uploadLabel(names: string[]): string {
-    return names.length === 1 ? (names[0] || 'file') : `${names.length} files`
+    return names.length === 1 ? (names[0] || t('file')) : t('{n} files').replace('{n}', String(names.length))
   }
 
   const totalBytes = (files: File[]) => files.reduce((sum, f) => sum + (f.size || 0), 0)
@@ -434,19 +435,19 @@ export function useChatComposer(options: ChatComposerOptions): ChatComposer {
     try {
       await inImageOrder(id, images, progress => store.uploadImagesUnstaged(id, images, progress), stage, reconcile)
     } catch (error) {
-      attachmentError('Could not attach images', errorText(error))
+      attachmentError(t('Could not attach images'), errorText(error))
     }
   }
 
   async function attachDocuments(id: string, documents: File[]): Promise<void> {
     try {
-      if (!toValue(options.vaultFolder)) throw new Error('This project has no folder for uploaded files.')
+      if (!toValue(options.vaultFolder)) throw new Error(t('This project has no folder for uploaded files.'))
       const result = await trackUpload(uploadLabel(documents.map(f => f.name)), totalBytes(documents),
         onProgress => uploadChatAttachments(id, documents, onProgress, postForm))
-      for (const failure of result.failures) attachmentError(`Could not attach ${failure.filename}`, failure.error, { noFix: true })
+      for (const failure of result.failures) attachmentError(t('Could not attach {name}').replace('{name}', () => failure.filename), failure.error, { noFix: true })
       store.addPendingFiles(id, result.files)
     } catch (error) {
-      attachmentError('Could not attach file', errorText(error))
+      attachmentError(t('Could not attach file'), errorText(error))
     }
   }
 
@@ -478,12 +479,12 @@ export function useChatComposer(options: ChatComposerOptions): ChatComposer {
     const reconcile = reserveBatch(id, imageIndices)
     const redeem = () => importDesktopDrop(grant.grantId, { chatId: id, projectId: toValue(options.projectId) || '' }, doFetch)
     const transfer = () => documents.length || !imageIndices.length
-      ? trackUpload(uploadLabel(documents.length ? documents : ['files']), 0, redeem)
+      ? trackUpload(uploadLabel(documents.length ? documents : [t('files')]), 0, redeem)
       : redeem()
     function stage(result: Awaited<ReturnType<typeof redeem>>, keys: number[]) {
       reconcile(result.imageRefs, result.imageSourceIndices, keys)
       for (const failure of result.failures) {
-        attachmentError(`Could not attach ${failure.filename}`, failure.error, { noFix: true })
+        attachmentError(t('Could not attach {name}').replace('{name}', () => failure.filename), failure.error, { noFix: true })
       }
       for (const notice of result.notices) store.pushUploadNotice(notice)
       store.addPendingFiles(id, result.files)
@@ -492,7 +493,7 @@ export function useChatComposer(options: ChatComposerOptions): ChatComposer {
     try {
       await inImageOrder(id, imageIndices.map(() => null), transfer, stage, reconcile)
     } catch (error) {
-      attachmentError('Could not attach file', errorText(error))
+      attachmentError(t('Could not attach file'), errorText(error))
     }
   }
   return {

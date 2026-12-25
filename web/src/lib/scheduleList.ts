@@ -93,7 +93,7 @@ export function scheduleTitle(s: Pick<Schedule, 'title' | 'prompt'>): string {
  */
 export function cadenceBadge(s: Schedule): string {
   if (s.frequency === 'once') return oneOffWhen(s)
-  if (!s.enabled) return 'off'
+  if (!s.enabled) return t('off')
   if (s.frequency === 'interval') return `${s.interval_minutes}m`
   if (s.frequency === 'manual') return '·'
   return scheduleClock(s)

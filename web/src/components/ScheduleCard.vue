@@ -95,8 +95,8 @@ async function toggle() {
     await tasks.updateSchedule(current.schedule_id, { enabled: !current.enabled })
   } catch (err: unknown) {
     error.value = err instanceof Error && err.message
-      ? `Could not ${current.enabled ? 'pause' : 'resume'}: ${err.message}`
-      : `Could not ${current.enabled ? 'pause' : 'resume'} this schedule.`
+      ? (current.enabled ? t('Could not pause: {error}') : t('Could not resume: {error}')).replace('{error}', () => err.message)
+      : current.enabled ? t('Could not pause this schedule.') : t('Could not resume this schedule.')
   }
 }
 </script>

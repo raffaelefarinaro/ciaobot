@@ -13,6 +13,7 @@
  * The proposal queue's "talk about it" is deliberately the other shape — it
  * runs in the background and reports back.
  */
+import { t } from '../i18n'
 import { api } from './api'
 import { readChatDraft, writeChatDraft } from './chatDrafts'
 import { formatFileComments } from './commentContext'
@@ -66,7 +67,7 @@ export async function startFileDiscussion(
   // the user is actually in.
   const general = store.generalProject(target)
   if (!general) {
-    store.pushErrorToast('Cannot start chat', `No General project found in the ${target} workspace.`)
+    store.pushErrorToast(t('Cannot start chat'), t('No General project found in the {workspace} workspace.').replace('{workspace}', () => target))
     return null
   }
   // Resolved before the switch, with the viewer's own resolver, so a file that
@@ -79,7 +80,7 @@ export async function startFileDiscussion(
       identity = (await api.get<{ path: string }>(`/api/workspace-file-path?path=${encodeURIComponent(path)}`)).path
     } catch (e) {
       if (stillCurrent && !stillCurrent()) return null
-      store.pushErrorToast('Could not start discussion', e instanceof Error ? e.message : String(e))
+      store.pushErrorToast(t('Could not start discussion'), e instanceof Error ? e.message : String(e))
       return null
     }
   }
@@ -100,7 +101,7 @@ export async function startFileDiscussion(
       // and the queue row only has a `try/finally` — so an escaping rejection
       // ends the click in an unhandled rejection with nothing on screen.
       store.pushErrorToast(
-        'Could not start discussion',
+        t('Could not start discussion'),
         e instanceof Error ? e.message : String(e),
       )
       return null
@@ -127,7 +128,7 @@ export async function startFileDiscussion(
         // the send was never accepted, including by the deferred send queue.
         if (!accepted && !readChatDraft(id) && !store.messages[id]?.some(m => m.role === 'user')) {
           writeChatDraft(id, seed, undefined, { projectId: general.project_id, workspace: target })
-          if (readChatDraft(id) !== seed) store.pushErrorToast('Question not sent', 'Could not save the question on this device.')
+          if (readChatDraft(id) !== seed) store.pushErrorToast(t('Question not sent'), t('Could not save the question on this device.'))
         }
       }
     }
@@ -166,7 +167,7 @@ export async function startFileDiscussion(
         await store.switchWorkspace(previous)
       }
     }
-    store.pushErrorToast('Could not start discussion', e instanceof Error ? e.message : String(e))
+    store.pushErrorToast(t('Could not start discussion'), e instanceof Error ? e.message : String(e))
     return null
   }
 }

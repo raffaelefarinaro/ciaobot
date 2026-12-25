@@ -1,4 +1,5 @@
 import AppKit
+import CiaobotWidgetData
 import Darwin
 import Foundation
 
@@ -372,29 +373,29 @@ enum TakeoverRefusal {
 
 /// The fixed copy the connection screen shows for each takeover outcome.
 enum TakeoverCopy {
-    static let rolledBack = "Ciaobot could not finish moving into the app, so your existing Ciaobot was restarted unchanged. Use Ciaobot on This Mac to try again."
-    static let connected = "You are connected to your existing Ciaobot as before."
-    static let rollbackFailed = "Keep your existing installation and any backups in place. Contact support for help recovering your workspace."
-    static let stateUnknown = "Ciaobot could not confirm whether the move finished. Keep your existing installation and any backups in place. Use Ciaobot on This Mac to check again."
-    static let checkFailed = "Ciaobot couldn’t verify the installation or any previous upgrade. Keep your existing installation and backups in place."
+    static var rolledBack: String { tr("Ciaobot could not finish moving into the app, so your existing Ciaobot was restarted unchanged. Use Ciaobot on This Mac to try again.") }
+    static var connected: String { tr("You are connected to your existing Ciaobot as before.") }
+    static var rollbackFailed: String { tr("Keep your existing installation and any backups in place. Contact support for help recovering your workspace.") }
+    static var stateUnknown: String { tr("Ciaobot could not confirm whether the move finished. Keep your existing installation and any backups in place. Use Ciaobot on This Mac to check again.") }
+    static var checkFailed: String { tr("Ciaobot couldn’t verify the installation or any previous upgrade. Keep your existing installation and backups in place.") }
     /// A refusal that changed nothing and that a later try may get past.
-    static let retry = "Ciaobot could not be moved into the app just now. Your existing Ciaobot was not changed. Use Ciaobot on This Mac to try again."
+    static var retry: String { tr("Ciaobot could not be moved into the app just now. Your existing Ciaobot was not changed. Use Ciaobot on This Mac to try again.") }
     /// The journal says the move had already completed before this apply.
-    static let alreadyCompleted = "The move into the app had already completed."
+    static var alreadyCompleted: String { tr("The move into the app had already completed.") }
     /// The old install's definition changed while its service was stopped. The
     /// rollback cannot restore it and the move cannot be resumed, so nothing here
     /// offers to continue: the user restores or reinstalls the old install.
-    static let plistChangedWhileStopped = "Your previous Ciaobot was changed while it was stopped, so it could not be restored. Reinstall or restore your previous Ciaobot, or contact support. Your workspace data was not deleted."
+    static var plistChangedWhileStopped: String { tr("Your previous Ciaobot was changed while it was stopped, so it could not be restored. Reinstall or restore your previous Ciaobot, or contact support. Your workspace data was not deleted.") }
     /// The old service is still running and its definition changed before the move began.
-    static let plistChangedWhileRunning = "Your existing Ciaobot changed while the move was starting, so the move did not go ahead. Use Ciaobot on This Mac to try again."
+    static var plistChangedWhileRunning: String { tr("Your existing Ciaobot changed while the move was starting, so the move did not go ahead. Use Ciaobot on This Mac to try again.") }
     /// The old install's Trash step had been offered and the bundled engine did not come up.
-    static let movedNotReady = "Ciaobot moved into the app but could not start, and your existing Ciaobot can no longer be restored. Nothing was deleted. Use Ciaobot on This Mac to try again."
+    static var movedNotReady: String { tr("Ciaobot moved into the app but could not start, and your existing Ciaobot can no longer be restored. Nothing was deleted. Use Ciaobot on This Mac to try again.") }
     /// An older install is still on this Mac but its background service definition
     /// is gone, so it cannot be moved, and setup did not start over it. The card's
     /// next step names the leftovers (`serviceMissingNextStep`).
-    static let serviceMissing = "An older Ciaobot is installed on this Mac, but its background service is missing, so it could not be moved into the app and setup did not start over it. Reinstall it with the Ciaobot 1.10.0 installer and open it once, then use Ciaobot on This Mac to try again. Nothing was changed."
+    static var serviceMissing: String { tr("An older Ciaobot is installed on this Mac, but its background service is missing, so it could not be moved into the app and setup did not start over it. Reinstall it with the Ciaobot 1.10.0 installer and open it once, then use Ciaobot on This Mac to try again. Nothing was changed.") }
     /// The next step when the engine named no leftovers (an older engine's plan).
-    static let serviceMissingFallback = "To start fresh instead, uninstall the old Ciaobot first, then use Ciaobot on This Mac."
+    static var serviceMissingFallback: String { tr("To start fresh instead, uninstall the old Ciaobot first, then use Ciaobot on This Mac.") }
     /// The engine's advice can name several paths; anything longer is cut.
     static let adviceLimit = 1200
 
@@ -415,28 +416,28 @@ enum TakeoverCopy {
     /// The user stopped Ciaobot on This Mac after the Trash step was offered: the
     /// move is not finished, and no engine is started until the next start
     /// resumes it.
-    static let cancelledPastTrash = "Ciaobot moved into the app but did not start, because you stopped Ciaobot on this Mac. Your existing Ciaobot can no longer be restored. Nothing was deleted. Start Ciaobot on This Mac to continue."
+    static var cancelledPastTrash: String { tr("Ciaobot moved into the app but did not start, because you stopped Ciaobot on this Mac. Your existing Ciaobot can no longer be restored. Nothing was deleted. Start Ciaobot on This Mac to continue.") }
 
     static func refused(code: String) -> String {
         switch code {
         case "downgrade":
-            return "The Ciaobot on this Mac is newer than this app's engine, so it stays in place."
+            return tr("The Ciaobot on this Mac is newer than this app's engine, so it stays in place.")
         case "engine_too_old":
-            return "Your existing installation stays in place."
+            return tr("Your existing installation stays in place.")
         case "custom_data_location":
-            return "Your Ciaobot data is kept in a custom location that the app cannot move. The existing Ciaobot stays in place."
+            return tr("Your Ciaobot data is kept in a custom location that the app cannot move. The existing Ciaobot stays in place.")
         case "port_mismatch":
-            return "The existing Ciaobot uses a port the app cannot take over. It stays in place."
+            return tr("The existing Ciaobot uses a port the app cannot take over. It stays in place.")
         case "legacy_desktop", "unknown_program":
-            return "The existing Ciaobot was installed in a way the app cannot take over. It stays in place."
+            return tr("The existing Ciaobot was installed in a way the app cannot take over. It stays in place.")
         case "no_workspace":
-            return "The existing Ciaobot's data could not be found by this app. It stays in place."
+            return tr("The existing Ciaobot's data could not be found by this app. It stays in place.")
         case "unfinished_migration":
-            return "Ciaobot paused the move to protect your workspace."
+            return tr("Ciaobot paused the move to protect your workspace.")
         case "legacy_upgrade_failed":
-            return "Use Ciaobot on This Mac to retry after resolving the issue. If it persists, contact support."
+            return tr("Use Ciaobot on This Mac to retry after resolving the issue. If it persists, contact support.")
         case "upgrade_confirmation_required":
-            return "Your setup or active chats changed. Use Ciaobot on This Mac to review the upgrade again."
+            return tr("Your setup or active chats changed. Use Ciaobot on This Mac to review the upgrade again.")
         case "service_missing":
             return serviceMissing
         case "already_settled":
@@ -454,13 +455,13 @@ enum TakeoverCopy {
         }
     }
 
-    static let doneTitle = "Ciaobot now runs inside this app"
+    static var doneTitle: String { tr("Ciaobot now runs inside this app") }
 
     /// The completed move names the old install the engine left untouched
     /// (in practice the checkout its LaunchAgent still points at).
     static func doneNotice(left: [String]) -> String {
-        if left.count == 1 { return "Your old install at \(left[0]) was left untouched." }
-        return "Your old install was left untouched: " + left.joined(separator: ", ")
+        if left.count == 1 { return tr("Your old install at {path} was left untouched.", ["path": left[0]]) }
+        return tr("Your old install was left untouched: {paths}", ["paths": left.joined(separator: ", ")])
     }
 
     /// The notice for an outcome, or nil when the screen says nothing.
@@ -484,7 +485,7 @@ enum TakeoverCopy {
             }
             return withConnection(text, origin)
         case .rolledBack("legacy_upgrade_failed", let origin, _):
-            return withConnection("Ciaobot restored your previous setup.", origin)
+            return withConnection(tr("Ciaobot restored your previous setup."), origin)
         case .rolledBack(_, let origin, _):
             return withConnection(rolledBack, origin)
         }
@@ -685,7 +686,7 @@ final class EngineTakeover: ObservableObject {
                     return .deferred(origin: oldOrigin(plan))
                 }
                 approvedToken = token
-                checkStatus = "Backing up and upgrading Ciaobot…"
+                checkStatus = tr("Backing up and upgrading Ciaobot…")
             } else if plan.activeChats != 0 {
                 guard !isCancelled(run), windowVisible(), confirmMove(Confirmation(activeChats: plan.activeChats)) else {
                     return .deferred(origin: oldOrigin(plan))
@@ -735,7 +736,7 @@ final class EngineTakeover: ObservableObject {
         // start's resume finishes the move. This is not a bundled-engine failure,
         // so it gets its own code and copy.
         if pastTrash, isCancelled(run) { return .refused(code: "cancelled_past_trash", oldOrigin: nil) }
-        if plan.mayCopyWorkspace { checkStatus = "Verifying Ciaobot and your workspace…" }
+        if plan.mayCopyWorkspace { checkStatus = tr("Verifying Ciaobot and your workspace…") }
         supervisor.start()
         guard await awaitRunning(run), readyWorkspaceMatches(plan) else {
             return await bundledFailed(id: id, plan: plan, run: run, code: "engine_not_ready", pastTrash: pastTrash)
@@ -822,7 +823,7 @@ final class EngineTakeover: ObservableObject {
     /// already handed out, so the old install cannot be made whole, and the bundled
     /// engine is taken forward instead.
     private func rollBack(id: String, plan: TakeoverPlan, code: String, run: Int, message: String = "") async -> Outcome {
-        if plan.mayCopyWorkspace { checkStatus = "Restoring your previous setup…" }
+        if plan.mayCopyWorkspace { checkStatus = tr("Restoring your previous setup…") }
         await stopEngine()
         // A lost answer is asked once more, as finish is. Still lost, the state is
         // unknown: the next launch's resume repairs it, and nothing was trashed,
@@ -843,7 +844,7 @@ final class EngineTakeover: ObservableObject {
             return await bundledTakeover(id: id, plan: plan, run: run, pastTrash: true)
         }
         let detail = answer.reason == "workspace_restore_failed"
-            ? "Ciaobot could not restore the workspace backup."
+            ? tr("Ciaobot could not restore the workspace backup.")
             : ""
         return .refused(code: "rollback_failed", oldOrigin: await answeringOrigin(restoredOrigin(plan)), advice: detail)
     }
@@ -1106,25 +1107,25 @@ final class EngineTakeover: ObservableObject {
             let warning: String
             switch activeChats {
             case 0: warning = ""
-            case 1: warning = "This will interrupt 1 active chat."
-            case 2...: warning = "This will interrupt \(activeChats) active chats."
-            default: warning = "Any active chats will be interrupted."
+            case 1: warning = tr("This will interrupt 1 active chat.")
+            case 2...: warning = tr("This will interrupt {n} active chats.", ["n": activeChats])
+            default: warning = tr("Any active chats will be interrupted.")
             }
             if let version {
                 let safe = version.range(of: #"^1\.[0-9]{1,2}\.[0-9]{1,3}\z"#, options: .regularExpression) != nil
-                title = safe ? "Upgrade Ciaobot \(version)?" : "Upgrade Ciaobot on this Mac?"
-                confirm = "Upgrade now"
-                body = "Ciaobot will back up your workspace, move your setup into this app and verify that it works. If the upgrade fails, Ciaobot will try to restore your previous setup.\n\nYou don’t need to download another version first."
+                title = safe ? tr("Upgrade Ciaobot {version}?", ["version": version]) : tr("Upgrade Ciaobot on this Mac?")
+                confirm = tr("Upgrade now")
+                body = tr("Ciaobot will back up your workspace, move your setup into this app and verify that it works. If the upgrade fails, Ciaobot will try to restore your previous setup.\n\nYou don’t need to download another version first.")
                     + (warning.isEmpty ? "" : "\n\n" + warning)
             } else {
-                title = "Move Ciaobot into the app now?"
-                confirm = "Move Now"
-                body = warning + " Your workspaces, chats, schedules and settings stay where they are."
+                title = tr("Move Ciaobot into the app now?")
+                confirm = tr("Move Now")
+                body = warning + " " + tr("Your workspaces, chats, schedules and settings stay where they are.")
             }
         }
 
         @MainActor func present() -> Bool {
-            EngineLifecycle.presentConfirmation(title: title, body: body, confirm: confirm, cancel: "Later")
+            EngineLifecycle.presentConfirmation(title: title, body: body, confirm: confirm, cancel: tr("Later"))
         }
     }
 

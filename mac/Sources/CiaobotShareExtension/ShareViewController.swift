@@ -54,11 +54,11 @@ final class ShareModel: ObservableObject {
 
     func load() async {
         guard let mailbox else {
-            phase = .failed("This copy of Ciaobot can't receive shares. Install the signed Ciaobot release.")
+            phase = .failed(tr("This copy of Ciaobot can't receive shares. Install the signed Ciaobot release."))
             return
         }
         do { _ = try mailbox.makeFolder(draftID) } catch {
-            phase = .failed("Ciaobot could not prepare the share.")
+            phase = .failed(tr("Ciaobot could not prepare the share."))
             return
         }
         let providers = (context?.inputItems as? [NSExtensionItem] ?? []).flatMap { $0.attachments ?? [] }
@@ -86,11 +86,11 @@ final class ShareModel: ObservableObject {
         mailbox.remove(request.id)
         guard generation == catalogGeneration else { return }
         guard let response else {
-            phase = .failed("Ciaobot did not answer. Open Ciaobot, then share again.")
+            phase = .failed(tr("Ciaobot did not answer. Open Ciaobot, then share again."))
             return
         }
         if response.state == .failed {
-            phase = .failed(response.message ?? "Ciaobot could not list your servers.")
+            phase = .failed(response.message ?? tr("Ciaobot could not list your servers."))
             return
         }
         servers = response.servers ?? []
@@ -131,21 +131,21 @@ final class ShareModel: ObservableObject {
             // The chat exists and the message may have gone out: no retry
             // from here, or it could arrive twice.
             mailbox.remove(draftID)
-            phase = .failed(response?.message ?? "Ciaobot could not send this.")
+            phase = .failed(response?.message ?? tr("Ciaobot could not send this."))
         case .failed?:
             // Nothing was sent. Keep the sheet and the staged files so the
             // person sees what failed and can retry.
             mailbox.resetForRetry(draftID)
             failures = response?.failures ?? []
-            problemAfterFailure = response?.message ?? "Ciaobot could not send this."
+            problemAfterFailure = response?.message ?? tr("Ciaobot could not send this.")
             phase = .ready
         default:
             if exchange.accepted {
-                phase = .failed("Ciaobot is still sending this. Check the chat in Ciaobot before sharing again.")
+                phase = .failed(tr("Ciaobot is still sending this. Check the chat in Ciaobot before sharing again."))
             } else {
                 // Never picked up: withdraw it so a later launch cannot send it.
                 mailbox.remove(draftID)
-                phase = .failed("Ciaobot did not answer. Open Ciaobot, then share again.")
+                phase = .failed(tr("Ciaobot did not answer. Open Ciaobot, then share again."))
             }
         }
     }
@@ -230,7 +230,7 @@ struct ShareView: View {
         case .failed(let message):
             Label(message, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
         case .sent(let notices):
-            Label("Sent to Ciaobot.", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+            Label(tr("Sent to Ciaobot."), systemImage: "checkmark.circle.fill").foregroundStyle(.green)
             ForEach(notices, id: \.self) { Text($0).font(.callout).foregroundStyle(.secondary) }
         default:
             form
@@ -239,7 +239,7 @@ struct ShareView: View {
 
     private var form: some View {
         VStack(alignment: .leading, spacing: 10) {
-            TextField("Add a message (optional)", text: $model.note, axis: .vertical)
+            TextField(tr("Add a message (optional)"), text: $model.note, axis: .vertical)
                 .lineLimit(3...8)
                 .textFieldStyle(.roundedBorder)
             if !model.items.isEmpty {
@@ -253,15 +253,15 @@ struct ShareView: View {
                 .frame(maxHeight: 180)
             }
             if ShareDraft.promptCharacters(items: model.items, note: model.note) > ShareLimits.maxPromptCharacters {
-                Text("The text is too long to send in one message. Shorten it or remove some items.")
+                Text(tr("The text is too long to send in one message. Shorten it or remove some items."))
                     .font(.callout).foregroundStyle(.orange)
             }
             if model.items.contains(where: \.isFailed) {
-                Text("Remove the items Ciaobot could not read to send the rest.")
+                Text(tr("Remove the items Ciaobot could not read to send the rest."))
                     .font(.callout).foregroundStyle(.orange)
             }
             if model.servers.count > 1 {
-                Picker("Server", selection: Binding(get: { model.serverID }, set: { model.selectServer($0) })) {
+                Picker(tr("Server"), selection: Binding(get: { model.serverID }, set: { model.selectServer($0) })) {
                     ForEach(model.servers) { Text($0.label).tag(Optional($0.id)) }
                 }
                 .disabled(model.phase != .ready)
@@ -269,9 +269,9 @@ struct ShareView: View {
             if let problem = model.problem {
                 Label(problem, systemImage: "person.crop.circle.badge.exclamationmark").foregroundStyle(.orange)
             } else if model.phase == .connecting || model.phase == .loading {
-                Text("Asking Ciaobot for your projects…").font(.callout).foregroundStyle(.secondary)
+                Text(tr("Asking Ciaobot for your projects…")).font(.callout).foregroundStyle(.secondary)
             } else {
-                Picker("Project", selection: $model.projectID) {
+                Picker(tr("Project"), selection: $model.projectID) {
                     ForEach(workspaces, id: \.self) { workspace in
                         Section(workspace) {
                             ForEach(model.projects.filter { $0.workspace == workspace }) {
@@ -288,7 +288,7 @@ struct ShareView: View {
                     Text("\(failure.name): \(failure.reason)").font(.callout).foregroundStyle(.secondary)
                 }
             }
-            Text("Starts a new chat. The agent runs on the server you choose.")
+            Text(tr("Starts a new chat. The agent runs on the server you choose."))
                 .font(.footnote).foregroundStyle(.secondary)
         }
     }
@@ -298,13 +298,13 @@ struct ShareView: View {
             Spacer()
             switch model.phase {
             case .sent(let notices) where !notices.isEmpty:
-                Button("Done") { model.finish() }.keyboardShortcut(.defaultAction)
+                Button(tr("Done")) { model.finish() }.keyboardShortcut(.defaultAction)
             case .sent:
                 EmptyView()
             default:
-                Button(model.phase == .sending ? "Close" : "Cancel") { model.cancel() }
+                Button(model.phase == .sending ? tr("Close") : tr("Cancel")) { model.cancel() }
                     .keyboardShortcut(.cancelAction)
-                Button(model.phase == .sending ? "Sending…" : "Send") { Task { await model.send() } }
+                Button(model.phase == .sending ? tr("Sending…") : tr("Send")) { Task { await model.send() } }
                     .keyboardShortcut(.defaultAction)
                     .disabled(!model.canSend)
             }
@@ -335,8 +335,8 @@ private struct ItemRow: View {
             Spacer()
             Button(action: remove) { Image(systemName: "xmark.circle.fill") }
                 .buttonStyle(.borderless)
-                .help("Remove")
-                .accessibilityLabel("Remove \(item.title)")
+                .help(tr("Remove"))
+                .accessibilityLabel(tr("Remove {name}", ["name": item.title]))
         }
     }
 

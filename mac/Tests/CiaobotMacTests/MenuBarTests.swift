@@ -330,6 +330,37 @@ final class MenuBarTests: XCTestCase {
     private let origin = Origin("http://127.0.0.1:8443")!
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
 
+    func testLanguageChangeRebuildsTheTrayAndRefreshesItsSettingsText() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
+        let factory = FakeStatusItemFactory()
+        let login = FakeLoginItem(.unavailable(LoginItemUnavailability(reason: "Not installed.")))
+        let controller = MenuBarController(
+            status: AppSessionStatus(), statusItemFactory: factory, image: nil,
+            openWindow: {}, quit: {}, loginItem: login, menuBarDefaults: defaults
+        )
+        controller.start()
+        defer { controller.stop() }
+        drainMenuUpdates()
+        let before = try XCTUnwrap(factory.items.first?.menu?.items.first)
+        let refreshes = login.refreshCount
+        var pageUpdates = 0
+        let subscription = controller.deviceSettingsChanges.sink { pageUpdates += 1 }
+        defer { subscription.cancel() }
+
+        NotificationCenter.default.post(name: NativeLanguage.changed, object: nil)
+
+        let after = try XCTUnwrap(factory.items.first?.menu?.items.first)
+        XCTAssertFalse(before === after)
+        XCTAssertEqual(before.title, after.title)
+        XCTAssertGreaterThan(login.refreshCount, refreshes)
+        XCTAssertGreaterThan(pageUpdates, 0)
+
+        controller.stop()
+        pageUpdates = 0
+        NotificationCenter.default.post(name: NativeLanguage.changed, object: nil)
+        XCTAssertEqual(pageUpdates, 0)
+    }
+
     // MARK: - Connection state
 
     func testConnectedSettingsOpensWindowAndDisconnectedSettingsKeepsRecovery() throws {

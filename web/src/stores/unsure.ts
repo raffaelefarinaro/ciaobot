@@ -1,3 +1,4 @@
+import { t } from '../i18n'
 import { defineStore } from 'pinia'
 import { ref, watch } from 'vue'
 import { api } from '../lib/api'
@@ -8,7 +9,7 @@ import { CARE_SCHEDULE_PREFIX } from '../lib/automationWorkspace'
 
 export async function readUnsureList(workspace: string): Promise<UnsureList> {
   const list = await api.get<UnsureList>(`/api/memory/unsure?workspace=${encodeURIComponent(workspace)}`)
-  if (list.workspace !== workspace) throw new Error('The workspace changed. Reload the list.')
+  if (list.workspace !== workspace) throw new Error(t('The workspace changed. Reload the list.'))
   return list
 }
 
@@ -93,7 +94,7 @@ export const useUnsureStore = defineStore('unsure', () => {
       const code = ((cause as { payload?: { code?: string } }).payload ?? {}).code
       if (code === 'line_changed') {
         await load(ws)
-        return 'The list changed since this page read it, so nothing was changed. It has been read again.'
+        return t('The list changed since this page read it, so nothing was changed. It has been read again.')
       }
       // Every other refusal (care running, busy, not a plain file) says why in
       // the engine's own words.

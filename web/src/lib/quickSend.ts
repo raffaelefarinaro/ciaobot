@@ -7,6 +7,7 @@
  * HTTP, so the caller learns whether the engine accepted it. A failed send keeps
  * the created chat and the items already uploaded into it in `draft.quickRetry`.
  */
+import { t } from '../i18n'
 import {
   importDesktopDrop,
   postFormWithProgress,
@@ -71,7 +72,7 @@ interface QuickUpload {
 }
 
 function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : 'The request failed.'
+  return error instanceof Error ? error.message : t('The request failed.')
 }
 
 function chatGone(error: unknown): boolean {
@@ -101,7 +102,7 @@ async function uploadDraftItems(ctx: Pick<QuickSendContext, 'store' | 'trackUplo
     return response
   }
   const failed = (name: string, reason: string) => {
-    if (result.ok) result.error = `Could not attach ${name}. ${reason}`
+    if (result.ok) result.error = t('Could not attach {name}. {reason}').replace(/\{(name|reason)\}/g, (_, key) => key === 'name' ? name : reason)
     result.ok = false
   }
   for (const item of items) {
@@ -110,30 +111,30 @@ async function uploadDraftItems(ctx: Pick<QuickSendContext, 'store' | 'trackUplo
       if (item.file && item.image) {
         const file = item.file
         const upload = await trackUpload(item, file.size, onProgress => store.uploadImagesUnstaged(retry.chatId, [file], onProgress))
-        result.notices.push(...upload.notices.map(notice => `${notice.filename} attached as a file: ${notice.message}`))
+        result.notices.push(...upload.notices.map(notice => t('{name} attached as a file: {message}').replace(/\{(name|message)\}/g, (_, key) => key === 'name' ? notice.filename : notice.message)))
         if (upload.failures.length) failed(upload.failures[0].filename, upload.failures[0].error)
-        else if (upload.refs.length + upload.files.length !== 1) failed(item.name, 'The upload did not finish.')
+        else if (upload.refs.length + upload.files.length !== 1) failed(item.name, t('The upload did not finish.'))
         else retry.uploaded[item.id] = { imageRefs: upload.refs, files: upload.files }
       } else if (item.file) {
         const file = item.file
         const upload = await trackUpload(item, file.size, onProgress => uploadChatAttachments(retry.chatId, [file], onProgress, watchedPost))
         if (upload.failures.length) failed(upload.failures[0].filename, upload.failures[0].error)
-        else if (!upload.files.length) failed(item.name, 'The upload did not finish.')
+        else if (!upload.files.length) failed(item.name, t('The upload did not finish.'))
         else retry.uploaded[item.id] = { imageRefs: [], files: upload.files }
       } else if (item.grantId) {
         const grantId = item.grantId
         const upload = await trackUpload(item, 0, () => importDesktopDrop(grantId, { chatId: retry.chatId, projectId }, watchedFetch))
-        result.notices.push(...upload.notices.map(notice => `${notice.filename} attached as a file: ${notice.message}`))
+        result.notices.push(...upload.notices.map(notice => t('{name} attached as a file: {message}').replace(/\{(name|message)\}/g, (_, key) => key === 'name' ? notice.filename : notice.message)))
         if (upload.failures.length) failed(upload.failures[0].filename, upload.failures[0].error)
-        else if (!upload.imageRefs.length && !upload.files.length) failed(item.name || 'images', 'Drop the files again.')
+        else if (!upload.imageRefs.length && !upload.files.length) failed(item.name || t('images'), t('Drop the files again.'))
         if (upload.imageRefs.length || upload.files.length) retry.uploaded[item.id] = upload
-      } else failed(item.name, 'Drop the files again.')
+      } else failed(item.name, t('Drop the files again.'))
     } catch (error) {
       noteStatus((error as { status?: number } | null)?.status)
-      failed(item.name || 'images', errorText(error))
+      failed(item.name || t('images'), errorText(error))
     }
   }
-  if (result.signInRequired) result.error = 'Sign in to Ciaobot to send.'
+  if (result.signInRequired) result.error = t('Sign in to Ciaobot to send.')
   return result
 }
 
@@ -199,7 +200,7 @@ export async function quickSend(ctx: QuickSendContext): Promise<void> {
         const chat = await store.createChat(projectId, undefined, undefined, runtime, { deferOpen: true })
         draft.quickRetry = { chatId: chat.chat_id, projectId, runtimeKey, uploaded: {} }
         retry = draft.quickRetry
-      } catch (error) { return ctx.fail(`Could not start the chat. ${errorText(error)}`) }
+      } catch (error) { return ctx.fail(`${t('Could not start the chat.')} ${errorText(error)}`) }
     }
     // A retry can still convert a photo to a file. Reconcile before reading
     // the numbered prompt and collecting refs in the tray's final order.
@@ -208,11 +209,11 @@ export async function quickSend(ctx: QuickSendContext): Promise<void> {
     if (upload.chatGone && reused && attempt === 0) { draft.quickRetry = null; continue }
     if (upload.signInRequired) window.dispatchEvent(new Event(QUICK_SIGN_IN_REQUIRED_EVENT))
     if (!upload.ok) return ctx.fail(upload.error)
-    if (draft.reviewImages) return ctx.fail('Review the attachments and try again.')
+    if (draft.reviewImages) return ctx.fail(t('Review the attachments and try again.'))
     const items = draft.staged.slice()
     const text = draft.prompt
     const attachments = items.map(item => retry.uploaded[item.id])
-    if (draft.quickRetry !== retry || attachments.some(item => !item)) return ctx.fail('Review the attachments and try again.')
+    if (draft.quickRetry !== retry || attachments.some(item => !item)) return ctx.fail(t('Review the attachments and try again.'))
     try {
       await store.submitPrompt(retry.chatId, trimPrompt(text), {
         imageRefs: attachments.flatMap(item => item.imageRefs),
@@ -220,7 +221,7 @@ export async function quickSend(ctx: QuickSendContext): Promise<void> {
       })
     } catch (error) {
       if (reused && attempt === 0 && chatGone(error)) { draft.quickRetry = null; continue }
-      return ctx.fail(`Message not sent. ${errorText(error)}`)
+      return ctx.fail(`${t('Message not sent.')} ${errorText(error)}`)
     }
     draft.staged = draft.staged.filter(item => !items.includes(item))
     draft.quickRetry = null
@@ -228,5 +229,5 @@ export async function quickSend(ctx: QuickSendContext): Promise<void> {
     ctx.created(retry.chatId)
     return
   }
-  ctx.fail('Message not sent. The chat is no longer available.')
+  ctx.fail(t('Message not sent. The chat is no longer available.'))
 }

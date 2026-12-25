@@ -160,7 +160,7 @@ let renameChatId: string | undefined
 
 const triggerLabel = computed(() => [
   t('More chat actions'),
-  inbox.count > 0 ? `${inbox.count} unread notifications` : '',
+  inbox.count > 0 ? t(inbox.count === 1 ? '1 unread notifications' : '{n} unread notifications').replace('{n}', String(inbox.count)) : '',
 ].filter(Boolean).join(', '))
 
 // Choosing Notifications closes the menu. Reka would then return focus to the

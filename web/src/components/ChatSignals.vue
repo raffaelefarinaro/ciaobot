@@ -112,7 +112,7 @@ const working = computed(() => store.chatReplyPending(props.chatId))
 const workingTitle = computed(() => {
   const n = store.chatRunningAgents(props.chatId)
   if (store.isChatStreaming(props.chatId) || !n) return t('Working')
-  return `${n} subagent${n === 1 ? '' : 's'} running`
+  return n === 1 ? t('1 subagent running') : t('{n} subagents running').replace('{n}', String(n))
 })
 const chat = computed(() => store.chats.find(c => c.chat_id === props.chatId))
 const retryPending = computed(() => Boolean(chat.value && hasAutomaticRetry(chat.value)))
@@ -156,12 +156,12 @@ const scheduleSummary = computed(
 )
 const scheduleTitle = computed(() => {
   if (!scheduleSummary.value) return ''
-  const label = scheduleSummary.value.count > 1
-    ? `${scheduleSummary.value.count} automations`
-    : 'An automation'
-  return scheduleSummary.value.running
-    ? `${label} running in this chat`
-    : `${label} attached to this chat (paused)`
+  const { count, running } = scheduleSummary.value
+  if (count > 1) {
+    return (running ? t('{n} automations running in this chat') : t('{n} automations attached to this chat (paused)'))
+      .replace('{n}', String(count))
+  }
+  return running ? t('An automation running in this chat') : t('An automation attached to this chat (paused)')
 })
 </script>
 

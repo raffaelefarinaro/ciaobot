@@ -1,3 +1,4 @@
+import CiaobotWidgetData
 import Combine
 import Foundation
 import WebKit
@@ -113,18 +114,18 @@ enum LocalSignInForgetFlow {
 enum PersistentSignInCopy {
     static func explanation(origin: Origin?, persistentAvailable: Bool, registryAvailable: Bool) -> String {
         guard let origin else {
-            return "Persistent sign-in applies only to HTTPS addresses on macOS 14 or later."
+            return tr("Persistent sign-in applies only to HTTPS addresses on macOS 14 or later.")
         }
         if !origin.usesTLS {
-            return "Persistent sign-in is HTTPS-only. This address uses an in-memory store that is discarded when the app quits."
+            return tr("Persistent sign-in is HTTPS-only. This address uses an in-memory store that is discarded when the app quits.")
         }
         if !persistentAvailable {
-            return "Persistent sign-in requires macOS 14 or later. This session stays in memory."
+            return tr("Persistent sign-in requires macOS 14 or later. This session stays in memory.")
         }
         if !registryAvailable {
-            return "The saved sign-in list on this Mac could not be used, so this session stays in memory. Persistent sign-in stays unavailable until the list is repaired. Do not delete it: it is the only record of the saved sign-ins this app can remove."
+            return tr("The saved sign-in list on this Mac could not be used, so this session stays in memory. Persistent sign-in stays unavailable until the list is repaired. Do not delete it: it is the only record of the saved sign-ins this app can remove.")
         }
-        return "Stores this server’s sign-in in its own WebKit store, keyed by scheme, host, and port. Another address gets a separate store, and a saved session is used only when this option is on for the launch."
+        return tr("Stores this server’s sign-in in its own WebKit store, keyed by scheme, host, and port. Another address gets a separate store, and a saved session is used only when this option is on for the launch.")
     }
 }
 

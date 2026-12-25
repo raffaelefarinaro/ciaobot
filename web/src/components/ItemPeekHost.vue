@@ -17,6 +17,7 @@
 import { computed, defineAsyncComponent, inject, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { routerKey } from 'vue-router'
 import TaskWorkspaceSurface from './TaskWorkspaceSurface.vue'
+import { t } from '../i18n'
 import { useOverlayBackEntry } from '../composables/useOverlayBackEntry'
 import { useItemPeekStore } from '../stores/itemPeek'
 import { useProjectStore } from '../stores/projects'
@@ -162,7 +163,7 @@ onBeforeUnmount(() => {
   />
   <Teleport :to="portalTarget">
     <div v-if="scheduleTarget" class="peek-backdrop">
-      <div ref="dialog" class="peek-dialog" role="dialog" aria-modal="true" aria-label="Automation" tabindex="-1">
+      <div ref="dialog" class="peek-dialog" role="dialog" aria-modal="true" :aria-label="t('Automation')" tabindex="-1">
         <SchedulePanel
           :key="`${scheduleTarget.kind}:${scheduleTarget.workspace}:${scheduleTarget.id}`"
           ref="surface"

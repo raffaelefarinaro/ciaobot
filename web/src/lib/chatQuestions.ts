@@ -1,3 +1,5 @@
+import { t } from '../i18n'
+
 // Parsing for the two question cards the chat can show: the provider's
 // AskUserQuestion picker and the engine's image-capability prompt. Pure
 // transforms over raw event payloads — the live state (`activeQuestions`,
@@ -146,25 +148,25 @@ export function questionAnswerError(
   if (!values.length) {
     if (multi) {
       if ((question.minItems ?? 0) > 0) {
-        return `Choose at least ${question.minItems} item${question.minItems === 1 ? '' : 's'}.`
+        return question.minItems === 1 ? t('Choose at least 1 item.') : t('Choose at least {n} items.').replace('{n}', String(question.minItems))
       }
       if (question.required === false || question.minItems === 0) return null
-      return 'This field is required.'
+      return t('This field is required.')
     }
-    return question.required === false ? null : 'This field is required.'
+    return question.required === false ? null : t('This field is required.')
   }
-  if (!multi && values.length > 1) return 'Choose one answer.'
+  if (!multi && values.length > 1) return t('Choose one answer.')
 
   if (multi) {
     if (question.minItems !== undefined && values.length < question.minItems) {
-      return `Choose at least ${question.minItems} item${question.minItems === 1 ? '' : 's'}.`
+      return question.minItems === 1 ? t('Choose at least 1 item.') : t('Choose at least {n} items.').replace('{n}', String(question.minItems))
     }
     if (question.maxItems !== undefined && values.length > question.maxItems) {
-      return `Choose at most ${question.maxItems} item${question.maxItems === 1 ? '' : 's'}.`
+      return question.maxItems === 1 ? t('Choose at most 1 item.') : t('Choose at most {n} items.').replace('{n}', String(question.maxItems))
     }
     if (question.custom === false || !question.allowOther) {
       const allowed = allowedOptionValues(question)
-      if (values.some(value => !allowed.has(value))) return 'Choose one of the available options.'
+      if (values.some(value => !allowed.has(value))) return t('Choose one of the available options.')
     }
     return null
   }
@@ -172,56 +174,56 @@ export function questionAnswerError(
   const value = values[0] ?? ''
   if (question.custom === false || !question.allowOther) {
     const allowed = allowedOptionValues(question)
-    if (allowed.size && !allowed.has(value)) return 'Choose one of the available options.'
+    if (allowed.size && !allowed.has(value)) return t('Choose one of the available options.')
   }
   if (question.type === 'number' || question.type === 'integer') {
     const number = Number(value)
-    if (!Number.isFinite(number)) return 'Enter a valid number.'
-    if (question.type === 'integer' && !Number.isInteger(number)) return 'Enter a whole number.'
+    if (!Number.isFinite(number)) return t('Enter a valid number.')
+    if (question.type === 'integer' && !Number.isInteger(number)) return t('Enter a whole number.')
     if (question.minimum !== undefined && number < question.minimum) {
-      return `Enter a number of at least ${question.minimum}.`
+      return t('Enter a number of at least {n}.').replace('{n}', String(question.minimum))
     }
     if (question.maximum !== undefined && number > question.maximum) {
-      return `Enter a number no greater than ${question.maximum}.`
+      return t('Enter a number no greater than {n}.').replace('{n}', String(question.maximum))
     }
     return null
   }
   if (question.type === 'boolean') {
     const normalized = value.trim().toLowerCase()
     if (!['true', 'false', '1', '0', 'yes', 'no', 'on', 'off'].includes(normalized)) {
-      return 'Choose Yes or No.'
+      return t('Choose Yes or No.')
     }
     return null
   }
 
   if (question.minLength !== undefined && value.length < question.minLength) {
-    return `Use at least ${question.minLength} character${question.minLength === 1 ? '' : 's'}.`
+    return question.minLength === 1 ? t('Use at least 1 character.') : t('Use at least {n} characters.').replace('{n}', String(question.minLength))
   }
   if (question.maxLength !== undefined && value.length > question.maxLength) {
-    return `Use at most ${question.maxLength} character${question.maxLength === 1 ? '' : 's'}.`
+    return question.maxLength === 1 ? t('Use at most 1 character.') : t('Use at most {n} characters.').replace('{n}', String(question.maxLength))
   }
   if (question.pattern) {
     try {
-      if (!new RegExp(question.pattern).test(value)) return 'Enter a value in the requested format.'
+      if (!new RegExp(question.pattern).test(value)) return t('Enter a value in the requested format.')
     } catch {
-      return 'This field has an invalid format.'
+      return t('This field has an invalid format.')
     }
   }
   if (question.format === 'email' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) {
-    return 'Enter a valid email address.'
+    return t('Enter a valid email address.')
   }
   if (question.format === 'uri') {
     try {
-      if (!new URL(value).protocol) return 'Enter a valid absolute URI.'
+      if (!new URL(value).protocol) return t('Enter a valid absolute URI.')
     } catch {
-      return 'Enter a valid absolute URI.'
+      return t('Enter a valid absolute URI.')
     }
   }
   if (question.format === 'date' && !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
-    return 'Enter a valid date.'
+    return t('Enter a valid date.')
   }
   if (question.format === 'date-time' && Number.isNaN(Date.parse(value))) {
-    return 'Enter a valid date and time.'
+    return t('Enter a valid date and time.')
   }
   return null
 }
@@ -273,6 +275,7 @@ export function parseQuestions(
       // the turn and the provider still receives the native request id.
       return [{
         id: '__freeform__',
+        // English: the prompt goes back to the model with the answer. The card translates it.
         question: 'The model needs your input. Enter a response to continue.',
         header: 'Response',
         multiSelect: false,

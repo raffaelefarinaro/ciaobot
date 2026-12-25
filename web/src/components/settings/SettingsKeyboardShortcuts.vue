@@ -96,7 +96,7 @@ const error = ref('')
 const captureError = ref('')
 const captureId = ref<ShortcutId | null>(null)
 
-onMounted(() => { void load().catch(() => { error.value = 'Could not load keyboard settings.' }) })
+onMounted(() => { void load().catch(() => { error.value = t('Could not load keyboard settings.') }) })
 onMounted(() => window.addEventListener('keydown', onCaptureKeydown, true))
 onBeforeUnmount(() => window.removeEventListener('keydown', onCaptureKeydown, true))
 
@@ -132,7 +132,7 @@ function onCaptureKeydown(event: KeyboardEvent): void {
   if (!binding) return
   const conflict = shortcutIds.find(id => id !== captureId.value && effectiveBinding(settings.value, id, shortcutProfile) === binding)
   if (conflict) {
-    captureError.value = `That shortcut is already assigned to ${SHORTCUT_LABELS[conflict]}. Choose another key.`
+    captureError.value = t('That shortcut is already assigned to {action}. Choose another key.').replace('{action}', () => shortcutLabel(conflict))
     return
   }
   void setBinding(captureId.value, binding)
@@ -144,7 +144,7 @@ async function update(patch: Partial<KeyboardSettings>): Promise<void> {
   pending.value = true
   error.value = ''
   try { await save(patch) } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : 'Could not save keyboard settings.'
+    error.value = cause instanceof Error ? cause.message : t('Could not save keyboard settings.')
   } finally { pending.value = false }
 }
 

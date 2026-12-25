@@ -99,6 +99,12 @@ final class WidgetFeed {
         Timer.publish(every: 60, on: .main, in: .common).autoconnect().sink { [weak self] _ in self?.refreshPinned() }.store(in: &subscriptions)
         NotificationCenter.default.publisher(for: UserDefaultsHostListStore.changed)
             .sink { [weak self] _ in self?.publishCurrent() }.store(in: &subscriptions)
+        NotificationCenter.default.publisher(for: NativeLanguage.changed)
+            .sink { [weak self] _ in
+                // The snapshot stores the "This Mac" label as text.
+                self?.publishCurrent()
+                self?.reload()
+            }.store(in: &subscriptions)
         list.statePublisher.combineLatest(activity.statePublisher, session.$connection)
             .sink { [weak self, weak session] list, activity, _ in
                 self?.update(list: list, activity: activity, origin: session?.currentOrigin?.canonicalKey)
@@ -317,8 +323,8 @@ final class WidgetFeed {
         var server: WidgetServerChoice?
         if let currentOrigin, let origin = Origin(currentOrigin) {
             let local = ServerSwitchChoices.isThisMac(origin, ownPorts: ownPorts(), localAvailable: localAvailable)
-            content.serverLabel = local ? "This Mac" : hosts?.hosts.first { $0.origin == currentOrigin }?.label
-            server = local ? .thisMac : WidgetServerChoice(origin: currentOrigin, label: content.serverLabel ?? "Current server")
+            content.serverLabel = local ? tr("This Mac") : hosts?.hosts.first { $0.origin == currentOrigin }?.label
+            server = local ? .thisMac : WidgetServerChoice(origin: currentOrigin, label: content.serverLabel ?? tr("Current server"))
         } else if content.status == .closed {
             server = published?.quickActionServer
         }
@@ -386,7 +392,7 @@ final class WidgetFeed {
         func rows(_ chats: [MenubarChat], section: WidgetChat.Section) -> [WidgetChat] {
             chats.lazy.filter { WidgetLink.isValidChatID($0.chatID) }.prefix(2).map { chat in
                 let title = MenuTextSanitizer.sanitize(
-                    chat.title, limit: 96, fallback: "Untitled chat"
+                    chat.title, limit: 96, fallback: tr("Untitled chat")
                 )
                 let project = chat.projectName.map { MenuTextSanitizer.sanitize($0, limit: 48, fallback: "") }
                 return WidgetChat(id: chat.chatID, title: title, section: section, project: project)
@@ -395,7 +401,7 @@ final class WidgetFeed {
         let label = workspace?.name ?? (list.multipleWorkspaces || TrayChatList.servesMultipleWorkspaces(list)
             ? nil : chats.first?.workspace)
         var content = WidgetContent(
-            status: .ready, workspace: label.map { MenuTextSanitizer.sanitize($0, limit: 48, fallback: "Workspace") },
+            status: .ready, workspace: label.map { MenuTextSanitizer.sanitize($0, limit: 48, fallback: tr("Workspace")) },
             rows: rows(needsYou, section: .needsYou) + rows(unread, section: .unread) + rows(working, section: .working)
                 + rows(earlier, section: .earlier),
             workingKnown: activity?.isLive(for: list.origin) == true,

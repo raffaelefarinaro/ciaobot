@@ -1,3 +1,5 @@
+import { t } from '../i18n'
+
 // The notification inbox projection: plain source snapshots in, stable rows,
 // sections, a distinct-item count and a source-health summary out.
 //
@@ -203,11 +205,11 @@ function chatRow(c: ChatCandidate, freshness: 'fresh' | 'stale'): NotificationRo
 
   let reason: string
   if (needsYou) {
-    if (c.needsInput) reason = c.pendingQuestion || 'Waiting for your answer or approval'
-    else if (c.failed) reason = 'The last turn failed'
-    else reason = 'A delegated task is waiting for you'
+    if (c.needsInput) reason = c.pendingQuestion || t('Waiting for your answer or approval')
+    else if (c.failed) reason = t('The last turn failed')
+    else reason = t('A delegated task is waiting for you')
   } else {
-    reason = c.snippet || 'New reply'
+    reason = c.snippet || t('New reply')
   }
 
   const row: NotificationRow = {
@@ -216,7 +218,7 @@ function chatRow(c: ChatCandidate, freshness: 'fresh' | 'stale'): NotificationRo
     section: needsYou ? 'needsYou' : 'newReplies',
     urgency: needsYou ? (c.needsInput ? 'input' : 'failure') : 'reply',
     source: 'chats',
-    title: plainText(c.title, Number.MAX_SAFE_INTEGER) || 'Untitled chat',
+    title: plainText(c.title, Number.MAX_SAFE_INTEGER) || t('Untitled chat'),
     reason: plainText(reason, REASON_MAX),
     destination: { kind: 'chat', chatId: c.chatId },
     unread: c.unread,
@@ -258,8 +260,8 @@ function operatorRow(o: OperatorCandidate, freshness: 'fresh' | 'stale'): Notifi
       section: 'needsYou',
       urgency: 'failure',
       source: 'operator',
-      title: plainText(`All workspaces: ${o.title}`, Number.MAX_SAFE_INTEGER),
-      reason: 'All workspaces. Open Home to fire or dismiss them.',
+      title: plainText(t('All workspaces: {title}').replace('{title}', () => o.title), Number.MAX_SAFE_INTEGER),
+      reason: t('All workspaces. Open Home to fire or dismiss them.'),
       destination: { kind: 'home-notice', noticeKey: actionNoticeKey(o.workspace, o.id) },
       unread: false,
       freshness,
@@ -287,9 +289,9 @@ function coveredByMissedAggregate(s: ScheduleCandidate): boolean {
 
 function automationRow(s: ScheduleCandidate, freshness: 'fresh' | 'stale'): NotificationRow {
   const reason =
-    s.lastStatus === 'missing-chat' ? 'Its chat was deleted, so it is turned off.'
-    : s.lastStatus === 'error' ? 'The last run failed.'
-    : 'It did not run when expected.'
+    s.lastStatus === 'missing-chat' ? t('Its chat was deleted, so it is turned off.')
+    : s.lastStatus === 'error' ? t('The last run failed.')
+    : t('It did not run when expected.')
   return {
     key: `schedule:${s.scheduleId}`,
     kind: 'automation-attention',
@@ -304,16 +306,16 @@ function automationRow(s: ScheduleCandidate, freshness: 'fresh' | 'stale'): Noti
   }
 }
 
-function taskReviewRow(t: TaskReviewCandidate, ws: string, freshness: 'fresh' | 'stale'): NotificationRow {
+function taskReviewRow(task: TaskReviewCandidate, ws: string, freshness: 'fresh' | 'stale'): NotificationRow {
   return {
-    key: `task:${ws}:${t.taskId}`,
+    key: `task:${ws}:${task.taskId}`,
     kind: 'task-review',
     section: 'toReview',
     urgency: 'review',
     source: 'chats',
-    title: plainText(t.title, Number.MAX_SAFE_INTEGER),
-    reason: 'The agent says it is done. Approve or send it back.',
-    destination: { kind: 'task', taskId: t.taskId },
+    title: plainText(task.title, Number.MAX_SAFE_INTEGER),
+    reason: t('The agent says it is done. Approve or send it back.'),
+    destination: { kind: 'task', taskId: task.taskId },
     unread: false,
     freshness,
   }
@@ -443,7 +445,7 @@ export function notificationBadgeText(count: number): string {
 }
 
 export function notificationAccessibleName(count: number, overall: SourceStatus): string {
-  const base =
-    count === 0 ? 'Notifications, none' : `Notifications, ${count} ${count === 1 ? 'item' : 'items'}`
-  return overall === 'ready' ? base : `${base}. Some sources could not be fully checked`
+  const base = count === 0 ? t('Notifications, none')
+    : count === 1 ? t('Notifications, 1 item') : t('Notifications, {n} items').replace('{n}', String(count))
+  return overall === 'ready' ? base : `${base}. ${t('Some sources could not be fully checked')}`
 }
