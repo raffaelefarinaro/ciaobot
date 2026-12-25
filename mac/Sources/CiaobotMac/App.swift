@@ -1,3 +1,4 @@
+import CiaobotWidgetData
 import SwiftUI
 import AppKit
 import Combine
@@ -8,6 +9,7 @@ struct CiaobotMacApp: App {
     // AppKit owns the menu-bar item and the reopen path; SwiftUI keeps the
     // single Window scene. The same session object feeds both.
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    @ObservedObject private var language = InterfaceLanguage.shared
 
     var body: some Scene {
         // A single Window (not a WindowGroup) keeps the client to one native
@@ -36,7 +38,7 @@ struct CiaobotMacApp: App {
             .defaultSize(width: 1100, height: 760)
             .commands {
                 CommandGroup(after: .newItem) {
-                    Button("Change Server…") {
+                    Button(tr("Change Server…")) {
                         NotificationCenter.default.post(name: .ciaobotChangeServer, object: nil)
                     }
                     .keyboardShortcut("l", modifiers: [.command, .shift])
@@ -62,10 +64,11 @@ extension FocusedValues {
 /// Lives in the app menu, not over the web view, so it overlaps nothing.
 struct ForgetSavedSignInCommand: Commands {
     @FocusedValue(\.forgetSavedSignIn) private var forget
+    @ObservedObject private var language = InterfaceLanguage.shared
 
     var body: some Commands {
         CommandGroup(after: .appSettings) {
-            Button("Forget Saved Sign-In") { forget?() }
+            Button(tr("Forget Saved Sign-In")) { forget?() }
                 .disabled(forget == nil)
         }
     }
@@ -524,6 +527,7 @@ struct ConnectionView: View {
     /// connect without rendering the view.
     let autoConnectTarget: Origin?
     private let lastServer: LastServerStoring
+    @ObservedObject private var language = InterfaceLanguage.shared
     @State private var showingOverview = false
     @State private var wideTitleBar = false
     @State private var titleBarHosts: [HostRecord] = []
@@ -853,15 +857,15 @@ struct ConnectionView: View {
                         .buttonStyle(.borderedProminent)
                         .controlSize(.large)
                         .disabled(busy)
-                        .accessibilityHint("Runs the Ciaobot engine bundled with this app on this Mac.")
+                        .accessibilityHint(tr("Runs the Ciaobot engine bundled with this app on this Mac."))
                         HStack(spacing: 12) {
                             Rectangle().fill(.separator).frame(height: 1)
-                            Text("or connect to another server").foregroundStyle(.secondary).fixedSize()
+                            Text(tr("or connect to another server")).foregroundStyle(.secondary).fixedSize()
                             Rectangle().fill(.separator).frame(height: 1)
                         }
                         .accessibilityHidden(true)
                     } else {
-                        Text("Enter your server’s address.").foregroundStyle(.secondary)
+                        Text(tr("Enter your server’s address.")).foregroundStyle(.secondary)
                     }
                     serverForm
                 }
@@ -898,10 +902,10 @@ struct ConnectionView: View {
     private var serverForm: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
-                TextField("Server address", text: $address)
+                TextField(tr("Server address"), text: $address)
                     .textFieldStyle(.roundedBorder)
                     .onSubmit(connect).disabled(busy)
-                Button(checking ? "Checking…" : "Connect", action: connect)
+                Button(checking ? tr("Checking…") : tr("Connect"), action: connect)
                     .keyboardShortcut(.defaultAction)
                     .disabled(busy || address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 if checking { ProgressView().controlSize(.small) }
@@ -913,13 +917,13 @@ struct ConnectionView: View {
             }
             signInPersistenceControl
             if let candidate = addressOrigin, signIn.hasSavedSignIn(for: candidate, registryKey: sessionRegistryKey) {
-                Button(forgetting ? "Forgetting…" : "Forget saved sign-in") { forget() }
+                Button(forgetting ? tr("Forgetting…") : tr("Forget saved sign-in")) { forget() }
                     .disabled(busy)
             }
             if let forgetMessage {
                 Text(forgetMessage).font(.caption).foregroundStyle(.secondary)
             }
-            Text("The check confirms the server’s response format, not its identity. Sign in only if you trust the address.")
+            Text(tr("The check confirms the server’s response format, not its identity. Sign in only if you trust the address."))
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -937,7 +941,7 @@ struct ConnectionView: View {
         case .hidden:
             EmptyView()
         case .toggle(let help):
-            Toggle("Keep me signed in on this Mac", isOn: Binding(
+            Toggle(tr("Keep me signed in on this Mac"), isOn: Binding(
                 get: { keepSignedIn },
                 set: { keepSignedInChoice = $0 }
             ))
@@ -1026,9 +1030,9 @@ struct ConnectionView: View {
                 switch result {
                 case .success:
                     self.hostStore.remove(target)
-                    self.forgetMessage = "Server forgotten on this Mac."
+                    self.forgetMessage = tr("Server forgotten on this Mac.")
                 case .failure:
-                    self.forgetMessage = "Could not remove the saved sign-in. Close any windows for this server and try again."
+                    self.forgetMessage = tr("Could not remove the saved sign-in. Close any windows for this server and try again.")
                 }
             }
         }
@@ -1036,7 +1040,7 @@ struct ConnectionView: View {
             viewTracker.whenReleased(timeout: 2) { released in
                 if released { erase() } else {
                     self.tasks.endForget()
-                    self.forgetMessage = "The server window is still closing. Try again in a moment."
+                    self.forgetMessage = tr("The server window is still closing. Try again in a moment.")
                 }
             }
         } else { erase() }
@@ -1087,7 +1091,7 @@ struct ConnectionView: View {
         viewTracker.whenReleased(timeout: 2) { released in
             guard released else {
                 self.tasks.endForget()
-                self.forgetMessage = "The session view has not finished closing. Try Forget again in a moment."
+                self.forgetMessage = tr("The session view has not finished closing. Try Forget again in a moment.")
                 return
             }
             self.signIn.forget(origin: candidate, registryKey: sessionRegistryKey,
@@ -1096,15 +1100,15 @@ struct ConnectionView: View {
                 switch result {
                 case .success:
                     self.storage = .ephemeral
-                    self.forgetMessage = "Saved sign-in removed for \(candidate.canonicalKey)."
+                    self.forgetMessage = tr("Saved sign-in removed for {server}.", ["server": candidate.canonicalKey])
                 case .failure(.registryUnavailable):
-                    self.forgetMessage = "Could not use the saved sign-in list. Persistent sign-in is disabled."
+                    self.forgetMessage = tr("Could not use the saved sign-in list. Persistent sign-in is disabled.")
                 case .failure(.registryChangedElsewhere):
-                    self.forgetMessage = "Another copy of the app changed the saved sign-in list. Restart Ciaobot to reload it before forgetting."
+                    self.forgetMessage = tr("Another copy of the app changed the saved sign-in list. Restart Ciaobot to reload it before forgetting.")
                 case .failure(.storeStillPresent):
-                    self.forgetMessage = "Could not remove the saved sign-in. Nothing was forgotten; try again."
+                    self.forgetMessage = tr("Could not remove the saved sign-in. Nothing was forgotten; try again.")
                 case .failure(.mappingNotSaved):
-                    self.forgetMessage = "WebKit reported the saved sign-in store removed, but its record could not be updated. This session stays in memory; try again or restart Ciaobot to finish."
+                    self.forgetMessage = tr("WebKit reported the saved sign-in store removed, but its record could not be updated. This session stays in memory; try again or restart Ciaobot to finish.")
                 }
             }
         }
@@ -1145,25 +1149,25 @@ struct ConnectionView: View {
             self.tasks.endForget()
             guard let result else {
                 self.canRetryLocalForget = true
-                self.forgetMessage = "The session view has not finished closing. Try Forget again in a moment."
+                self.forgetMessage = tr("The session view has not finished closing. Try Forget again in a moment.")
                 return
             }
             switch result {
             case .success:
                 self.canRetryLocalForget = false
-                self.forgetMessage = "Saved sign-in removed for Ciaobot on this Mac."
+                self.forgetMessage = tr("Saved sign-in removed for Ciaobot on this Mac.")
                 case .failure(.registryUnavailable):
                     self.canRetryLocalForget = true
-                self.forgetMessage = "Could not use the saved sign-in list. Persistent sign-in is disabled."
+                self.forgetMessage = tr("Could not use the saved sign-in list. Persistent sign-in is disabled.")
                 case .failure(.registryChangedElsewhere):
                     self.canRetryLocalForget = true
-                self.forgetMessage = "Another copy of the app changed the saved sign-in list. Restart Ciaobot to reload it before forgetting."
+                self.forgetMessage = tr("Another copy of the app changed the saved sign-in list. Restart Ciaobot to reload it before forgetting.")
                 case .failure(.storeStillPresent):
                     self.canRetryLocalForget = true
-                self.forgetMessage = "Could not remove the saved sign-in. Nothing was forgotten; try again."
+                self.forgetMessage = tr("Could not remove the saved sign-in. Nothing was forgotten; try again.")
                 case .failure(.mappingNotSaved):
                     self.canRetryLocalForget = true
-                self.forgetMessage = "WebKit reported the saved sign-in store removed, but its record could not be updated. This session stays in memory; try again or restart Ciaobot to finish."
+                self.forgetMessage = tr("WebKit reported the saved sign-in store removed, but its record could not be updated. This session stays in memory; try again or restart Ciaobot to finish.")
             }
         }
     }
@@ -1173,7 +1177,7 @@ struct ConnectionView: View {
     func connect() {
         guard !tasks.isBusy else { return }
         guard let candidate = Origin(address) else {
-            error = "Enter only an origin, such as https://example.com:8443. Do not include a path, query, fragment, or credentials. HTTP is allowed only for localhost, 127.0.0.1, or ::1; other hosts require HTTPS."
+            error = tr("Enter only an origin, such as https://example.com:8443. Do not include a path, query, fragment, or credentials. HTTP is allowed only for localhost, 127.0.0.1, or ::1; other hosts require HTTPS.")
             return
         }
         connect(to: candidate)
@@ -1226,7 +1230,7 @@ struct ConnectionView: View {
     }
 
     /// Tears down the live session the way Change Server does.
-    static let useThisMacTitle = "Use Ciaobot on This Mac"
+    static var useThisMacTitle: String { tr("Use Ciaobot on This Mac") }
 
     /// The connection screen offers the bundled engine only in external mode,
     /// on an arm64 Mac, when the app actually carries a usable engine.
@@ -1246,8 +1250,8 @@ struct ConnectionView: View {
     /// be the other path, so the line names it.
     static func startupFailureText(offersThisMac: Bool) -> String {
         offersThisMac
-            ? "Could not verify the server’s startup response. Check the address or use Ciaobot on This Mac, then try again."
-            : "Could not verify the server’s startup response. Check the address and try again."
+            ? tr("Could not verify the server’s startup response. Check the address or use Ciaobot on This Mac, then try again.")
+            : tr("Could not verify the server’s startup response. Check the address and try again.")
     }
 
     /// **Use Ciaobot on This Mac** (external → local): saves the local choice
@@ -1366,7 +1370,7 @@ struct ConnectionView: View {
     @ViewBuilder
     private var switchStatus: some View {
         if let switchingTo {
-            Text("Checking \(switchingTo)…")
+            Text(tr("Checking {server}…", ["server": switchingTo]))
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }

@@ -199,10 +199,10 @@ typealias DownloadFailureHandler = (String) -> Void
 
 private func presentDownloadFailure(_ message: String) {
     let alert = NSAlert()
-    alert.messageText = "Could not save the download"
+    alert.messageText = tr("Could not save the download")
     alert.informativeText = message
     alert.alertStyle = .warning
-    alert.addButton(withTitle: "OK")
+    alert.addButton(withTitle: tr("OK"))
     alert.runModal()
 }
 
@@ -263,7 +263,7 @@ final class DownloadCoordinator: NSObject, WKDownloadDelegate {
         // destination.
         let responseURL = response.url ?? download.originalRequest?.url
         guard let responseURL, origin.download(responseURL) == .inApp else {
-            failure("The download response was not from the selected origin.")
+            failure(tr("The download response was not from the selected origin."))
             completionHandler(nil)
             return
         }
@@ -282,7 +282,7 @@ final class DownloadCoordinator: NSObject, WKDownloadDelegate {
                 return
             }
             guard finalURL.isFileURL else {
-                self.failure("The selected download destination was not a file.")
+                self.failure(tr("The selected download destination was not a file."))
                 completionHandler(nil)
                 return
             }
@@ -290,7 +290,7 @@ final class DownloadCoordinator: NSObject, WKDownloadDelegate {
             var isDirectory: ObjCBool = false
             if FileManager.default.fileExists(atPath: finalURL.path, isDirectory: &isDirectory) {
                 guard !isDirectory.boolValue else {
-                    self.failure("The selected destination is a folder.")
+                    self.failure(tr("The selected destination is a folder."))
                     completionHandler(nil)
                     return
                 }
@@ -319,7 +319,7 @@ final class DownloadCoordinator: NSObject, WKDownloadDelegate {
                 try install(pending)
             } catch {
                 try? FileManager.default.removeItem(at: pending.temporary)
-                failure("The download finished, but it could not be saved over the existing file. The original file was left unchanged.")
+                failure(tr("The download finished, but it could not be saved over the existing file. The original file was left unchanged."))
             }
         }
         onFinish?()
@@ -330,7 +330,7 @@ final class DownloadCoordinator: NSObject, WKDownloadDelegate {
             try? FileManager.default.removeItem(at: pending.temporary)
         }
         if !abandoned, !isPolicyCancellation(error) {
-            failure("The download failed. Any existing file was left unchanged.")
+            failure(tr("The download failed. Any existing file was left unchanged."))
         }
         onFinish?()
     }
@@ -769,13 +769,13 @@ struct WebWindow: NSViewRepresentable {
             return view
         }
         guard tlsIdentity.origin == origin else {
-            onFailure?("The local engine identity changed. Reconnect to continue.")
+            onFailure?(tr("The local engine identity changed. Reconnect to continue."))
             return view
         }
         LocalEngineWebSecurity.compileRules(for: tlsIdentity) { list in
             guard !context.coordinator.isReleased else { return }
             guard let list else {
-                onFailure?("Ciaobot could not install the local session security policy. Restart the app to try again.")
+                onFailure?(tr("Ciaobot could not install the local session security policy. Restart the app to try again."))
                 return
             }
             context.coordinator.cookieRuleList = list
@@ -1959,7 +1959,7 @@ struct WebWindow: NSViewRepresentable {
         private func reportFailure(_ error: Error) {
             guard !isReleased, !reportedFailure, !isPolicyCancellation(error) else { return }
             reportedFailure = true
-            onFailure?("Could not load the server’s interface. Check that the server is still running and try again.")
+            onFailure?(tr("Could not load the server’s interface. Check that the server is still running and try again."))
         }
     }
 }

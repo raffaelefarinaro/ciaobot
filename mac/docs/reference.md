@@ -1046,6 +1046,20 @@ The global New Chat shortcut, **Option+Command+K** by default (`NewChatShortcut.
 
 **Same session, released on time.** The panel's `WKWebView` uses the connection's own `WKWebsiteDataStore` (never the default store), so it shares the main view's origin, session cookie and `localStorage`; it adds no `/api/*` route and no auth path. For the app's own engine it carries the pinned TLS identity and installs the same content rules as the main window before loading. Disconnecting, switching to another server and quitting tear the panel's web view down. The app delegate owns one `SessionViewTracker` shared with the connection screen; the panel's view is attached to it as an auxiliary view, so **Forget Saved Sign-In** waits for the main view and the panel's view before erasing the store.
 
+## Native text and language
+
+Everything the app, its widgets and its Share extension write themselves goes through `tr("English", ["name": value])` (`NativeLanguage.swift` in `CiaobotWidgetData`). The English text is the key in `mac/Localization/{it,de,fr,es,tr}.lproj/Localizable.strings`, which holds one entry per line, sorted. `tests/test_native_strings.py` checks that every key is translated with the same placeholders. Write whole sentences with `{name}` placeholders, and separate strings for singular and plural.
+
+The page owns the choice (**Settings → Interface language**) and reports it as `ciaobotLanguage`; without a choice, native text follows the system's preferred languages. When the shown language changes, the main web view posts `NativeLanguage.changed`:
+
+- The tray (`MenuBarController`) rebuilds its menu, or waits until an open menu closes, and tells the page to read the native settings text again.
+- SwiftUI views and menu commands observe `InterfaceLanguage.shared`. A new native window or `Commands` type needs the same `@ObservedObject`.
+- Widgets get a new snapshot and reload.
+
+Never keep translated text in a `static let`, and never compare, save or log it: menus act on tags and actions, not titles. A message already on screen, such as an engine error, keeps its language until the next event. Items AppKit adds to the menu bar, the widget gallery and permission prompts follow the system language for the app instead.
+
+These stay in English: chat titles and prompts sent to the server or model, logs, the power assertion name, command and path text, brand names, and errors that the engine or macOS wrote.
+
 ## Known limitations
 
 - The bundled engine trusts only its own `certifi` CA bundle. Corporate or custom CAs (TLS-inspecting proxies) are unsupported for now, and children the engine starts do not inherit its `SSL_CERT_FILE` or `PYTHONDONTWRITEBYTECODE` (`ciao/os_support/child_env.py`, #3250). The engine has no pip and cannot install Python packages, so the source-checkout deploy route and the release tooling do not apply to it.

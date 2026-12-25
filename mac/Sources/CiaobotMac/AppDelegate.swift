@@ -74,10 +74,10 @@ final class MainWindowPresenter: MainWindowPresenting {
     /// the window's lifetime and its connection state.
     static func presentFailureAlert() {
         let alert = NSAlert()
-        alert.messageText = "Ciaobot window is unavailable"
-        alert.informativeText = "Ciaobot could not reopen its main window. Quit Ciaobot and open it again; the menu-bar item stays available."
+        alert.messageText = tr("Ciaobot window is unavailable")
+        alert.informativeText = tr("Ciaobot could not reopen its main window. Quit Ciaobot and open it again; the menu-bar item stays available.")
         alert.alertStyle = .warning
-        alert.addButton(withTitle: "OK")
+        alert.addButton(withTitle: tr("OK"))
         alert.runModal()
     }
 

@@ -1,3 +1,4 @@
+import CiaobotWidgetData
 import Combine
 import Foundation
 import WebKit
@@ -689,7 +690,7 @@ final class ChatNotificationController: ObservableObject, NotificationMenuProvid
         rememberResult(key: key, fingerprint: fingerprint)
 
         let cleanTitle = MenuTextSanitizer.sanitize(title, limit: 110, fallback: "Ciaobot")
-        let cleanBody = MenuTextSanitizer.sanitize(snippet, limit: 240, fallback: "Your chat finished.")
+        let cleanBody = MenuTextSanitizer.sanitize(snippet, limit: 240, fallback: tr("Your chat finished."))
         // The server only sends a workspace when it serves more than one, so a
         // subtitle that arrives is always worth showing. It is cleaned exactly
         // like a menu label: untrusted text cannot forge a line in a banner.

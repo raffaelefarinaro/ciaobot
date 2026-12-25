@@ -93,64 +93,64 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
     /// menu left open tracks the web app. It never runs while the menu is
     /// closed; the chat list's base poll covers that.
     static let menuRefreshInterval: TimeInterval = 5
-    static let openTitle = "Open Ciaobot"
-    static let newChatTitle = "New Chat…"
-    static let quitTitle = "Quit Ciaobot"
+    static var openTitle: String { tr("Open Ciaobot") }
+    static var newChatTitle: String { tr("New Chat…") }
+    static var quitTitle: String { tr("Quit Ciaobot") }
     /// Shown while the quit path stops the engine (S6): quitting ends this
     /// app's own engine, and the tray says so instead of the connection line.
-    static let stoppingTitle = "Stopping Ciaobot…"
+    static var stoppingTitle: String { tr("Stopping Ciaobot…") }
     /// The recovery row for a local engine that is not running (S6).
-    static let engineStoppedRowTitle = "Ciaobot engine stopped — Restart"
-    static let disconnectedTitle = "Not connected"
-    static let connectedTitlePrefix = "Connected to "
+    static var engineStoppedRowTitle: String { tr("Ciaobot engine stopped — Restart") }
+    static var disconnectedTitle: String { tr("Not connected") }
+    static func connectedTitle(_ server: String) -> String { tr("Connected to {server}", ["server": server]) }
     static let toolTip = "Ciaobot"
-    static let loadingChatsTitle = "Loading chats…"
-    static let noChatsTitle = "No open chats"
-    static let noRelevantChatsTitle = "No unread or needs-you chats"
-    static let notSignedInTitle = "Sign in to see chats"
-    static let chatsUnavailableTitle = "Chat list unavailable"
-    static let noAttentionTitle = "No chats need attention"
-    static let notificationsOffTitle = "Turn On Chat Notifications…"
-    static let notificationsOnTitle = "Chat Notifications On"
-    static let settingsTitle = "Settings"
-    static let notificationsWaitingTitle = "Notifications on — connect to a server"
-    static let notificationsSignInTitle = "Notifications on — sign in to receive"
-    static let notificationsConnectingTitle = "Notifications on — connecting…"
-    static let notificationsRetryingTitle = "Notifications on — reconnecting…"
-    static let notificationsAuthenticationRefusedTitle = "Notifications on — server refused app authentication"
-    static let notificationsOriginRejectedTitle = "Notifications on — server rejected this app's origin"
-    static let notificationsRedirectedTitle = "Notifications on — event stream redirected; not followed"
-    static let notificationsProtocolErrorTitle = "Notifications on — unexpected server event"
-    static let notificationsBlockedTitle = "Notifications blocked by macOS — Open Settings…"
-    static let notificationsDeliveryOffTitle = "Notifications allowed but turned off in macOS — Open Settings…"
-    static let notificationsUnbundledTitle = "Notifications unavailable — bare executable; use Ciaobot.app"
-    static let notificationsPermissionRequestFailedTitle = "Notifications unavailable — registration failed; use signed Ciaobot.app"
-    static let notificationsUnknownAuthorizationTitle = "Notifications unavailable — unknown macOS permission state"
-    static let signInForNotificationsTitle = "Open Ciaobot to Sign In…"
-    static let connectForNotificationsTitle = "Connect in Ciaobot…"
-    static let checkServerForNotificationsTitle = "Open Ciaobot to Check the Server…"
-    static let loginItemTitle = "Start at Login"
-    static let showInMenuBarTitle = "Show in Menu Bar"
+    static var loadingChatsTitle: String { tr("Loading chats…") }
+    static var noChatsTitle: String { tr("No open chats") }
+    static var noRelevantChatsTitle: String { tr("No unread or needs-you chats") }
+    static var notSignedInTitle: String { tr("Sign in to see chats") }
+    static var chatsUnavailableTitle: String { tr("Chat list unavailable") }
+    static var noAttentionTitle: String { tr("No chats need attention") }
+    static var notificationsOffTitle: String { tr("Turn On Chat Notifications…") }
+    static var notificationsOnTitle: String { tr("Chat Notifications On") }
+    static var settingsTitle: String { tr("Settings") }
+    static var notificationsWaitingTitle: String { tr("Notifications on — connect to a server") }
+    static var notificationsSignInTitle: String { tr("Notifications on — sign in to receive") }
+    static var notificationsConnectingTitle: String { tr("Notifications on — connecting…") }
+    static var notificationsRetryingTitle: String { tr("Notifications on — reconnecting…") }
+    static var notificationsAuthenticationRefusedTitle: String { tr("Notifications on — server refused app authentication") }
+    static var notificationsOriginRejectedTitle: String { tr("Notifications on — server rejected this app's origin") }
+    static var notificationsRedirectedTitle: String { tr("Notifications on — event stream redirected; not followed") }
+    static var notificationsProtocolErrorTitle: String { tr("Notifications on — unexpected server event") }
+    static var notificationsBlockedTitle: String { tr("Notifications blocked by macOS — Open Settings…") }
+    static var notificationsDeliveryOffTitle: String { tr("Notifications allowed but turned off in macOS — Open Settings…") }
+    static var notificationsUnbundledTitle: String { tr("Notifications unavailable — bare executable; use Ciaobot.app") }
+    static var notificationsPermissionRequestFailedTitle: String { tr("Notifications unavailable — registration failed; use signed Ciaobot.app") }
+    static var notificationsUnknownAuthorizationTitle: String { tr("Notifications unavailable — unknown macOS permission state") }
+    static var signInForNotificationsTitle: String { tr("Open Ciaobot to Sign In…") }
+    static var connectForNotificationsTitle: String { tr("Connect in Ciaobot…") }
+    static var checkServerForNotificationsTitle: String { tr("Open Ciaobot to Check the Server…") }
+    static var loginItemTitle: String { tr("Start at Login") }
+    static var showInMenuBarTitle: String { tr("Show in Menu Bar") }
     static let hideMenuBarKey = "CiaobotHideMenuBarIcon"
-    static let loginItemApprovalTitle = "Start at Login — Approval Needed…"
-    static let loginItemUnavailableTitle = "Start at Login Unavailable"
-    static let loginItemFailedTitle = "Start at Login Failed"
-    static let loginItemRemoveFailedTitle = "Start at Login — Stop Failed"
-    static let hideDockIconTitle = "Hide Dock Icon"
-    static let newChatShortcutTitle = "New Chat Shortcut"
-    static let newChatShortcutUnavailableTitle = "New Chat Shortcut — Unavailable"
-    static let newChatShortcutTakenToolTip = "macOS refused this shortcut; another app has registered it."
-    static let changeHostTitle = "Change Connected Host…"
+    static var loginItemApprovalTitle: String { tr("Start at Login — Approval Needed…") }
+    static var loginItemUnavailableTitle: String { tr("Start at Login Unavailable") }
+    static var loginItemFailedTitle: String { tr("Start at Login Failed") }
+    static var loginItemRemoveFailedTitle: String { tr("Start at Login — Stop Failed") }
+    static var hideDockIconTitle: String { tr("Hide Dock Icon") }
+    static var newChatShortcutTitle: String { tr("New Chat Shortcut") }
+    static var newChatShortcutUnavailableTitle: String { tr("New Chat Shortcut — Unavailable") }
+    static var newChatShortcutTakenToolTip: String { tr("macOS refused this shortcut; another app has registered it.") }
+    static var changeHostTitle: String { tr("Change Connected Host…") }
     /// The top-level Servers section, shown only with more than one choice.
-    static let serversTitle = "Servers"
-    static let thisMacTitle = ServerSwitchChoices.thisMacLabel
-    static let updatesUnavailableTitle = "Updates unavailable"
-    static let checkForUpdatesTitle = "Check for Updates…"
+    static var serversTitle: String { tr("Servers") }
+    static var thisMacTitle: String { ServerSwitchChoices.thisMacLabel }
+    static var updatesUnavailableTitle: String { tr("Updates unavailable") }
+    static var checkForUpdatesTitle: String { tr("Check for Updates…") }
     /// Says what an install does. The bundled engine is drained first, so the
     /// install waits for idle chats; then the app and its engine restart together.
-    static let checkForUpdatesToolTip = "Download and install a verified Ciaobot update. Ciaobot waits until no chat is working, then restarts the app and its engine together."
-    static let automaticInstallTitle = "Install Updates Automatically"
-    static let automaticInstallToolTip = "Downloads verified updates in the background and installs them when no chat is working."
+    static var checkForUpdatesToolTip: String { tr("Download and install a verified Ciaobot update. Ciaobot waits until no chat is working, then restarts the app and its engine together.") }
+    static var automaticInstallTitle: String { tr("Install Updates Automatically") }
+    static var automaticInstallToolTip: String { tr("Downloads verified updates in the background and installs them when no chat is working.") }
     /// A visible label if the bundled template is missing. It is not a status
     /// claim and the item still carries the same limited menu.
     static let fallbackTitle = "C"
@@ -225,6 +225,7 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
     private var markAnimator: TrayMarkAnimator?
     private var reduceMotionObserver: NSObjectProtocol?
     private var subscription: AnyCancellable?
+    private var languageSubscription: AnyCancellable?
     private var chatStateSubscription: AnyCancellable?
     private var activityStateSubscription: AnyCancellable?
     private var notificationStateSubscription: AnyCancellable?
@@ -345,10 +346,10 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
     /// it (a disconnect/switch race). Never leave that click silent.
     private static func presentChatUnavailable(_ chatID: String) {
         let alert = NSAlert()
-        alert.messageText = "Could not open the chat"
-        alert.informativeText = "Ciaobot is not ready to open that chat. Reconnect if the server changed, then try again."
+        alert.messageText = tr("Could not open the chat")
+        alert.informativeText = tr("Ciaobot is not ready to open that chat. Reconnect if the server changed, then try again.")
         alert.alertStyle = .warning
-        alert.addButton(withTitle: "OK")
+        alert.addButton(withTitle: tr("OK"))
         alert.runModal()
     }
 
@@ -399,6 +400,9 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
 
         subscription = status.$connection.sink { [weak self] connection in
             self?.statusChanged(connection)
+        }
+        languageSubscription = NotificationCenter.default.publisher(for: NativeLanguage.changed).sink { [weak self] _ in
+            self?.languageChanged()
         }
         chatStateSubscription = chatList?.statePublisher.sink { [weak self] _ in
             // `@Published` sends before the new value is stored. Rebuild on the
@@ -453,6 +457,7 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
         notifications?.stop()
         subscription?.cancel()
         subscription = nil
+        languageSubscription = nil
         statusItem?.remove()
         statusItem = nil
         menu = nil
@@ -497,9 +502,9 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
             return disconnectedTitle
         case .connected(let origin):
             if let parsed = Origin(origin), ServerSwitchChoices.isThisMac(parsed, ownPorts: ownPorts, localAvailable: localAvailable) {
-                return connectedTitlePrefix + thisMacTitle
+                return connectedTitle(thisMacTitle)
             }
-            return connectedTitlePrefix + origin
+            return connectedTitle(origin)
         }
     }
 
@@ -510,8 +515,8 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
     static func attentionTitle(_ count: Int) -> String {
         guard count > 0 else { return noAttentionTitle }
         return count == 1
-            ? "1 chat needs attention on the server"
-            : "\(count) chats need attention on the server"
+            ? tr("1 chat needs attention on the server")
+            : tr("{n} chats need attention on the server", ["n": count])
     }
 
     /// The compact status-bar badge. It is empty for a zero, negative, or
@@ -565,40 +570,40 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
     ) -> String {
         switch state {
         case .off:
-            return "Ask macOS for permission and show a banner when a chat finishes."
+            return tr("Ask macOS for permission and show a banner when a chat finishes.")
         case .on:
             switch streamStatus {
             case .ready:
-                return "Chat completion banners are on. Click the status row to turn them off on this Mac."
+                return tr("Chat completion banners are on. Click the status row to turn them off on this Mac.")
             case .notConnected:
-                return "Notifications are on. Connect to a server in the Ciaobot window to start them. The status row still turns notifications off."
+                return tr("Notifications are on. Connect to a server in the Ciaobot window to start them. The status row still turns notifications off.")
             case .waitingForAuthentication:
-                return "Notifications are on, but the authenticated event stream needs a signed-in session. Sign in on the server in the Ciaobot window, then open this menu again. The status row still turns notifications off."
+                return tr("Notifications are on, but the authenticated event stream needs a signed-in session. Sign in on the server in the Ciaobot window, then open this menu again. The status row still turns notifications off.")
             case .connecting:
-                return "Notifications are on. The authenticated event stream is connecting. The status row turns them off."
+                return tr("Notifications are on. The authenticated event stream is connecting. The status row turns them off.")
             case .retrying:
-                return "Notifications are on. The event stream closed and is reconnecting. The status row turns them off."
+                return tr("Notifications are on. The event stream closed and is reconnecting. The status row turns them off.")
             case .authenticationRefused:
-                return "The server refused this app's TLS, proxy, or client authentication, so no event stream is active. The client did not send another credential or retry automatically. Check the server in Ciaobot; the status row still turns notifications off."
+                return tr("The server refused this app's TLS, proxy, or client authentication, so no event stream is active. The client did not send another credential or retry automatically. Check the server in Ciaobot; the status row still turns notifications off.")
             case .originRejected:
-                return "The server rejected the exact Origin this app supplied, so no event stream is active. The client did not retry automatically. Check the selected server in Ciaobot; the status row still turns notifications off."
+                return tr("The server rejected the exact Origin this app supplied, so no event stream is active. The client did not retry automatically. Check the selected server in Ciaobot; the status row still turns notifications off.")
             case .redirected:
-                return "The event stream redirected. The client did not follow it and did not carry the session cookie to the new target. Check the selected server in Ciaobot; the status row still turns notifications off."
+                return tr("The event stream redirected. The client did not follow it and did not carry the session cookie to the new target. Check the selected server in Ciaobot; the status row still turns notifications off.")
             case .protocolError:
-                return "The server sent an event this client cannot decode. The client did not retry automatically. Check the server in Ciaobot; the status row still turns notifications off."
+                return tr("The server sent an event this client cannot decode. The client did not retry automatically. Check the server in Ciaobot; the status row still turns notifications off.")
             }
         case .denied:
-            return "macOS is blocking notifications for Ciaobot. Open System Settings > Notifications, select Ciaobot, allow banners, then open this menu again. Focus must also be off; Ciaobot cannot detect Focus."
+            return tr("macOS is blocking notifications for Ciaobot. Open System Settings > Notifications, select Ciaobot, allow banners, then open this menu again. Focus must also be off; Ciaobot cannot detect Focus.")
         case .deliveryOff:
-            return "macOS allows Ciaobot to notify you, but both its banners and its Notification Center entries are turned off, so nothing would appear. Open System Settings > Notifications, select Ciaobot, allow banners, then open this menu again. Focus must also be off; Ciaobot cannot detect Focus."
+            return tr("macOS allows Ciaobot to notify you, but both its banners and its Notification Center entries are turned off, so nothing would appear. Open System Settings > Notifications, select Ciaobot, allow banners, then open this menu again. Focus must also be off; Ciaobot cannot detect Focus.")
         case .unavailable(let reason):
             switch reason {
             case .unbundled:
-                return "This process is not a bundled .app and has no notification identity. Use the built, bundled Ciaobot.app; System Settings cannot add an identity to this process."
+                return tr("This process is not a bundled .app and has no notification identity. Use the built, bundled Ciaobot.app; System Settings cannot add an identity to this process.")
             case .permissionRequestFailed(let detail):
-                return "macOS could not register this build for notifications: \(sanitizedNoticeDetail(detail)). The client cannot tell from here whether the build is unsigned; use the signed Ciaobot.app. System Settings cannot add a notification identity."
+                return tr("macOS could not register this build for notifications: {detail}. The client cannot tell from here whether the build is unsigned; use the signed Ciaobot.app. System Settings cannot add a notification identity.", ["detail": sanitizedNoticeDetail(detail)])
             case .unknownAuthorization(let detail):
-                return "macOS returned an unrecognized notification permission state: \(sanitizedNoticeDetail(detail)). Open Ciaobot again; if it persists, use the signed Ciaobot.app."
+                return tr("macOS returned an unrecognized notification permission state: {detail}. Open Ciaobot again; if it persists, use the signed Ciaobot.app.", ["detail": sanitizedNoticeDetail(detail)])
             }
         }
     }
@@ -619,18 +624,18 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
     static func notificationRecoveryToolTip(for streamStatus: ChatNotificationStreamStatus) -> String? {
         switch streamStatus {
         case .notConnected:
-            return "Open Ciaobot and connect to a server. This only opens the app; it never changes the notification opt-in."
+            return tr("Open Ciaobot and connect to a server. This only opens the app; it never changes the notification opt-in.")
         case .waitingForAuthentication:
-            return "Open Ciaobot and sign in on the server. This only opens the app; it never changes the notification opt-in."
+            return tr("Open Ciaobot and sign in on the server. This only opens the app; it never changes the notification opt-in.")
         case .authenticationRefused, .originRejected, .redirected, .protocolError:
-            return "Open Ciaobot to check the selected server. This only opens the app; it never follows a redirect or retries with a credential."
+            return tr("Open Ciaobot to check the selected server. This only opens the app; it never follows a redirect or retries with a credential.")
         case .ready, .connecting, .retrying:
             return nil
         }
     }
 
     private static func sanitizedNoticeDetail(_ detail: String) -> String {
-        MenuTextSanitizer.sanitize(detail, limit: 240, fallback: "no further detail")
+        MenuTextSanitizer.sanitize(detail, limit: 240, fallback: tr("no further detail"))
     }
 
     /// A Home-style row title: the server's sanitized title plus its compact
@@ -642,7 +647,7 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
     }
 
     static func chatRowTitle(chat: MenubarChat, relativeTime: String?) -> String {
-        let title = MenuTextSanitizer.sanitize(chat.title, limit: 96, fallback: "Untitled chat")
+        let title = MenuTextSanitizer.sanitize(chat.title, limit: 96, fallback: tr("Untitled chat"))
         guard let time = relativeTime else { return title }
         return "\(title) · \(time)"
     }
@@ -679,6 +684,15 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
                 self.rebuildMenu()
             }
         }
+    }
+
+    /// Redraws the tray in the new language, and tells the page to read the
+    /// native settings text it shows again.
+    private func languageChanged() {
+        // The state carries its explanation as text.
+        if case .unavailable = loginItemState { loginItem?.refresh() }
+        chatStateChanged()
+        deviceSettingsChanges.send()
     }
 
     private func chatStateChanged() {
@@ -748,7 +762,7 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
         }
         let workingCount = workingCount(snapshot, activity: activity?.state)
         if workingCount > 0 {
-            parts.append(workingCount == 1 ? "1 working" : "\(workingCount) working")
+            parts.append(tr("{n} working", ["n": workingCount]))
         }
         statusItem?.toolTip = parts.isEmpty
             ? Self.toolTip
@@ -832,7 +846,7 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
 
         if status.isConnected, openSettings != nil, settingsReady() {
             menu.addItem(.separator())
-            let settings = NSMenuItem(title: "Settings…", action: #selector(showSettings(_:)), keyEquivalent: "")
+            let settings = NSMenuItem(title: tr("Settings…"), action: #selector(showSettings(_:)), keyEquivalent: "")
             settings.target = self
             menu.addItem(settings)
             if changeHost != nil { menu.addItem(changeHostItem()) }
@@ -913,10 +927,10 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
             otherItems.append(dockIconItem(dockIcon))
         }
         if let keepAwakeEnabled {
-            let power = NSMenuItem(title: "Keep This Mac Awake", action: #selector(toggleKeepAwake(_:)), keyEquivalent: "")
+            let power = NSMenuItem(title: tr("Keep This Mac Awake"), action: #selector(toggleKeepAwake(_:)), keyEquivalent: "")
             power.target = self
             power.state = keepAwakeEnabled ? .on : .off
-            power.toolTip = "Prevent idle sleep while Ciaobot runs, even on battery. The display can still turn off."
+            power.toolTip = tr("Prevent idle sleep while Ciaobot runs, even on battery. The display can still turn off.")
             otherItems.append(power)
         }
         if let newChatShortcutControl {
@@ -943,15 +957,15 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
 
     private func widgetWorkspaceItem() -> NSMenuItem? {
         if let widgetFeed, !widgetFeed.workspaceChoices.isEmpty {
-            let workspaceItem = NSMenuItem(title: "Widget Workspace", action: nil, keyEquivalent: "")
+            let workspaceItem = NSMenuItem(title: tr("Widget Workspace"), action: nil, keyEquivalent: "")
             let choices = NSMenu(title: workspaceItem.title)
             choices.autoenablesItems = false
-            let follow = NSMenuItem(title: "Follow Ciaobot", action: #selector(selectWidgetWorkspace(_:)), keyEquivalent: "")
+            let follow = NSMenuItem(title: tr("Follow Ciaobot"), action: #selector(selectWidgetWorkspace(_:)), keyEquivalent: "")
             follow.target = self
             follow.state = widgetFeed.selectedWorkspace == nil ? .on : .off
             choices.addItem(follow)
             for name in widgetFeed.workspaceChoices {
-                let title = MenuTextSanitizer.sanitize(name, limit: 48, fallback: "Workspace")
+                let title = MenuTextSanitizer.sanitize(name, limit: 48, fallback: tr("Workspace"))
                 let choice = NSMenuItem(title: title, action: #selector(selectWidgetWorkspace(_:)), keyEquivalent: "")
                 choice.target = self
                 choice.representedObject = name
@@ -1113,15 +1127,15 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
             request = .thisMac
             checked = isChecked
             toolTip = isChecked
-                ? "Ciaobot on this Mac is the connected server."
-                : "Run the Ciaobot engine bundled with this app on this Mac."
+                ? tr("Ciaobot on this Mac is the connected server.")
+                : tr("Run the Ciaobot engine bundled with this app on this Mac.")
         case .host(let origin, let label, let isChecked):
             title = label
             request = .host(origin)
             checked = isChecked
             toolTip = isChecked
-                ? "Connected to this server."
-                : "Connect to \(origin.url.absoluteString). Ciaobot checks the address first and changes nothing if the check fails."
+                ? tr("Connected to this server.")
+                : tr("Connect to {server}. Ciaobot checks the address first and changes nothing if the check fails.", ["server": origin.url.absoluteString])
         }
         let item = NSMenuItem(title: title, action: #selector(selectServer(_:)), keyEquivalent: "")
         item.target = self
@@ -1156,13 +1170,13 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
             // also running keeps its own static glyph.
             animatedRows.append(item)
         }
-        let title = MenuTextSanitizer.sanitize(row.chat.title, limit: 120, fallback: "Untitled chat")
+        let title = MenuTextSanitizer.sanitize(row.chat.title, limit: 120, fallback: tr("Untitled chat"))
         let workspace = MenuTextSanitizer.sanitize(row.chat.workspace, limit: 48, fallback: "")
         var tooltip = row.tier.statusPhrase
         if row.working, row.tier != .working {
-            tooltip += " · working"
+            tooltip += " · \(tr("working"))"
         }
-        tooltip += workspace.isEmpty ? " · \(title)" : " · Open in \(workspace)"
+        tooltip += workspace.isEmpty ? " · \(title)" : " · \(tr("Open in {workspace}", ["workspace": workspace]))"
         item.toolTip = tooltip
         return item
     }
@@ -1233,7 +1247,7 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
             item.target = self
             item.isEnabled = true
             item.state = .on
-            item.toolTip = "Ciaobot opens at login. Click to stop opening it automatically."
+            item.toolTip = tr("Ciaobot opens at login. Click to stop opening it automatically.")
         case .notRegistered:
             item = NSMenuItem(
                 title: Self.loginItemTitle,
@@ -1242,7 +1256,7 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
             )
             item.target = self
             item.isEnabled = true
-            item.toolTip = "Open Ciaobot at login. macOS may ask you to approve it in Login Items."
+            item.toolTip = tr("Open Ciaobot at login. macOS may ask you to approve it in Login Items.")
         case .requiresApproval:
             item = NSMenuItem(
                 title: Self.loginItemApprovalTitle,
@@ -1251,7 +1265,7 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
             )
             item.target = self
             item.isEnabled = systemSettings != nil
-            item.toolTip = "Ciaobot is registered, but macOS has not approved it. Open System Settings > General > Login Items and allow Ciaobot."
+            item.toolTip = tr("Ciaobot is registered, but macOS has not approved it. Open System Settings > General > Login Items and allow Ciaobot.")
         case .unavailable(let unavailability):
             // A diagnosed cause becomes a clickable explanation with the one
             // next step. A state the app cannot diagnose keeps the generic
@@ -1276,7 +1290,7 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
             item.target = self
             item.isEnabled = true
             item.toolTip = operation == .register
-                ? "\(reason) Click to retry; if macOS refuses again, drag Ciaobot into Open at Login in System Settings."
+                ? tr("{reason} Click to retry; if macOS refuses again, drag Ciaobot into Open at Login in System Settings.", ["reason": reason])
                 : reason
         }
         return item
@@ -1321,7 +1335,7 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
         item.target = self
         item.isEnabled = true
         item.state = dockIcon.hidesDockIcon ? .on : .off
-        item.toolTip = "Hide the Dock icon while the main window is closed, but keep the Ciaobot menu-bar tray item. Opening the window restores the Dock icon until the window closes."
+        item.toolTip = tr("Hide the Dock icon while the main window is closed, but keep the Ciaobot menu-bar tray item. Opening the window restores the Dock icon until the window closes.")
         return item
     }
 
@@ -1338,10 +1352,10 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
         item.target = available ? self : nil
         item.isEnabled = available
         item.toolTip = !available
-            ? "Connect to a server first."
+            ? tr("Connect to a server first.")
             : localEngineMode && !status.isConnected
-                ? "Connect to another server; Ciaobot on this Mac keeps running in the background."
-                : "Return to the connection screen without contacting or restarting the server. Sign-in consent is asked again for the new host."
+                ? tr("Connect to another server; Ciaobot on this Mac keeps running in the background.")
+                : tr("Return to the connection screen without contacting or restarting the server. Sign-in consent is asked again for the new host.")
         return item
     }
 
@@ -1354,13 +1368,13 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
         guard let updates else {
             let item = NSMenuItem(title: Self.updatesUnavailableTitle, action: nil, keyEquivalent: "")
             item.isEnabled = false
-            item.toolTip = "This build has no updater. Ciaobot for Mac does not download or install updates; use a new app build when one is available."
+            item.toolTip = tr("This build has no updater. Ciaobot for Mac does not download or install updates; use a new app build when one is available.")
             return [item]
         }
         if let reason = updates.unavailableReason {
             let item = NSMenuItem(title: Self.updatesUnavailableTitle, action: nil, keyEquivalent: "")
             item.isEnabled = false
-            item.toolTip = "\(reason) Ciaobot for Mac does not download or install updates in this build; use a new app build when one is available."
+            item.toolTip = tr("{reason} Ciaobot for Mac does not download or install updates in this build; use a new app build when one is available.", ["reason": reason])
             return [item, automaticInstallItem(updates, unavailableReason: reason)]
         }
         let item = NSMenuItem(
@@ -1416,7 +1430,7 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
         )
         item.target = self
         item.isEnabled = true
-        item.toolTip = "Starts the Ciaobot engine on this Mac again."
+        item.toolTip = tr("Starts the Ciaobot engine on this Mac again.")
         return item
     }
 
@@ -1667,7 +1681,7 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
         alert.messageText = LoginItemUnavailableCopy.title(for: cause)
         alert.informativeText = unavailability.reason
         alert.alertStyle = .informational
-        alert.addButton(withTitle: "OK")
+        alert.addButton(withTitle: tr("OK"))
         alert.runModal()
     }
 

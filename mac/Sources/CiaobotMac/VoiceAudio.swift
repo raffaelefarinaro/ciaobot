@@ -1,5 +1,6 @@
 import Accelerate
 import AVFoundation
+import CiaobotWidgetData
 import NaturalLanguage
 import Speech
 #if canImport(CiaoPhonon)
@@ -292,7 +293,7 @@ final class ApplePlayback: VoicePlayback {
                     try engine.start()
                     player.play()
                 } catch {
-                    DispatchQueue.main.async { [weak self] in self?.event?(.error("Could not resume playback.")) }
+                    DispatchQueue.main.async { [weak self] in self?.event?(.error(tr("Could not resume playback."))) }
                 }
             }
         }
@@ -327,7 +328,7 @@ final class ApplePlayback: VoicePlayback {
             } catch {
                 guard !Task.isCancelled, let self, let event = self.event else { return }
                 guard self.format == nil, self.previewModel == nil else {
-                    event(.error("Phonon playback stopped."))
+                    event(.error(tr("Phonon playback stopped.")))
                     return
                 }
                 self.tempo = 1
@@ -336,7 +337,7 @@ final class ApplePlayback: VoicePlayback {
             }
         }
         #else
-        guard previewModel == nil else { event(.error("Phonon unavailable.")); return }
+        guard previewModel == nil else { event(.error(tr("Phonon unavailable."))); return }
         startApple(speech, language: route.tag, rate: rate)
         #endif
     }
@@ -344,7 +345,7 @@ final class ApplePlayback: VoicePlayback {
     private func startApple(_ speech: SpeechPlan, language: String, rate: Float) {
         guard let event else { return }
         guard let voice = AVSpeechSynthesisVoice(language: language), voice.identifier.hasPrefix("com.apple.") else {
-            event(.error("No Apple voice is available for this language."))
+            event(.error(tr("No Apple voice is available for this language.")))
             return
         }
         writeApple(speech, voice: voice, rate: rate)
@@ -378,7 +379,7 @@ final class ApplePlayback: VoicePlayback {
     private func enqueue(_ audio: AVAudioPCMBuffer, phrase: Int?) {
         guard let event, !written else { return }
         guard let buffer = Self.standardPCM(audio), format == nil || format == buffer.format else {
-            event(.error("Unsupported speech audio format."))
+            event(.error(tr("Unsupported speech audio format.")))
             return
         }
         if format == nil {
@@ -398,7 +399,7 @@ final class ApplePlayback: VoicePlayback {
             installMeter(event)
             do { try engine.start() }
             catch {
-                event(.error("Could not start playback."))
+                event(.error(tr("Could not start playback.")))
                 return
             }
         }

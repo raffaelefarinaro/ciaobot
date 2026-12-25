@@ -1,4 +1,5 @@
 import AppKit
+import CiaobotWidgetData
 import Foundation
 import WebKit
 
@@ -191,8 +192,8 @@ final class NativeDropBridge {
         panel.canChooseDirectories = true
         panel.canCreateDirectories = false
         panel.resolvesAliases = true
-        panel.prompt = "Use in Place"
-        panel.message = "Ciaobot hands the agent these paths. Nothing is copied."
+        panel.prompt = tr("Use in Place")
+        panel.message = tr("Ciaobot hands the agent these paths. Nothing is copied.")
         panel.begin { response in
             panelOpen = false
             completion(response == .OK ? panel.urls : nil)

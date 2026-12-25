@@ -51,6 +51,11 @@ def test_every_native_string_is_translated():
             assert _placeholders(translated) == _placeholders(english), (language, english)
 
 
+def test_no_static_constant_keeps_the_first_language():
+    stored = re.compile(r"static let [^\n]*=[^\n]*(?<![\w.])tr\(|static var [^{\n]*=[^\n]*(?<![\w.])tr\(")
+    assert not [str(path) for path in _sources() if stored.search(path.read_text(encoding="utf-8"))]
+
+
 def test_native_catalogs_have_the_same_keys():
     keys = {
         language: _strings(ROOT / f"mac/Localization/{language}.lproj/Localizable.strings").keys()

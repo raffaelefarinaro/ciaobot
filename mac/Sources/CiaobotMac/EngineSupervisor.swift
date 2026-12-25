@@ -1,3 +1,4 @@
+import CiaobotWidgetData
 import Foundation
 import Darwin
 
@@ -165,10 +166,10 @@ final class EngineSupervisor: ObservableObject {
     static let killWait: TimeInterval = 5
     static let orphanPollInterval: TimeInterval = 0.5
     static let maximumLogBytes = 20 * 1024 * 1024
-    static let startTimeoutMessage = "The Ciaobot engine did not start. See ~/Library/Logs/Ciaobot/engine.log."
-    static let unavailableMessage = "This Mac cannot run the Ciaobot engine bundled with the app."
-    static let anotherRunningMessage = "Another Ciaobot is already running this workspace. Quit it, then choose Try Again."
-    static let spawnFailureMessage = "The Ciaobot engine could not be started. See ~/Library/Logs/Ciaobot/engine.log."
+    static var startTimeoutMessage: String { tr("The Ciaobot engine did not start. See ~/Library/Logs/Ciaobot/engine.log.") }
+    static var unavailableMessage: String { tr("This Mac cannot run the Ciaobot engine bundled with the app.") }
+    static var anotherRunningMessage: String { tr("Another Ciaobot is already running this workspace. Quit it, then choose Try Again.") }
+    static var spawnFailureMessage: String { tr("The Ciaobot engine could not be started. See ~/Library/Logs/Ciaobot/engine.log.") }
 
     @Published private(set) var state: EngineState = .stopped
 
@@ -584,7 +585,7 @@ final class EngineSupervisor: ObservableObject {
 
     static let portInUseStatus: Int32 = 69
     static let privateTLSPortInUseStatus: Int32 = 73
-    static let privateTLSPortInUseMessage = "The Ciaobot app's private HTTPS port is already in use. Close the process using that port, then choose Try Again."
+    static var privateTLSPortInUseMessage: String { tr("The Ciaobot app's private HTTPS port is already in use. Close the process using that port, then choose Try Again.") }
 
     private func lastLogLine() -> String? {
         guard let handle = try? FileHandle(forReadingFrom: home.logFile) else { return nil }

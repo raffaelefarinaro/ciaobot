@@ -1,3 +1,4 @@
+import CiaobotWidgetData
 import Foundation
 import Darwin
 import WebKit
@@ -37,15 +38,15 @@ enum SessionStorageFallback: Equatable {
     var userMessage: String {
         switch self {
         case .insecureOrigin:
-            return "This address is not HTTPS, so the session was not saved. It stays in memory for this launch."
+            return tr("This address is not HTTPS, so the session was not saved. It stays in memory for this launch.")
         case .unsupportedSystem:
-            return "Persistent sign-in needs macOS 14 or later, so the session was not saved. It stays in memory for this launch."
+            return tr("Persistent sign-in needs macOS 14 or later, so the session was not saved. It stays in memory for this launch.")
         case .registryUnavailable:
-            return "The saved sign-in list could not be used, so the session was not saved. Persistent sign-in stays disabled until the list is repaired. Do not delete it: it is the only record of the saved sessions this app can remove."
+            return tr("The saved sign-in list could not be used, so the session was not saved. Persistent sign-in stays disabled until the list is repaired. Do not delete it: it is the only record of the saved sessions this app can remove.")
         case .registryChangedElsewhere:
-            return "Another copy of the app changed the saved sign-in list, so this session stays in memory. Restart Ciaobot to reload the list."
+            return tr("Another copy of the app changed the saved sign-in list, so this session stays in memory. Restart Ciaobot to reload the list.")
         case .erasedRecordNotUpdated:
-            return "WebKit reported the saved sign-in store removed, but its record could not be updated, so this session stays in memory. Use Forget saved sign-in to finish, or restart."
+            return tr("WebKit reported the saved sign-in store removed, but its record could not be updated, so this session stays in memory. Use Forget saved sign-in to finish, or restart.")
         }
     }
 }
