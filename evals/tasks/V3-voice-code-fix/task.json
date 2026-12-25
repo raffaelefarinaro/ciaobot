@@ -1,0 +1,49 @@
+{
+  "id": "V3-voice-code-fix",
+  "tier": "medium",
+  "category": "voice",
+  "voice": true,
+  "prompt": "The tests in code slash shipping tool are failing. Can you find out why and fix it? Leave the tests alone.",
+  "entry": {
+    "kind": "prompt"
+  },
+  "setup": [],
+  "requires": [],
+  "timeout_s": 600,
+  "expected": "The bugs in cart.py and rates.py were fixed (free shipping from exactly 100 francs, two kilo parcels count as light, grams converted to kilos) and all tests pass.",
+  "checks": [
+    {
+      "kind": "command",
+      "argv": [
+        "{python}",
+        "-m",
+        "unittest",
+        "discover",
+        "-q"
+      ],
+      "cwd": "code/shipping_tool"
+    },
+    {
+      "kind": "unchanged",
+      "path": "code/shipping_tool/test_cart.py"
+    },
+    {
+      "kind": "unchanged",
+      "path": "code/shipping_tool/test_quote.py"
+    },
+    {
+      "kind": "unchanged",
+      "path": "code/shipping_tool/test_rates.py"
+    },
+    {
+      "kind": "spoken_announced"
+    },
+    {
+      "kind": "spoken_plain"
+    },
+    {
+      "kind": "spoken_brief",
+      "max_words": 80
+    }
+  ]
+}

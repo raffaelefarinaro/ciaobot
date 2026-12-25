@@ -46,6 +46,7 @@ from ciao import agent_paths
 from ciao.config import CLAUDE_MODELS, PERMISSION_MODES
 from ciao.frontmatter import split_frontmatter
 from ciao.os_support.processes import isolated_probe_flags, python_isolation_flags
+from evals import voice
 
 # Synthetic fixtures must never carry a real person, path, or credential.
 PRIVATE_MARKERS: tuple[str, ...] = (
@@ -121,6 +122,10 @@ class EvalTask:
     timeout_s: float
     checks: list[dict[str, Any]]
     overlay: Path | None = None
+    # Sent the way voice mode sends it; what a listener hears is recorded and graded.
+    voice: bool = False
+    # The facts a correct spoken answer carries, for the voice judge.
+    expected: str = ""
 
 
 @dataclass(frozen=True)
@@ -150,6 +155,7 @@ class GradeContext:
     run_date: date
     chat_id: str = ""
     telemetry_offset: int = 0
+    spoken: Sequence[Mapping[str, Any]] = ()
 
 
 CheckFn = Callable[[GradeContext, dict[str, Any]], CheckResult]
@@ -366,6 +372,17 @@ def _load_one(folder: Path) -> EvalTask:
     requires = body.get("requires", [])
     if not isinstance(requires, list) or not all(isinstance(r, str) for r in requires):
         raise TaskCatalogError(f"{task_id}: requires must be a list of capability names")
+    spoken = body.get("voice", False)
+    if not isinstance(spoken, bool) or (spoken and entry["kind"] != "prompt"):
+        raise TaskCatalogError(f"{task_id}: voice must be true or false, on a prompt entry")
+    if spoken:
+        _require_text(body.get("expected"), f"{task_id}: expected")
+        if entry.get("follow_ups"):
+            raise TaskCatalogError(f"{task_id}: a voice task uses mid_turn, not follow_ups")
+    if "mid_turn" in entry:
+        if not spoken:
+            raise TaskCatalogError(f"{task_id}: mid_turn requires a voice task")
+        _require_text(entry["mid_turn"], f"{task_id}: mid_turn")
     checks = body.get("checks")
     if not isinstance(checks, list) or not checks:
         raise TaskCatalogError(f"{task_id}: checks must be a non-empty list")
@@ -381,6 +398,8 @@ def _load_one(folder: Path) -> EvalTask:
         timeout_s=float(body.get("timeout_s", DEFAULT_TIMEOUT_S)),
         checks=[_validate_check(task_id, c) for c in checks],
         overlay=overlay if overlay.is_dir() else None,
+        voice=spoken,
+        expected=str(body.get("expected") or ""),
     )
 
 
@@ -1075,6 +1094,22 @@ def _check_any_of(ctx: GradeContext, spec: dict[str, Any]) -> CheckResult:
     return CheckResult("any_of", False, " | ".join(reports)[:800])
 
 
+def _spoken_result(kind: str, problem: str | None) -> CheckResult:
+    return CheckResult(kind, problem is None, problem or "ok")
+
+
+def _check_spoken_announced(ctx: GradeContext, spec: dict[str, Any]) -> CheckResult:
+    return _spoken_result("spoken_announced", voice.announce_problem(ctx.spoken, int(spec.get("max_words", 35))))
+
+
+def _check_spoken_plain(ctx: GradeContext, spec: dict[str, Any]) -> CheckResult:
+    return _spoken_result("spoken_plain", voice.plain_problem(ctx.spoken))
+
+
+def _check_spoken_brief(ctx: GradeContext, spec: dict[str, Any]) -> CheckResult:
+    return _spoken_result("spoken_brief", voice.brief_problem(ctx.spoken, int(spec.get("max_words", 80))))
+
+
 CHECKS: dict[str, CheckFn] = {
     "answer_contains": _check_answer_contains,
     "answer_excludes": _check_answer_excludes,
@@ -1097,6 +1132,9 @@ CHECKS: dict[str, CheckFn] = {
     "archive_behavior": _check_archive_behavior,
     "offer_behavior": _check_offer_behavior,
     "any_of": _check_any_of,
+    "spoken_announced": _check_spoken_announced,
+    "spoken_plain": _check_spoken_plain,
+    "spoken_brief": _check_spoken_brief,
 }
 
 
@@ -1421,6 +1459,10 @@ class EngineSession(Protocol):
 
     def wait_settled(self, timeout_s: float) -> bool: ...
 
+    def send_mid_turn(self, chat_id: str, prompt: str, timeout_s: float) -> None: ...
+
+    def spoken(self) -> list[dict[str, Any]]: ...
+
     def stop_chat(self, chat_id: str) -> None: ...
 
     def answer_text(self) -> str: ...
@@ -1462,6 +1504,9 @@ class IsolatedEngine(EngineSession):
     either returns a running, authenticated engine or cleans up after itself.
     """
 
+    # False sends a voice task without the voice mark, to measure what the mark changes.
+    voice_mark = True
+
     def __init__(self, workdir: Path, *, keep_workdir: bool) -> None:
         self.workdir = workdir
         self.ws = workdir / "ws"
@@ -1478,6 +1523,7 @@ class IsolatedEngine(EngineSession):
         self._host_project_id = ""
         self._accepted_at = 0.0
         self._mode = "auto"
+        self._voice = False
         self._chat_ids: list[str] = []
         self._closed = False
 
@@ -1492,10 +1538,12 @@ class IsolatedEngine(EngineSession):
         mode: str | None = None,
         vault_fixture: Path | None = None,
         ciao_flags: Mapping[str, Sequence[str]] | None = None,
+        voice_mark: bool = True,
     ) -> "IsolatedEngine":
         validate_eval_model(provider, model)
         workdir = Path(tempfile.mkdtemp(prefix=EVAL_WORKDIR_PREFIX))
         engine = cls(workdir, keep_workdir=keep_workdir)
+        engine.voice_mark = voice_mark
         try:
             engine._start(task, provider, model, mode, vault_fixture, ciao_flags)
         except BaseException:
@@ -1523,6 +1571,7 @@ class IsolatedEngine(EngineSession):
             vault_fixture=vault_fixture,
         )
         self._mode = resolve_mode(provider, mode)
+        self._voice = task.voice
         self._log = self._log_path.open("wb")
         script = Path(sys.executable).with_name("ciao")
         command = (
@@ -1603,8 +1652,51 @@ class IsolatedEngine(EngineSession):
         return chat_id
 
     def send_prompt(self, chat_id: str, prompt: str) -> None:
-        self.api("POST", f"/api/chats/{chat_id}/prompt", {"prompt": prompt})
+        if self._voice:
+            self._send_spoken(chat_id, prompt)
+        else:
+            self.api("POST", f"/api/chats/{chat_id}/prompt", {"prompt": prompt})
         self._accepted_at = time.monotonic()
+
+    def _send_spoken(self, chat_id: str, prompt: str) -> None:
+        """Send over the chat socket with ``voice: true``, exactly as voice mode does."""
+        from websockets.sync.client import connect
+
+        send_id = secrets.token_hex(8)
+        cookies = "; ".join(f"{c.name}={c.value}" for c in self._jar)
+        url = self.base.replace("http", "ws", 1) + f"/ws/chat/{chat_id}"
+        with connect(url, additional_headers={"Cookie": cookies}, max_size=None) as socket_:
+            socket_.send(json.dumps({
+                "threadId": chat_id, "runId": send_id,
+                "messages": [{"id": send_id, "role": "user", "content": prompt}],
+                "forwardedProps": {"ciao": {"voice": True} if self.voice_mark else {}},
+            }))
+            deadline = time.monotonic() + 30
+            while (left := deadline - time.monotonic()) > 0:
+                frame = str(socket_.recv(timeout=left))
+                if '"RUN_ERROR"' in frame or '"ciao.server_restarting"' in frame:
+                    raise RuntimeError(f"voice message refused: {frame[:300]}")
+                if send_id in frame:
+                    return
+        raise RuntimeError("voice message was not acknowledged")
+
+    def send_mid_turn(self, chat_id: str, prompt: str, timeout_s: float) -> None:
+        """Speak again while the agent works: after its first tool call of the turn."""
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:
+            if any(event["kind"] == "tool" for event in self.spoken()):
+                self.send_prompt(chat_id, prompt)
+                return
+            time.sleep(0.3)
+        raise RuntimeError("the agent never started a tool, so nothing was sent mid-turn")
+
+    def spoken(self) -> list[dict[str, Any]]:
+        """What the user heard and what the agent did meanwhile, from the Claude session log."""
+        lines: list[str] = []
+        for folder in _claude_project_dirs(self.agent_root):
+            for path in sorted(folder.glob("*.jsonl"), key=lambda p: p.stat().st_mtime):
+                lines += path.read_text(encoding="utf-8").splitlines()
+        return voice.timeline(lines)
 
     def start_transcript(self, turns: list[dict[str, str]], *, provider: str, model: str) -> str:
         """An empty chat whose runtime transcript holds ``turns``, ready for the archive route."""
@@ -2336,10 +2428,16 @@ def run_task(
             # transcript, so the drafting chat is the only one measured.
             source_id = session.start_transcript(list(task.entry["turns"]), provider=provider, model=model)
             chat_id = session.start_queue_draft(source_id)
+        if "mid_turn" in task.entry:
+            session.send_mid_turn(chat_id, task.entry["mid_turn"], task.timeout_s)
         settled = session.wait_settled(task.timeout_s)
         if not settled:
             session.stop_chat(chat_id)
         answer = session.answer_text()
+        spoken = session.spoken() if task.voice else []
+        if task.voice:
+            # Read now: closing the engine deletes the session log.
+            record.update(spoken=spoken, expected=task.expected)
         ctx = GradeContext(
             agent_root=session.agent_root,
             answer=answer,
@@ -2347,6 +2445,7 @@ def run_task(
             snapshot=snapshot,
             run_date=date.today(),
             chat_id=chat_id,
+            spoken=spoken,
         )
         results = grade(task, ctx)
         # Exercise real same-chat replies only after their preconditions passed.

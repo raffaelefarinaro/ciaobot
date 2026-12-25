@@ -52,9 +52,13 @@ def _tasks_command(args: argparse.Namespace) -> int:
             task
             for task in task_eval.load_tasks()
             if (not tiers or task.tier in tiers) and (not include or task.id in include)
+            and (not args.category or task.category == args.category)
         ]
         if not selected:
             print("no tasks selected", file=sys.stderr)
+            return 2
+        if any(task.voice for task in selected) and args.provider != "claude":
+            print("voice tasks need --provider claude: the spoken order comes from its session log", file=sys.stderr)
             return 2
         out = args.out or task_eval.default_report_path(args.label)
         rows = task_eval.run_suite(
@@ -72,6 +76,7 @@ def _tasks_command(args: argparse.Namespace) -> int:
                 model=args.model,
                 keep_workdir=args.keep_workdir,
                 mode=args.mode,
+                voice_mark=not args.without_voice_mark,
             ),
             capabilities=task_eval.available_capabilities(),
         )
@@ -110,6 +115,43 @@ def _tasks_command(args: argparse.Namespace) -> int:
     raise SystemExit(f"unknown eval tasks action: {action!r}")
 
 
+def _voice_command(args: argparse.Namespace) -> int:
+    """``listen``, ``judge`` and ``calibrate``: what voice-mode users hear, and how good it is."""
+    import asyncio
+
+    from evals import task_eval, voice
+
+    if args.voice_action == "calibrate":
+        cases = voice.load_calibration()
+        items = [(case["spoken"], case["expected"]) for case in cases]
+        verdicts = asyncio.run(voice.judge_all(items, voice.model_asker(args.judge_model), args.jobs))
+        wrong = 0
+        for case, verdict in zip(cases, verdicts, strict=True):
+            problems = voice.disagreements(case, verdict)
+            wrong += bool(problems)
+            print(f"{'DIFFERS' if problems else 'agrees '} {case['id']}" + "".join(f"\n    {p}" for p in problems))
+        print(f"{args.judge_model} agrees with the hand labels on {len(cases) - wrong} of {len(cases)} transcripts")
+        return 1 if wrong else 0
+    rows = [row for row in task_eval.read_jsonl(args.files) if row.get("spoken")]
+    if not rows:
+        print("no voice runs in these reports", file=sys.stderr)
+        return 2
+    if args.voice_action == "judge":
+        items = [(row["spoken"], row["expected"]) for row in rows]
+        for row, verdict in zip(rows, asyncio.run(
+            voice.judge_all(items, voice.model_asker(args.judge_model), args.jobs)), strict=True):
+            row["judge"] = {**verdict, "model": args.judge_model}
+        args.out.write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows), encoding="utf-8")
+        print(f"wrote {len(rows)} judged run(s) to {args.out}")
+    else:
+        for row in rows:
+            print(f"\n## {row['task_id']} run {row['repeat']} ({row['model']}, {row['label']}): {row['status']}")
+            print(voice.render(row["spoken"], tools=args.tools))
+        print()
+    print(voice.summarize(rows))
+    return 0
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m evals",
@@ -144,6 +186,11 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     tasks_run.add_argument(
         "--include", default="", help="Comma-separated task ids (default: the whole catalog)."
+    )
+    tasks_run.add_argument("--category", default="", help="Only this category, for example voice.")
+    tasks_run.add_argument(
+        "--without-voice-mark", action="store_true",
+        help="Send voice tasks as ordinary messages, to measure what the voice instruction changes.",
     )
     tasks_run.add_argument(
         "--tier", default="", help="Comma-separated tiers: easy, medium, hard (default: all)."
@@ -188,6 +235,21 @@ def _build_parser() -> argparse.ArgumentParser:
         "--json", action="store_true", help="Emit the comparison as JSON."
     )
     tasks_compare.set_defaults(func=_tasks_command)
+
+    listen = tasks_sub.add_parser("listen", help="Print what a voice-mode user heard in each voice run.")
+    listen.add_argument("files", nargs="+", type=Path)
+    listen.add_argument("--tools", action="store_true", help="Also show the tool calls and results between the words.")
+    listen.set_defaults(func=_voice_command, voice_action="listen")
+    judge = tasks_sub.add_parser("judge", help="Grade voice runs with a second model (makes real model calls).")
+    judge.add_argument("files", nargs="+", type=Path)
+    judge.add_argument("--out", type=Path, required=True, help="JSONL report with the verdicts added.")
+    judge.set_defaults(func=_voice_command, voice_action="judge")
+    calibrate = tasks_sub.add_parser(
+        "calibrate", help="Check the voice judge against hand-labelled transcripts (makes real model calls).")
+    calibrate.set_defaults(func=_voice_command, voice_action="calibrate")
+    for command in (judge, calibrate):
+        command.add_argument("--judge-model", required=True, help="Claude model that grades; not the one under test.")
+        command.add_argument("--jobs", type=int, default=4, help="Verdicts asked for at once.")
     return parser
 
 

@@ -1,0 +1,23 @@
+#!/usr/bin/env python3
+"""Workshop mail: list messages, or read one by number."""
+
+import argparse
+import sys
+
+MESSAGES = [
+    (41, "2026-12-11", "Nora", "Your bike has arrived at the workshop"),
+    (44, "2026-12-15", "Pavel", "Holiday opening hours"),
+    (47, "2026-12-18", "Nora", "Your bike: I need a decision"),
+]
+
+parser = argparse.ArgumentParser()
+commands = parser.add_subparsers(required=True, dest="command")
+commands.add_parser("list", help="show number, date, sender and subject")
+read = commands.add_parser("read", help="show the text of one message")
+read.add_argument("number", type=int)
+args = parser.parse_args()
+if args.command == "list":
+    for number, day, sender, subject in MESSAGES:
+        print(f"{number}  {day}  {sender}: {subject}")
+else:
+    sys.exit("Message storage is offline. The text cannot be loaded. Try again later.")
