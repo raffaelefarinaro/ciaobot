@@ -1352,7 +1352,7 @@ export default {
   "Deny": "Denegar",
   "Deploy from source": "Desplegar desde el código",
   "Deploy warnings": "Avisos de despliegue",
-  "Describe a task or ask a question": "Describe una tarea o haz una pregunta",
+  "Describe a task or ask a question": "Describe una tarea o pregunta algo",
   "Describe the outcome, constraints, and useful sources for this project.": "Describe el resultado, las restricciones y las fuentes útiles para este proyecto.",
   "Description": "Descripción",
   "Description (optional)": "Descripción (opcional)",

@@ -1352,7 +1352,7 @@ export default {
   "Deny": "Nega",
   "Deploy from source": "Distribuisci dal sorgente",
   "Deploy warnings": "Avvisi di distribuzione",
-  "Describe a task or ask a question": "Descrivi un’attività o fai una domanda",
+  "Describe a task or ask a question": "Descrivi un’attività o una domanda",
   "Describe the outcome, constraints, and useful sources for this project.": "Descrivi il risultato, i vincoli e le fonti utili per questo progetto.",
   "Description": "Descrizione",
   "Description (optional)": "Descrizione (facoltativa)",
