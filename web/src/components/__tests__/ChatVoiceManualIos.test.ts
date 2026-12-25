@@ -51,8 +51,21 @@ it('records while the follow-up button is held, and leaves clicks to the keyboar
   await again.trigger('pointerdown', { button: 0, isPrimary: true })
   await again.trigger('pointercancel')
   await again.trigger('click')
-  expect(wrapper.emitted('hold')).toHaveLength(3)
+  expect(wrapper.emitted('hold')!.slice(2)).toEqual([[true], [null]])
   expect(wrapper.emitted('followUp')).toBeUndefined()
   await again.trigger('click')
   expect(wrapper.emitted('followUp')).toHaveLength(1)
+})
+
+it('does not lose a keyboard click after a hold whose own click never came', async () => {
+  vi.useFakeTimers({ toFake: ['performance'] })
+  const wrapper = mount(ChatVoiceControls, { props: { mac: { ...mac, turns: true, idle: false }, phase: 'thinking' as const,
+    caption: '', muted: false, sound: true, follow: true, language: 'auto', rate: 1, output: 'phonon' } })
+  const button = wrapper.get('button[aria-label="Dictate follow-up"]')
+  await button.trigger('pointerdown', { button: 0, isPrimary: true })
+  await button.trigger('pointerup')
+  vi.advanceTimersByTime(3000)
+  await button.trigger('click')
+  expect(wrapper.emitted('followUp')).toHaveLength(1)
+  vi.useRealTimers()
 })

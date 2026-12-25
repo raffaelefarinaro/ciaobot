@@ -153,7 +153,7 @@ const props = defineProps<{
   rate: number
 }>()
 const emit = defineEmits<{
-  handsFree: []; hold: [boolean]
+  handsFree: []; hold: [boolean | null]
   edit: []; resume: []; followUp: []
   mute: []; sound: []; end: []; submit: []; send: []; interrupt: []; extend: []
   'update:follow': [boolean]; 'update:language': [string]; 'update:rate': [number]
@@ -164,6 +164,7 @@ const emit = defineEmits<{
 const holds = computed(() => !!props.mac?.manual && props.mac.turns)
 const pressing = ref(false)
 let pressed = false
+let releasedAt = 0
 function press(event: PointerEvent) {
   pressed = false
   if (!holds.value || event.button !== 0 || event.isPrimary === false) return
@@ -171,15 +172,17 @@ function press(event: PointerEvent) {
   pressed = pressing.value = true
   emit('hold', true)
 }
-/** `lifted` is false when the system took the touch away: keep recording. */
+/** `lifted` is false when the system took the touch away: keep recording until Send. */
 function release(lifted: boolean) {
   if (!pressing.value) return
   pressing.value = false
-  if (lifted) emit('hold', false)
+  releasedAt = performance.now()
+  emit('hold', lifted ? false : null)
 }
 function tapFollowUp() {
   // The press already started this recording. Keyboard and VoiceOver only click.
-  if (!pressed) emit('followUp')
+  // A press whose click never came must not swallow a later one.
+  if (!pressed || performance.now() - releasedAt > 500) emit('followUp')
   pressed = false
 }
 onBeforeUnmount(() => release(false))

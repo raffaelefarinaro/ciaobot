@@ -124,7 +124,7 @@ const props = defineProps<{
   rate: number
 }>()
 const emit = defineEmits<{
-  handsFree: []; hold: [boolean]
+  handsFree: []; hold: [boolean | null]
   edit: []; resume: []; followUp: []; 'update:caption': [string]
   mute: []; sound: []; end: []; submit: []; send: []; interrupt: []; extend: []
   'update:follow': [boolean]; 'update:language': [string]; 'update:rate': [number]
