@@ -1,3 +1,4 @@
+import { t } from '../i18n'
 import { branchLabel, repoName } from './repo'
 import type { ProjectRepo, RepoLocation } from './types'
 
@@ -20,6 +21,11 @@ export function chatLocationDiffers(repo: Repo, loc: Loc): boolean {
   return (loc.branch ?? '') !== repo.branch
 }
 
+function facts(sentence: string, repo: string, branch: string, path: string): string {
+  const values: Record<string, string> = { repo, branch: branchLabel(branch), path }
+  return sentence.replace(/\{(repo|branch|path)\}/g, (_, key: string) => values[key])
+}
+
 /**
  * A chat's code facts, shown in its sidebar row's tooltip: the repository, the
  * branch the chat really works on and the folder it works in. Full values.
@@ -27,14 +33,14 @@ export function chatLocationDiffers(repo: Repo, loc: Loc): boolean {
  */
 export function chatCodeFacts(repo: ProjectRepo, loc: Loc): string {
   if (!hasLocation(loc)) {
-    return `Code mode · ${repoName(repo.path)} · branch ${branchLabel(repo.branch)} · path: ${repo.path}`
+    return facts(t('Code mode · {repo} · branch {branch} · path: {path}'), repoName(repo.path), repo.branch, repo.path)
   }
   const worktree = !!loc.is_worktree
   const name = repoName(worktree ? repo.path : loc.path)
-  const where = worktree
-    ? `worktree${loc.exists === false ? ' removed' : ''}: ${loc.path}`
-    : `path: ${loc.path}`
-  return `Code mode · ${name} · branch ${branchLabel(loc.branch ?? repo.branch)} · ${where}`
+  const sentence = !worktree ? t('Code mode · {repo} · branch {branch} · path: {path}')
+    : loc.exists === false ? t('Code mode · {repo} · branch {branch} · worktree removed: {path}')
+      : t('Code mode · {repo} · branch {branch} · worktree: {path}')
+  return facts(sentence, name, loc.branch ?? repo.branch, loc.path ?? '')
 }
 
 export interface RepoChip {

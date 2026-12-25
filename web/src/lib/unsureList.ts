@@ -1,4 +1,4 @@
-import { formatLocale } from '../i18n'
+import { formatLocale, t } from '../i18n'
 
 /**
  * The Unsure list as `GET /api/memory/unsure` answers it: the lines of
@@ -254,50 +254,54 @@ export function approveEffect(item: UnsureItem): ApproveEffect {
   if (destination && !item.destination_ok && (item.kind === '' || item.kind === 'observation') && !item.malformed) {
     return {
       ...base, chat: false, blocked: true,
-      how: 'This line names a place Ciaobot will not write to, so it cannot be approved here. Dismiss it, or discuss it.',
+      how: t('This line names a place Ciaobot will not write to, so it cannot be approved here. Dismiss it, or discuss it.'),
     }
   }
   if (!appliesUnattended(item)) {
-    return { ...base, chat: true, line: '', where: '', whereIsNote: false, how: 'This item does not specify a complete change. Discuss it in an unsent chat draft before deciding what to do.' }
+    return { ...base, chat: true, line: '', where: '', whereIsNote: false, how: t('This item does not specify a complete change. Discuss it in an unsent chat draft before deciding what to do.') }
   }
   switch (item.kind) {
     case 'drop':
       return {
         ...base, chat: false, lineRole: 'remove', where: item.qualifier, whereIsNote: false,
-        how: `The next Workspace care run removes it from ${item.qualifier ? `the ${item.qualifier} region` : 'memory'}, keeps a copy in Workspace/Memory-Consolidations.md, and takes the line off this list.`,
+        how: item.qualifier
+          ? t('The next Workspace care run removes it from the {region} region, keeps a copy in Workspace/Memory-Consolidations.md, and takes the line off this list.').replace('{region}', () => item.qualifier)
+          : t('The next Workspace care run removes it from memory, keeps a copy in Workspace/Memory-Consolidations.md, and takes the line off this list.'),
       }
     case 'restore':
       return {
         ...base, chat: false, lineRole: 'restore', where: item.qualifier, whereIsNote: false,
-        how: `The next Workspace care run adds it back to ${item.qualifier ? `the ${item.qualifier} region` : 'memory'} and takes the line off this list.`,
+        how: item.qualifier
+          ? t('The next Workspace care run adds it back to the {region} region and takes the line off this list.').replace('{region}', () => item.qualifier)
+          : t('The next Workspace care run adds it back to memory and takes the line off this list.'),
       }
     case 'category':
-      return { ...base, chat: true, how: 'A new category is added in Settings, so Approve opens a chat to settle it.' }
+      return { ...base, chat: true, how: t('A new category is added in Settings, so Approve opens a chat to settle it.') }
     case 'repo':
       return {
         ...base, chat: true, where: item.qualifier ? `${item.qualifier.replace(/\/$/, '')}/AGENTS.md` : '', whereIsNote: false,
-        how: 'This changes a code repository\'s instructions, so Approve opens a chat that applies it.',
+        how: t('This changes a code repository\'s instructions, so Approve opens a chat that applies it.'),
       }
     case 'rule':
-      return { ...base, chat: true, where: item.qualifier, whereIsNote: false, how: 'This changes a decision rule, so Approve opens a chat that applies it.' }
+      return { ...base, chat: true, where: item.qualifier, whereIsNote: false, how: t('This changes a decision rule, so Approve opens a chat that applies it.') }
     case 'projects':
       return {
         ...base, chat: false, line: '', where: '', whereIsNote: false,
-        how: 'Workspace care sorts one project per run, starting with the longest note, and takes this line off the list. Dismiss it to leave your notes as they are.',
+        how: t('Workspace care sorts one project per run, starting with the longest note, and takes this line off the list. Dismiss it to leave your notes as they are.'),
       }
     case 'observation':
       return {
         ...base, chat: false,
         how: destination
-          ? 'The next Workspace care run writes it there and takes the line off this list.'
-          : 'The next Workspace care run writes it to your profile or the person\'s note and takes the line off this list.',
+          ? t('The next Workspace care run writes it there and takes the line off this list.')
+          : t('The next Workspace care run writes it to your profile or the person\'s note and takes the line off this list.'),
       }
     default:
       return {
         ...base, chat: false,
         how: destination
-          ? 'The next Workspace care run writes it there and takes the line off this list.'
-          : 'The next Workspace care run writes it where it belongs and takes the line off this list. This line does not say where.',
+          ? t('The next Workspace care run writes it there and takes the line off this list.')
+          : t('The next Workspace care run writes it where it belongs and takes the line off this list. This line does not say where.'),
       }
   }
 }

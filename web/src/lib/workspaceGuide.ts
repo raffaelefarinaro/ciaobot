@@ -1,3 +1,5 @@
+import { t } from '../i18n'
+
 // The workspace guide (AGENTS.md) the agent reads on every turn. Shared by the
 // Memory page's "Always loaded" window and the chat's Always loaded group.
 
@@ -43,7 +45,7 @@ export async function fetchWorkspaceGuide(workspace: string): Promise<WorkspaceG
       // name would otherwise blank the result even though a later name would
       // have served it.
       if (!resp.ok) {
-        lastError = `Failed to load ${candidate} (HTTP ${resp.status})`
+        lastError = t('Failed to load {name} (HTTP {status})').replace('{name}', () => candidate).replace('{status}', String(resp.status))
         continue
       }
       return { path: candidate, content: await resp.text(), error: '' }

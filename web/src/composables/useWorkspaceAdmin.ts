@@ -1,4 +1,4 @@
-import { formatLocale } from '../i18n'
+import { formatLocale, t } from '../i18n'
 import { computed, nextTick, onScopeDispose, ref, watch, type InjectionKey, type Ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { apiErrorMessage, errorMessage } from '../lib/errorMessage'
@@ -177,20 +177,21 @@ export function useWorkspaceAdmin(deps: {
       workspaceRegistryStale.value = !!keepDraft && (!freshActive || JSON.stringify(freshActive) !== retainedBaseline)
       if (active && savedDraft && freshActive) acknowledgedDrafts.delete(active)
     } catch (e) {
-      if (generation === workspaceRegistryGeneration) workspacesError.value = `Failed to load workspaces: ${errorMessage(e)}`
+      if (generation === workspaceRegistryGeneration) workspacesError.value = t('Failed to load workspaces: {error}').replace('{error}', () => errorMessage(e))
     } finally {
       if (generation === workspaceRegistryGeneration) workspacesLoaded.value = true
     }
   }
 
   function renameConfirmMessage(from: string, to: string): string {
-    const message = `Rename "${from}" to "${to}". Projects and automations keep their ids and follow the new name.`
+    const message = t('Rename "{from}" to "{to}". Projects and automations keep their ids and follow the new name.')
+      .replace(/\{(from|to)\}/g, (_, key) => key === 'from' ? from : to)
     // Without a workspace named `personal`, the first one in the list is the
     // main workspace, and a rename keeps its place in the list (#1188).
     const first = projectStore.workspaceOptions[0]?.name
-    if (from === 'personal' && first !== from) return `${message} "${first}" becomes the main workspace.`
+    if (from === 'personal' && first !== from) return `${message} ${t('"{name}" becomes the main workspace.').replace('{name}', () => first ?? '')}`
     // A workspace named `personal` is the main one whatever its place in the list.
-    if (to === 'personal' && (primaryWorkspace.value ?? first) !== from) return `${message} It becomes the main workspace.`
+    if (to === 'personal' && (primaryWorkspace.value ?? first) !== from) return `${message} ${t('It becomes the main workspace.')}`
     return message
   }
 
@@ -207,7 +208,7 @@ export function useWorkspaceAdmin(deps: {
     // An empty name would otherwise be read by the server as "no rename" and
     // dropped silently, so refuse it here.
     if (renaming && !target) {
-      workspacesResult.value = 'Enter a workspace name.'
+      workspacesResult.value = t('Enter a workspace name.')
       return
     }
     if (renaming && !await askConfirm(renameConfirmMessage(name, target), {
@@ -241,12 +242,12 @@ export function useWorkspaceAdmin(deps: {
           : {}),
       })
       acknowledgedDrafts.set(form, { content, nameDraft })
-      notifySaved(renaming ? `Workspace "${name}" renamed to "${target}".` : `Workspace "${name}" saved.`, 'Workspaces')
+      notifySaved(renaming ? t('Workspace "{from}" renamed to "{to}".').replace(/\{(from|to)\}/g, (_, key) => key === 'from' ? name : target) : t('Workspace "{name}" saved.').replace('{name}', () => name), t('Workspaces'))
       await fetchWorkspacesList()
     } catch (e) {
-      const detail = apiErrorMessage(e, 'The workspace could not be saved.')
-      workspacesResult.value = `Error: ${detail}`
-      notifyFailed(`Workspace "${name}" not saved`, detail)
+      const detail = apiErrorMessage(e, t('The workspace could not be saved.'))
+      workspacesResult.value = t('Error: {error}').replace('{error}', () => detail)
+      notifyFailed(t('Workspace "{name}" not saved').replace('{name}', () => name), detail)
     } finally {
       workspacesSaving.value = null
     }
@@ -255,7 +256,7 @@ export function useWorkspaceAdmin(deps: {
   async function createNewWorkspace() {
     const form = newWorkspaceForm.value
     if (!form.name.trim()) {
-      workspacesResult.value = 'Enter a workspace name.'
+      workspacesResult.value = t('Enter a workspace name.')
       return
     }
     workspacesSaving.value = 'new'
@@ -270,22 +271,23 @@ export function useWorkspaceAdmin(deps: {
         color: form.color,
       })
       const createdName = form.name.trim()
-      notifySaved(`Workspace "${createdName}" created.`, 'Workspaces')
+      notifySaved(t('Workspace "{name}" created.').replace('{name}', () => createdName), t('Workspaces'))
       showNewWorkspace.value = false
       newWorkspaceForm.value = blankWorkspaceForm()
       await fetchWorkspacesList()
       created = createdName
     } catch (e) {
-      const detail = apiErrorMessage(e, 'The workspace could not be created.')
-      workspacesResult.value = `Error: ${detail}`
-      notifyFailed(`Workspace "${form.name.trim()}" not created`, detail)
+      const detail = apiErrorMessage(e, t('The workspace could not be created.'))
+      workspacesResult.value = t('Error: {error}').replace('{error}', () => detail)
+      notifyFailed(t('Workspace "{name}" not created').replace('{name}', () => form.name.trim()), detail)
     } finally {
       workspacesSaving.value = null
     }
     // Outside the try: a failed switch is not a failed create.
     if (created && !await openWorkspaceSettings(created)) {
       workspaceLinkStatus.value =
-        `Created "${created}"; your unsaved changes to "${projectStore.activeWorkspace}" were kept.`
+        t('Created "{name}"; your unsaved changes to "{active}" were kept.')
+          .replace(/\{(name|active)\}/g, (_, key) => key === 'name' ? created : projectStore.activeWorkspace)
     }
   }
 
@@ -322,13 +324,14 @@ export function useWorkspaceAdmin(deps: {
     workspacesResult.value = ''
     try {
       const res = await projectStore.archiveWorkspace(name)
-      const where = res.archived?.path ? ` Files are in ${res.archived.path}.` : ''
-      notifySaved(`Workspace "${name}" archived.${where}`, 'Workspaces')
+      const archivedPath = res.archived?.path
+      const where = archivedPath ? ` ${t('Files are in {path}.').replace('{path}', () => archivedPath)}` : ''
+      notifySaved(t('Workspace "{name}" archived.').replace('{name}', () => name) + where, t('Workspaces'))
       await Promise.all([fetchWorkspacesList(), fetchArchivedWorkspaces()])
     } catch (e) {
-      const detail = apiErrorMessage(e, 'The workspace could not be archived.')
-      workspacesResult.value = `Error: ${detail}`
-      notifyFailed(`Workspace "${name}" not archived`, detail)
+      const detail = apiErrorMessage(e, t('The workspace could not be archived.'))
+      workspacesResult.value = t('Error: {error}').replace('{error}', () => detail)
+      notifyFailed(t('Workspace "{name}" not archived').replace('{name}', () => name), detail)
     } finally {
       archivingWorkspace.value = null
     }
@@ -340,7 +343,7 @@ export function useWorkspaceAdmin(deps: {
     try {
       archivedWorkspaces.value = await projectStore.fetchArchivedWorkspaces()
     } catch (e) {
-      archivedLoadError.value = `Could not load archived workspaces: ${errorMessage(e)}`
+      archivedLoadError.value = t('Could not load archived workspaces: {error}').replace('{error}', () => errorMessage(e))
     } finally {
       archivedLoading.value = false
     }
@@ -364,12 +367,12 @@ export function useWorkspaceAdmin(deps: {
     workspacesResult.value = ''
     try {
       const res = await projectStore.restoreArchivedWorkspace(item.id)
-      notifySaved(restoredMessage(item.name, res.restored?.schedules_paused ?? 0), 'Workspaces')
+      notifySaved(restoredMessage(item.name, res.restored?.schedules_paused ?? 0), t('Workspaces'))
       await Promise.all([fetchWorkspacesList(), fetchArchivedWorkspaces(), projectStore.fetchAll()])
     } catch (e) {
-      const detail = apiErrorMessage(e, 'The workspace could not be restored.')
-      workspacesResult.value = `Error: ${detail}`
-      notifyFailed(`Workspace "${item.name}" not restored`, detail)
+      const detail = apiErrorMessage(e, t('The workspace could not be restored.'))
+      workspacesResult.value = t('Error: {error}').replace('{error}', () => detail)
+      notifyFailed(t('Workspace "{name}" not restored').replace('{name}', () => item.name), detail)
     } finally {
       restoringArchiveId.value = null
     }
@@ -408,7 +411,7 @@ export function useWorkspaceAdmin(deps: {
   async function confirmWorkspaceSwitch(from: string): Promise<boolean> {
     const form = workspaceForms.value.find((f) => f.name === from)
     if (!form || !workspaceDirty(form)) return true
-    return askConfirm(`Discard unsaved changes to ${from}?`, {
+    return askConfirm(t('Discard unsaved changes to {name}?').replace('{name}', () => from), {
       title: 'Unsaved workspace changes',
       confirmLabel: 'Discard',
       cancelLabel: 'Keep editing',

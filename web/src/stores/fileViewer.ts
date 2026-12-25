@@ -1,3 +1,4 @@
+import { t } from '../i18n'
 import { defineStore } from 'pinia'
 import { computed, onScopeDispose, ref, watch } from 'vue'
 import { api } from '../lib/api'
@@ -251,7 +252,7 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
     // A background refresh of the currently-open file must never interrupt an
     // in-progress edit. Explicit navigation to a different file asks first.
     if (nextPath === path.value) return false
-    return askConfirm('You have unsaved file changes. Discard them and open another file?', {
+    return askConfirm(t('You have unsaved file changes. Discard them and open another file?'), {
       title: 'Discard unsaved changes?',
       confirmLabel: 'Discard and open',
       destructive: true,
@@ -418,8 +419,8 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
       if (seq !== fetchSeq) return
       if (!resp.ok) {
         sourceError.value = resp.status === 413
-          ? 'Source is too large to show (>2 MB).'
-          : `Failed to load source (HTTP ${resp.status}).`
+          ? t('Source is too large to show (>2 MB).')
+          : t('Failed to load source (HTTP {status}).').replace('{status}', String(resp.status))
         return
       }
       const text = await resp.text()
@@ -572,7 +573,7 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
 
   async function close(force = false): Promise<boolean> {
     if (!force && isDirty.value) {
-      if (!await askConfirm('You have unsaved file changes. Are you sure you want to close?', {
+      if (!await askConfirm(t('You have unsaved file changes. Are you sure you want to close?'), {
         title: 'Discard unsaved changes?',
         confirmLabel: 'Discard and close',
         destructive: true,
@@ -625,7 +626,7 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
         body: JSON.stringify(body),
       })
       if (!resp.ok) {
-        editError.value = `Save failed (HTTP ${resp.status}).`
+        editError.value = t('Save failed (HTTP {status}).').replace('{status}', String(resp.status))
         return false
       }
       content.value = editBuffer.value

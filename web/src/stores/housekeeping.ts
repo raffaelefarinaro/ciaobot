@@ -1,3 +1,4 @@
+import { t } from '../i18n'
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { api } from '../lib/api'
@@ -83,7 +84,7 @@ export const useHousekeepingStore = defineStore('housekeeping', () => {
     try {
       const report = await api.get<WorkspaceHealthResponse>('/api/workspace-health')
       if (seq !== healthSeq) return
-      if (!Array.isArray(report?.checks)) throw new Error('No workspace health report was returned.')
+      if (!Array.isArray(report?.checks)) throw new Error(t('No workspace health report was returned.'))
       health.value = report
       healthReport.value = readyHealth()
     } catch (error) {
@@ -106,7 +107,7 @@ export const useHousekeepingStore = defineStore('housekeeping', () => {
       } else await refreshHealth()
       return true
     } catch (e) {
-      healthFixError.value = apiErrorMessage(e, 'Fix failed')
+      healthFixError.value = apiErrorMessage(e, t('Fix failed'))
       await refreshHealth()
       return false
     } finally {
@@ -122,14 +123,14 @@ export const useHousekeepingStore = defineStore('housekeeping', () => {
       actions.value = data.actions ?? []
       actionsHealth.value = readyHealth()
       if (!data.ok) {
-        return { ok: false, summary: data.error || 'Run failed' }
+        return { ok: false, summary: data.error || t('Run failed') }
       }
       return { ok: true, summary: data.summary || '' }
     } catch (e) {
       // Best-effort like refresh: re-fetch so the strip reflects whatever the
       // server actually did even if the run response itself was lost.
       await refresh()
-      return { ok: false, summary: e instanceof Error ? e.message : 'Run failed' }
+      return { ok: false, summary: e instanceof Error ? e.message : t('Run failed') }
     } finally {
       const next = new Set(runningIds.value)
       next.delete(id)
@@ -148,7 +149,7 @@ export const useHousekeepingStore = defineStore('housekeeping', () => {
       // Best-effort like refresh: re-fetch so the strip reflects whatever the
       // server actually did even if the dismiss response itself was lost.
       await refresh()
-      return { ok: false, summary: e instanceof Error ? e.message : 'Dismiss failed' }
+      return { ok: false, summary: e instanceof Error ? e.message : t('Dismiss failed') }
     }
   }
 

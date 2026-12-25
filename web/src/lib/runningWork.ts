@@ -8,6 +8,7 @@
  * reloaded row that still says running. Pure helpers, no Vue imports.
  * ------------------------------------------------------------------ */
 
+import { t } from '../i18n'
 import type { ShellCard } from './shellCard'
 import type { SubagentCard } from './subagentCard'
 
@@ -44,7 +45,7 @@ export function runningWorkFrom(live: WorkCard[], history: WorkCard[] = []): Run
       if (entry.card.state !== 'running') continue
       work.agents.push({
         tool_use_id: id,
-        label: entry.card.description || 'Subagent',
+        label: entry.card.description || t('Subagent'),
         detail: entry.card.agent_type,
         started_at: entry.started_at,
       })

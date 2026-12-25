@@ -1,3 +1,4 @@
+import { t } from '../i18n'
 import { computed, nextTick, ref, shallowRef, watch, type Ref } from 'vue'
 import { useProjectStore } from '../stores/projects'
 import type { LiveDictation } from '../lib/liveDictation'
@@ -211,7 +212,7 @@ export function useComposerDictation(
     }, { flush: 'post' })
 
     watch(() => voice.error, body => {
-      if (body) store.pushToast({ chat_id: options.chatId ?? '', title: 'Voice', body })
+      if (body) store.pushToast({ chat_id: options.chatId ?? '', title: t('Voice'), body })
     }, { flush: 'sync' })
     return voice
   }

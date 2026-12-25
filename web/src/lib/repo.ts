@@ -1,3 +1,4 @@
+import { t } from '../i18n'
 import type { ProjectRepo } from './types'
 
 /** Last path segment, POSIX or Windows separators, trailing separators ignored. */
@@ -13,7 +14,7 @@ export function joinRepoPath(root: string, file: string): string {
 
 /** `git branch --show-current` prints '' on a detached HEAD. */
 export function branchLabel(branch: string): string {
-  return branch.trim() || 'detached'
+  return branch.trim() || t('detached')
 }
 
 /** Same order the engine injects: AGENTS.md, else CLAUDE.md. */
@@ -35,14 +36,14 @@ export async function findRepoInstructions(
       { credentials: 'same-origin' },
     )
     if (resp.ok) return path
-    if (resp.status !== 404) throw new Error(`Could not read ${name} (HTTP ${resp.status}).`)
+    if (resp.status !== 404) throw new Error(t('Could not read {name} (HTTP {status}).').replace('{name}', () => name).replace('{status}', String(resp.status)))
   }
   return null
 }
 
 /** The words a project's accessible name and tooltip add when it is in code mode. */
 export function projectCodeTitle(repo: ProjectRepo): string {
-  return `Linked to a repository: ${repoName(repo.path)}`
+  return t('Linked to a repository: {name}').replace('{name}', () => repoName(repo.path))
 }
 
 /**

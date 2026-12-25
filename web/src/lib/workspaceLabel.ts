@@ -1,6 +1,8 @@
+import { t } from '../i18n'
+
 /** Human-readable label for a workspace's internal (kebab/underscore) name. */
 export function workspaceLabel(name: string): string {
-  if (!name) return 'Workspace'
+  if (!name) return t('Workspace')
   return name
     .split(/[-_\s]+/)
     .filter(Boolean)

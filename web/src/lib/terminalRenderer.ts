@@ -39,6 +39,7 @@
  * Home's payload is unchanged by this module existing.
  */
 
+import { t } from '../i18n'
 import {
   TERMINAL_MAX_COLS,
   TERMINAL_MAX_ROWS,
@@ -140,7 +141,7 @@ export function openTerminalLink(text: string): boolean {
 /** The hint shown while the pointer is on a link: `Open <host>`, or '' for a refused one. */
 export function terminalLinkHint(text: string): string {
   const url = terminalLinkUrl(text)
-  return url ? `Open ${url.host}` : ''
+  return url ? t('Open {name}').replace('{name}', () => url.host) : ''
 }
 
 /**
@@ -493,7 +494,7 @@ export class TerminalRenderer {
       this.#fit()
       this.#pump()
     } catch (error) {
-      this.#failure = error instanceof Error ? error : new Error('The terminal could not be started.')
+      this.#failure = error instanceof Error ? error : new Error(t('The terminal could not be started.'))
       // A screen that could not start leaves nothing behind: the terminal it
       // managed to build is disposed rather than left half-open.
       this.#observer?.disconnect()

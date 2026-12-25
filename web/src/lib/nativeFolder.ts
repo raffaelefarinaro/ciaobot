@@ -1,3 +1,5 @@
+import { t } from '../i18n'
+
 // Only the Mac window connected to its own engine can return a host path.
 // The selection is a draft. Each caller still runs the normal host checks.
 type PickerWindow = Window & {
@@ -16,11 +18,11 @@ export function hasNativeFolderPicker() {
 
 export async function pickNativeFolder(): Promise<string | null> {
   const bridge = picker()
-  if (!bridge) throw new Error('Folder picker unavailable')
+  if (!bridge) throw new Error(t('Folder picker unavailable'))
   const path = await bridge.postMessage({ op: 'pick' })
   if (path === null) return null
   if (typeof path !== 'string' || !path.startsWith('/') || path.includes('\0') || path.trim() !== path) {
-    throw new Error('Invalid folder selection')
+    throw new Error(t('Invalid folder selection'))
   }
   return path
 }

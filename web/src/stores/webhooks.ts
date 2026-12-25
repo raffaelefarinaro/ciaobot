@@ -1,3 +1,4 @@
+import { t } from '../i18n'
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { api } from '../lib/api'
@@ -155,7 +156,7 @@ export const useWebhookStore = defineStore('webhooks', () => {
       receiptsLoaded.value = true
     } catch (e) {
       if (seq !== receiptsSeq || !drawingWorkspace(workspace)) return
-      receiptsError.value = apiErrorMessage(e, 'Could not load received events.')
+      receiptsError.value = apiErrorMessage(e, t('Could not load received events.'))
     } finally {
       if (seq === receiptsSeq) receiptsLoading.value = false
     }
@@ -215,7 +216,7 @@ export const useWebhookStore = defineStore('webhooks', () => {
       loadedWorkspace.value = workspace
     } catch (e) {
       if (seq !== requestSeq) return
-      loadError.value = apiErrorMessage(e, 'Could not load webhook triggers.')
+      loadError.value = apiErrorMessage(e, t('Could not load webhook triggers.'))
     } finally {
       if (seq === requestSeq) loading.value = false
     }
@@ -357,14 +358,14 @@ export const useWebhookStore = defineStore('webhooks', () => {
         // an empty credential, and it must not be handed back as one: the caller
         // would show a dialog with nothing in it and the user would read that as
         // the whole answer. The only way back from here is a rotation.
-        error.value = 'The trigger was created, but the server did not answer with a secret. Rotate the trigger to get one.'
+        error.value = t('The trigger was created, but the server did not answer with a secret. Rotate the trigger to get one.')
         return null
       }
       if (!trigger) {
         // A 2xx whose body is not the record. Silence here would leave the form
         // open with no complaint, which reads as "nothing happened" for a write
         // that may well have landed. The next reload shows whether it exists.
-        error.value = 'The trigger was created, but the server did not answer with it. Reload to see it.'
+        error.value = t('The trigger was created, but the server did not answer with it. Reload to see it.')
         return null
       }
       // Only the row is gated. A read or another write that started after this
@@ -374,7 +375,7 @@ export const useWebhookStore = defineStore('webhooks', () => {
       if (seq === writeSeq && drawingWorkspace(workspace)) adopt(trigger)
       return { trigger, secret }
     } catch (e) {
-      if (seq === writeSeq) error.value = apiErrorMessage(e, 'Could not create the webhook trigger.')
+      if (seq === writeSeq) error.value = apiErrorMessage(e, t('Could not create the webhook trigger.'))
       return null
     } finally {
       saving.value = false
@@ -411,7 +412,7 @@ export const useWebhookStore = defineStore('webhooks', () => {
       if (seq !== writeSeq || !drawingWorkspace(workspace)) return null
       return adopt(data?.trigger)
     } catch (e) {
-      if (seq === writeSeq) error.value = apiErrorMessage(e, 'Could not update the webhook trigger.')
+      if (seq === writeSeq) error.value = apiErrorMessage(e, t('Could not update the webhook trigger.'))
       return null
     } finally {
       saving.value = false
@@ -453,13 +454,13 @@ export const useWebhookStore = defineStore('webhooks', () => {
         // The old credential is dead whatever this answers, so a rotation with no
         // replacement cannot pass as a quiet no-op: the sender holds something the
         // receiver will refuse, and only another rotation repairs it.
-        error.value = 'The secret was rotated, but the server did not answer with the new one. Rotate it again before sending anything.'
+        error.value = t('The secret was rotated, but the server did not answer with the new one. Rotate it again before sending anything.')
         return null
       }
       if (!trigger) {
         // The rotation may have landed, so the row itself is the only thing
         // missing: the next reload has to supply it.
-        error.value = 'The secret was rotated, but the server did not answer with the trigger. Reload to see it.'
+        error.value = t('The secret was rotated, but the server did not answer with the trigger. Reload to see it.')
         return null
       }
       // Only the row is gated, as in `create`: an overlapping read or
@@ -468,7 +469,7 @@ export const useWebhookStore = defineStore('webhooks', () => {
       if (seq === writeSeq && drawingWorkspace(workspace)) adopt(trigger)
       return { trigger, secret }
     } catch (e) {
-      if (seq === writeSeq) error.value = apiErrorMessage(e, 'Could not rotate the webhook secret.')
+      if (seq === writeSeq) error.value = apiErrorMessage(e, t('Could not rotate the webhook secret.'))
       return null
     } finally {
       saving.value = false
@@ -501,7 +502,7 @@ export const useWebhookStore = defineStore('webhooks', () => {
       triggers.value = triggers.value.filter((row) => row.trigger_id !== triggerId)
       return true
     } catch (e) {
-      if (seq === writeSeq) error.value = apiErrorMessage(e, 'Could not delete the webhook trigger.')
+      if (seq === writeSeq) error.value = apiErrorMessage(e, t('Could not delete the webhook trigger.'))
       return false
     } finally {
       saving.value = false

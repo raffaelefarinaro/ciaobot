@@ -3,6 +3,7 @@
  * `GET /api/memory/proposals` answers them (`ciao/skill_proposals.py`).
  * Pure helpers, no Vue.
  */
+import { t } from '../i18n'
 import { proposalSources, type Proposal, type ProposalKind } from './proposalReview'
 
 export interface SkillProposalItem {
@@ -63,7 +64,7 @@ export function skillTitle(item: SkillProposalItem): string {
 
 /** The row's muted line: the skill, and how many chats the evidence names. */
 export function skillRowSub(item: SkillProposalItem): string {
-  if (item.withheld) return 'Holds credential-shaped text: not shown'
+  if (item.withheld) return t('Holds credential-shaped text: not shown')
   const chats = proposalSources(item.evidence).filter(s => s.kind === 'chat').length
-  return [item.target, chats ? `from ${chats} ${chats === 1 ? 'chat' : 'chats'}` : ''].filter(Boolean).join(' · ')
+  return [item.target, chats ? (chats === 1 ? t('from 1 chat') : t('from {n} chats').replace('{n}', String(chats))) : ''].filter(Boolean).join(' · ')
 }

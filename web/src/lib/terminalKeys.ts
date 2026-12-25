@@ -1,3 +1,5 @@
+import { t } from '../i18n'
+
 /**
  * The keys a soft keyboard cannot produce, and the bytes a hardware key sends.
  *
@@ -19,14 +21,14 @@ export interface TerminalKeyDef {
 
 /** The row, in display order. */
 export const TERMINAL_KEYS: ReadonlyArray<TerminalKeyDef> = [
-  { key: 'escape', label: 'Esc', name: 'Escape' },
+  { key: 'escape', label: 'Esc', get name() { return t('Escape') } },
   { key: 'tab', label: 'Tab', name: 'Tab' },
-  { key: 'ctrl-c', label: 'Ctrl+C', name: 'Control C' },
-  { key: 'ctrl-d', label: 'Ctrl+D', name: 'Control D' },
-  { key: 'up', label: '↑', name: 'Up arrow' },
-  { key: 'down', label: '↓', name: 'Down arrow' },
-  { key: 'left', label: '←', name: 'Left arrow' },
-  { key: 'right', label: '→', name: 'Right arrow' },
+  { key: 'ctrl-c', label: 'Ctrl+C', get name() { return t('Control C') } },
+  { key: 'ctrl-d', label: 'Ctrl+D', get name() { return t('Control D') } },
+  { key: 'up', label: '↑', get name() { return t('Up arrow') } },
+  { key: 'down', label: '↓', get name() { return t('Down arrow') } },
+  { key: 'left', label: '←', get name() { return t('Left arrow') } },
+  { key: 'right', label: '→', get name() { return t('Right arrow') } },
   { key: 'enter', label: 'Enter', name: 'Enter' },
 ]
 

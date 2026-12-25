@@ -3,6 +3,7 @@
 // typed records for InjectedPromptCard.
 // Pure: no state and no Vue imports. The formats mirror the Python builders
 // named next to each pattern; change them together.
+import { t } from '../i18n'
 import { classifyError, hasRetryError } from './errorAttribution'
 import type { TurnOrigin } from './types'
 
@@ -249,7 +250,7 @@ function parseHandover(content: string, sentContext: string | undefined): Inject
  *  of a separate "Retry started" row. */
 export function errorNoticePrompt(text: string, retried = false): InjectedPrompt {
   const { label, copy } = classifyError(text)
-  return { kind: 'error', label, copy, text, retried }
+  return { kind: 'error', label: t(label), copy: t(copy), text, retried }
 }
 
 export function retryScheduledNotice(text: string): InjectedPrompt {
