@@ -2471,6 +2471,18 @@ describe('unacknowledged send recovery', () => {
     expect(sessionStorage.getItem('ciao-unconfirmed-messages') ?? '').not.toContain('Moonbin')
   })
 
+  test('marks messages sent by voice mode, sent or queued', () => {
+    const store = useProjectStore()
+    const chatId = 'spoken'
+    store.activeChatId = chatId
+    store.connectWs(chatId)
+    store.sendMessage(chatId, 'Check the calendar', undefined, undefined, [], true)
+    store.sendMessage(chatId, 'And tomorrow', undefined, undefined, [], true)
+    store.sendMessage(chatId, 'Typed')
+    const frames = sentMessageFrames().map(raw => sentRun(JSON.parse(raw)))
+    expect(frames.map(frame => frame.voice)).toEqual([true, true, undefined])
+  })
+
   test('tracks a send until the server echoes it', () => {
     const store = useProjectStore()
     const chatId = 'chat-unacked'
@@ -11310,8 +11322,9 @@ describe('retry origin on the wire', () => {
     store.connectWs(chatId)
     store.sendMessage(chatId, 'read @notes.md', {
       composed: 'read @notes.md', imageRefs: ['scan.png'], fileComments: [], chatComments: [],
-    })
+    }, undefined, [], true)
     const [original] = sentFrames()
+    expect(original.voice).toBe(true)
     fakeSockets.at(-1)!.onmessage?.({ data: JSON.stringify({ type: 'RUN_ERROR', message: 'Turn closing', ciao: { retryable: true, send_id: original.send_id } }) })
     expect(store.isChatStreaming(chatId)).toBe(false)
     expect(store.messages[chatId]).toEqual([])
