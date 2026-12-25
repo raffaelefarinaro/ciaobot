@@ -1,9 +1,11 @@
-Dictate a message and edit it before sending, or start voice mode for a spoken conversation. Tap Listen to hear an individual reply. The new Quick Actions widget lets you start a chat from your Home Screen.
+Voice mode now listens until you tap Send, with the speech model you chose for dictation, so a pause no longer cuts you off.
 
-Choose a dictation engine and a voice for replies in Settings → Voice. Apple dictation is built in and selected by default. To copy optional models, install them on Ciaobot for Mac 2.3.0 first, then connect over HTTPS. Your iPhone or iPad processes speech locally.
+The app, widgets, Share extension and Siri phrases are now available in Italian, German, French, Spanish and Turkish.
 
-The timer and microphone level mark where your words will go. Stop dictation to insert the finished text there. Settings buttons are easier to tap, and you can save large HTML files to Files.
+Fixed: a voice model that was already installed could show an error at 100% and ask to be downloaded again.
 
-The area behind the clock and battery now matches the color theme you chose.
-
-Downloading a voice model now shows a progress bar, and you can cancel it.
+After you update the computer you connect to with Ciaobot 2.3.1:
+• The microphone opens again after each spoken answer. You can turn this off with Listen after replies in Settings → Voice.
+• Hold the microphone button to add something while Ciaobot is still working.
+• A timer shows how long you have been speaking.
+• The terminal has a Paste button, and the menu closes when you choose a page.
