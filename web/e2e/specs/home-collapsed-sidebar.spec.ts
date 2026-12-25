@@ -182,6 +182,27 @@ test('Home keeps its mobile drawer toggle', async ({ page }) => {
   await expect(open).toBeVisible()
 })
 
+test('choosing a page closes the phone drawer, including the page already open', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await isolate(page, 'phone-drawer-pages')
+  await boot(page)
+  const open = page.getByRole('button', { name: 'Open sidebar', exact: true }).filter({ visible: true })
+  const backdrop = page.locator('.sidebar-backdrop')
+  for (const path of ['/schedules', '/memory', '/tasks', '/artifacts', '/stats', '/settings', '/', '/']) {
+    await open.click()
+    await expect(backdrop).toBeVisible()
+    await page.locator(`.nav-links a[href="${path}"]`).click()
+    await expect(backdrop).toHaveCount(0)
+    await expect.poll(() => new URL(page.url()).pathname.startsWith(path)).toBe(true)
+  }
+  await open.click()
+  await page.locator('.nav-links a[href="/memory"]').click()
+  await expect(backdrop).toHaveCount(0)
+  await open.click()
+  await page.locator('.memory-nav-list a.memory-nav-item:not([target])').last().click()
+  await expect(backdrop).toHaveCount(0)
+})
+
 test.describe('small touch drawer', () => {
   test.use({ hasTouch: true, viewport: { width: 320, height: 640 } })
   test('header controls have distinct 44px targets', async ({ page }) => {

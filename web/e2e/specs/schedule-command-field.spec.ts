@@ -11,9 +11,9 @@ async function openNewForm(page: Page, mobile = false) {
   await boot(page, '/schedules', '.overview-body a.ov-item')
   if (mobile) await page.getByRole('button', { name: 'Open sidebar' }).click()
   await page.getByRole('button', { name: 'New automation' }).first().click()
-  // The phone drawer does not close itself when New is chosen; close it so the
-  // form is what the screenshot and the measurements see.
-  if (mobile) await page.mouse.click(360, 600) // the scrim to the right of the drawer
+  // Choosing New closes the phone drawer, so the form is what the screenshot
+  // and the measurements see.
+  if (mobile) await expect(page.locator('.sidebar-backdrop')).toHaveCount(0)
   const form = page.getByRole('form', { name: 'New automation' })
   const field = form.getByRole('textbox', { name: 'Command (optional)', exact: true })
   await field.scrollIntoViewIfNeeded()

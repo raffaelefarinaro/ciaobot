@@ -54,7 +54,9 @@
       </button>
       </div>
       <template v-if="!collapsed">
-        <nav class="nav-links" :aria-label="t('Primary navigation')">
+        <!-- Every row here leaves for a page, so any click closes the phone drawer,
+             including on the page already open behind it. -->
+        <nav class="nav-links" :aria-label="t('Primary navigation')" @click="closeDrawerOnLink">
           <router-link
             to="/"
             class="nav-item"
@@ -321,7 +323,7 @@
          categories) follow under the list only while the map is showing,
          because they act on nothing else. -->
     <template v-if="!collapsed && mode === 'memory'">
-      <nav class="settings-nav-list memory-nav-list" :aria-label="t('Memory sections')">
+      <nav class="settings-nav-list memory-nav-list" :aria-label="t('Memory sections')" @click="closeDrawerOnLink">
         <template v-for="(group, gi) in MEMORY_NAV" :key="gi">
           <h2 v-if="group.label" class="sidebar-list-label">{{ t(group.label) }}</h2>
           <SidebarRow
@@ -370,7 +372,7 @@
             <!-- These chips filter the drawing; they are not the list of kinds
                  the vault keeps. That list is editable, and this is the way to
                  it from the one surface that names the categories. -->
-            <router-link class="mm-link" :to="memorySectionPath('categories')">{{ t('Manage') }}</router-link>
+            <router-link class="mm-link" :to="memorySectionPath('categories')" @click="emit('chat-selected')">{{ t('Manage') }}</router-link>
             <button type="button" class="mm-link" @click="mm.resetCategories()">{{ t('Reset') }}</button>
           </span>
         </div>
@@ -855,7 +857,7 @@
           to="/settings/workspace"
           role="menuitem"
           class="workspace-scope-option workspace-scope-link"
-          @click="closeWorkspaceMenu(false)"
+          @click="closeWorkspaceMenu(false); emit('chat-selected')"
         >
           <span class="workspace-scope-name">{{ t('Workspace settings') }}</span>
         </router-link>
@@ -863,7 +865,7 @@
           to="/settings/workspace#new-workspace"
           role="menuitem"
           class="workspace-scope-option workspace-scope-new"
-          @click="closeWorkspaceMenu(false)"
+          @click="closeWorkspaceMenu(false); emit('chat-selected')"
         >
           <span class="workspace-scope-mark workspace-scope-mark--new" aria-hidden="true">+</span>
           <span class="workspace-scope-name">{{ t('New workspace') }}</span>
@@ -995,6 +997,12 @@ const props = defineProps<{
   focusedBesideChatId?: string
 }>()
 const emit = defineEmits<{ toggle: []; 'chat-selected': []; 'new-schedule': []; 'new-task': []; 'open-beside': [chatId: string]; 'select-beside': [chatId: string] }>()
+// 'chat-selected' is the event ChatLayout maps to closing the phone drawer. The
+// gaps between rows and links that open a new tab leave it open.
+function closeDrawerOnLink(event: MouseEvent) {
+  const link = (event.target as Element).closest('a')
+  if (link && link.target !== '_blank') emit('chat-selected')
+}
 
 /** The selected chat: the one in the focused pane of a split, else the open one. */
 const selectedChatId = computed(() => props.focusedBesideChatId || store.activeChatId)
