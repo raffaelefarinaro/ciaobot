@@ -33,10 +33,13 @@
       Skip
     </button>
     <button v-else-if="!reviewing && phase !== 'thinking' && !dictating && !micPaused" type="button" class="btn-icon"
-      :class="{ 'voice-send': embedded && phase === 'listening' }"
+      :class="{ 'voice-send': embedded && (phase === 'listening' || speakNext) }"
       :disabled="mac?.preparing || mac?.finishing"
       :aria-label="submitLabel" :title="submitLabel" @click="emit('submit')">
-      <span v-if="phase === 'paused'">{{ t('Resume') }}</span>
+      <svg v-if="speakNext" viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0ZM5 11v1a7 7 0 0 0 14 0v-1M12 19v3" />
+      </svg>
+      <span v-else-if="phase === 'paused'">{{ t('Resume') }}</span>
       <AppIcon v-else-if="phase === 'error'" name="refresh" :size="18" />
       <svg v-else-if="embedded" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 14-7-4 14-3-6zM12 13l7-8" /></svg>
       <AppIcon v-else class="up" name="arrow" :size="18" />
@@ -128,6 +131,7 @@ import type { MacVoiceControls, VoiceOutput } from '../composables/useChatVoice'
 import AppIcon from './AppIcon.vue'
 import SettingsSwitch from './settings/SettingsSwitch.vue'
 import { hasVoiceModels } from '../lib/voiceModels'
+import { isIosClient } from '../lib/pwaPlatform'
 
 const output = defineModel<VoiceOutput>('output', { required: true })
 const props = defineProps<{
@@ -173,8 +177,11 @@ const micPaused = computed(() => props.muted && (props.mac?.manual || props.phas
 const showMic = computed(() => (props.phase === 'listening' && !props.muted) || (props.phase === 'speaking' && !preparing.value))
 const soundLabel = computed(() => props.sound ? t('Mute replies') : t('Enable replies'))
 const muteLabel = computed(() => props.muted ? t('Unmute') : t('Mute'))
+// On iOS each manual turn starts with a tap, so the next one is a microphone, not Resume.
+const speakNext = computed(() => isIosClient() && props.phase === 'paused' && !!props.mac?.manual && props.mac.idle && !props.muted)
 const submitLabel = computed(() => {
   if (props.phase === 'error') return t('Try again')
+  if (speakNext.value) return t('Speak')
   if (props.phase === 'paused') return t('Resume')
   return t('Send')
 })

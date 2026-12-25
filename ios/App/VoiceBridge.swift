@@ -708,10 +708,16 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
     """
 
     nonisolated static func listenLanguage(_ body: [String: Any]) -> String? {
-        guard Set(body.keys).isSubset(of: ["op", "id", "language", "continuous"]),
-              body["continuous"] == nil || body["continuous"] is Bool else { return nil }
+        guard Set(body.keys).isSubset(of: ["op", "id", "language", "continuous", "manual"]),
+              body["continuous"] == nil || body["continuous"] is Bool,
+              body["manual"] == nil || body["manual"] is Bool,
+              !(manual(body) && body["continuous"] as? Bool == true) else { return nil }
         return (body["language"] ?? "auto") as? String
     }
+
+    /// A conversation turn that the person ends. Like dictation it waits for
+    /// `finish`, uses the chosen model and never opens the microphone again itself.
+    nonisolated static func manual(_ body: [String: Any]) -> Bool { body["manual"] as? Bool == true }
 
     private let server: Server
     private weak var view: WKWebView?
@@ -888,7 +894,10 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
                 language = selected
                 // Do not even interrupt playback for an unauthorized start.
                 guard activation.consume(at: page.url, continuous: body["continuous"] as? Bool == true,
-                                         conversational: conversation) else { return }
+                                         conversational: conversation && !Self.manual(body)) else {
+                    refuse(key, on: page)
+                    return
+                }
             } else {
                 language = body["language"] as? String ?? "auto"
             }
@@ -902,7 +911,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
             location = page.url
             if op == "listen" {
                 dictation = .authorizing
-                let continuous = body["continuous"] as? Bool == true
+                let continuous = body["continuous"] as? Bool == true || Self.manual(body)
                 if continuous { emit("preparing") }
                 preparing = Task { [weak self, token] in
                     await self?.listen(language, continuous: continuous, token: token)
@@ -917,6 +926,20 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
             }
         default: break
         }
+    }
+
+    /// Answer a listen that has no fresh tap, for example after Home created the
+    /// chat. Otherwise the page waits for `recording` and cannot offer Resume.
+    private func refuse(_ key: String, on page: WKWebView) {
+        guard let url = page.url else { return }
+        page.callAsyncJavaScript("""
+            if (location.href === expected) window.dispatchEvent(new CustomEvent('ciao-voice', {detail}));
+            """, arguments: ["expected": url.absoluteString, "detail": Self.refusal(key)],
+            in: nil, in: .page, completionHandler: nil)
+    }
+
+    nonisolated static func refusal(_ key: String) -> [String: String] {
+        ["id": key, "type": "error", "reason": "activation", "text": "Select the microphone to start dictation."]
     }
 
     func locationChanged(to url: URL?) {
@@ -1133,7 +1156,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
         let locale = language == "auto" ? Locale.current : Locale(identifier: language)
         do {
             let source = try await VoiceRecognition.prepare(locale: locale, monitoring: monitoring,
-                dictationLanguage: continuous && !conversation ? language : nil) { [weak self] event in
+                dictationLanguage: continuous ? language : nil) { [weak self] event in
                 guard let self, self.captureToken == capture else { return }
                 self.analyzed(event)
             }

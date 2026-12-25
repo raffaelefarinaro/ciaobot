@@ -48,8 +48,8 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
 ## How it works
 
 - **Apple on-device recognition.** `{op: "listen", id, language}` uses the selected
-  language (`auto` uses the device locale for Apple). Conversations and playback
-  interruption detection always use Apple, as does dictation by default.
+  language (`auto` uses the device locale for Apple). Hands-free conversations and
+  playback interruption detection always use Apple, as does dictation by default.
   On iOS 26+, Apple recognition uses SpeechAnalyzer with an
   installed language model. Only microphone permission is required. If the
   model is unavailable, listening reports the affected locale and asks you
@@ -117,7 +117,13 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
   memory and returns only to the same visible page. If iOS interrupts inference,
   the app retries locally once on return. Cancel, navigation and server changes
   discard the take. Force-quitting the app also loses it.
-- **Conversation turns.** After the first words, the native bridge sends
+- **Manual conversation turns.** The page sees `window.ciaoManualVoice = true` and
+  voice mode adds `manual: true` to `listen` by default. The turn uses the dictation
+  model (Fluid or Apple), sends no partial words or `silence` events and has no
+  60-second cap. It ends on `finish`. The final never authorizes another recording,
+  so each turn needs a tap. `manual` and `continuous` cannot be combined. Turn on
+  **Hands-free mode for future conversations** in Voice settings for the turns below.
+- **Hands-free conversation turns.** After the first words, the native bridge sends
   `ciao-voice` events with `{id, type: "silence", text: "3350"}`. `text` is
   the remaining milliseconds whenever the deadline changes, or `"0"` to clear
   it. The page waits 350 ms after the last renewal, then shows a three-second countdown.
