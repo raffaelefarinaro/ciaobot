@@ -14,7 +14,7 @@ struct SavedWidgetServerQuery: EntityQuery {
     }
     func entities(for identifiers: [String]) async throws -> [SavedWidgetServer] {
         let saved = try await suggestedEntities()
-        return identifiers.map { id in saved.first { $0.id == id } ?? SavedWidgetServer(id: id, label: "Forgotten server") }
+        return identifiers.map { id in saved.first { $0.id == id } ?? SavedWidgetServer(id: id, label: tr("Forgotten server")) }
     }
 }
 protocol WidgetTargetIntent: WidgetConfigurationIntent {
@@ -52,7 +52,7 @@ struct WorkspaceQuery: EntityQuery {
         let snapshots = Array(shelf.snapshots.values) + [WidgetServerShelf.snapshot(serverID: nil)].compactMap { $0 }
         let boards = snapshots.flatMap { $0.visibleContent(at: .now).workspaceBoards ?? [] }
         return identifiers.map { id in
-            SavedWidgetWorkspace(id: id, name: boards.first { $0.id == id }?.name ?? "Unavailable workspace")
+            SavedWidgetWorkspace(id: id, name: boards.first { $0.id == id }?.name ?? tr("Unavailable workspace"))
         }
     }
     func suggestedEntities() async throws -> [SavedWidgetWorkspace] {

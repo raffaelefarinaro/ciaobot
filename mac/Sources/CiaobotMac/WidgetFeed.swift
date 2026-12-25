@@ -99,6 +99,8 @@ final class WidgetFeed {
         Timer.publish(every: 60, on: .main, in: .common).autoconnect().sink { [weak self] _ in self?.refreshPinned() }.store(in: &subscriptions)
         NotificationCenter.default.publisher(for: UserDefaultsHostListStore.changed)
             .sink { [weak self] _ in self?.publishCurrent() }.store(in: &subscriptions)
+        NotificationCenter.default.publisher(for: NativeLanguage.changed)
+            .sink { [weak self] _ in self?.reload() }.store(in: &subscriptions)
         list.statePublisher.combineLatest(activity.statePublisher, session.$connection)
             .sink { [weak self, weak session] list, activity, _ in
                 self?.update(list: list, activity: activity, origin: session?.currentOrigin?.canonicalKey)

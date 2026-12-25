@@ -42,6 +42,9 @@ targets:
       - path: ../mac/Sources/CiaobotWidgetData/ShareTitle.swift
       - path: ../mac/Sources/CiaobotWidgetData/GlanceHeader.swift
       - path: ../mac/Sources/CiaobotWidgetData/NativeDisplayText.swift
+      - path: ../mac/Sources/CiaobotWidgetData/NativeLanguage.swift
+      - path: ../mac/Localization
+        includes: ["*.lproj/Localizable.strings"]
       - path: ../mac/Sources/CiaobotWidgetData/TaskGlance.swift
       - path: ../mac/Sources/CiaobotWidgetData/WidgetReloadCoalescer.swift
       - path: ../mac/Sources/CiaobotWidgetData/WorkingGlyphFrame.swift
@@ -110,6 +113,9 @@ targets:
       - path: ../mac/Sources/CiaobotWidgetData/GlanceGlyphs.swift
       - path: ../mac/Sources/CiaobotWidgetData/GlanceHeader.swift
       - path: ../mac/Sources/CiaobotWidgetData/NativeDisplayText.swift
+      - path: ../mac/Sources/CiaobotWidgetData/NativeLanguage.swift
+      - path: ../mac/Localization
+        includes: ["*.lproj/Localizable.strings"]
       - path: ../mac/Sources/CiaobotWidgetData/TaskGlance.swift
       - path: ../mac/Sources/CiaobotWidgetData/TaskGlanceView.swift
       - path: ../mac/Sources/CiaobotWidgetData/WorkingGlyphFrame.swift
@@ -142,6 +148,9 @@ targets:
       - path: ../mac/Sources/CiaobotWidgetData/ShareTitle.swift
       - path: ../mac/Sources/CiaobotWidgetData/GlanceHeader.swift
       - path: ../mac/Sources/CiaobotWidgetData/NativeDisplayText.swift
+      - path: ../mac/Sources/CiaobotWidgetData/NativeLanguage.swift
+      - path: ../mac/Localization
+        includes: ["*.lproj/Localizable.strings"]
       - path: ../mac/Sources/CiaobotWidgetData/TaskGlance.swift
       - path: ../mac/Sources/CiaobotWidgetData/WorkingGlyphFrame.swift
     entitlements:

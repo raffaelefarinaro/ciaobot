@@ -31,6 +31,8 @@ final class AppModel: ObservableObject {
     /// The chat the web view shows, read from its URL. A turn starting there
     /// is one the person just sent, which is what earns a Live Activity.
     @Published var visibleChatID: String?
+    /// Published so native screens redraw when the page's language changes.
+    @Published private(set) var language = NativeLanguage.current
 
     private let store = ServerStore.shared
     private var streams: [UUID: EventStream] = [:]
@@ -157,6 +159,13 @@ final class AppModel: ObservableObject {
         WidgetReloads.request(QuickAction.widgetKind)
         visibleChatID = nil
         Haptic.selection.play()
+    }
+
+    /// The selected server's page reported its interface language.
+    func languageReported(_ body: Any) {
+        guard NativeLanguage.report(body) else { return }
+        language = NativeLanguage.current
+        WidgetReloads.request(WidgetSnapshot.kind, TaskGlance.kind, QuickAction.widgetKind)
     }
 
     func rename(_ id: UUID, to label: String) {

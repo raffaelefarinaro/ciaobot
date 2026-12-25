@@ -28,17 +28,17 @@ public struct TaskGlance: Codable, Equatable {
             /// `taskRailLabel`'s words.
             public var name: String {
                 switch self {
-                case .needsYou: return "needs you"
-                case .working: return "working"
-                case .review: return "ready to review"
+                case .needsYou: return tr("needs you")
+                case .working: return tr("working")
+                case .review: return tr("ready to review")
                 }
             }
         }
         public var label: String {
             switch status {
-            case "in_review": return "In review"
-            case "backlog": return "To do"
-            default: return "In progress"
+            case "in_review": return tr("In review")
+            case "backlog": return tr("To do")
+            default: return tr("In progress")
             }
         }
     }
@@ -69,7 +69,7 @@ public struct TaskGlance: Codable, Equatable {
             let ids = (board.order?.sequences[lane] ?? []) + valid.filter { $0.status == lane }.map(\.id)
             for id in ids where selected.count < 4 {
                 guard let row = byID[id], row.status == lane, seen.insert(id).inserted else { continue }
-                selected.append(Card(id: id, title: NativeDisplayText.sanitize(row.title ?? "", limit: 160, fallback: "Untitled task"), status: lane,
+                selected.append(Card(id: id, title: NativeDisplayText.sanitize(row.title ?? "", limit: 160, fallback: tr("Untitled task")), status: lane,
                                      project: row.project_id.flatMap { projects[$0] }.map { NativeDisplayText.sanitize($0, limit: 64, fallback: "") },
                                      attempt: Self.knownAttempts.contains(row.attempt_state ?? "") ? row.attempt_state : nil))
             }
@@ -92,7 +92,7 @@ public struct TaskGlance: Codable, Equatable {
         return parts.string
     }
     public static var example: TaskGlance {
-        let board = Board(tasks: [.init(id: String(repeating: "a", count: 32), title: "Approve the launch checklist", status: "in_review", project_id: "app", attempt_state: "ready_for_review"), .init(id: String(repeating: "b", count: 32), title: "Verify offline pairing", status: "in_progress", project_id: "app", attempt_state: "running")], order: nil, workspace: "Studio")
-        return TaskGlance(board: board, projects: ["app": "Mobile app"])
+        let board = Board(tasks: [.init(id: String(repeating: "a", count: 32), title: tr("Approve the launch checklist"), status: "in_review", project_id: "app", attempt_state: "ready_for_review"), .init(id: String(repeating: "b", count: 32), title: tr("Verify offline pairing"), status: "in_progress", project_id: "app", attempt_state: "running")], order: nil, workspace: "Studio")
+        return TaskGlance(board: board, projects: ["app": tr("Mobile app")])
     }
 }

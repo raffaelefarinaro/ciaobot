@@ -1,0 +1,2 @@
+NSMicrophoneUsageDescription = "Ciaobot uses the microphone when you dictate a chat message.";
+NSSpeechRecognitionUsageDescription = "Ciaobot transcribes your dictation on this Mac using on-device speech recognition.";

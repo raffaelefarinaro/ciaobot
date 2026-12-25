@@ -21,7 +21,7 @@ public struct QuickActionsView: View {
     public var body: some View {
         let accent = rendering == .fullColor ? GlancePalette.color("amber", scheme: scheme) : Color.primary
         VStack(spacing: 0) {
-            GlanceHeader("", source: server?.label ?? "Open app", accent: accent)
+            GlanceHeader("", source: server?.label ?? tr("Open app"), accent: accent)
                 .padding(.horizontal, 4).frame(height: 22)
             ForEach(QuickAction.allCases, id: \.self) { action in
                 if action != .chat { Divider().padding(.leading, 40) }

@@ -207,6 +207,7 @@ final class WebViewPool: NSObject {
             controller.removeScriptMessageHandler(forName: "ciaoVoiceIntent",
                                                   contentWorld: .world(name: VoiceBridge.intentWorldName))
             controller.removeScriptMessageHandler(forName: "ciaobot")
+            controller.removeScriptMessageHandler(forName: NativeLanguage.messageName)
             controller.removeScriptMessageHandler(forName: "ciaoServerLabel", contentWorld: .page)
             controller.removeScriptMessageHandler(forName: "ciaoNotifications", contentWorld: .page)
             if let observer = observers[serverID] { view.configuration.websiteDataStore.httpCookieStore.remove(observer) }
@@ -225,6 +226,7 @@ final class WebViewPool: NSObject {
         controller.addScriptMessageHandler(bridge, contentWorld: .page, name: "ciaoServerLabel")
         controller.add(ScriptBridge(origin: server.origin, paired: paired, homeSwitcher: homeSwitcher,
                                     appearance: appearance), name: "ciaobot")
+        controller.add(LanguageBridge(server: server, paired: paired), name: NativeLanguage.messageName)
         controller.addUserScript(WKUserScript(source: bridgeScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         controller.addUserScript(WKUserScript(source: homeSwitcherScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         controller.addUserScript(WKUserScript(source: appearanceScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
@@ -438,6 +440,27 @@ private final class ScriptBridge: NSObject, WKScriptMessageHandler {
         } else if let kind = (body["haptic"] as? String).flatMap(Haptic.init(rawValue:)) {
             Task { @MainActor in kind.play() }
         }
+    }
+}
+
+/// The page's interface language. Each server's page keeps its own choice, so
+/// native text and the widgets follow the server the app has open.
+@MainActor
+private final class LanguageBridge: NSObject, WKScriptMessageHandler {
+    let server: Server
+    let paired: (WKWebView) -> Bool
+    init(server: Server, paired: @escaping (WKWebView) -> Bool) {
+        self.server = server
+        self.paired = paired
+    }
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        let frame = message.frameInfo
+        let source = frame.securityOrigin
+        guard server.origin.allowsBridge(mainFrame: frame.isMainFrame, scheme: source.protocol, host: source.host, port: source.port),
+              let page = message.webView, paired(page), page.url.map(server.origin.matches) == true,
+              AppModel.shared.selected?.id == server.id else { return }
+        AppModel.shared.languageReported(message.body)
     }
 }
 

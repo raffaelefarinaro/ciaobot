@@ -1,0 +1,3 @@
+NSCameraUsageDescription = "Ciaobot utilise l’appareil photo pour scanner le code QR affiché dans Paramètres → Appareils sur votre serveur Ciaobot.";
+NSMicrophoneUsageDescription = "Ciaobot utilise le micro pour les conversations vocales et la dictée de messages.";
+NSSpeechRecognitionUsageDescription = "Ciaobot convertit votre voix en texte sur cet appareil.";

@@ -12,9 +12,9 @@ enum QuickAction: String, AppEnum {
 
     var label: String {
         switch self {
-        case .chat: "New chat"
-        case .voice: "Voice"
-        case .dictate: "Dictate"
+        case .chat: tr("New chat")
+        case .voice: tr("Voice")
+        case .dictate: tr("Dictate")
         }
     }
 
@@ -28,9 +28,9 @@ enum QuickAction: String, AppEnum {
 
     var explanation: String {
         switch self {
-        case .chat: "Open a blank chat ready to type."
-        case .voice: "Start a hands-free conversation with Ciaobot."
-        case .dictate: "Dictate an editable draft without sending it."
+        case .chat: tr("Open a blank chat ready to type.")
+        case .voice: tr("Start a hands-free conversation with Ciaobot.")
+        case .dictate: tr("Dictate an editable draft without sending it.")
         }
     }
 }

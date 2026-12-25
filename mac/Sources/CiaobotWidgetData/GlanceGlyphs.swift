@@ -13,29 +13,29 @@ public enum ChatGlanceStatus: String, Codable, CaseIterable, Sendable {
     /// Home's tier label, lowercase as the app sets it.
     public var heading: String {
         switch self {
-        case .needsYou: return "needs you"
-        case .unread: return "unread"
-        case .working: return "working"
-        case .earlier: return "earlier"
+        case .needsYou: return tr("needs you")
+        case .unread: return tr("unread")
+        case .working: return tr("working")
+        case .earlier: return tr("earlier")
         }
     }
 
     /// The status phrase Home prints after the project on a row's sub-line.
     public var phrase: String {
         switch self {
-        case .needsYou: return "waiting for you"
-        case .unread: return "new reply"
-        case .working: return "agent is working"
-        case .earlier: return "no new activity"
+        case .needsYou: return tr("waiting for you")
+        case .unread: return tr("new reply")
+        case .working: return tr("agent is working")
+        case .earlier: return tr("no new activity")
         }
     }
 
     /// The glyph's accessible name in `ChatSignals.vue`; earlier chats have no glyph.
     public var glyphName: String? {
         switch self {
-        case .needsYou: return "Needs your answer"
-        case .unread: return "Unread chat"
-        case .working: return "Working"
+        case .needsYou: return tr("Needs your answer")
+        case .unread: return tr("Unread chat")
+        case .working: return tr("Working")
         case .earlier: return nil
         }
     }
@@ -58,12 +58,13 @@ public enum ChatGlanceStatus: String, Codable, CaseIterable, Sendable {
 /// The glanceable sentences of a Home lane (`laneStatusText`).
 public enum ChatGlanceWords {
     public static func attention(_ count: Int) -> String {
-        count <= 0 ? "nothing needs your attention"
-            : "\(count) chat\(count == 1 ? "" : "s") need\(count == 1 ? "s" : "") your attention"
+        count <= 0 ? tr("nothing needs your attention")
+            : count == 1 ? tr("1 chat needs your attention") : tr("{n} chats need your attention", ["n": count])
     }
 
     public static func working(_ count: Int) -> String {
-        count <= 0 ? "no agents working" : "\(count) agent\(count == 1 ? "" : "s") still working"
+        count <= 0 ? tr("no agents working")
+            : count == 1 ? tr("1 agent still working") : tr("{n} agents still working", ["n": count])
     }
 }
 

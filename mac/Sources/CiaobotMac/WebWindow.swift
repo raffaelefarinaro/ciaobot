@@ -1067,6 +1067,9 @@ struct WebWindow: NSViewRepresentable {
                 in: gestureWorld
             ))
             controller.add(coordinator, contentWorld: gestureWorld, name: trustedClickMessageName)
+            if coordinator.navigationProfile == .main {
+                controller.add(coordinator, contentWorld: .page, name: NativeLanguage.messageName)
+            }
             if coordinator.appSettings != nil {
                 controller.addScriptMessageHandler(coordinator, contentWorld: .page, name: appSettingsMessageName)
                 #if canImport(CiaoPhonon)
@@ -1340,9 +1343,16 @@ struct WebWindow: NSViewRepresentable {
                 }
                 return
             }
-            guard message.name == Self.trustedClickMessageName else { return }
             guard let view = message.webView, view === webView else { return }
             let frameOrigin = message.frameInfo.securityOrigin
+            if message.name == NativeLanguage.messageName {
+                guard message.frameInfo.isMainFrame,
+                      origin.matches(scheme: frameOrigin.protocol, host: frameOrigin.host, port: frameOrigin.port),
+                      NativeLanguage.report(message.body) else { return }
+                NotificationCenter.default.post(name: NativeLanguage.changed, object: nil)
+                return
+            }
+            guard message.name == Self.trustedClickMessageName else { return }
             MainActor.assumeIsolated {
                 handleTrustedActivationMessage(
                     isMainFrame: message.frameInfo.isMainFrame,

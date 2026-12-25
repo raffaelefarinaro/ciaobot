@@ -25,7 +25,7 @@ struct ServerEntity: AppEntity, Identifiable {
 struct ServerQuery: EntityQuery {
     func entities(for identifiers: [UUID]) async throws -> [ServerEntity] {
         identifiers.map { id in
-            ServerStore.shared.server(id: id).map(ServerEntity.init) ?? ServerEntity(id: id, label: "Forgotten server")
+            ServerStore.shared.server(id: id).map(ServerEntity.init) ?? ServerEntity(id: id, label: tr("Forgotten server"))
         }
     }
 

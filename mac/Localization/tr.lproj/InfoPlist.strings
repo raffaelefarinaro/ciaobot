@@ -1,0 +1,2 @@
+NSMicrophoneUsageDescription = "Ciaobot, sohbet mesajı dikte ettiğinde mikrofonu kullanır.";
+NSSpeechRecognitionUsageDescription = "Ciaobot, dikteni bu Mac’te cihaz üzerindeki konuşma tanımayla yazıya döker.";

@@ -34,7 +34,7 @@ struct QuickActionsWidget: Widget {
                 if let server = entry.server {
                     QuickActionsView(server: server)
                 } else {
-                    Label("Choose a server", systemImage: "server.rack")
+                    Label(tr("Choose a server"), systemImage: "server.rack")
                         .padding()
                         .widgetURL(DeepLink.open.url)
                 }

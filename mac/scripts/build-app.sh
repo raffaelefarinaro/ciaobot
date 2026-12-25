@@ -233,6 +233,7 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
+<key>CFBundleDevelopmentRegion</key><string>en</string>
 <key>CFBundleExecutable</key><string>CiaobotMac</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundleIdentifier</key><string>local.ciaobot.mac</string>
@@ -255,6 +256,12 @@ $update_plist
 </dict></plist>
 PLIST
 plutil -lint "$bundle/Contents/Info.plist"
+# Translated text for the app and both extensions (tr() reads Bundle.main).
+# The standalone staging fixture has none.
+copy_localizations() {
+    [ ! -d Localization ] || cp -R Localization/*.lproj "$1/"
+}
+copy_localizations "$resources"
 test -s "$resources/AppIcon.icns"
 
 widget="$bundle/Contents/PlugIns/CiaobotChatWidget.appex/Contents"
@@ -307,6 +314,7 @@ cat > "$widget/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
+<key>CFBundleDevelopmentRegion</key><string>en</string>
 <key>CFBundleExecutable</key><string>CiaobotChatWidget</string>
 <key>CFBundleIdentifier</key><string>local.ciaobot.mac.chats</string>
 <key>CFBundleDisplayName</key><string>Ciaobot Chats</string>
@@ -321,6 +329,7 @@ cat > "$widget/Info.plist" <<PLIST
 </dict></plist>
 PLIST
 plutil -lint "$widget/Info.plist"
+copy_localizations "$widget/Resources"
 
 # The Share menu extension. Like the widget it holds no cookie and no server
 # address: it stages what was shared in the App Group and the app sends it.
@@ -334,6 +343,7 @@ cat > "$share/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
+<key>CFBundleDevelopmentRegion</key><string>en</string>
 <key>CFBundleExecutable</key><string>CiaobotShareExtension</string>
 <key>CFBundleIdentifier</key><string>local.ciaobot.mac.share</string>
 <key>CFBundleDisplayName</key><string>Ciaobot</string>
@@ -359,6 +369,7 @@ cat > "$share/Info.plist" <<PLIST
 </dict></plist>
 PLIST
 plutil -lint "$share/Info.plist"
+copy_localizations "$share/Resources"
 
 # The bundled engine: a relocatable CPython 3.12 prefix with this commit's
 # ciaobot wheel and PWA, built only from the committed pins by
