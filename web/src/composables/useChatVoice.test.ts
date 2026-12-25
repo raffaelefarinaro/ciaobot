@@ -1044,18 +1044,15 @@ test('a slow turn speaks a committed update without opening the mic or delaying 
   p.close()
 })
 
-test('one acknowledgement during a quiet wait, cancelled on leave or muted output', async () => {
+test('a quiet wait stays silent until the agent writes something, cancelled on leave or muted output', async () => {
   vi.useFakeTimers()
   const p = pane('waiting')
   p.voice.start()
   event('final', 'Long request')
   p.state.streaming = true
   await nextTick()
-  vi.advanceTimersByTime(4000)
-  expect(last()).toMatchObject({ op: 'speak', text: 'I’m working on it.' })
-  event('end')
-  vi.advanceTimersByTime(30000)
-  expect(post).toHaveBeenCalledTimes(2)
+  vi.advanceTimersByTime(60000)
+  expect(post.mock.calls.map(([message]) => message.op)).toEqual(['listen'])
   p.state.update = 'I found three options.'
   await nextTick()
   expect(last().text).toBe(p.state.update)

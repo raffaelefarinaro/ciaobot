@@ -28,7 +28,7 @@ export function sentRun(input: unknown) {
   const { protocolVersion, threadId, runId, messages, forwardedProps } = input as {
     protocolVersion: string
     threadId: string; runId: string; messages: { id: string; role: string; content: string }[]
-    forwardedProps: { ciao: { send_id: string; images?: string[]; origin?: string; entry_id?: string; mode?: string } }
+    forwardedProps: { ciao: { send_id: string; images?: string[]; origin?: string; entry_id?: string; mode?: string; voice?: true } }
   }
   if (protocolVersion !== '1.0' || !threadId || !runId || messages?.length !== 1 || messages[0].id !== runId
     || messages[0].role !== 'user' || forwardedProps?.ciao?.send_id !== runId) {

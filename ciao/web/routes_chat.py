@@ -174,6 +174,8 @@ def _admit_message(pcm: ProjectChatManager, chat_id: str, msg: dict, send_id: st
     if msg.get("run_id") and msg["run_id"] != send_id:
         run_options["run_id"] = msg["run_id"]
     entry_id = str(msg["entry_id"]) if msg.get("entry_id") else None
+    if send_id and msg.get("voice") is True:
+        pcm.note_spoken_send(chat_id, send_id)
     if pcm.get_active_stream(chat_id) is not None and pcm.queue_message(
         chat_id, text, images=images or None, entry_id=entry_id, send_id=send_id, **run_options,
     ):

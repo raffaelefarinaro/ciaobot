@@ -511,6 +511,8 @@ export const useProjectStore = defineStore('projects', () => {
     origin?: 'retry'
     mode?: 'queue'
     entry_id?: string
+    /** Sent by voice mode, which reads the reply aloud. */
+    voice?: true
   }
   // Queue snapshots can arrive between our write and its acknowledgement.
   // Keep the actual frames independently of both chips and composer drafts.
@@ -531,6 +533,7 @@ export const useProjectStore = defineStore('projects', () => {
         if (typeof f.rejection === 'string') frame.rejection = f.rejection
         if (Array.isArray(f.images) && f.images.every((v: unknown) => typeof v === 'string')) frame.images = f.images
         if (f.origin === 'retry') frame.origin = 'retry'
+        if (f.voice === true) frame.voice = true
         if (typeof f.entry_id === 'string' && f.entry_id) {
           frame.entry_id = f.entry_id
           frame.mode = 'queue'
@@ -1166,9 +1169,9 @@ export const useProjectStore = defineStore('projects', () => {
   // The newest ordinary frame owns an optimistic turn while its socket is
   // live. After a disconnect it becomes an uncertain draft, just like a
   // queue frame; neither transcript text nor a missing receipt proves delivery.
-  interface UnackedSend { id: string; text: string; images?: string[]; origin?: 'retry' }
+  interface UnackedSend { id: string; text: string; images?: string[]; origin?: 'retry'; voice?: true }
   function frameForUnacked(send: UnackedSend): SendFrame {
-    return { text: send.text, images: send.images, send_id: send.id, origin: send.origin }
+    return { text: send.text, images: send.images, send_id: send.id, origin: send.origin, ...(send.voice ? { voice: true } : {}) }
   }
   const unackedSends: Record<string, UnackedSend> = {}
   // One id per logical send. The engine records it per user turn, so it can
@@ -1855,6 +1858,7 @@ export const useProjectStore = defineStore('projects', () => {
                   // is dropped, never defaulted: an engine origin must not
                   // ride the wire just because a cache named one.
                   origin: row.origin === 'retry' ? 'retry' : undefined,
+                  ...(row.voice === true ? { voice: true } : {}),
                 }
                 retainFrame(cid, frameForUnacked(restored))
               }
@@ -6048,6 +6052,7 @@ export const useProjectStore = defineStore('projects', () => {
     prepared?: PreparedMessage,
     onSent?: () => void,
     corrections?: LiveDictation['corrections'],
+    spoken = false,
     _deferredAttempt = 0,
   ): boolean {
     if (needsImageReview(chatId)) return false
@@ -6125,7 +6130,7 @@ export const useProjectStore = defineStore('projects', () => {
       }
       connectWs(chatId)
       scheduleTimer(
-        () => sendMessage(chatId, text, message, onSent, corrections, _deferredAttempt + 1),
+        () => sendMessage(chatId, text, message, onSent, corrections, spoken, _deferredAttempt + 1),
         500,
       )
       // Accepted, not sent: the bubble is on screen and the composer is
@@ -6162,6 +6167,7 @@ export const useProjectStore = defineStore('projects', () => {
       }
       if (imageRefs) payload.images = imageRefs
       if (origin) payload.origin = origin
+      if (spoken) payload.voice = true
       payload.entry_id = queueId
       retainFrame(chatId, payload)
       sendingIds.value.add(sendId)
@@ -6210,12 +6216,13 @@ export const useProjectStore = defineStore('projects', () => {
     delete liveUsage.value[chatId]
 
     const payload: SendFrame = { text: composed, send_id: sendId }
+    if (spoken) payload.voice = true
     if (imageRefs) payload.images = imageRefs
     // A deliberate retry is tagged on the wire, so the engine records the
     // turn as a retry and echoes the tag back.
     if (origin) payload.origin = origin
     if (tracked && tracked.id !== sendId) retainFrame(chatId, frameForUnacked(tracked))
-    unackedSends[chatId] = { id: sendId, text: composed, images: imageRefs, origin }
+    unackedSends[chatId] = { id: sendId, text: composed, images: imageRefs, origin, ...(spoken ? { voice: true } : {}) }
     persistUnackedSends()
     ws.send(JSON.stringify(runInput(chatId, { ...payload, ...hints })))
     onSent?.()
