@@ -187,7 +187,11 @@ final class IOSVoiceModelBridge: NSObject, WKScriptMessageHandler, WKScriptMessa
                     let shown = transfer.percent
                     transfer.received = bytes
                     guard transfer.percent != shown, self.alert == nil, let view else { return }
-                    _ = await Self.report(transfer.fraction, to: view)
+                    if await Self.report(transfer.fraction, to: view) { return }
+                    // The person left the page that showed the transfer. Keep it visible and cancellable.
+                    guard self.generation == generation, self.transfer === transfer, self.alert == nil,
+                          view.window?.rootViewController?.presentedViewController == nil else { return }
+                    self.showProgress(of: transfer, on: view)
                 }
             }
             guard self.generation == generation else { replyHandler(nil, Self.refusal); return }
