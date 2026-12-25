@@ -501,6 +501,13 @@ final class VoiceTests: XCTestCase {
         }
     }
 
+    func testRefusedListenTellsThePageToAskForATap() {
+        let detail = VoiceBridge.refusal("turn")
+        XCTAssertEqual(detail["id"], "turn")
+        XCTAssertEqual(detail["type"], "error")
+        XCTAssertEqual(detail["reason"], "activation")
+    }
+
     func testManualTurnNeverAuthorizesTheNextOneOrASpokenInterruption() {
         let now = Date()
         var gate = VoiceActivation()

@@ -177,7 +177,7 @@ export function useChatVoice(
   // Only iOS Fluid inference survives backgrounding. The model bridge
   // alone doesn't identify the engine chosen for this recording.
   let iosFluid = false
-  const pendingIosFinal = () => iosFluid && !!inline && !!finishAction &&
+  const pendingIosFinal = () => iosFluid && (!!inline || (voice.manual && capture)) && !!finishAction &&
     state.active && !state.blocked && !state.loading
   let automaticReply = false
   // Only explicit Listen owns the message-row Stop button.
@@ -909,8 +909,12 @@ export function useChatVoice(
   function visibility() {
     // WebKit revokes capture when the native window is fully covered.
     // Returning to the window isn't itself a trusted microphone gesture.
-    if (document.hidden && session) session.needsGesture = true
-    if (document.hidden && pendingIosFinal()) finishAction = 'draft'
+    // A manual turn already sent with a tap keeps its place: native returns the
+    // words once the page is visible, and the reply can then be read aloud.
+    const sent = !!session && pendingIosFinal()
+    if (document.hidden && session && !sent) session.needsGesture = true
+    if (document.hidden && sent) conversationActive = false
+    if (document.hidden && !sent && pendingIosFinal()) finishAction = 'draft'
     visible.value = !document.hidden
   }
   function shortcut(e: KeyboardEvent) {

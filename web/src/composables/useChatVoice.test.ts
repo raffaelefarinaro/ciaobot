@@ -129,6 +129,71 @@ test('iOS turns wait for Send, use the dictation language and need a tap to spea
   }
 })
 
+test('an iOS turn survives switching apps after Send, and a refused start offers Resume', async () => {
+  vi.stubGlobal('ciaoManualVoice', true)
+  vi.stubGlobal('ciaobotNative', { platform: 'ios' })
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+  const show = async (value: boolean) => {
+    hidden.mockReturnValue(!value)
+    document.dispatchEvent(new Event('visibilitychange'))
+    await nextTick()
+  }
+  const p = pane('ios-background')
+  try {
+    p.voice.start()
+    event('error', 'Select the microphone to start dictation.')
+    p.voice.end()
+    p.voice.start()
+    window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id: last().id, type: 'error', reason: 'activation' } }))
+    expect(p.voice.phase).toBe('paused')
+    expect(p.voice.preparing).toBe(false)
+    p.voice.submit()
+    expect(last()).toMatchObject({ op: 'listen', manual: true })
+    event('recording', 'fluid')
+    p.voice.submit()
+    const { id } = last()
+    conversation.mockClear()
+    await show(false)
+    expect(last()).toEqual({ op: 'finish', id })
+    await show(true)
+    expect(last()).toEqual({ op: 'finish', id })
+    event('final', 'kept words', id)
+    expect(send).toHaveBeenCalledWith('kept words')
+    expect(conversation).toHaveBeenCalledWith({ op: 'conversation', active: true })
+    p.state.streaming = true
+    await nextTick()
+    expect(p.voice.phase).toBe('thinking')
+    p.state.streaming = false
+    p.state.reply = { key: 'new', text: 'Answer' }
+    await nextTick()
+    expect(last().op).toBe('speak')
+  } finally {
+    p.voice.end()
+    p.close()
+    hidden.mockRestore()
+  }
+})
+
+test('leaving iOS before Send still discards the recording', async () => {
+  vi.stubGlobal('ciaoManualVoice', true)
+  vi.stubGlobal('ciaobotNative', { platform: 'ios' })
+  const p = pane('ios-unsent')
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+  try {
+    hidden.mockReturnValue(false)
+    p.voice.start()
+    event('recording', 'fluid')
+    hidden.mockReturnValue(true)
+    document.dispatchEvent(new Event('visibilitychange'))
+    await nextTick()
+    expect(last().op).toBe('cancel')
+    expect(send).not.toHaveBeenCalled()
+  } finally {
+    hidden.mockRestore()
+    p.close()
+  }
+})
+
 test('manual keys respect focus, composition, mute and activation loss', () => {
   vi.stubGlobal('ciaoManualVoice', true)
   const p = pane('manual-focus')

@@ -894,7 +894,10 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
                 language = selected
                 // Do not even interrupt playback for an unauthorized start.
                 guard activation.consume(at: page.url, continuous: body["continuous"] as? Bool == true,
-                                         conversational: conversation && !Self.manual(body)) else { return }
+                                         conversational: conversation && !Self.manual(body)) else {
+                    refuse(key, on: page)
+                    return
+                }
             } else {
                 language = body["language"] as? String ?? "auto"
             }
@@ -923,6 +926,20 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
             }
         default: break
         }
+    }
+
+    /// Answer a listen that has no fresh tap, for example after Home created the
+    /// chat. Otherwise the page waits for `recording` and cannot offer Resume.
+    private func refuse(_ key: String, on page: WKWebView) {
+        guard let url = page.url else { return }
+        page.callAsyncJavaScript("""
+            if (location.href === expected) window.dispatchEvent(new CustomEvent('ciao-voice', {detail}));
+            """, arguments: ["expected": url.absoluteString, "detail": Self.refusal(key)],
+            in: nil, in: .page, completionHandler: nil)
+    }
+
+    nonisolated static func refusal(_ key: String) -> [String: String] {
+        ["id": key, "type": "error", "reason": "activation", "text": "Select the microphone to start dictation."]
     }
 
     func locationChanged(to url: URL?) {
