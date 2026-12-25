@@ -25,9 +25,6 @@ def _feedback(history: dict[str, Any], today: date) -> dict[str, Any]:
     for item in history["items"]:
         kind, status, target = item["type"], item["status"], item["target"]
         created = date.fromisoformat(item["created"])
-        if created > today:
-            incomplete = True
-            continue
         if created >= first:
             counts[kind, status] += 1
         if created >= week:
@@ -39,6 +36,7 @@ def _feedback(history: dict[str, Any], today: date) -> dict[str, Any]:
 
     return {
         "incomplete": incomplete,
+        "diagnostics": history["diagnostics"],
         "remaining": 0 if incomplete else max(0, WEEKLY_LIMIT - recent),
         "previous": [
             {"type": kind, "target": target, "open": sum(c[s] for s in OPEN_STATUSES),
@@ -93,8 +91,9 @@ def _shortlist(tasks: dict[str, Any], feedback: dict[str, Any]) -> list[dict[str
 def learning_digest(config: CiaoConfig, workspace: str) -> dict[str, Any]:
     if not workspace or config.workspace(workspace) is None:
         raise ValueError("Unknown workspace")
-    history = learning_history(Path(config.workspace_vault_root(workspace)))
-    feedback = _feedback(history, datetime.now(UTC).date())
+    today = datetime.now(UTC).date()
+    history = learning_history(Path(config.workspace_vault_root(workspace)), today=today)
+    feedback = _feedback(history, today)
     tasks = task_learning_digest(config, workspace)
     if tasks["incomplete"]:
         feedback["remaining"] = 0

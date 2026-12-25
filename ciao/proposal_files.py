@@ -100,6 +100,64 @@ def read_front_matter(text: str) -> tuple[dict[str, Any], str] | None:
     return loaded, match.group(2)
 
 
+_WORD_EDGES = "\"'`()[]{}<>,;."
+
+
+def bounded_metadata(value: object) -> bool:
+    """Refuse cyclic or excessively complex YAML before traversing its values."""
+    pending = [(value, 0)]
+    seen: set[int] = set()
+    visited = 0
+    while pending:
+        item, depth = pending.pop()
+        visited += 1
+        if visited > 4096 or depth > 64:
+            return False
+        if isinstance(item, (dict, list)):
+            if id(item) in seen:
+                return False
+            seen.add(id(item))
+            children = item.values() if isinstance(item, dict) else item
+            pending.extend((child, depth + 1) for child in children)
+    return True
+
+
+def _strings(value: object) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, list):
+        return [entry for item in value for entry in _strings(item)]
+    if isinstance(value, dict):
+        return [entry for item in value.values() for entry in _strings(item)]
+    return []
+
+
+# Only exempt familiar absolute directory trees with short components.
+# A slash alone, padding, or a long opaque segment is still suspicious.
+_LOCAL_PATH = re.compile(
+    r"/(?:Users|home|Volumes|private|var|tmp|opt|usr|etc|mnt|srv)/"
+    r"(?:[A-Za-z0-9_-]{1,39}/)+[A-Za-z0-9_-]{0,39}"
+)
+
+
+def _shaped(line: str) -> bool:
+    return redact_text(line) != line and not _LOCAL_PATH.fullmatch(line.strip())
+
+
+def credential_problem(text: str, fields: dict[str, Any], body: str) -> str | None:
+    """Check raw lines plus decoded YAML and Markdown, including quoted words."""
+    leaking = [n for n, line in enumerate(text.splitlines(), 1) if _shaped(line)]
+    if leaking:
+        shown = ", ".join(str(n) for n in leaking[:5])
+        return f"credential-shaped text on line(s) {shown}: name the credential, never its value"
+    for value in [*_strings(fields), body]:
+        if any(_shaped(line) for line in value.splitlines()) or any(
+            _shaped(word.strip(_WORD_EDGES)) for word in value.split()
+        ):
+            return "credential-shaped text in proposal: name the credential, never its value"
+    return None
+
+
 def check(text: str, *, filename: str, parent: str | None = None) -> list[str]:
     """Every problem with one proposal file; an empty list means it is valid."""
     problems: list[str] = []
@@ -125,6 +183,8 @@ def check(text: str, *, filename: str, parent: str | None = None) -> list[str]:
         problems.append("the front matter must be a list of `field: value` lines")
         return problems
     fields: dict[str, Any] = loaded
+    if not bounded_metadata(fields):
+        return problems + ["proposal metadata is cyclic or too complex"]
 
     missing = [name for name in REQUIRED_FIELDS if _blank(fields.get(name))]
     if missing:
@@ -187,14 +247,7 @@ def check(text: str, *, filename: str, parent: str | None = None) -> list[str]:
     if not match.group(2).strip():
         problems.append("the body is empty; explain the proposal in Markdown below the front matter")
 
-    leaking = [
-        number
-        for number, line in enumerate(text.splitlines(), start=1)
-        if redact_text(line) != line
-    ]
-    if leaking:
-        shown = ", ".join(str(n) for n in leaking[:5])
-        problems.append(
-            f"credential-shaped text on line(s) {shown}: name the credential, never its value"
-        )
+    problem = credential_problem(text, fields, match.group(2))
+    if problem:
+        problems.append(problem)
     return problems
