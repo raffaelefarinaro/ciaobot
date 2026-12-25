@@ -44,7 +44,9 @@ test('Mac waits through silence and queues repeated confirmed takes while work c
   const first = last().id
   key('Enter')
   expect(last().op).toBe('listen')
+  expect(p.voice.recordingSince).toBeUndefined()
   event('recording')
+  expect(p.voice.recordingSince).toBeTypeOf('number')
   event('partial', 'private')
   event('silence', '3350')
   event('final', 'early')
@@ -54,6 +56,7 @@ test('Mac waits through silence and queues repeated confirmed takes while work c
   key('Enter')
   expect(post).toHaveBeenCalledTimes(2)
   expect(last()).toEqual({ op: 'finish', id: first })
+  expect(p.voice.recordingSince).toBeUndefined()
   event('final', 'first')
   event('final', 'duplicate', first)
   p.state.streaming = true
