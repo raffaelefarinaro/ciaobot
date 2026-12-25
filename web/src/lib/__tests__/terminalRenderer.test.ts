@@ -490,6 +490,16 @@ describe('the screen itself', () => {
     expect(renderer.bracketedPasteMode).toBe(false)
   })
 
+  it('drops control characters from pasted text, so it cannot press a key', async () => {
+    const renderer = new TerminalRenderer({ sessionId: 'session-a', element: host() })
+    const terminal = await waitForTerminal()
+    const paste = vi.fn()
+    Object.assign(terminal, { paste })
+    renderer.setInputEnabled(true)
+    renderer.paste('safe\x1b[201~\x03\x04\x7f\u009b\tcaffè\r\nnext\n')
+    expect(paste).toHaveBeenCalledWith('safe[201~\tcaffè\r\nnext\n')
+  })
+
   it('reaches xterm only through a dynamic import', () => {
     const source = readFileSync(resolve(import.meta.dirname, '../terminalRenderer.ts'), 'utf8')
     expect(source).not.toMatch(/from\s+'@xterm/)
