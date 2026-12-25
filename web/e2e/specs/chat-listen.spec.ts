@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { boot, COMPOSER, isolate } from '../support/app'
-import { snapshot } from '../../src/test/agUiFixtures'
+import { snapshot, toolCall } from '../../src/test/agUiFixtures'
 
 test('archived messages keep playback controls in the read-only footer', async ({ page, browserName }) => {
   await isolate(page, `listen-archive-${browserName}`)
@@ -127,6 +127,67 @@ test.describe('iPhone voice mode', () => {
     await expect(dock).toContainText('Tap Send when you finish')
   })
 })
+
+for (const phone of [true, false]) {
+  test.describe(phone ? 'Hold to talk on a phone' : 'Hold Space to talk', () => {
+    test.use({ viewport: phone ? { width: 390, height: 844 } : { width: 1280, height: 800 }, hasTouch: phone })
+    test('records while held and sends on release', async ({ page, browserName }) => {
+      await isolate(page, `hold-voice-${browserName}-${phone}`)
+      await page.addInitScript((phone) => {
+        const ops: string[] = []
+        const postMessage = ({ op, id }: { op: string; id: string }) => {
+          const emit = (type: string, extra = {}) => window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id, type, text: '', ...extra } }))
+          ops.push(op)
+          if (op === 'listen') {
+            emit('recording')
+            for (const mic of [.2, .7, .4, .9, .5]) emit('level', { mic, output: 0 })
+          }
+          if (op === 'finish') emit('final', { text: 'Check the calendar' })
+          if (op === 'speak') setTimeout(() => emit('end'))
+        }
+        Object.assign(window, {
+          ciaoManualVoice: true, ciaoVoiceTurns: true, voiceOps: ops,
+          ...(phone ? { ciaobotNative: { platform: 'ios' } } : {}),
+          webkit: { messageHandlers: { ciaoVoice: { postMessage } } },
+        })
+      }, phone)
+      await boot(page, '/chat/alpha-chat-1', COMPOSER)
+      const ops = () => page.evaluate(() => (window as unknown as { voiceOps: string[] }).voiceOps.filter(op => op === 'listen' || op === 'finish'))
+      await page.getByRole('button', { name: 'Start voice mode' }).click()
+      await page.getByRole('button', { name: 'Send', exact: true }).click()
+      await page.evaluate(async (frames) => {
+        await fetch('/__fixture__/chat-frame', {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ chat_id: 'alpha-chat-1', frames }),
+        })
+      }, toolCall('Read', '/fixture/first.md', 'read-1'))
+      const dock = page.locator('.voice-text')
+      const mic = page.getByRole('button', { name: 'Dictate follow-up' })
+      await expect(dock).toContainText(phone ? 'Hold the microphone to talk' : 'Hold Space to talk')
+      await page.screenshot({ path: test.info().outputPath('hold-ready.png') })
+      const before = await mic.boundingBox()
+      if (phone) {
+        await mic.hover()
+        await page.mouse.down()
+      } else await page.keyboard.down('Space')
+      await expect(dock).toContainText('Release to send')
+      await expect(dock.locator('.recording-pill')).toHaveAttribute('data-elapsed', '0:01')
+      if (phone) {
+        // The button must not move from under the finger. The press shrinks it about its centre.
+        const held = await mic.boundingBox()
+        const centre = (box: typeof before) => [box!.x + box!.width / 2, box!.y + box!.height / 2]
+        const [x, y] = centre(before)
+        expect(Math.abs(centre(held)[0] - x)).toBeLessThanOrEqual(1)
+        expect(Math.abs(centre(held)[1] - y)).toBeLessThanOrEqual(1)
+      }
+      await page.screenshot({ path: test.info().outputPath('hold-recording.png') })
+      expect(await ops()).toEqual(['listen', 'finish', 'listen'])
+      if (phone) await page.mouse.up()
+      else await page.keyboard.up('Space')
+      await expect.poll(ops).toEqual(['listen', 'finish', 'listen', 'finish'])
+    })
+  })
+}
 
 for (const phone of [true, false]) {
   test.describe(phone ? 'Phone Listen' : 'Desktop Listen', () => {

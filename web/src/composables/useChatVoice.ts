@@ -10,7 +10,7 @@ import { isIosClient } from '../lib/pwaPlatform'
 import { MAX_PLAIN_TEXT, plainText } from '../lib/searchText'
 
 export type VoiceOutput = 'phonon' | 'apple'
-export type MacVoiceControls = Pick<ReturnType<typeof useChatVoice>, 'manual' | 'handsFree' | 'preparing' | 'finishing' | 'idle'> & { recordingSince?: number }
+export type MacVoiceControls = Pick<ReturnType<typeof useChatVoice>, 'manual' | 'turns' | 'holding' | 'handsFree' | 'preparing' | 'finishing' | 'idle'> & { recordingSince?: number }
 type Phase = 'listening' | 'dictating' | 'thinking' | 'speaking' | 'paused' | 'error'
 export type VoiceState = {
   dictationOnly?: boolean
@@ -31,11 +31,19 @@ function appendLevel(history: number[], value: number | string | undefined) {
   history.push(Math.max(0, Math.min(1, Number(value))))
   if (history.length > 38) history.shift()
 }
-type Narration = { prefix: string; source: string; prior: string[]; skipped: boolean }
+type Narration = { prefix: string; source: string; prior: string[]; skipped: boolean; part?: string }
+/** A press shorter than this is a tap: recording stays on until Send. */
+const HOLD_MS = 350
+/** How long a microphone that opened by itself waits for the first words. */
+const UNATTENDED_MS = 60_000
+/** The Mac app's threshold for speech (iOS uses a slightly lower one). */
+const SPEECH_LEVEL = 0.11
 type Session = {
   manual: boolean
   heard: string; muted: boolean; waiting: false | 'queued' | 'running'
   needsGesture?: boolean; narration?: Narration
+  /** What a follow-up cut off of a finished answer. Read once it is sent. */
+  rest?: { key: string; text: string }
 }
 // A navigation can remount a panel. A fresh app launch must never open a microphone.
 const sessions = new Map<string, Session>()
@@ -103,6 +111,8 @@ export function useChatVoice(
   const visible = ref(!document.hidden)
   const owner = Symbol(key)
   const supportsManual = !!bridge && (window as Window & { ciaoManualVoice?: boolean }).ciaoManualVoice === true
+  // Apps that can reopen the microphone after an answer and start on a press.
+  const supportsTurns = supportsManual && (window as Window & { ciaoVoiceTurns?: boolean }).ciaoVoiceTurns === true
   const handsFree = useStorage('ciao.voice.handsFree', false)
   function newSession(): Session {
     return { manual: supportsManual && !handsFree.value, heard: latest(), muted: false, waiting: false }
@@ -115,7 +125,7 @@ export function useChatVoice(
       return false
     },
     available: !!bridge, canRead: !!bridge,
-    supportsManual, handsFree, manual: false, finishing: false, idle: false,
+    supportsManual, turns: supportsTurns, holding: false, hold, handsFree, manual: false, finishing: false, idle: false,
     canPauseReading: !!(window as Window & { ciaoVoicePause?: boolean }).ciaoVoicePause,
     readingPaused: false, toggleReading,
     editing: false, reviewing: false, followUp: false, edit, updateTranscript, resumeDictation, dictateFollowUp,
@@ -180,6 +190,12 @@ export function useChatVoice(
   const pendingIosFinal = () => iosFluid && (!!inline || (voice.manual && capture)) && !!finishAction &&
     state.active && !state.blocked && !state.loading
   let automaticReply = false
+  // A manual turn's finished answer is playing. A later turn waits for it.
+  let settled = false
+  let playingSince: number | undefined
+  let unattended: ReturnType<typeof setTimeout> | undefined
+  let loud = 0
+  let heldSince: number | undefined
   // Only explicit Listen owns the message-row Stop button.
   let replyKey = ''
   let chunks: string[] = []
@@ -261,6 +277,10 @@ export function useChatVoice(
     iosFluid = false
     finishAction = undefined
     voice.finishing = voice.idle = false
+    settled = false
+    playingSince = undefined
+    attended()
+    dropHold()
     silence()
     clearCue()
     clearTimeout(sentenceTimer)
@@ -287,6 +307,7 @@ export function useChatVoice(
   }
   function leave(preserve = true) {
     if (session?.manual) session.needsGesture = true
+    if (session) session.rest = undefined
     const recovered = preserve && hasTranscript()
       ? inline ? (voice.caption !== original ? voice.caption : undefined) : voice.caption.trim() || undefined
       : undefined
@@ -414,6 +435,7 @@ export function useChatVoice(
       return
     }
     capture = false
+    playingSince = undefined
     const id = current = requestID()
     if (voice.open) {
       voice.phase = 'speaking'
@@ -468,7 +490,7 @@ export function useChatVoice(
     }
     if (voice.open && (!session || voice.reviewing || voice.followUp)) leave()
     speak(id, text, () => {
-      if (session?.manual && !session.waiting && !state.streaming) afterReply()
+      if (session?.manual && !session.waiting && !state.streaming) afterReply(false)
       else if (session) reconcile()
     }, false, tracker)
   }
@@ -499,6 +521,7 @@ export function useChatVoice(
       return
     }
     live.prefix += part
+    live.part = part
     clearCue(true)
     speak('stream', part, () => {
       voice.phase = 'thinking'
@@ -508,9 +531,87 @@ export function useChatVoice(
     }, true)
   }
   watch(() => voice.open && state.liveText, () => narrate(), { flush: 'post' })
-  function afterReply() {
+  /** Where to pick up `text` again: the last sentence end that has surely played. */
+  function played(text: string) {
+    if (playingSince === undefined) return 0
+    // Slower than any voice, so a word may repeat but none is lost.
+    const length = (performance.now() - playingSince) / 1000 * 11 * voice.rate
+    return completeSentences(text.slice(0, length)).length
+  }
+  /** Recording over an answer pauses it: keep what was not heard yet. */
+  function keepPlace() {
+    if (!session || capture || !current || !automaticReply || !voice.sound) return
+    if (replyKey === 'stream') {
+      if (!live?.part) return
+      live.prefix = live.prefix.slice(0, live.prefix.length - live.part.length + played(live.part))
+    } else {
+      session.rest = { key: replyKey, text: [chunks[0].slice(played(chunks[0])), ...chunks.slice(1)].join(' ') }
+    }
+  }
+  /**
+   * Manual turns answer in order. Read an answer the person has not heard
+   * before the turn that follows it. True while one is playing.
+   */
+  function readSettled(sent = false): boolean {
+    if (!session) return false
+    if (settled) return true
+    const rest = session.rest
+    session.rest = undefined
+    const reply = state.reply
+    let key = rest?.key
+    let text = rest?.text
+    if (key === undefined) {
+      if (!reply || reply.key === session.heard || !(sent || state.streaming || state.queued)) return false
+      const previous = session.narration
+      session.narration = live = undefined
+      key = reply.key
+      text = previous?.skipped ? '' : previous ? unspoken(reply.text, previous) : reply.text
+    }
+    if (!voice.sound || !text?.trim()) {
+      session.heard = key
+      return false
+    }
+    const heard = key
+    clearCue(true)
+    speak(heard, text, () => {
+      if (!session) return
+      settled = false
+      session.heard = heard
+      if (session.waiting || state.streaming || latest() !== heard) {
+        voice.phase = 'thinking'
+        voice.caption = ''
+        reconcile()
+      } else afterReply()
+    }, true)
+    settled = !!current
+    return true
+  }
+  function attended() {
+    clearTimeout(unattended)
+    unattended = undefined
+    loud = 0
+  }
+  /** Open the next turn without a press. It still records until Send. */
+  function listenAgain() {
+    listen()
+    if (!current || !capture) return
+    unattended = setTimeout(() => {
+      if (!unattended || finishAction) return
+      cancel()
+      voice.phase = 'paused'
+      voice.caption = ''
+      voice.idle = true
+      reconcile()
+    }, UNATTENDED_MS)
+  }
+  function afterReply(again = true) {
     if (voice.manual) {
       cancel()
+      if (state.streaming) { reconcile(); return }
+      if (again && supportsTurns && voice.follow && !voice.muted && !session?.needsGesture && !state.queued && ready()) {
+        listenAgain()
+        return
+      }
       voice.phase = 'paused'
       voice.caption = ''
       voice.idle = !session?.needsGesture
@@ -527,6 +628,7 @@ export function useChatVoice(
       return
     }
     if (voice.phase !== 'error') setConversation(true)
+    if (voice.manual && readSettled()) return
     if (session.waiting && state.queued && !state.streaming) {
       // Between queued turns the store briefly has no active stream.
       cancel()
@@ -575,10 +677,12 @@ export function useChatVoice(
           replyKey = reply.key
           chunks.push(...speechChunks(remaining))
           afterSpeech = finish
+          settled = voice.manual
           return
         }
         clearCue(true)
         speak(reply.key, remaining, finish, true)
+        settled = voice.manual && !!current && !capture
       }
       else finish()
     } else if (session.waiting === 'running') {
@@ -643,13 +747,18 @@ export function useChatVoice(
     if (voice.editing && type !== 'final' && type !== 'error') return
     if (type === 'level') {
       if (!voice.muted && (capture || automaticReply)) appendLevel(voice.levels.mic, mic)
+      // A few loud samples are a person, not a door. From then on only Send ends it.
+      if (unattended && capture && Number(mic) >= SPEECH_LEVEL && ++loud >= 5) attended()
       if (!capture && voice.open) appendLevel(voice.levels.output, output)
+      // Not every voice reports that it is ready.
+      if (!capture && Number(output) > 0) playingSince ??= performance.now()
       return
     }
     if (!capture && (type === 'loading' || type === 'ready' || type === 'fallback')) {
       // Keep playback interruptible while native prepares the current chunk.
       // This caption stays English: the voice components match its opening words.
       voice.progress = type === 'loading' ? text || 'Preparing voice…' : ''
+      if (type === 'ready') playingSince ??= performance.now()
       if (voice.open) voice.caption = voice.progress || chunks[0]
       if (type === 'fallback') voice.error = text || t('Phonon unavailable. Using Apple instead.')
       return
@@ -744,7 +853,12 @@ export function useChatVoice(
   }
   function sendVoice(words: string) {
     if (!session) return
-    if (voice.followUp || voice.manual) {
+    const followed = voice.manual && voice.followUp
+    if (followed && voice.sound) {
+      // The answer it interrupted, or that arrived meanwhile, is read first.
+      voice.followUp = false
+      voice.muted = session.muted
+    } else if (voice.followUp || voice.manual) {
       voice.followUp = false
       voice.muted = session.muted
       session.heard = latest()
@@ -760,6 +874,7 @@ export function useChatVoice(
     voice.phase = 'thinking'
     voice.caption = ''
     if (!send(words)) { end(); draft(words); return }
+    if (followed && readSettled(true)) return
     reconcile()
   }
   function dictateFollowUp() {
@@ -768,6 +883,7 @@ export function useChatVoice(
       if (voice.muted || session.needsGesture || !['thinking', 'speaking'].includes(voice.phase)) return
       // Retire playback before opening input. Keep ownership of the mic
       // through stream updates, including a reply settling during capture.
+      keepPlace()
       voice.followUp = true
       listen(true)
       return
@@ -862,6 +978,35 @@ export function useChatVoice(
       if (voice.phase === 'listening' && !voice.muted) finishCapture('send')
     } else finishCapture('draft')
   }
+  /**
+   * Press and hold to talk, release to send. A short press, or a release
+   * before the microphone is ready, leaves the recording on until Send.
+   */
+  function hold(pressed: boolean) {
+    if (pressed) {
+      dictateFollowUp()
+      startHold()
+    } else releaseHold()
+  }
+  function startHold() {
+    if (!voice.manual || !capture || !current) return
+    heldSince = performance.now()
+    voice.holding = true
+  }
+  function dropHold() {
+    heldSince = undefined
+    voice.holding = false
+  }
+  function releaseHold() {
+    const since = heldSince
+    dropHold()
+    if (since !== undefined && performance.now() - since >= HOLD_MS && voice.phase === 'listening') finishCapture('send')
+  }
+  function released(e: KeyboardEvent) {
+    if (e.key !== ' ' || heldSince === undefined) return
+    e.preventDefault()
+    releaseHold()
+  }
   function resumeListening() {
     if (voice.manual && state.streaming) {
       voice.followUp = true
@@ -916,6 +1061,8 @@ export function useChatVoice(
     visible.value = !document.hidden
   }
   function shortcut(e: KeyboardEvent) {
+    // A held Space repeats. It must not scroll the page.
+    if (e.repeat && e.key === ' ' && voice.holding) { e.preventDefault(); return }
     if (!active() || !bridge || e.defaultPrevented || e.repeat || e.isComposing) return
     if (voice.manual && (e.key === 'Enter' || e.key === ' ')) {
       if (e.keyCode === 229 || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey ||
@@ -928,6 +1075,7 @@ export function useChatVoice(
       e.preventDefault()
       if (voice.phase === 'thinking' || voice.phase === 'speaking') dictateFollowUp()
       else submit()
+      if (e.key === ' ') startHold()
       return
     }
     if (e.code === 'KeyV' && e.ctrlKey && e.altKey && !e.shiftKey && !e.metaKey) {
@@ -978,7 +1126,11 @@ export function useChatVoice(
   onMounted(() => {
     window.addEventListener('ciao-voice', onEvent)
     document.addEventListener('visibilitychange', visibility)
-    if (!state.dictationOnly) window.addEventListener('keydown', shortcut)
+    if (!state.dictationOnly) {
+      window.addEventListener('keydown', shortcut)
+      window.addEventListener('keyup', released)
+      window.addEventListener('blur', dropHold)
+    }
     if (ready() && claimArmed()) {
       session = sessions.get(key)!
       voice.open = true
@@ -990,6 +1142,8 @@ export function useChatVoice(
     window.removeEventListener('ciao-voice', onEvent)
     document.removeEventListener('visibilitychange', visibility)
     window.removeEventListener('keydown', shortcut)
+    window.removeEventListener('keyup', released)
+    window.removeEventListener('blur', dropHold)
     leave()
   })
   return voice

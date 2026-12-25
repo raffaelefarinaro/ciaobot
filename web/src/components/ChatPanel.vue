@@ -1446,6 +1446,7 @@
           v-if="voiceDockOpen"
           :mac="voice.supportsManual ? voice : undefined"
           @hands-free="voice.handsFree = !voice.handsFree"
+          @hold="voice.hold"
           v-model:follow="voice.follow"
           v-model:language="voice.language"
           v-model:output="voice.output"

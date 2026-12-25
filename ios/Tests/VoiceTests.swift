@@ -521,6 +521,40 @@ final class VoiceTests: XCTestCase {
         XCTAssertTrue(gate.consume(conversational: false, now: now))
     }
 
+    func testWordsInAManualTurnAllowOneMoreManualRecording() {
+        let now = Date()
+        var gate = VoiceActivation()
+        gate.record(now: now)
+        XCTAssertTrue(gate.consume(manual: true, now: now))
+        XCTAssertFalse(gate.consume(manual: true, now: now), "Nothing was said yet")
+        gate.record(now: now)
+        XCTAssertTrue(gate.consume(manual: true, now: now))
+        gate.completed("final", text: "", now: now)
+        XCTAssertFalse(gate.canListenAgain(now: now))
+        gate.record(now: now)
+        XCTAssertTrue(gate.consume(manual: true, now: now))
+        gate.completed("final", text: "hello", now: now)
+        // The answer plays, or is skipped, before the next turn.
+        gate.interrupt("stop")
+        gate.completed("end", now: now)
+        XCTAssertFalse(gate.canMonitor(now: now), "It never allows listening during playback")
+        XCTAssertFalse(gate.canListenAgain(now: now.addingTimeInterval(1801)))
+        let later = now.addingTimeInterval(1200)
+        XCTAssertTrue(gate.consume(manual: true, now: later))
+        XCTAssertFalse(gate.consume(manual: true, now: later))
+        for revoke in [{ $0.endConversation() }, { $0.clear() }, { $0.interrupt("cancel") }] as [(inout VoiceActivation) -> Void] {
+            gate.record(now: now)
+            XCTAssertTrue(gate.consume(manual: true, now: now))
+            gate.completed("final", text: "hello", now: now)
+            revoke(&gate)
+            XCTAssertFalse(gate.canListenAgain(now: now))
+        }
+        gate.record(now: now)
+        XCTAssertTrue(gate.consume(manual: true, now: now))
+        gate.completed("final", text: "hello", now: now)
+        XCTAssertFalse(gate.consume(conversational: true, now: now), "Nor hands-free capture")
+    }
+
     func testVoiceActivationNeedsOneGestureAndARealTranscript() {
         var gate = VoiceActivation()
         let now = Date()

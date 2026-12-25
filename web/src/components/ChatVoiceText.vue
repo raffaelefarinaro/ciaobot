@@ -23,7 +23,8 @@
         :tabindex="canExtend ? undefined : 0" @scroll="trackScroll">{{ visibleCaption }}</span>
       <span v-if="showPause || holding" class="pause-hint">{{ holding ? t('Still listening…') : t('Speak or hold here') }}</span>
       <span v-else-if="mac?.manual && !muted && !mac.preparing && !mac.finishing" class="pause-hint">
-        {{ capturing ? (touch ? t('Tap Send when you finish') : t('Enter or Space to send'))
+        {{ capturing && mac.holding ? t('Release to send') : capturing ? (touch ? t('Tap Send when you finish') : t('Enter or Space to send'))
+          : mac.turns && (phase === 'thinking' || phase === 'speaking') ? (touch ? t('Hold the microphone to talk') : t('Hold Space to talk'))
           : mac.idle || phase === 'thinking' || phase === 'speaking' ? (touch ? t('Tap the microphone to speak') : t('Enter or Space to speak')) : '' }}
       </span>
     </component>

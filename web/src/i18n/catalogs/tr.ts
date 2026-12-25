@@ -4441,4 +4441,7 @@ export default {
   "Select the microphone to start dictation.": "Dikteyi başlatmak için mikrofonu seç.",
   "Unsupported language.": "Desteklenmeyen dil.",
   "Invalid speech request.": "Geçersiz konuşma isteği.",
+  "Release to send": "Göndermek için bırak",
+  "Hold the microphone to talk": "Konuşmak için mikrofonu basılı tut",
+  "Hold Space to talk": "Konuşmak için Boşluk tuşunu basılı tut",
 }

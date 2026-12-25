@@ -65,7 +65,7 @@ Link to [What’s new](https://www.raffaelefarinaro.com/ciaobot/releases.html) w
 
 - `#shortcut`: Option–Command–K toggles New Chat from any Mac app (menu bar → Settings → New Chat Shortcut).
 - `#dictation`: Use the microphone to dictate a message, stop, then send. Spelling edits can be saved privately on send.
-- `#voice`: Empty composer → Start voice mode. On Mac, speak, then Enter or Space sends; press again for a follow-up. Voice settings → Hands-free mode for future conversations removes the keys.
+- `#voice`: Empty composer → Start voice mode. Speak, then Send (Enter or Space on Mac). The microphone reopens after the answer. While it works, hold the microphone button (Space on Mac) to add something; release to send. Voice settings → Hands-free mode for future conversations removes the keys.
 - `#widgets`: Ciaobot Tasks and Chats on Mac desktop or iPhone Home Screen.
 - `#recent-chats`: Tap a chat title for recent chats in that workspace.
 - `#second-brain`: Review a decision and recall it later. `#shared-brains`: Link a team folder. `#conversation-import`: Review past chats.

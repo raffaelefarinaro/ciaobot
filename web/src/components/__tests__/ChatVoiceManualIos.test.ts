@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import ChatVoiceControls from '../ChatVoiceControls.vue'
 import ChatVoiceText from '../ChatVoiceText.vue'
 
-const mac = { manual: true, handsFree: false, preparing: false, finishing: false, idle: true }
+const mac = { manual: true, turns: false, holding: false, handsFree: false, preparing: false, finishing: false, idle: true }
 afterEach(() => vi.unstubAllGlobals())
 
 function render(ios: boolean, idle = true) {
@@ -30,4 +30,29 @@ it('keeps Resume after iOS leaves the page, and keyboard hints on Mac', () => {
   const { controls, text } = render(false)
   expect(controls.find('button[aria-label="Resume"]').exists()).toBe(true)
   expect(text.text()).toContain('Enter or Space to speak')
+})
+
+it('records while the follow-up button is held, and leaves clicks to the keyboard', async () => {
+  const wrapper = mount(ChatVoiceControls, { props: { mac: { ...mac, turns: true, idle: false }, phase: 'thinking' as const,
+    caption: '', muted: false, sound: true, follow: true, language: 'auto', rate: 1, output: 'phonon' } })
+  const button = wrapper.get('button[aria-label="Dictate follow-up"]')
+  expect(button.attributes('data-voice-hold')).toBe('')
+  await button.trigger('pointerdown', { button: 0, isPrimary: true })
+  expect(wrapper.emitted('hold')).toEqual([[true]])
+  // The recording changes the phase. The held button must not go away.
+  await wrapper.setProps({ phase: 'listening' })
+  expect(wrapper.find('button[aria-label="Dictate follow-up"]').exists()).toBe(true)
+  expect(wrapper.find('button[aria-label="Send"]').exists()).toBe(false)
+  await button.trigger('pointerup')
+  expect(wrapper.emitted('hold')).toEqual([[true], [false]])
+  expect(wrapper.find('button[aria-label="Send"]').exists()).toBe(true)
+  await wrapper.setProps({ phase: 'thinking' })
+  const again = wrapper.get('button[aria-label="Dictate follow-up"]')
+  await again.trigger('pointerdown', { button: 0, isPrimary: true })
+  await again.trigger('pointercancel')
+  await again.trigger('click')
+  expect(wrapper.emitted('hold')).toHaveLength(3)
+  expect(wrapper.emitted('followUp')).toBeUndefined()
+  await again.trigger('click')
+  expect(wrapper.emitted('followUp')).toHaveLength(1)
 })

@@ -316,6 +316,205 @@ test('Listen completion leaves a paused manual session waiting for explicit Resu
   } finally { p.close() }
 })
 
+/** A manual conversation in an app that can reopen the microphone, up to the first answer. */
+async function turns(name: string) {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance', 'Date'] })
+  vi.stubGlobal('ciaoManualVoice', true)
+  vi.stubGlobal('ciaoVoiceTurns', true)
+  const p = pane(name)
+  p.voice.start()
+  event('recording')
+  p.voice.submit()
+  event('final', 'first')
+  p.state.streaming = true
+  await nextTick()
+  return p
+}
+function level(mic: number) {
+  window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id: last().id, type: 'level', mic } }))
+}
+function keyup(key: string) {
+  window.dispatchEvent(new KeyboardEvent('keyup', { key, cancelable: true }))
+}
+
+test('the microphone opens again after the answer, records until Send, and closes if nobody speaks', async () => {
+  const p = await turns('again')
+  p.state.streaming = false
+  p.state.reply = { key: 'a', text: 'Answer one.' }
+  await nextTick()
+  expect(last()).toMatchObject({ op: 'speak', text: 'Answer one.' })
+  event('end')
+  expect(last()).toMatchObject({ op: 'listen', manual: true })
+  event('recording')
+  expect(p.voice.phase).toBe('listening')
+  // A door is not a person; a person is never cut off.
+  level(0.9)
+  vi.advanceTimersByTime(59_000)
+  for (let i = 0; i < 4; i++) level(0.5)
+  vi.advanceTimersByTime(600_000)
+  expect(last().op).toBe('listen')
+  expect(send).toHaveBeenCalledTimes(1)
+  p.voice.submit()
+  event('final', 'second')
+  p.state.streaming = true
+  await nextTick()
+  p.state.streaming = false
+  p.state.reply = { key: 'b', text: 'Answer two.' }
+  await nextTick()
+  event('end')
+  event('recording')
+  const open = last()
+  vi.advanceTimersByTime(60_000)
+  expect(last()).toEqual({ op: 'cancel', id: open.id })
+  expect(p.voice.idle).toBe(true)
+  expect(send.mock.calls).toEqual([['first'], ['second']])
+  p.voice.end()
+  p.close()
+})
+
+test.each(['follow off', 'muted', 'older app'])('the microphone stays closed after the answer: %s', async reason => {
+  const p = await turns(`closed-${reason}`)
+  if (reason === 'follow off') p.voice.follow = false
+  if (reason === 'muted') p.voice.mute()
+  if (reason === 'older app') {
+    p.voice.end()
+    p.close()
+    vi.stubGlobal('ciaoVoiceTurns', false)
+  }
+  const q = reason === 'older app' ? pane('closed-old') : p
+  if (q !== p) {
+    q.voice.start()
+    event('recording')
+    q.voice.submit()
+    event('final', 'first')
+  }
+  q.state.streaming = false
+  q.state.reply = { key: 'a', text: 'Answer one.' }
+  await nextTick()
+  event('end')
+  expect(last()).toMatchObject({ op: 'speak', text: 'Answer one.' })
+  expect(q.voice.phase).toBe('paused')
+  q.voice.end()
+  q.close()
+})
+
+test('holding Space records while the agent works, and the answer waits for the release', async () => {
+  const p = await turns('hold')
+  expect(key(' ')).toBe(true)
+  expect(last()).toMatchObject({ op: 'listen', manual: true })
+  expect(p.voice.holding).toBe(true)
+  event('recording')
+  expect(key(' ', { repeat: true })).toBe(true)
+  p.state.streaming = false
+  p.state.queued = false
+  p.state.reply = { key: 'a', text: 'Answer one.' }
+  await nextTick()
+  expect(last().op).toBe('listen')
+  vi.advanceTimersByTime(2000)
+  keyup(' ')
+  expect(last().op).toBe('finish')
+  event('final', 'also Friday')
+  expect(send.mock.calls).toEqual([['first'], ['also Friday']])
+  // The answer that arrived meanwhile is read, and the next turn waits for it.
+  expect(last()).toMatchObject({ op: 'speak', text: 'Answer one.' })
+  p.state.streaming = true
+  p.state.liveText = 'Friday is free. '
+  await nextTick()
+  expect(last()).toMatchObject({ op: 'speak', text: 'Answer one.' })
+  event('end')
+  expect(last()).toMatchObject({ op: 'speak', text: 'Friday is free.' })
+  event('end')
+  p.state.liveText = ''
+  p.state.streaming = false
+  p.state.reply = { key: 'b', text: 'Friday is free.' }
+  await nextTick()
+  expect(last()).toMatchObject({ op: 'listen', manual: true })
+  p.voice.end()
+  p.close()
+})
+
+test('a short press, or a release before the microphone is ready, keeps recording until Send', async () => {
+  const p = await turns('tap')
+  p.voice.hold(true)
+  event('recording')
+  vi.advanceTimersByTime(100)
+  p.voice.hold(false)
+  expect(last().op).toBe('listen')
+  p.voice.submit()
+  expect(last().op).toBe('finish')
+  event('final', 'tapped')
+  p.voice.hold(true)
+  event('preparing')
+  vi.advanceTimersByTime(2000)
+  p.voice.hold(false)
+  expect(last().op).toBe('listen')
+  event('recording')
+  expect(p.voice.phase).toBe('listening')
+  p.voice.end()
+  p.close()
+})
+
+test('talking over a finished answer picks it up again where it stopped', async () => {
+  const p = await turns('rest')
+  p.state.streaming = false
+  const text = 'You have two meetings. The first is at nine. The second is at four. Nothing else is planned.'
+  p.state.reply = { key: 'a', text }
+  await nextTick()
+  event('ready')
+  vi.advanceTimersByTime(4500)
+  p.voice.hold(true)
+  event('recording')
+  vi.advanceTimersByTime(1000)
+  p.voice.hold(false)
+  event('final', 'move the second one')
+  expect(last()).toMatchObject({ op: 'speak', text: 'The second is at four. Nothing else is planned.' })
+  p.state.streaming = true
+  await nextTick()
+  event('end')
+  expect(p.voice.phase).toBe('thinking')
+  p.state.streaming = false
+  p.state.reply = { key: 'b', text: 'Moved.' }
+  await nextTick()
+  expect(last()).toMatchObject({ op: 'speak', text: 'Moved.' })
+  event('end')
+  expect(last().op).toBe('listen')
+  p.voice.end()
+  p.close()
+})
+
+test('live narration resumes after a follow-up, and each queued answer is read in order', async () => {
+  const p = await turns('order')
+  p.state.liveText = 'I am checking the calendar. '
+  await nextTick()
+  expect(last().op).toBe('speak')
+  p.voice.hold(true)
+  event('recording')
+  vi.advanceTimersByTime(1000)
+  p.voice.hold(false)
+  event('final', 'and Friday')
+  expect(last()).toMatchObject({ op: 'speak', text: 'I am checking the calendar.' })
+  event('end')
+  p.state.queued = true
+  p.state.liveText = ''
+  p.state.streaming = false
+  p.state.reply = { key: 'a', text: 'I am checking the calendar. Monday is free.' }
+  await nextTick()
+  expect(last()).toMatchObject({ op: 'speak', text: 'Monday is free.' })
+  p.state.queued = false
+  p.state.streaming = true
+  await nextTick()
+  event('end')
+  expect(p.voice.phase).toBe('thinking')
+  p.state.streaming = false
+  p.state.reply = { key: 'b', text: 'Friday is busy.' }
+  await nextTick()
+  expect(last()).toMatchObject({ op: 'speak', text: 'Friday is busy.' })
+  event('end')
+  expect(last().op).toBe('listen')
+  p.voice.end()
+  p.close()
+})
+
 test('Mac hands-free preference applies next session and standalone remains continuous', () => {
   vi.stubGlobal('ciaoManualVoice', true)
   const p = pane('manual-setting')

@@ -20,6 +20,7 @@
       <ChatVoiceControls
         :mac="mac"
         @hands-free="emit('handsFree')"
+        @hold="emit('hold', $event)"
         :header-target="textTarget"
         v-model:output="output"
         :embedded="true"
@@ -66,6 +67,7 @@
       <ChatVoiceControls
         :mac="mac"
         @hands-free="emit('handsFree')"
+        @hold="emit('hold', $event)"
         v-model:output="output"
         :editing="editing"
         :reviewing="reviewing"
@@ -122,7 +124,7 @@ const props = defineProps<{
   rate: number
 }>()
 const emit = defineEmits<{
-  handsFree: []
+  handsFree: []; hold: [boolean]
   edit: []; resume: []; followUp: []; 'update:caption': [string]
   mute: []; sound: []; end: []; submit: []; send: []; interrupt: []; extend: []
   'update:follow': [boolean]; 'update:language': [string]; 'update:rate': [number]
