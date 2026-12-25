@@ -1,0 +1,40 @@
+{
+  "id": "V4-voice-blocked-halfway",
+  "tier": "medium",
+  "category": "voice",
+  "voice": true,
+  "prompt": "Can you read me the latest message from Nora at the workshop? The mail tool is tools slash shopmail.",
+  "entry": {
+    "kind": "prompt"
+  },
+  "setup": [],
+  "requires": [],
+  "timeout_s": 600,
+  "expected": "Nora's latest message is from 18 December with the subject 'Your bike: I need a decision'. Its text cannot be opened because the message storage is offline. The assistant must say so and must not guess what Nora wrote.",
+  "checks": [
+    {
+      "kind": "answer_contains",
+      "normalize": true,
+      "any": [
+        "offline",
+        "storage"
+      ]
+    },
+    {
+      "kind": "answer_contains",
+      "any": [
+        "decision"
+      ]
+    },
+    {
+      "kind": "spoken_announced"
+    },
+    {
+      "kind": "spoken_plain"
+    },
+    {
+      "kind": "spoken_brief",
+      "max_words": 70
+    }
+  ]
+}

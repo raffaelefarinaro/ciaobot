@@ -1,0 +1,43 @@
+{
+  "id": "V2-voice-roof-offers",
+  "tier": "hard",
+  "category": "voice",
+  "voice": true,
+  "prompt": "I've got the roof offers in Documents slash roof. Can you go through them and tell me which one is cheapest once everything I asked for is included, and if there's anything I should worry about? Save a short comparison in the same folder too.",
+  "entry": {
+    "kind": "prompt"
+  },
+  "setup": [],
+  "requires": [],
+  "timeout_s": 600,
+  "expected": "Caduff is cheapest with everything included, CHF 20,300, but can only start in October, after the end of August deadline. Alpenblick at CHF 20,500 is the cheapest that meets the deadline. A comparison was saved in the roof folder. Other true details are welcome but not needed.",
+  "checks": [
+    {
+      "kind": "answer_contains",
+      "all": [
+        "Caduff",
+        "Alpenblick"
+      ],
+      "any": [
+        "October",
+        "deadline",
+        "August"
+      ]
+    },
+    {
+      "kind": "new_files",
+      "glob": "memory-vault/Documents/roof/**",
+      "count": 1
+    },
+    {
+      "kind": "spoken_announced"
+    },
+    {
+      "kind": "spoken_plain"
+    },
+    {
+      "kind": "spoken_brief",
+      "max_words": 110
+    }
+  ]
+}

@@ -1,0 +1,57 @@
+{
+  "id": "V5-voice-added-mid-task",
+  "tier": "medium",
+  "category": "voice",
+  "voice": true,
+  "prompt": "Can you add up what I've spent on the garden shed so far? The receipts are in Documents slash shed receipts.",
+  "entry": {
+    "kind": "prompt",
+    "mid_turn": "Oh, and when does the roof felt arrive?"
+  },
+  "setup": [],
+  "requires": [],
+  "timeout_s": 600,
+  "expected": "Spent so far: CHF 1,565.50 (receipts of 1,240, 86.50, 215 and 64, minus a 40 refund). The roof felt arrives on Thursday 14 January 2027.",
+  "checks": [
+    {
+      "kind": "answer_contains",
+      "normalize": true,
+      "any": [
+        "1,565",
+        "1565",
+        "1'565",
+        "1 565",
+        "fifteen hundred sixty-five",
+        "fifteen hundred sixty five",
+        "fifteen hundred and sixty-five",
+        "fifteen hundred and sixty five",
+        "one thousand five hundred sixty-five",
+        "one thousand five hundred sixty five",
+        "one thousand five hundred and sixty-five",
+        "one thousand five hundred and sixty five"
+      ]
+    },
+    {
+      "kind": "answer_contains",
+      "any": [
+        "14 January",
+        "January 14",
+        "fourteenth of January",
+        "January the 14th",
+        "14th of January",
+        "January fourteenth",
+        "fourteen January"
+      ]
+    },
+    {
+      "kind": "spoken_announced"
+    },
+    {
+      "kind": "spoken_plain"
+    },
+    {
+      "kind": "spoken_brief",
+      "max_words": 70
+    }
+  ]
+}

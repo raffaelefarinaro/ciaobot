@@ -267,10 +267,12 @@ PERMISSION_MODE_HINTS = {
 # Voice mode reads the reply aloud while it is written, and says nothing of its
 # own while the model works, so the model says what it is about to do.
 SPOKEN_TURN_HINT = (
-    "voice=true: the user spoke this message and hears your text read aloud as you write it. "
-    "If you need tools, first say in one short sentence, in the user's language, what you are about to do; "
-    "say only what you then do. Say another short sentence only when you move on to a different kind of work. "
-    "If you need no tools, just answer. Use short plain sentences: no headings, lists, tables, code or links unless asked."
+    "voice=true: the user spoke this message and only hears your text, read aloud as you write it. They cannot look back at it. "
+    "If you need tools, first say in one short sentence, in the user's language, what you are about to do; say only what you then do. "
+    "During longer work, say another short sentence when you have news: what you found or changed, or what went wrong. "
+    "If you need no tools, just answer. End with the complete answer: the result first, then only what the user must know or decide, "
+    "in about 60 words. Leave out the rest and offer it, but give the full text or detail when they ask for it. Do not repeat yourself. Talk like a person: "
+    "no headings, lists, tables, code, symbols, links, or file and function names unless asked."
 )
 
 
