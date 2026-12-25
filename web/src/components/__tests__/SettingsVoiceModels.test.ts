@@ -80,6 +80,35 @@ it('offers only Mac-sourced downloads on iOS and keeps local choices offline', a
   expect(postMessage).toHaveBeenLastCalledWith({ action: 'choose', model: 'apple' })
 })
 
+it('shows an iOS download in its row, cancels it and releases the page hook', async () => {
+  vi.stubGlobal('ciaobotNative', { platform: 'ios' })
+  const online = { ...library, macSource: true, models: library.models.map(m => ({ ...m, available: true })) }
+  const { wrapper, click, postMessage } = await setup(online)
+  const report = (fraction: number) =>
+    (globalThis as { ciaobotVoiceDownload?: (fraction: number) => boolean }).ciaobotVoiceDownload?.(fraction)
+  expect(report(0)).toBe(false)
+  await wrapper.get('#voice-model-picker').setValue(multi)
+  let finish = (_: unknown) => {}
+  postMessage.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+  await click('Download and use')
+  // An app that shows its own sheet never reports, so the button keeps the status.
+  expect(wrapper.find('[role=progressbar]').exists()).toBe(false)
+  expect(report(0.14)).toBe(true)
+  await flushPromises()
+  expect(wrapper.get('[role=progressbar]').attributes('aria-valuenow')).toBe('14')
+  expect(wrapper.get('[role=progressbar]').text()).toContain('14%')
+  postMessage.mockResolvedValueOnce({ ...online, error: 'cancelled' })
+  await click('Cancel')
+  expect(postMessage).toHaveBeenLastCalledWith({ action: 'cancel' })
+  finish({ ...online, error: 'cancelled' })
+  await flushPromises()
+  expect(wrapper.find('[role=progressbar]').exists()).toBe(false)
+  expect(wrapper.find('[role=alert]').exists()).toBe(false)
+  expect(wrapper.get('[data-voice-op="download"]').attributes('disabled')).toBeUndefined()
+  wrapper.unmount()
+  expect(report(0.5)).toBeUndefined()
+})
+
 it('matches trusted iOS voice gestures offline without adding a remote preview', async () => {
   const id = 'phonon-4.5m-en-9voices'
   const named = { id, installed: true, languages: ['en'], bytes: 12000000, voices: ['First', 'Second'], selectedVoice: 'First' }

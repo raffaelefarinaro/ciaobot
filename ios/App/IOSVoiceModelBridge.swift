@@ -8,7 +8,7 @@ struct IOSVoiceModelGesture {
     static func request(_ body: Any, at url: URL?) -> [String: String]? {
         guard url?.path == "/settings/advanced", url?.fragment == "voice-models",
               let request = body as? [String: String], let action = request["action"] else { return nil }
-        if action == "list" { return request.count == 1 ? request : nil }
+        if action == "list" || action == "cancel" { return request.count == 1 ? request : nil }
         if request["voice"] != nil { return VoiceModel.validVoiceChoice(request) ? request : nil }
         guard request.count == 2, let id = request["model"] else { return nil }
         if action == "choose" && id == "apple" { return request }
@@ -128,14 +128,24 @@ final class IOSVoiceModelBridge: NSObject, WKScriptMessageHandler, WKScriptMessa
         guard message.name == Self.intent, message.frameInfo.isMainFrame else { return }
         if message.body as? String == "reset" { reset(); return }
         gesture = IOSVoiceModelGesture()
-        guard work == nil, let request = request(message), request["action"] != "list" else { return }
+        guard work == nil, let request = request(message), !["list", "cancel"].contains(request["action"]) else { return }
         gesture.record(request)
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
                                replyHandler: @escaping (Any?, String?) -> Void) {
-        guard message.name == Self.handler, let request = request(message), let view = message.webView,
-              work == nil, request["action"] == "list" || gesture.consume(request) else {
+        guard message.name == Self.handler, let request = request(message), let view = message.webView else {
+            replyHandler(nil, Self.refusal)
+            return
+        }
+        if request["action"] == "cancel" {
+            // Only a running transfer can be cancelled. Its own request reports the outcome.
+            guard transfer != nil else { replyHandler(nil, Self.refusal); return }
+            work?.cancel()
+            replyHandler(IOSVoiceModelLibrary.shared.snapshot(available: available, error: "cancelled"), nil)
+            return
+        }
+        guard work == nil, request["action"] == "list" || gesture.consume(request) else {
             replyHandler(nil, Self.refusal)
             return
         }
@@ -157,15 +167,27 @@ final class IOSVoiceModelBridge: NSObject, WKScriptMessageHandler, WKScriptMessa
                     return
                 }
                 if action == "download", let model = VoiceModel.catalog.first(where: { $0.id == id }) {
-                    showProgress(of: model, on: view)
+                    let transfer = VoiceTransfer(model)
+                    self.transfer = transfer
+                    // The Mac serves the page, so an older one may not draw progress itself.
+                    let inline = await Self.report(transfer.fraction, to: view)
+                    guard valid(), !Task.isCancelled else {
+                        self.transfer = nil
+                        replyHandler(nil, Self.refusal)
+                        return
+                    }
+                    if !inline { showProgress(of: transfer, on: view) }
                 }
             }
             var inventory = available
             let result = await library.handle(request, source: MacVoiceSource(server: server),
-                                              available: &inventory) { [weak self] bytes in
+                                              available: &inventory) { [weak self, weak view] bytes in
                 Task { @MainActor in
-                    guard let self, self.generation == generation else { return }
-                    self.transfer?.received = bytes
+                    guard let self, self.generation == generation, let transfer = self.transfer else { return }
+                    let shown = transfer.percent
+                    transfer.received = bytes
+                    guard transfer.percent != shown, self.alert == nil, let view else { return }
+                    _ = await Self.report(transfer.fraction, to: view)
                 }
             }
             guard self.generation == generation else { replyHandler(nil, Self.refusal); return }
@@ -217,10 +239,16 @@ final class IOSVoiceModelBridge: NSObject, WKScriptMessageHandler, WKScriptMessa
         }
     }
 
-    private func showProgress(of model: VoiceModel, on view: WKWebView) {
-        let transfer = VoiceTransfer(model)
+    /// True when the page shows the transfer in its own settings row.
+    private static func report(_ fraction: Double, to view: WKWebView) async -> Bool {
+        let shown = try? await view.callAsyncJavaScript(
+            "return window.ciaobotVoiceDownload?.(fraction) === true",
+            arguments: ["fraction": fraction], contentWorld: .page)
+        return shown as? Bool == true
+    }
+
+    private func showProgress(of transfer: VoiceTransfer, on view: WKWebView) {
         let sheet = VoiceDownloadSheet.controller(for: transfer) { [weak self] in self?.work?.cancel() }
-        self.transfer = transfer
         alert = sheet
         view.window?.rootViewController?.present(sheet, animated: true)
     }
@@ -237,6 +265,8 @@ final class VoiceTransfer: ObservableObject {
     }
 
     var fraction: Double { total > 0 ? min(1, max(0, Double(received) / Double(total))) : 0 }
+
+    var percent: Int { Int(fraction * 100) }
 
     var status: String {
         let size = { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) }

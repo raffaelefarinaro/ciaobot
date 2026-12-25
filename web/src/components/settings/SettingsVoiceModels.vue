@@ -45,7 +45,15 @@
       </div>
       <div v-if="mobile && model && !model.installed" class="setting-row">
         <p v-if="!canDownload && !error" class="hint" role="status">{{ modelMissingOnMac(macName) }}</p>
-        <div class="model-info">
+        <template v-if="progress !== undefined">
+          <div class="transfer" role="progressbar" :aria-label="title(model.id)" aria-valuemin="0" aria-valuemax="100" :aria-valuenow="Math.round(progress * 100)">
+            <TransferFill :percent="progress * 100" />
+            <span>{{ title(model.id) }}<small>{{ t('Downloading…') }}</small></span>
+            <span class="transfer-status">{{ percent }}</span>
+          </div>
+          <button class="btn-secondary btn-small" data-voice-cancel :disabled="cancelling" @click="cancelDownload">{{ t('Cancel') }}</button>
+        </template>
+        <div v-else class="model-info">
           <button class="btn-primary btn-small" data-voice-op="download" :data-model="model.id" :disabled="!!busy || !canDownload" @click="run({ action: 'download', model: model.id })">
             {{ busy === 'download' ? t('Downloading…') : t('Download and use') }}
           </button>
@@ -75,7 +83,8 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useStorage } from '@vueuse/core'
 import { askConfirm } from '../../lib/confirm'
 import { isIosClient, nativeServerLabel } from '../../lib/pwaPlatform'
-import { hasVoiceModels, includedModel, modelMissingOnMac, voiceRequest, type VoiceLibrary, type VoiceModel, type VoiceRequest } from '../../lib/voiceModels'
+import { hasVoiceModels, includedModel, modelMissingOnMac, onVoiceDownload, voiceRequest, type VoiceLibrary, type VoiceModel, type VoiceRequest } from '../../lib/voiceModels'
+import TransferFill from '../TransferFill.vue'
 import ModelRemoveButton from './ModelRemoveButton.vue'
 import VoiceDownloadSteps from './VoiceDownloadSteps.vue'
 
@@ -85,6 +94,10 @@ const macName = ref('')
 const mobile = computed(() => isIosClient() || library.value?.macSource === true)
 const busy = ref<VoiceRequest['action']>()
 const error = ref('')
+// Set only while the iOS app reports a transfer to this page.
+const progress = ref<number>()
+const cancelling = ref(false)
+const percent = computed(() => (progress.value ?? 0).toLocaleString(formatLocale.value, { style: 'percent' }))
 const output = useStorage('ciao.voice.output', 'phonon')
 const chosen = ref(includedModel)
 const names = computed(() => new Intl.DisplayNames(formatLocale.value, { type: 'language' }))
@@ -150,6 +163,8 @@ async function run(request: VoiceRequest) {
       (request.action === 'download' && !result.error && !result.cancelled) ||
       (request.action === 'list' && !pendingDownload)) chosen.value = active.value
   busy.value = undefined
+  progress.value = undefined
+  cancelling.value = false
 }
 
 async function remove(item: VoiceModel) {
@@ -157,6 +172,12 @@ async function remove(item: VoiceModel) {
   if (mobile.value || await askConfirm(t('Delete {model} from this Mac? This affects every language using it.').replace('{model}', () => title(item.id)), {
     title: t('Remove voice model?'), confirmLabel: t('Remove'), destructive: true,
   })) void run({ action: 'remove', model: item.id })
+}
+
+// The download request itself reports the outcome; this only asks the app to stop.
+async function cancelDownload() {
+  cancelling.value = true
+  await voiceRequest({ action: 'cancel' })
 }
 
 async function stopPreview() {
@@ -167,6 +188,11 @@ async function stopPreview() {
 onMounted(() => { if (available) void run({ action: 'list' }) })
 onMounted(async () => { macName.value = await nativeServerLabel() })
 onUnmounted(stopPreview)
+onUnmounted(onVoiceDownload(fraction => {
+  if (busy.value !== 'download' || !Number.isFinite(fraction)) return false
+  progress.value = Math.max(0, Math.min(1, fraction))
+  return true
+}))
 </script>
 
 <style scoped>
@@ -182,6 +208,23 @@ onUnmounted(stopPreview)
 .picker select { flex: 1 1 16rem; min-width: 0; max-width: 100%; min-height: var(--touch); }
 .picker button.btn-secondary.btn-small { min-height: var(--touch); }
 .source-info { margin-bottom: var(--space-2); }
+/* Same card as the Fluid Speech Pro download above it. */
+.transfer {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin-bottom: var(--space-3);
+  padding: var(--space-3);
+  border: 1px solid var(--upload-mint);
+  border-radius: var(--radius);
+  background: var(--bg);
+  color: var(--fg);
+}
+.transfer small { display: block; margin-top: var(--space-1); font-size: var(--text-sm); }
+.transfer .upload-water { border-radius: inherit; }
+.transfer-status { margin-inline-start: auto; font-variant-numeric: tabular-nums; font-weight: 600; }
 .voice-hint { margin-top: var(--space-2); }
 .model-info {
   display: flex;

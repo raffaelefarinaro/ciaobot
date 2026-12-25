@@ -39,7 +39,7 @@ export interface VoiceLibrary {
 }
 
 export type VoiceRequest =
-  | { action: 'list' | 'terminal' | 'stop' }
+  | { action: 'list' | 'terminal' | 'stop' | 'cancel' }
   | { action: 'choose'; model: string; voice?: string }
   | { action: 'download' | 'remove'; model: string }
   | { action: 'preview'; model: string; language: string }
@@ -49,6 +49,14 @@ export function modelMissingOnMac(mac: string): string {
   return mac
     ? t('{mac} doesn’t have this model yet. Download it in Ciaobot on that Mac, then recheck.').replace('{mac}', () => mac)
     : t(errors.source)
+}
+
+/** Lets the iOS app report a running download here instead of covering the page with its own
+ *  sheet. Returning true claims the progress display; older apps never call it. */
+export function onVoiceDownload(show: (fraction: number) => boolean): () => void {
+  const page = globalThis as { ciaobotVoiceDownload?: (fraction: number) => boolean }
+  page.ciaobotVoiceDownload = show
+  return () => { if (page.ciaobotVoiceDownload === show) delete page.ciaobotVoiceDownload }
 }
 
 const errors = {
