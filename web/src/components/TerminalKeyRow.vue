@@ -9,6 +9,7 @@
  * `pointer` is false for a keyboard activation (Enter/Space on a focused
  * key, `detail === 0`), which keeps the focus on the key.
  */
+import { t } from '../i18n'
 import { TERMINAL_KEYS, type TerminalKey } from '../lib/terminalKeys'
 
 defineProps<{ disabled: boolean }>()
@@ -20,14 +21,14 @@ function onClick(key: TerminalKey, event: MouseEvent): void {
 </script>
 
 <template>
-  <div class="tp-keys" role="toolbar" aria-label="Terminal keys">
+  <div class="tp-keys" role="toolbar" :aria-label="t('Terminal keys')">
     <button
       v-for="def in TERMINAL_KEYS"
       :key="def.key"
       type="button"
       class="tp-key"
-      :aria-label="def.name"
-      :title="def.name"
+      :aria-label="t(def.name)"
+      :title="t(def.name)"
       :disabled="disabled"
       @pointerdown.prevent
       @mousedown.prevent

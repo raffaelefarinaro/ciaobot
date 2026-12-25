@@ -19,7 +19,9 @@ import './composerAttachments.css'
 const props = defineProps<{ name: string; upload?: ComposerUpload; uploaded?: boolean; inPlace?: boolean; outside?: boolean; grouped?: boolean; removingDisabled?: boolean; readonly?: boolean }>()
 const emit = defineEmits<{ remove: [] }>()
 const tooltip = computed(() => props.inPlace
-  ? `${props.name}: used in place, nothing copied${props.outside ? " (outside this chat's folders)" : ''}`
+  ? (props.outside
+    ? t('{name}: used in place, nothing copied (outside this chat\'s folders)')
+    : t('{name}: used in place, nothing copied')).replace('{name}', () => props.name)
   : props.name)
 </script>
 

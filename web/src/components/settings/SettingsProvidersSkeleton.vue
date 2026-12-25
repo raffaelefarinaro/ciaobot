@@ -10,7 +10,7 @@
     under them. The dimensions come from settingsPanels.css (.set-row-head,
     .set-row-title, .set-subrow), the same rules the loaded page uses.
   -->
-  <SkeletonLoader label="Loading providers" variant="custom">
+  <SkeletonLoader :label="t('Loading providers')" variant="custom">
     <div class="card providers-skeleton">
       <div class="settings-card-header">
         <p class="section-title"><span class="sk-line" style="width: 120px"></span></p>
@@ -91,6 +91,7 @@
 </template>
 
 <script setup lang="ts">
+import { t } from '../../i18n'
 import SkeletonLoader from '../SkeletonLoader.vue'
 </script>
 

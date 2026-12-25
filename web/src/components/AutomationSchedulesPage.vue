@@ -25,7 +25,7 @@
           <button
             v-if="s.last_status !== 'retrying'"
             type="button" class="btn-small" :disabled="runBlocked(s)"
-            :aria-label="`Run again: ${scheduleTitle(s)}`"
+            :aria-label="t('Run again: {title}').replace('{title}', () => scheduleTitle(s))"
             @click="emit('run-again', s)"
           >{{ t('Run again') }}</button>
         </div>
@@ -114,8 +114,12 @@ const recoverable = computed(() => schedules.value
 const restartable = computed(() => schedules.value.filter(bulkStartEligible))
 const missedSentence = computed(() => {
   const names = restartable.value.map(scheduleTitle)
-  if (names.length === 1) return `${names[0]} did not run when it was due.`
-  return `${names.length === 2 ? names.join(' and ') : `${names.length} routines`} did not run when they were due.`
+  if (names.length === 1) return t('{title} did not run when it was due.').replace('{title}', () => names[0])
+  if (names.length === 2) {
+    return t('{first} and {second} did not run when they were due.')
+      .replace(/\{(first|second)\}/g, (_, key) => names[key === 'first' ? 0 : 1])
+  }
+  return t('{n} routines did not run when they were due.').replace('{n}', String(names.length))
 })
 
 const recentRuns = computed(() =>

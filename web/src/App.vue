@@ -48,6 +48,8 @@ import { isLoopbackPage } from './lib/loopback'
 import { pendingNewChat } from './lib/newChat'
 import { isQuickEntryPage } from './lib/quickPanelBridge'
 import { useProjectStore } from './stores/projects'
+import { errorToast } from './components/errorToast'
+import { t } from './i18n'
 
 interface Phase {
   name: string
@@ -82,7 +84,7 @@ watch(pendingArchiveTask, async (request, _, onCleanup) => {
   } catch {
     if (pendingArchiveTask.value !== request) return
     cancel()
-    projectStore.pushErrorToast('Could not load the archive dialog', 'Reload Ciaobot and try again.')
+    errorToast(projectStore, t => [t('Could not load the archive dialog'), t('Reload Ciaobot and try again.')])
   }
 }, { immediate: true })
 const NewChatPicker = shallowRef<Component>()
@@ -106,9 +108,9 @@ watch(pendingNewChat, async (request, _previous, onCleanup) => {
   } catch {
     if (pendingNewChat.value !== request) return
     cancel()
-    if (await askConfirm('The project picker could not load. Reloading will discard unsaved changes on this page.', {
-      title: 'Reload Ciaobot',
-      confirmLabel: 'Reload',
+    if (await askConfirm(t('The project picker could not load. Reloading will discard unsaved changes on this page.'), {
+      title: t('Reload Ciaobot'),
+      confirmLabel: t('Reload'),
     })) window.location.reload()
   }
 })

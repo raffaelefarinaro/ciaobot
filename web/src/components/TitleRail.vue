@@ -5,7 +5,7 @@
     :class="{ 'title-rail--settled': !moving }"
     :style="{ '--pad-l': `${pad.left}px`, '--pad-r': `${pad.right}px` }"
     role="group"
-    :aria-label="`${groupLabel}, ${neighbours.index + 1} of ${items.length}`"
+    :aria-label="`${groupLabel}, ${t('{n} of {total}').replace('{n}', String(neighbours.index + 1)).replace('{total}', String(items.length))}`"
     @pointerdown="onPointerDown"
     @pointermove="onPointerMove"
     @pointerup="onPointerUp"
@@ -29,7 +29,7 @@
           :class="{ 'title-rail-item--recent': $slots.recent && entry.id === currentId }"
           :aria-label="entry.label"
           :aria-current="entry.id === currentId ? 'page' : undefined"
-          :aria-description="$slots.recent && entry.id === currentId ? 'Recently opened chats' : undefined"
+          :aria-description="$slots.recent && entry.id === currentId ? t('Recently opened chats') : undefined"
           :tabindex="entry.id === currentId ? 0 : -1"
           @click.capture="preventDragClick"
           @dblclick="onItemDblclick(entry.id)"
@@ -104,6 +104,7 @@ import {
   type RailItem,
 } from '../lib/titleRail'
 import { prefersReducedMotion } from '../lib/motion'
+import { t } from '../i18n'
 import AppIcon from './AppIcon.vue'
 import CodeMark from './CodeMark.vue'
 

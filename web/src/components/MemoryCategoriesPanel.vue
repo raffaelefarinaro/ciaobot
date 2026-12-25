@@ -126,7 +126,7 @@ const CATEGORY_PRESETS = [
 ]
 
 /** Presets whose id the list already holds, so they are not offered as new. */
-const takenPresets = computed(() => CATEGORY_PRESETS.filter((preset) => idTaken(preset.id)).map((preset) => preset.label))
+const takenPresets = computed(() => CATEGORY_PRESETS.filter((preset) => idTaken(preset.id)).map((preset) => t(preset.label)))
 const availablePresets = computed(() => CATEGORY_PRESETS.filter((preset) => !idTaken(preset.id)))
 
 interface FormState {
@@ -218,9 +218,9 @@ const editingRow = computed(() => (form.editing ? savedRow(form.editing) : undef
 
 const idError = computed(() => {
   if (adding.value && form.id && !isValidEntityTypeId(form.id)) {
-    return 'A lower-case word, hyphen-separated — customer, not Customer.'
+    return t('A lower-case word, hyphen-separated — customer, not Customer.')
   }
-  if (adding.value && idTaken(form.id)) return `${form.id} is already one of your categories.`
+  if (adding.value && idTaken(form.id)) return t('{id} is already one of your categories.').replace('{id}', () => form.id)
   return ''
 })
 
@@ -458,8 +458,8 @@ async function saveDraft() {
                   :aria-checked="row.enabled ? 'true' : 'false'"
                   :aria-disabled="row.core ? 'true' : undefined"
                   :disabled="row.core"
-                  :title="row.core ? `${row.label} is required by Ciaobot and stays on` : undefined"
-                  :aria-label="row.core ? `${row.label} is required and always on` : `${row.enabled ? t('Disable') : t('Enable')} ${row.label}`"
+                  :title="row.core ? t('{name} is required by Ciaobot and stays on').replace('{name}', () => row.label) : undefined"
+                  :aria-label="row.core ? t('{name} is required and always on').replace('{name}', () => row.label) : `${row.enabled ? t('Disable') : t('Enable')} ${row.label}`"
                   @click.stop="setEnabled(row.id, !row.enabled)"
                 >
                   <!-- The button is the tap target and the track inside it is
@@ -500,7 +500,7 @@ async function saveDraft() {
               type="button"
               class="cat-preset"
               @click="openDrawerForPreset(preset)"
-            >{{ preset.label }}</button>
+            >{{ t(preset.label) }}</button>
           </div>
           <p v-if="takenPresets.length" class="cat-presets-note">
             {{ t('Already in your list:') }} {{ takenPresets.join(', ') }}.

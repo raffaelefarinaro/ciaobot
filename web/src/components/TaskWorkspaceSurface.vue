@@ -317,8 +317,8 @@ const doneTabLabel = computed(() => {
   const lane = doneLane.value
   if (!lane) return ''
   return lane.earlierDone
-    ? `Show done tasks (${lane.tasks.length} today, ${lane.earlierDone} earlier)`
-    : `Show done tasks (${lane.tasks.length})`
+    ? t('Show done tasks ({n} today, {earlier} earlier)').replace('{n}', String(lane.tasks.length)).replace('{earlier}', String(lane.earlierDone))
+    : t('Show done tasks ({n})').replace('{n}', String(lane.tasks.length))
 })
 
 /**
@@ -368,7 +368,7 @@ const projectOptions = computed(() => {
   for (const task of tasks.value) {
     if (!task.project_id || listed.has(task.project_id)) continue
     listed.add(task.project_id)
-    options.push({ value: task.project_id, label: `${task.project_id} (not in this workspace)` })
+    options.push({ value: task.project_id, label: t('{project} (not in this workspace)').replace('{project}', () => task.project_id!) })
   }
   return options
 })
@@ -503,7 +503,7 @@ async function commitDrag(commit: DragCommit): Promise<boolean> {
       const result = await board.reorder(workspace.value, commit.id, anchors, board.order.version)
       if (result.ok) return true
       placementMessage.value = result.conflict
-        ? `Could not save the new order. ${result.message}`
+        ? `${t('Could not save the new order.')} ${result.message}`
         : t('Could not save the new order.')
       return false
     }
@@ -512,7 +512,7 @@ async function commitDrag(commit: DragCommit): Promise<boolean> {
       // the tab has no position, so completing from it appends.
       const viaTab = !boardLanes.value.some((lane) => lane.status === 'done')
       const opened = await moveTo(task, 'done', viaTab ? null : anchors)
-      if (opened) placementMessage.value = `Confirm to mark ${task.title} done and finish the move.`
+      if (opened) placementMessage.value = t('Confirm to mark {title} done and finish the move.').replace('{title}', () => task.title)
       return opened
     }
     const moved = await moveTo(task, dest, anchors)
@@ -529,7 +529,7 @@ const drag = useDragSort({
   itemIds: laneIds,
   itemEl: (id) => lanesEl.value?.querySelector<HTMLElement>(`[data-task-id="${CSS.escape(id)}"]`) ?? null,
   canDrag: () => !board.saving && !board.orderError && !resolutionOpen.value && !busyTaskId.value,
-  label: (id) => taskById.value.get(id)?.title ?? 'task',
+  label: (id) => taskById.value.get(id)?.title ?? t('task'),
   // Labels come from the fixed status options, not the drawn lanes: a menu
   // placement can target a lane the status filter has hidden, and the live
   // announcement must name that destination.
@@ -641,7 +641,7 @@ const movePositions = computed<Array<{ index: number; label: string }>>(() => {
     { index: 0, label: t('Top') },
     ...others.map((id, i) => ({
       index: i + 1,
-      label: `After ${taskById.value.get(id)?.title ?? 'task'}`,
+      label: t('After {title}').replace('{title}', () => taskById.value.get(id)?.title ?? t('task')),
     })),
   ]
 })
@@ -792,9 +792,10 @@ async function releaseForDone(task: Task): Promise<boolean> {
   const open = Boolean(task.live_attempt_id)
   const ok = await askConfirm(
     open
-      ? 'The agent\'s attempt on this task is still open. Detach it and mark the task done? The chat and its transcript stay as they are.'
-      : `This task is still linked to its last attempt (${taskAttemptLabel(task.attempt_state, task.attempt_outcome, task.attempt_detail)}). Unlink it and mark the task done? The chat and its transcript stay as they are.`,
-    { title: t('Mark done'), confirmLabel: open ? 'Detach and mark done' : 'Unlink and mark done' },
+      ? t('The agent\'s attempt on this task is still open. Detach it and mark the task done? The chat and its transcript stay as they are.')
+      : t('This task is still linked to its last attempt ({status}). Unlink it and mark the task done? The chat and its transcript stay as they are.')
+          .replace('{status}', () => t(taskAttemptLabel(task.attempt_state, task.attempt_outcome, task.attempt_detail))),
+    { title: t('Mark done'), confirmLabel: open ? t('Detach and mark done') : t('Unlink and mark done') },
   )
   if (!ok) return false
   board.clearError()
@@ -1323,7 +1324,7 @@ async function actOnAttempt(
  */
 async function rejectResult(task: Task) {
   const { confirmed, reason } = await askConfirmReason(
-    'Release this result without approving it? The chat and the agent\'s report stay; the task goes back to In progress.',
+    t('Release this result without approving it? The chat and the agent\'s report stay; the task goes back to In progress.'),
     { title: t('Reject result'), confirmLabel: t('Reject') },
   )
   if (confirmed) await actOnAttempt(task, 'detach', reason)
@@ -1351,7 +1352,7 @@ function openAttemptChat(task: Task) {
 function linkedChatTitle(chatId: string): string {
   const chat = projectStore.chats.find((entry) => entry.chat_id === chatId)
   if (!chat) return t('Chat')
-  return chat.archived ? `${chat.title} (archived)` : chat.title
+  return chat.archived ? t('{title} (archived)').replace('{title}', () => chat.title) : chat.title
 }
 
 function openLinkedChat(chatId: string) {
@@ -1425,13 +1426,13 @@ function bandAction(task: Task): { label: string; aria: string; run: () => void 
     if (!chatArchived(task)) {
       return {
         label: t('Resume'),
-        aria: `Resume the attempt on ${task.title} in its own chat`,
+        aria: t('Resume the attempt on {title} in its own chat').replace('{title}', () => task.title),
         run: () => { void actOnAttempt(task, 'resume') },
       }
     }
     return {
       label: t('Continue in new chat'),
-      aria: `Start a new attempt at ${task.title}`,
+      aria: t('Start a new attempt at {title}').replace('{title}', () => task.title),
       run: () => { void actOnAttempt(task, 'retry') },
     }
   }
@@ -1439,8 +1440,8 @@ function bandAction(task: Task): { label: string; aria: string; run: () => void 
   return {
     label: t('Open chat'),
     aria: awaitsReview(task)
-      ? `Review the agent's result for ${task.title} in its chat`
-      : `Open the chat working on ${task.title}`,
+      ? t('Review the agent\'s result for {title} in its chat').replace('{title}', () => task.title)
+      : t('Open the chat working on {title}').replace('{title}', () => task.title),
     run: () => openAttemptChat(task),
   }
 }
@@ -1653,7 +1654,7 @@ async function submitResolution() {
   // guard behind it: refuse before writing, not after. (Board mode keeps its
   // existing close rule.)
   if (overlay.value && detailOpen.value && detailId.value === task.id && !detailValid.value) {
-    resolutionError.value = INVALID_TITLE_CLOSE
+    resolutionError.value = t(INVALID_TITLE_CLOSE)
     refuseCloseForTitle()
     return
   }
@@ -2011,7 +2012,7 @@ const BODY_SAVE_INCOMPLETE = 'This task could not be saved completely. Your text
 const MISSING_RECORD = 'This task was removed from the board while you were editing. Your draft is still here — copy it before closing or replacing this task.'
 
 function refuseCloseForTitle(): void {
-  detailCloseError.value = INVALID_TITLE_CLOSE
+  detailCloseError.value = t(INVALID_TITLE_CLOSE)
 }
 
 /**
@@ -2088,7 +2089,7 @@ async function loadDescription(taskId: string) {
       // Someone changed the description under an unsaved draft. Keep the draft
       // and the base it was written against; a write must refuse rather than
       // replace prose nobody here saw.
-      detailBodyError.value = BODY_CONFLICT
+      detailBodyError.value = t(BODY_CONFLICT)
       detailBodyConflict.value = true
     }
     return
@@ -2169,7 +2170,7 @@ function detailDraftMoved(snapshot: ReturnType<typeof detailDraft>): boolean {
 /** A save that reported success but left text unwritten: keep the editor open. */
 function refuseIncompleteClose(): null {
   detailBodyConflict.value = false
-  detailBodyError.value = BODY_SAVE_INCOMPLETE
+  detailBodyError.value = t(BODY_SAVE_INCOMPLETE)
   return null
 }
 
@@ -2220,7 +2221,7 @@ async function commitDetail(options: { discard?: boolean; strict?: boolean } = {
   // The board row vanished under an open editor. A draft cannot be written to
   // a record that is gone, and it must not be recreated; keep it and say so.
   if (!detailTask.value && hasUnsavedEdits()) {
-    detailRecordError.value = MISSING_RECORD
+    detailRecordError.value = t(MISSING_RECORD)
     return false
   }
   {
@@ -2868,7 +2869,7 @@ async function saveDetail(): Promise<boolean> {
   // one has nothing to write and may proceed.
   if (!task) {
     if (hasUnsavedEdits()) {
-      detailRecordError.value = MISSING_RECORD
+      detailRecordError.value = t(MISSING_RECORD)
       return false
     }
     return true
@@ -2892,7 +2893,7 @@ async function saveDetail(): Promise<boolean> {
   let revision = board.revisionOf(task.id)
   if (!revision) {
     detailBodyConflict.value = false
-    detailBodyError.value = BODY_SAVE_INCOMPLETE
+    detailBodyError.value = t(BODY_SAVE_INCOMPLETE)
     return false
   }
   let body: string | undefined
@@ -2902,7 +2903,7 @@ async function saveDetail(): Promise<boolean> {
     if (detailRecording.value || reviewDictation.value) return false
     if (!base.ok) {
       detailBodyConflict.value = true
-      detailBodyError.value = BODY_CONFLICT
+      detailBodyError.value = t(BODY_CONFLICT)
       return false
     }
     body = joinTaskLog(detailForm.body, splitTaskLog(base.stored).log)
@@ -2961,7 +2962,7 @@ async function deleteTask(reviewRevision = '') {
   if (!task || detailSaving.value) return
   const originalWorkspace = workspace.value
   if (reviewRevision && (reviewRevision !== board.revisionOf(task.id) || hasUnsavedEdits() || autosaving.value)) {
-    deleteReviewNotice.value = 'This task changed since deletion was requested. Review it before deleting.'
+    deleteReviewNotice.value = t('This task changed since deletion was requested. Review it before deleting.')
     cancelledDeleteReview.value = ''
     return
   }
@@ -2980,7 +2981,7 @@ async function deleteTask(reviewRevision = '') {
   const revision = board.revisionOf(task.id)
   if (!revision) return
   if (reviewRevision && revision !== reviewRevision) {
-    deleteReviewNotice.value = 'This task changed while you were confirming. Review it before deleting.'
+    deleteReviewNotice.value = t('This task changed while you were confirming. Review it before deleting.')
     return
   }
   board.clearError()
@@ -3017,7 +3018,7 @@ watch([deleteReview, detailTask, () => board.loadedWorkspace, () => board.loadin
   if (review === shownDeleteReview || pendingConfirm.value || pendingPrompt.value) return
   shownDeleteReview = review
   if (review.workspace !== workspace.value) {
-    deleteReviewNotice.value = 'This deletion review belongs to another workspace. Switch to it and reopen the link.'
+    deleteReviewNotice.value = t('This deletion review belongs to another workspace. Switch to it and reopen the link.')
     return
   }
   void deleteTask(review.revision)
@@ -3037,16 +3038,16 @@ function retryDescription() {
  * region rather than a transient toast.
  */
 async function copyDetailDraft(): Promise<void> {
-  const status = TASK_STATUS_OPTIONS.find((option) => option.status === detailForm.status)?.label
-    ?? detailForm.status
+  const status = t(TASK_STATUS_OPTIONS.find((option) => option.status === detailForm.status)?.label
+    ?? detailForm.status)
   const text = [
-    detailForm.title.trim() || '(no title)',
+    detailForm.title.trim() || t('(no title)'),
     '',
     detailForm.body,
     '',
-    `Status: ${status}`,
-    `Project: ${projectName(detailForm.project_id)}`,
-    `Due: ${detailForm.due || 'None'}`,
+    t('Status: {status}').replace('{status}', () => status),
+    t('Project: {name}').replace('{name}', () => projectName(detailForm.project_id)),
+    t('Due: {date}').replace('{date}', () => detailForm.due || t('None')),
   ].join('\n')
   draftCopyStatus.value = ''
   try {
@@ -3818,7 +3819,7 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
                     ref="delegateModelTrigger"
                     type="button"
                     class="btn-chip task-chip task-delegate-model"
-                    :aria-label="`Model for the delegated chat — ${delegateModelLabel}`"
+                    :aria-label="t('Model for the delegated chat — {model}').replace('{model}', () => delegateModelLabel)"
                     aria-haspopup="listbox"
                     :aria-expanded="delegateModelPickerOpen"
                     :disabled="delegateBusy || finishingInstructions"
@@ -4231,13 +4232,13 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
                   type="button"
                   class="btn-chip task-chip task-note-edit"
                   :disabled="progressBusy || progressRecording || detailSaving"
-                  :aria-label="`Edit progress note from ${formatCompletedAt(note.recorded_at) || note.actor}`"
+                  :aria-label="t('Edit progress note from {source}').replace('{source}', () => formatCompletedAt(note.recorded_at) || note.actor)"
                   @click="beginEditProgress(note)"
                 >{{ t('Edit') }}</button>
               </template>
               <template #editor="{ note }">
                 <DictationField @recording="recording.editProgress = $event">
-                  <textarea v-model="editingUpdateDraft" rows="4" :disabled="progressBusy" :aria-label="`Edit progress note from ${note.actor}`"></textarea>
+                  <textarea v-model="editingUpdateDraft" rows="4" :disabled="progressBusy" :aria-label="t('Edit progress note from {source}').replace('{source}', () => note.actor)"></textarea>
                 </DictationField>
                 <div class="task-resolution-actions task-note-actions">
                   <button type="button" class="btn-chip task-chip" :disabled="progressBusy" @click="editingUpdateId = ''">{{ t('Cancel') }}</button>
@@ -4398,7 +4399,7 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
                       v-if="attempt.chat_id"
                       type="button"
                       class="btn-chip task-chip"
-                      :aria-label="`Open the chat attempt ${attempt.attempt_id} ran in`"
+                      :aria-label="t('Open the chat attempt {id} ran in').replace('{id}', () => attempt.attempt_id)"
                       @click="openAttemptChat({ ...detailTask!, chat_id: attempt.chat_id })"
                     >{{ chatArchived(attempt) ? t('Archived chat') : t('Chat') }}</button>
                   </div>
@@ -4418,8 +4419,8 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
             <h4 id="task-linked-chats-title" class="task-delegate-title">{{ t('Linked chats') }}</h4>
             <ul class="task-linked-chat-list">
               <li v-for="chatId in detailTask.linked_chats" :key="chatId" class="task-linked-chat">
-                <button type="button" class="btn-chip task-chip" :aria-label="`Open chat ${linkedChatTitle(chatId)}`" @click="openLinkedChat(chatId)">{{ linkedChatTitle(chatId) }}</button>
-                <button type="button" class="btn-chip task-chip" :disabled="detailSaving" :aria-label="`Unlink chat ${linkedChatTitle(chatId)}`" @click="unlinkChat(chatId)">×</button>
+                <button type="button" class="btn-chip task-chip" :aria-label="t('Open chat {title}').replace('{title}', () => linkedChatTitle(chatId))" @click="openLinkedChat(chatId)">{{ linkedChatTitle(chatId) }}</button>
+                <button type="button" class="btn-chip task-chip" :disabled="detailSaving" :aria-label="t('Unlink chat {title}').replace('{title}', () => linkedChatTitle(chatId))" @click="unlinkChat(chatId)">×</button>
               </li>
             </ul>
             <p v-if="linkedChatsError" class="hint" role="alert">{{ linkedChatsError }}</p>

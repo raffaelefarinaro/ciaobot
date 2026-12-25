@@ -1,6 +1,6 @@
 <template>
   <div class="form-group decision-reason">
-    <label :for="`${idPrefix}-reason`">{{ label }}</label>
+    <label :for="`${idPrefix}-reason`">{{ t(label) }}</label>
     <DictationField @recording="emit('recording', $event)">
       <textarea
         :id="`${idPrefix}-reason`"
@@ -15,6 +15,7 @@
 </template>
 
 <script setup lang="ts">
+import { t } from '../i18n'
 import DictationField from './DictationField.vue'
 import { REASON_MAX } from '../lib/decisionReasons'
 

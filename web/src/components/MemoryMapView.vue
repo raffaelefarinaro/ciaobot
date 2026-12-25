@@ -696,7 +696,7 @@ async function confirmFact(factId: string) {
     const refreshed = await mm.loadGraph(workspace, { background: true })
     if (!stillOpen()) return
     factStatus.value = conflict ? t('The note changed. Review it before confirming.') : t('Fact confirmed.')
-    if (refreshed === false) factStatus.value += ' Reopen the map to refresh the list.'
+    if (refreshed === false) factStatus.value += ` ${t('Reopen the map to refresh the list.')}`
     await nextTick()
     if (document.activeElement === document.body) factStatusEl.value?.focus({ preventScroll: true })
   } finally {
@@ -1044,7 +1044,8 @@ watch(canvasEl, (el) => {
 // which repaints itself every frame anyway.
 let simNodes: MemoryGraphNode[] = []
 let simById = new Map<string, MemoryGraphNode>()
-let simGroups: Array<{ name: string; nodes: MemoryGraphNode[]; edges: MemoryGraphEdge[] }> = []
+// A null name is the local vault, named in the interface language when drawn.
+let simGroups: Array<{ name: string | null; nodes: MemoryGraphNode[]; edges: MemoryGraphEdge[] }> = []
 let visibleSimNodes: MemoryGraphNode[] = []
 let visibleSimGroups: MemoryGraphNode[][] = []
 let clusterPlacements: ReturnType<typeof placeBrainClusters> = []
@@ -1065,7 +1066,7 @@ function refreshSimNodes() {
     if (!nodes) byBrain.set(brain.id, nodes = [])
     nodes.push(note)
   }
-  const groups = [{ name: 'Local vault', nodes: localNodes, edges: toRaw(mm.edges) }]
+  const groups: typeof simGroups = [{ name: null, nodes: localNodes, edges: toRaw(mm.edges) }]
   for (const brain of sharedGraph.value?.brains ?? []) {
     const nodes = byBrain.get(brain.id)
     if (nodes) groups.push({ name: brain.name, nodes, edges: toRaw(brain.edges) })
@@ -1271,7 +1272,7 @@ function drawClusterNames() {
   clusterPlacements.forEach(({ labelX, labelY, labelWidth }, index) => {
     if (!visibleSimGroups[index].length) return
     const [x, y] = worldToScreen(labelX, labelY)
-    const name = simGroups[index].name
+    const name = simGroups[index].name ?? t('Local vault')
     const maxWidth = labelWidth * camera.scale
     context.font = `600 ${14 * dpr}px -apple-system, sans-serif`
     if (context.measureText(name).width > maxWidth) context.font = `600 ${11 * dpr}px -apple-system, sans-serif`
@@ -1667,7 +1668,7 @@ function staleAgeWords(n: MemoryGraphNode): string {
  * the type through the vault's alias table; the map keeps no copy of it. */
 function staleRuleWords(n: MemoryGraphNode): string {
   if (typeof n.thresholdDays !== 'number') return ''
-  return `Care reviews notes aged ${n.thresholdDays} days or more and waits ${n.thresholdDays} days between reviews.`
+  return t('Care reviews notes aged {n} days or more and waits {n} days between reviews.').replaceAll('{n}', String(n.thresholdDays))
 }
 
 /** One note's facts, counted in words.
@@ -1687,21 +1688,23 @@ function staleRuleWords(n: MemoryGraphNode): string {
  */
 function entryCoverageWords(cov: MemoryGraphEntryCoverage): string {
   const facts = cov.checked + cov.exempt
-  const blocks = `${cov.uncovered} block${cov.uncovered === 1 ? '' : 's'}`
+  const count = (n: number, one: string, many: string) => t(n === 1 ? one : many).replace('{n}', String(n))
   const lead = cov.note_exempt
-    ? "This note's type never ages out — it records what happened rather than what is true, so nothing in it needs checking. "
+    ? `${t('This note\'s type never ages out — it records what happened rather than what is true, so nothing in it needs checking.')} `
     : ''
   if (!facts) {
     return lead + (cov.uncovered
-      ? `no facts written as list items — ${blocks} of prose this check could not read.`
-      : 'nothing in this note is written as a list item, so there is nothing to check fact by fact.')
+      ? count(cov.uncovered, 'no facts written as list items — 1 block of prose this check could not read.', 'no facts written as list items — {n} blocks of prose this check could not read.')
+      : t('nothing in this note is written as a list item, so there is nothing to check fact by fact.'))
   }
-  const parts = [`${facts} fact${facts === 1 ? '' : 's'}`]
-  if (cov.fully_verified) parts.push('all checked')
-  if (cov.stale) parts.push(`${cov.stale} past due`)
-  if (cov.unverified) parts.push(`${cov.unverified} not verified`)
-  if (cov.exempt) parts.push(`${cov.exempt} recorded as events`)
-  parts.push(cov.uncovered ? `${blocks} of prose not read as facts` : 'all of the note read as facts')
+  const parts = [count(facts, '1 fact', '{n} facts')]
+  if (cov.fully_verified) parts.push(t('all checked'))
+  if (cov.stale) parts.push(t('{n} past due').replace('{n}', String(cov.stale)))
+  if (cov.unverified) parts.push(t('{n} not verified').replace('{n}', String(cov.unverified)))
+  if (cov.exempt) parts.push(t('{n} recorded as events').replace('{n}', String(cov.exempt)))
+  parts.push(cov.uncovered
+    ? count(cov.uncovered, '1 block of prose not read as facts', '{n} blocks of prose not read as facts')
+    : t('all of the note read as facts'))
   return lead + parts.join(' · ') + '.'
 }
 
@@ -1718,7 +1721,7 @@ function entryReasonWords(entry: MemoryGraphEntryFinding): string {
   if (entry.reason === 'unusable-stamp') return t('Check on record is not a usable date')
   if (entry.reason === 'aged' && entry.own_date) {
     return entry.last_verified
-      ? `Checked ${entry.last_verified} — ${entry.detail}`
+      ? `${t('Checked {date}').replace('{date}', () => entry.last_verified!)} — ${entry.detail}`
       : entry.detail
   }
   return entry.detail

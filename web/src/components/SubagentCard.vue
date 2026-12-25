@@ -41,7 +41,7 @@
           :title="step.file_path"
           @click="emit('open-file', step.file_path)"
         >
-          <span class="subagent-card-file-action">{{ step.action }}</span>
+          <span class="subagent-card-file-action">{{ t(step.action) }}</span>
           <span class="subagent-card-file-name">{{ step.file_path }}</span>
         </button>
       </template>
