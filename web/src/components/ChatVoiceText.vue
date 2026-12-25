@@ -15,7 +15,10 @@
       @pointerdown="hold" @pointerup="release" @pointercancel="stopHolding" @lostpointercapture="stopHolding"
       @blur="stopHolding" @contextmenu="canExtend && $event.preventDefault()"
       @click="canExtend && !$event.detail && emit('extend')">
-      <span class="status" role="status" :class="[phase, { 'sr-only': visibleCaption && !preparing && phase !== 'thinking' && phase !== 'error' }]">{{ status }}<span v-if="preparing || phase === 'thinking'" class="paused-note">{{ t('Mic paused') }}</span></span>
+      <span class="status-line">
+        <span class="status" role="status" :class="[phase, { 'sr-only': visibleCaption && !preparing && phase !== 'thinking' && phase !== 'error' }]">{{ status }}<span v-if="preparing || phase === 'thinking'" class="paused-note">{{ t('Mic paused') }}</span></span>
+        <span v-if="recordingSince !== undefined" :key="recordingSince" ref="pill" aria-hidden="true"></span>
+      </span>
       <span v-if="visibleCaption" ref="captionEl" class="caption" aria-live="polite"
         :tabindex="canExtend ? undefined : 0" @scroll="trackScroll">{{ visibleCaption }}</span>
       <span v-if="showPause || holding" class="pause-hint">{{ holding ? t('Still listening…') : t('Speak or hold here') }}</span>
@@ -32,6 +35,7 @@ import { t } from '../i18n'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useResizeObserver } from '@vueuse/core'
 import DictationWave from './DictationWave.vue'
+import { attachRecordingPill } from '../lib/recordingPill'
 import type { MacVoiceControls } from '../composables/useChatVoice'
 import { isIosClient } from '../lib/pwaPlatform'
 
@@ -55,6 +59,12 @@ const emit = defineEmits<{
 const touch = isIosClient()
 const dictating = computed(() => props.phase === 'dictating')
 const capturing = computed(() => dictating.value || (props.phase === 'listening' && !props.muted))
+// Manual turns have no live words, so the dictation timer shows they are recording.
+const recordingSince = computed(() => props.mac?.manual && capturing.value ? props.mac.recordingSince : undefined)
+const pill = ref<HTMLElement>()
+watch(pill, (el, _, onCleanup) => {
+  if (el) onCleanup(attachRecordingPill(el, { since: recordingSince.value!, levels: props.levels.mic }))
+}, { flush: 'post' })
 const canExtend = computed(() => capturing.value && !props.editing && !!props.caption.trim())
 const holding = ref(false)
 const showPause = computed(() => canExtend.value && !!props.countdown && !holding.value)
@@ -175,6 +185,9 @@ const status = computed(() => micPaused.value ? t('Microphone muted') : ({
   .countdown { animation-timing-function: steps(5); }
 }
 .status { flex: none; max-width: 100%; color: var(--fg2); overflow-wrap: anywhere; }
+/* Only a recording pairs the status with its timer; otherwise the row's gap applies. */
+.status-line { display: contents; }
+.capturing .status-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .paused-note { display: block; font-size: var(--text-sm); }
 .status.error { color: var(--error-text); }
 .transcript { display: flex; align-items: center; gap: 12px; height: 3lh; min-width: 0; }

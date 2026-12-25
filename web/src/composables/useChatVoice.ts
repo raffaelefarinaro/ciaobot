@@ -10,7 +10,7 @@ import { isIosClient } from '../lib/pwaPlatform'
 import { MAX_PLAIN_TEXT, plainText } from '../lib/searchText'
 
 export type VoiceOutput = 'phonon' | 'apple'
-export type MacVoiceControls = Pick<ReturnType<typeof useChatVoice>, 'manual' | 'handsFree' | 'preparing' | 'finishing' | 'idle'>
+export type MacVoiceControls = Pick<ReturnType<typeof useChatVoice>, 'manual' | 'handsFree' | 'preparing' | 'finishing' | 'idle'> & { recordingSince?: number }
 type Phase = 'listening' | 'dictating' | 'thinking' | 'speaking' | 'paused' | 'error'
 export type VoiceState = {
   dictationOnly?: boolean
