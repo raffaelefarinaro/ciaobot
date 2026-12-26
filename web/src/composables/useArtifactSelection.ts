@@ -14,7 +14,7 @@ import type { ArtifactHighlight, ArtifactRect, ArtifactSelection } from '../lib/
 import { placeCommentTrigger, type Anchor } from './useFileComments'
 
 export type UseArtifactSelectionOptions = {
-  /** The element the trigger is positioned against (modal frame or panel main). */
+  /** The reading pane that contains the absolutely positioned trigger. */
   containerEl: Ref<HTMLElement | undefined>
   /** The artifact iframe, whose viewport the reported boxes are relative to. */
   frameEl: () => HTMLIFrameElement | null | undefined

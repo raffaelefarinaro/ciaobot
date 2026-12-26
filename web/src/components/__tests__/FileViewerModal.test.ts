@@ -545,6 +545,33 @@ it('opens a note at a named heading: scrolls to it once, marks it, and tints it 
     expect(openLink).toHaveBeenCalledWith('/ws/exports/x', null, 'chat-1')
   })
 
+  it.each([
+    { selectionTop: 460, expectedTop: 600 },
+    { selectionTop: 680, expectedTop: 12 },
+  ])('docks Comment inside the reading pane for a touch selection at $selectionTop', async ({ selectionTop, expectedTop }) => {
+    openViewer()
+    await settle()
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(pointer: coarse)' }))
+    vi.stubGlobal('innerHeight', 760)
+    // The modal starts below the status bar; the pane also excludes the header.
+    const pane = new DOMRect(0, 104, 350, 656)
+    vi.spyOn(wrapper!.get('.fv-modal').element, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 52, 350, 708))
+    for (const selector of ['.fv-main', '.fv-body']) {
+      vi.spyOn(wrapper!.get(selector).element, 'getBoundingClientRect').mockReturnValue(pane)
+    }
+    const selection = window.getSelection()!
+    selection.selectAllChildren(wrapper!.get('.fv-md p').element)
+    Object.defineProperty(selection.getRangeAt(0), 'getClientRects', {
+      value: () => [new DOMRect(16, selectionTop, 80, 20)],
+    })
+    document.dispatchEvent(new Event('selectionchange'))
+    await nextTick()
+    const trigger = wrapper!.get<HTMLElement>('.fv-main > .fv-comment-trigger').element
+    expect(trigger.style.top).toBe(`${expectedTop}px`)
+    expect(trigger.style.left).toBe('175px')
+    selection.removeAllRanges()
+  })
+
   it('keeps the nested comment composer focusable and Escape-local', async () => {
     const store = openViewer()
     store.content = 'Hello\n\n**Hello**'

@@ -342,6 +342,30 @@ test.describe('chat title rail, phone', () => {
     expect(await page.locator('.title-rail-strip').evaluate(el => getComputedStyle(el).overflowX)).toBe('hidden')
   })
 
+  test('an interrupted pull past Release for Home leaves the chat usable', async ({ page }) => {
+    await boot(page, '/chat/alpha-chat-1', COMPOSER)
+    const box = (await page.locator('.title-rail-strip').boundingBox())!
+    const cdp = await page.context().newCDPSession(page)
+    const point = (dy: number) => ({ x: box.x + box.width / 2, y: box.y + box.height / 2 + dy, id: 1 })
+    try {
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point(0)] })
+      for (const dy of [25, 60, 100, 160]) {
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [point(dy)] })
+      }
+      const hint = page.locator('.chat-pull-home')
+      await expect(hint).toContainText('Release for Home')
+      // The app loses focus before WebKit delivers a release.
+      await page.evaluate(() => window.dispatchEvent(new Event('blur')))
+      await expect(hint).toHaveCount(0)
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+      await page.locator('.header-hamburger').tap()
+      await expect(page.locator('.sidebar-backdrop')).toBeVisible()
+      await expect(page).toHaveURL(/\/chat\/alpha-chat-1$/)
+    } finally {
+      await cdp.detach()
+    }
+  })
+
   test('a touch drag switches chats; a short one springs back', async ({ page }) => {
     await boot(page, '/chat/alpha-chat-1', COMPOSER)
     const strip = page.locator('.title-rail-strip')
