@@ -1,5 +1,29 @@
 # Changelog
 
+## v2.3.1 - 2026-12-26
+
+**Heads up:**
+- **The microphone opens again after each spoken answer in voice mode.** It still sends only when you choose to, and closes after a minute without speech. To go back to one turn at a time, turn off **Listen after replies** in Settings → Voice.
+- **iPhone and iPad:** Update the companion app to 1.3.0 for the new voice mode and the translated widgets. Until the App Store offers it, 1.2.0 keeps working.
+
+### New features
+- **Hold to talk:** Add something while Ciaobot is working or speaking. Hold the microphone button, or Space on a Mac, and release to send. [Watch hold to talk](https://www.raffaelefarinaro.com/ciaobot/releases.html#hold-to-talk)
+- **Paste in the terminal:** On a phone or tablet, tap **Paste** in the key row above the keyboard.
+- **Widgets and apps in your language:** The widgets, menus, notifications, Share extension and Siri phrases are now in Italian, German, French, Spanish and Turkish, and so is most of the interface that was still in English.
+
+### Improvements
+- In voice mode, Ciaobot says what it is about to do before it starts working, then gives you a short spoken answer. The stock "I'm working on it" phrase is gone.
+- Voice mode shows how long you have been speaking, with the same timer as dictation.
+- Voice mode on iPhone and iPad listens until you tap **Send** and uses the speech model you chose for dictation. A pause no longer sends your message. **Hands-free mode for future conversations** brings the old behaviour back.
+- Copying a voice to your iPhone or iPad shows its progress in the settings row, with **Cancel**, instead of covering Settings.
+
+### Bug fixes
+- On iPhone, Fluid Speech Pro could show an error at 100% and ask to be downloaded again although it was installed.
+- On a phone, the menu stayed open after you chose a page.
+- Weekly proposal feedback was withheld when a note mentioned an ordinary folder path ([#4221](https://github.com/raffaelefarinaro/ciaobot/issues/4221))
+
+[Full list of changes](https://github.com/raffaelefarinaro/ciaobot/compare/v2.3.0...v2.3.1)
+
 ## v2.3.0 - 2026-12-24
 
 **Heads up:**
