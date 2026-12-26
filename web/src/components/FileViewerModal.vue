@@ -108,7 +108,7 @@
         <div class="fv-body" :class="{ 'fv-body-image': store.kind === 'image', 'fv-body-csv': isCsv, 'fv-body-html': store.kind === 'html', 'fv-body-folder': store.kind === 'folder' }" ref="bodyEl">
           <div v-if="store.loading" class="fv-loading">{{ t('Loading…') }}</div>
           <div v-else-if="store.error" class="fv-error">
-            {{ downloadHref && store.error === 'Unsupported file type.' ? t('No preview available for this file.') : store.error }}
+            {{ downloadHref && store.error === 'Unsupported file type.' ? t('No preview available for this file.') : t(store.error) }}
             <button v-if="store.canDisplayAnyway" type="button" class="fv-text-btn file-download-recovery" @click="store.displayAnyway">{{ t('Display anyway') }}</button>
             <a v-if="downloadHref" class="fv-text-btn file-download-recovery" :href="downloadHref" download>{{ t('Download original') }}</a>
           </div>
@@ -175,7 +175,7 @@
               :src="`/api/workspace-binary?path=${encodeURIComponent(store.path)}&t=${store.loadToken}`"
               width="100%"
               height="100%"
-              :title="`Preview of ${basename}`"
+              :title="t('Preview of {name}').replace('{name}', () => basename)"
               style="border: none; flex: 1; min-height: 500px; display: block; border-radius: 4px;"
             ></iframe>
             <FileVideoPreview
@@ -219,7 +219,7 @@
                   <template v-if="metadata.type && metadata.status"> · </template>
                   <span v-if="metadata.status" class="fv-meta-status" :class="`fv-meta-status--${metadata.status}`">{{ humanizeVaultMetadata(metadata.status) }}</span>
                 </span>
-                <span v-if="metadata.updated" class="fv-meta-date">Updated {{ metadata.updated }}</span>
+                <span v-if="metadata.updated" class="fv-meta-date">{{ t('Updated') }} {{ metadata.updated }}</span>
                 <span v-else-if="metadata.created" class="fv-meta-date">{{ t('Created') }} {{ metadata.created }}</span>
               </div>
               <p v-if="metadata.showName" class="fv-meta-name" :title="metadata.name">{{ metadata.name }}</p>
@@ -342,7 +342,7 @@
             @mousedown.stop
             @keydown="onPopupKeydown"
           >
-            <div v-if="commentLineLabel(activePopupComment)" class="fv-pop-quote">{{ basename }} · line {{ commentLineLabel(activePopupComment) }}</div>
+            <div v-if="commentLineLabel(activePopupComment)" class="fv-pop-quote">{{ basename }} {{ t('· line') }} {{ commentLineLabel(activePopupComment) }}</div>
             <div v-if="activePopupComment.images?.length" class="fv-sidebar-card-images">
               <img v-for="img in activePopupComment.images" :key="img" :src="`/api/images/${img}`" :alt="img" class="card-image-thumb" @click.stop />
             </div>

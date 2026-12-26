@@ -1,3 +1,4 @@
+import { t } from '../i18n'
 
 /** Keep paths containing spaces or punctuation intact in the chat prompt. */
 export function formatAttachedFilePath(path: string): string {
@@ -59,8 +60,10 @@ export function sensitiveAttachmentNotice(files: Pick<AttachedFile, 'name' | 'se
   if (!sensitive.length) return
   return {
     chat_id: '',
-    title: sensitive.length === 1 ? `${sensitive[0].name} is in a folder that holds secrets` : `${sensitive.length} items are in folders that hold secrets`,
-    body: 'Keys and credentials live there. Remove the path unless the agent should read it: the permission mode decides, and bypass reads it without asking.',
+    title: sensitive.length === 1
+      ? t('{name} is in a folder that holds secrets').replace('{name}', () => sensitive[0].name ?? '')
+      : t('{n} items are in folders that hold secrets').replace('{n}', String(sensitive.length)),
+    body: t('Keys and credentials live there. Remove the path unless the agent should read it: the permission mode decides, and bypass reads it without asking.'),
   }
 }
 
@@ -117,7 +120,7 @@ export function parseImageUploadResults(body: unknown, expectedCount?: number): 
       .filter(e => e.error !== undefined && e.error !== null && !e.ref && !e.file_ref)
       .map(e => ({
         filename: cleanName(e.filename),
-        error: typeof e.error === 'string' && e.error.trim() ? e.error.trim() : 'The engine could not store this image.',
+        error: typeof e.error === 'string' && e.error.trim() ? e.error.trim() : t('The engine could not store this image.'),
       })),
   }
 }
@@ -138,8 +141,8 @@ export function postFormWithProgress(
       try { body = JSON.parse(xhr.responseText) } catch { body = {} }
       resolve({ status: xhr.status, body })
     }
-    xhr.onerror = () => reject(new Error('Upload failed: the connection was interrupted.'))
-    xhr.onabort = () => reject(new Error('Upload cancelled.'))
+    xhr.onerror = () => reject(new Error(t('Upload failed: the connection was interrupted.')))
+    xhr.onabort = () => reject(new Error(t('Upload cancelled.')))
     xhr.send(form)
   })
 }
@@ -198,7 +201,7 @@ export async function uploadChatAttachments(
   files.forEach((file, index) => form.append(`file${index}`, file, file.name))
   const { status, body } = await post(`/api/chats/${encodeURIComponent(chatId)}/attachments?opaque=1`, form, onProgress)
   const result = (body || {}) as { file_refs?: FileRef[]; errors?: UploadFailure[]; error?: string }
-  if (status < 200 || status >= 300) throw new Error(result.error || `Upload failed (HTTP ${status})`)
+  if (status < 200 || status >= 300) throw new Error(result.error || t('Upload failed (HTTP {status})').replace('{status}', String(status)))
   return { files: attachedFiles(result.file_refs), imageRefs: [], failures: result.errors || [], notices: [] }
 }
 
@@ -225,7 +228,7 @@ async function consumeDesktopDrop(
   const result = await response.json().catch(() => ({})) as {
     file_refs?: FileRef[]; image_refs?: string[]; image_source_indices?: number[]; errors?: UploadFailure[]; notices?: UploadNotice[]; error?: string
   }
-  if (!response.ok) throw new Error(result.error || `Native file import failed (HTTP ${response.status})`)
+  if (!response.ok) throw new Error(result.error || t('Native file import failed (HTTP {status})').replace('{status}', String(response.status)))
   return result
 }
 
@@ -241,7 +244,7 @@ export async function readDesktopPaths(grantId: string, target: DropTarget, fetc
       paths.push(formatAttachedFilePath(path))
       if (entry.sensitive) sensitive.push({ name, sensitive: true })
     } else {
-      failures.push({ filename: name, error: 'The engine did not return a usable absolute path.' })
+      failures.push({ filename: name, error: t('The engine did not return a usable absolute path.') })
     }
   }
   return { token: paths.join(' '), failures, notice: sensitiveAttachmentNotice(sensitive) }

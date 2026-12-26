@@ -1,4 +1,5 @@
 import AVFoundation
+import CiaobotWidgetData
 import os
 import Speech
 
@@ -120,7 +121,7 @@ final class AppleRecording: VoiceRecording {
             // for access in that case would terminate the entire app.
             guard Bundle.main.object(forInfoDictionaryKey: "NSMicrophoneUsageDescription") != nil,
                   Bundle.main.object(forInfoDictionaryKey: "NSSpeechRecognitionUsageDescription") != nil else {
-                result(.error("Dictation requires the Ciaobot app bundle."))
+                result(.error(tr("Dictation requires the Ciaobot app bundle.")))
                 return
             }
             let locale = language == "auto" ? Locale.current : Locale(identifier: language)
@@ -129,13 +130,13 @@ final class AppleRecording: VoiceRecording {
             }
             guard !Task.isCancelled else { return }
             guard status == .authorized else {
-                result(.error("Allow Speech Recognition in System Settings."))
+                result(.error(tr("Allow Speech Recognition in System Settings.")))
                 return
             }
             let allowed = await AVCaptureDevice.requestAccess(for: .audio)
             guard !Task.isCancelled else { return }
             guard allowed else {
-                result(.error("Allow Microphone access in System Settings."))
+                result(.error(tr("Allow Microphone access in System Settings.")))
                 return
             }
             await self?.start(locale)
@@ -155,7 +156,7 @@ final class AppleRecording: VoiceRecording {
             switch event {
             case .partial(let text): self?.result(.partial(text))
             case .final(let text): self?.result(.final(text))
-            case .error: self?.result(.error("On-device dictation failed."))
+            case .error: self?.result(.error(tr("On-device dictation failed.")))
             }
         }
         guard !Task.isCancelled else { live?.cancel(); return }
@@ -163,7 +164,7 @@ final class AppleRecording: VoiceRecording {
         // were pending. No suspension between this check and opening input.
         guard mayStart?() != false else {
             live?.cancel()
-            result(.error("Voice activation expired. Select the microphone to start again."))
+            result(.error(tr("Voice activation expired. Select the microphone to start again.")))
             return
         }
         mayStart = nil
@@ -173,7 +174,7 @@ final class AppleRecording: VoiceRecording {
         } else {
             guard let legacy = SFSpeechRecognizer(locale: locale),
                   legacy.supportsOnDeviceRecognition, legacy.isAvailable else {
-                result(.error("On-device dictation is unavailable for this language."))
+                result(.error(tr("On-device dictation is unavailable for this language.")))
                 return
             }
             recognizer = legacy
@@ -181,7 +182,7 @@ final class AppleRecording: VoiceRecording {
         let input = engine.inputNode
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else {
-            result(.error("No microphone is available."))
+            result(.error(tr("No microphone is available.")))
             return
         }
         do {
@@ -196,7 +197,7 @@ final class AppleRecording: VoiceRecording {
             }
         } catch {
             cancel()
-            result(.error("Could not start the microphone."))
+            result(.error(tr("Could not start the microphone.")))
             return
         }
         work = Task { [weak self] in
@@ -216,7 +217,7 @@ final class AppleRecording: VoiceRecording {
             DispatchQueue.main.async {
                 guard let self, self.generation == generation else { return }
                 if let hypothesis, final { self.result(.final(hypothesis.text, hypothesis)) }
-                else if error != nil { self.result(.error("On-device dictation failed.")) }
+                else if error != nil { self.result(.error(tr("On-device dictation failed."))) }
                 else if let hypothesis { self.result(.partial(hypothesis.text, hypothesis)) }
             }
         }
@@ -248,7 +249,7 @@ final class AppleRecording: VoiceRecording {
                     }
                     if first {
                         DispatchQueue.main.async {
-                            result(.error("Could not extract microphone audio for voice monitoring."))
+                            result(.error(tr("Could not extract microphone audio for voice monitoring.")))
                         }
                     }
                     return
@@ -289,7 +290,7 @@ final class AppleRecording: VoiceRecording {
         analyzer?.finish()
         work = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(8)) } catch { return }
-            self?.result(.error("Dictation timed out."))
+            self?.result(.error(tr("Dictation timed out.")))
         }
     }
 

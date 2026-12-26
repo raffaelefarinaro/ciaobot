@@ -39,6 +39,7 @@
  * Home's payload is unchanged by this module existing.
  */
 
+import { t } from '../i18n'
 import {
   TERMINAL_MAX_COLS,
   TERMINAL_MAX_ROWS,
@@ -140,7 +141,7 @@ export function openTerminalLink(text: string): boolean {
 /** The hint shown while the pointer is on a link: `Open <host>`, or '' for a refused one. */
 export function terminalLinkHint(text: string): string {
   const url = terminalLinkUrl(text)
-  return url ? `Open ${url.host}` : ''
+  return url ? t('Open {name}').replace('{name}', () => url.host) : ''
 }
 
 /**
@@ -217,6 +218,9 @@ export function readTheme(element: HTMLElement): XtermTheme | null {
   }
   return resolved > 0 ? theme : null
 }
+
+// eslint-disable-next-line no-control-regex
+const CONTROL_KEYS = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g
 
 /**
  * One physical screen for one terminal session.
@@ -379,6 +383,17 @@ export class TerminalRenderer {
   }
 
   /**
+   * Type clipboard text at the prompt, as a paste on the screen would: line
+   * ends become Enter, and a shell that asked for bracketed paste gets it.
+   * Control characters other than tab and line ends are dropped: Escape could
+   * close the bracket, and Ctrl-C makes a shell leave it and run what follows.
+   */
+  paste(text: string): void {
+    if (this.#disposed || !this.#inputEnabled) return
+    this.#terminal?.paste(text.replace(CONTROL_KEYS, ''))
+  }
+
+  /**
    * True while the program on screen has put the cursor keys in application
    * mode (DECCKM, `CSI ? 1 h`): a hardware arrow then sends SS3 (`ESC O A`)
    * rather than CSI (`ESC [ A`), and an on-screen arrow must do the same.
@@ -493,7 +508,7 @@ export class TerminalRenderer {
       this.#fit()
       this.#pump()
     } catch (error) {
-      this.#failure = error instanceof Error ? error : new Error('The terminal could not be started.')
+      this.#failure = error instanceof Error ? error : new Error(t('The terminal could not be started.'))
       // A screen that could not start leaves nothing behind: the terminal it
       // managed to build is disposed rather than left half-open.
       this.#observer?.disconnect()

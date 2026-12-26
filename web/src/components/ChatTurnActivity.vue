@@ -18,7 +18,7 @@
           <span class="part-text-short">{{ part.shortText || part.text }}</span>
         </span>
       </span>
-      <span class="sr-only">, {{ open ? 'expanded' : 'collapsed' }}</span>
+      <span class="sr-only">, {{ open ? t('expanded') : t('collapsed') }}</span>
     </button>
     <!-- The turn as a step timeline: one row per thought, note, tool batch or
          file, each with its kind's glyph on a shared left rule. -->
@@ -63,7 +63,7 @@
             <span class="file-card-main">
               <span class="file-card-name">{{ fileCardVerb(step.action) }} {{ fileCardBasename(step.file_path || step.content) }}</span>
               <span class="file-card-meta">
-                <span class="file-card-action">{{ step.action || 'touched' }}</span>
+                <span class="file-card-action">{{ t(step.action || 'touched') }}</span>
                 <span v-if="fileCardDirname(step.file_path || step.content)" class="file-card-dir"> · {{ fileCardDirname(step.file_path || step.content) }}</span>
               </span>
             </span>
@@ -109,8 +109,8 @@
         >
           <span class="outputs-chevron" aria-hidden="true">{{ outputsOpen ? '▾' : '▸' }}</span>
           <span class="outputs-label">{{ t('Outputs') }}</span>
-          <span class="outputs-count">&middot; {{ outputs.length }} {{ outputs.length === 1 ? 'file' : 'files' }}</span>
-          <span class="sr-only">, {{ outputsOpen ? 'expanded' : 'collapsed' }}</span>
+          <span class="outputs-count">&middot; {{ outputs.length === 1 ? t('1 file') : t('{n} files').replace('{n}', String(outputs.length)) }}</span>
+          <span class="sr-only">, {{ outputsOpen ? t('expanded') : t('collapsed') }}</span>
         </button>
         <ul v-if="outputsOpen" :id="outputsId" class="outputs-list">
           <li v-for="file in outputs" :key="file.file_path" class="outputs-row">

@@ -1,3 +1,5 @@
+import { t } from '../i18n'
+
 /**
  * The permission modes the engine runs a chat in, with the words the PWA uses
  * for them. Pure: no Vue imports. Settings → Providers and the needs-you card
@@ -17,7 +19,7 @@ export const PERMISSION_MODE_COPY: Record<BridgeMode, { name: string; allows: st
 /** The mode with what it allows, e.g. `Manual — ask for every action`. */
 export function modeLabel(mode: BridgeMode): string {
   const { name, allows } = PERMISSION_MODE_COPY[mode]
-  return `${name} — ${allows}`
+  return `${t(name)} — ${t(allows)}`
 }
 
 export function isBridgeMode(value: unknown): value is BridgeMode {

@@ -1,3 +1,4 @@
+import { t } from '../i18n'
 import type { HomeTierKey } from './homeLanes'
 import type { ProjectRepo } from './types'
 
@@ -106,9 +107,9 @@ const STATE_WORDS: Partial<Record<HomeTierKey, string>> = {
 
 /** Accessible name: "<title>, <project>" plus ", needs you" | ", working" | ", unread"; pending title → "Naming conversation, <project>". Empty project omitted. */
 export function railItemLabel(item: { title: string; project: string; tier: HomeTierKey; titlePending: boolean }): string {
-  const parts = [item.titlePending ? 'Naming conversation' : item.title]
+  const parts = [item.titlePending ? t('Naming conversation') : item.title]
   if (item.project) parts.push(item.project)
   const state = STATE_WORDS[item.tier]
-  if (state) parts.push(state)
+  if (state) parts.push(t(state))
   return parts.join(', ')
 }

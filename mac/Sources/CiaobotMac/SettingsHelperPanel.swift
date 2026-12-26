@@ -1,4 +1,5 @@
 import AppKit
+import CiaobotWidgetData
 
 /// The System Settings pane the helper accompanies. Login Items accepts a
 /// dropped app in its Open at Login list; Notifications does not accept drops,
@@ -10,9 +11,9 @@ enum SettingsHelperPane: Equatable {
     var instruction: String {
         switch self {
         case .loginItems:
-            return "Drag Ciaobot into the Open at Login list."
+            return tr("Drag Ciaobot into the Open at Login list.")
         case .notifications:
-            return "Select Ciaobot in the list, then turn on Allow Notifications."
+            return tr("Select Ciaobot in the list, then turn on Allow Notifications.")
         }
     }
 
@@ -122,7 +123,7 @@ final class AppDragTileView: NSView, NSDraggingSource {
         if draggable {
             layer?.borderWidth = 1
             layer?.borderColor = NSColor.separatorColor.cgColor
-            toolTip = "Drag Ciaobot into System Settings."
+            toolTip = tr("Drag Ciaobot into System Settings.")
         }
     }
 

@@ -13,17 +13,17 @@ enum ServerProbe {
             guard let http = response as? HTTPURLResponse, http.statusCode == 200,
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   json["phases"] != nil || json["overall_ready"] != nil else {
-                return .failure("\(origin.host) answered, but it isn't a Ciaobot server.")
+                return .failure(tr("{server} answered, but it isn't a Ciaobot server.", ["server": origin.host]))
             }
             return .ok
         } catch let error as URLError {
             switch error.code {
             case .serverCertificateUntrusted, .serverCertificateHasBadDate, .serverCertificateHasUnknownRoot:
-                return .failure("\(origin.host) has a certificate this phone doesn't trust.")
+                return .failure(tr("{server} has a certificate this phone doesn't trust.", ["server": origin.host]))
             case .appTransportSecurityRequiresSecureConnection:
-                return .failure("iOS only allows plain HTTP to local network addresses. Use the HTTPS address.")
+                return .failure(tr("iOS only allows plain HTTP to local network addresses. Use the HTTPS address."))
             case .notConnectedToInternet, .cannotFindHost, .cannotConnectToHost, .timedOut:
-                return .failure("Can't reach \(origin.host). Check that this phone is on the same network or Tailscale is connected.")
+                return .failure(tr("Can't reach {server}. Check that this phone is on the same network or Tailscale is connected.", ["server": origin.host]))
             default:
                 return .failure(error.localizedDescription)
             }
@@ -40,8 +40,30 @@ enum ServerProbe {
         if case .ok = await check(origin) { return true }
         return false
     }
+}
 
-    static func downReason(_ origin: ServerOrigin) -> String {
-        "Ciaobot isn't answering on \(origin.hostAndPort). Make sure it's open on that computer, then try again."
+/// Why a server's page isn't showing. Kept as the reason, not its words, so
+/// the connecting screen follows a later change of language.
+enum PageFailure: Equatable {
+    case notAnswering(ServerOrigin)
+    case offline
+    case insecure
+    case unreachable(ServerOrigin)
+    case untrusted
+    case other(String)
+
+    var message: String {
+        switch self {
+        case .notAnswering(let origin):
+            return tr("Ciaobot isn't answering on {server}. Make sure it's open on that computer, then try again.", ["server": origin.hostAndPort])
+        case .offline: return tr("This phone is offline.")
+        case .insecure:
+            return tr("iOS only allows plain HTTP to addresses on your local network. Use the HTTPS (Tailscale) address.")
+        case .unreachable(let origin):
+            return origin.isSecure ? tr("Make sure Tailscale is on and the computer is awake.")
+                : tr("Make sure this phone is on the same network as the computer.")
+        case .untrusted: return tr("Its certificate isn't trusted by this phone.")
+        case .other(let message): return message
+        }
     }
 }

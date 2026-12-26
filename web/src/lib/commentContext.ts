@@ -1,3 +1,4 @@
+import { t } from '../i18n'
 import { excelColLetter } from './csv'
 import { formatArtifactCommentLocation } from './artifactBridge'
 
@@ -119,7 +120,7 @@ export function formatCommentLocation(c: {
     })
   }
   if (c.colIndex != null || (c.colHeader != null && c.colHeader !== '')) {
-    const header = (c.colHeader || '').trim() || `Column ${(c.colIndex ?? 0) + 1}`
+    const header = (c.colHeader || '').trim() || t('Column {n}').replace('{n}', String((c.colIndex ?? 0) + 1))
     if (c.lineStart) return `R${c.lineStart} · ${header}`
     return header
   }

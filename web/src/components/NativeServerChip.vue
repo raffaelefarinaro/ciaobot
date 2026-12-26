@@ -10,7 +10,7 @@
   >
     <span v-if="server && (!homePicker || compact)" class="server-tile" :style="{ '--tile': server.tint }" aria-hidden="true">{{ server.monogram }}</span>
     <template v-if="!compact">
-      <span class="server-name">{{ server?.label ?? (savedName || 'Servers') }}</span>
+      <span class="server-name">{{ server?.label ?? (savedName || t('Servers')) }}</span>
       <span v-if="server" class="server-dot" :class="`server-dot--${server.status}`" aria-hidden="true" />
       <svg class="server-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6" /></svg>
     </template>
@@ -22,6 +22,7 @@
 // The iOS app has no bar of its own: this chip says which server the page
 // belongs to and opens the app's native switcher. Renders nothing elsewhere.
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { t } from '../i18n'
 import { NATIVE_SERVER_EVENT, nativeServer, nativeServerLabel, openNativeServerSwitcher } from '../lib/pwaPlatform'
 
 const props = defineProps<{ compact?: boolean, homePicker?: boolean }>()
@@ -46,9 +47,17 @@ const STATUS_WORDS = { live: 'connected', connecting: 'connecting', offline: 'of
 
 const label = computed(() => {
   const s = server.value
-  if (!s) return savedName.value ? `Server: ${savedName.value}. Switch server` : 'Switch server'
-  const others = s.othersNeedYou > 0 ? `, ${s.othersNeedYou} waiting on other servers` : ''
-  return `Server: ${s.label}, ${STATUS_WORDS[s.status]}${others}. Switch server`
+  if (!s) {
+    return savedName.value
+      ? t('Server: {name}. Switch server').replace('{name}', () => savedName.value)
+      : t('Switch server')
+  }
+  const values: Record<string, string> = {
+    name: s.label, status: t(STATUS_WORDS[s.status]), n: String(s.othersNeedYou),
+  }
+  return (s.othersNeedYou > 0
+    ? t('Server: {name}, {status}, {n} waiting on other servers. Switch server')
+    : t('Server: {name}, {status}. Switch server')).replace(/\{(name|status|n)\}/g, (_, key) => values[key])
 })
 </script>
 

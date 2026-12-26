@@ -11,8 +11,8 @@
       @chat-selected="onChatSelected"
       :can-open-beside="splitFits && !!activePinKey"
       :focused-beside-chat-id="besideInTile && focusedPane === 'beside' ? besideChat?.chat_id ?? '' : ''"
-      @new-schedule="showNewSchedule = true"
-      @new-task="taskBoardRef?.openCreate?.()"
+      @new-schedule="showNewSchedule = true; onChatSelected()"
+      @new-task="taskBoardRef?.openCreate?.(); onChatSelected()"
       @open-beside="openBeside"
       @select-beside="selectInBesidePane"
     />
@@ -51,7 +51,7 @@
           <svg v-if="pullTarget === 'schedule'" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"><rect x="3" y="3" width="18" height="18" /><polyline points="12 8 12 12 15 14" /></svg>
           <svg v-else-if="pullTarget === 'task'" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"><rect x="4" y="4" width="16" height="17" rx="1" /><line x1="4" y1="9" x2="20" y2="9" /><polyline points="8 15 11 18 16 13" /></svg>
           <svg v-else width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 11l8-7 8 7v9H4z" /></svg>
-          <span>{{ pullY >= PULL_CLOSE_PX ? `Release for ${pullHint}` : pullHint }}</span>
+          <span>{{ pullY >= PULL_CLOSE_PX ? t('Release for {target}').replace('{target}', () => pullHint) : pullHint }}</span>
         </div>
         <template v-if="!fileInTile && viewMode !== 'chat'">
           <SettingsView v-if="viewMode === 'settings'" @open-sidebar="sidebarCollapsed = false" />
@@ -116,7 +116,7 @@
                   <button
                     type="button"
                     class="narrow-pin-btn"
-                    :aria-label="`Open pinned ${isFolderPin(narrowSharedPin) ? 'folder' : 'file'} ${narrowSharedPinBase}`"
+                    :aria-label="(isFolderPin(narrowSharedPin) ? t('Open pinned folder {name}') : t('Open pinned file {name}')).replace('{name}', () => narrowSharedPinBase)"
                     :title="narrowArtifactId ? narrowSharedPinBase : narrowSharedPin"
                     @click="openNarrowSharedPin"
                   >
@@ -229,6 +229,7 @@ import ChatPaneSkeleton from './ChatPaneSkeleton.vue'
 import HomeBootSkeleton from './HomeBootSkeleton.vue'
 import RouteSkeleton from './RouteSkeleton.vue'
 import { chunkError } from './chunkError'
+import { errorToast } from './errorToast'
 import { PULL_CLOSE_PX, usePullToClose } from '../composables/usePullToClose'
 import { prefersReducedMotion } from '../lib/motion'
 // The destinations behind the rail are loaded on first visit, not on boot.
@@ -701,26 +702,26 @@ let latestStatusSyncTimer: ReturnType<typeof setInterval> | null = null
 
 const pageDocumentTitle = computed(() => {
   if (viewMode.value === 'settings') {
-    return settingsTabTitle(route.params.tab as string | undefined)
+    return t(settingsTabTitle(route.params.tab as string | undefined))
   }
   if (viewMode.value === 'schedules') {
-    if (showNewSchedule.value) return 'new automation'
+    if (showNewSchedule.value) return t('new automation')
     const scheduleId = route.params.scheduleId as string | undefined
     if (scheduleId) {
       const schedule = taskStore.schedules.find(s => s.schedule_id === scheduleId)
       if (schedule?.title) return schedule.title
     }
-    if (route.path === '/automations/loops') return 'loops'
-    if (route.path === '/automations/webhooks') return 'webhooks'
-    return 'automations'
+    if (route.path === '/automations/loops') return t('loops')
+    if (route.path === '/automations/webhooks') return t('webhooks')
+    return t('automations')
   }
-  if (viewMode.value === 'memory') return 'memory'
-  if (viewMode.value === 'tasks') return 'tasks'
-  if (viewMode.value === 'stats') return 'usage'
-  if (viewMode.value === 'artifacts') return artifactRef.value?.title || 'artifacts'
+  if (viewMode.value === 'memory') return t('memory')
+  if (viewMode.value === 'tasks') return t('tasks')
+  if (viewMode.value === 'stats') return t('usage')
+  if (viewMode.value === 'artifacts') return artifactRef.value?.title || t('artifacts')
   if (projectIdParam.value) {
     const project = store.projects.find(p => p.project_id === projectIdParam.value)
-    return project?.name || 'project'
+    return project?.name || t('project')
   }
   if (store.activeChat?.title) return store.activeChat.title
   return null
@@ -1116,7 +1117,7 @@ if (window.innerWidth < 768) {
 }
 
 function onChatSelected() {
-  // On mobile, collapse sidebar when a chat is selected
+  // On mobile, collapse the sidebar once a chat, page or New action is chosen
   if (isMobile.value) {
     sidebarCollapsed.value = true
   }
@@ -1355,7 +1356,7 @@ async function closeChat() {
       await store.switchChat(promote)
     })
     .catch((error) => {
-      store.pushErrorToast('Could not close chat', error instanceof Error ? error.message : 'Could not close chat')
+      errorToast(store, t => [t('Could not close chat'), error instanceof Error ? error.message : t('Could not close chat')])
     })
 }
 

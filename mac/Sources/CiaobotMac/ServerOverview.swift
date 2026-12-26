@@ -16,6 +16,7 @@ struct ServerOverview: View {
     /// when the app has no supervisor (tests, a build without the engine).
     var thisMacEngine: ThisMacEngineControls? = nil
     @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var language = InterfaceLanguage.shared
     @State private var rows: [ServerSwitchChoices.Row] = []
     @State private var shelf = WidgetServerShelf()
     @State private var adding = false
@@ -39,32 +40,32 @@ struct ServerOverview: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text("Servers").font(.largeTitle.bold())
+                Text(tr("Servers")).font(.largeTitle.bold())
                 Spacer()
-                Button("Add Server", systemImage: "plus") { adding.toggle() }
+                Button(tr("Add Server"), systemImage: "plus") { adding.toggle() }
             }
             if adding {
                 HStack {
                     TextField("https://server.example", text: $address)
-                        .accessibilityLabel("Server address")
-                    Button("Connect") { if let target = Origin(address) { open(.host(target)) } }
+                        .accessibilityLabel(tr("Server address"))
+                    Button(tr("Connect")) { if let target = Origin(address) { open(.host(target)) } }
                         .disabled(Origin(address) == nil)
                 }
             }
             List {
                 if let current = rows.first(where: \.current) {
-                    Section("Current server") {
+                    Section(tr("Current server")) {
                         row(current)
                         activity
                     }
                 }
                 let others = rows.filter { !$0.current }
                 if !others.isEmpty {
-                    Section("Other servers") { ForEach(others) { row($0) } }
+                    Section(tr("Other servers")) { ForEach(others) { row($0) } }
                 }
-                if rows.isEmpty { Text("No saved servers").foregroundStyle(.secondary) }
+                if rows.isEmpty { Text(tr("No saved servers")).foregroundStyle(.secondary) }
             }
-            HStack { Spacer(); Button("Done") { dismiss() }.keyboardShortcut(.cancelAction) }
+            HStack { Spacer(); Button(tr("Done")) { dismiss() }.keyboardShortcut(.cancelAction) }
         }
         .padding(20)
         .frame(minWidth: 400, idealWidth: 470, minHeight: 320, idealHeight: 440)
@@ -73,16 +74,16 @@ struct ServerOverview: View {
         .onAppear { rows = loadRows(); engineState = thisMacEngine?.state; shelf = WidgetServerShelf.read(); feed?.refreshIfNeeded(); refresh() }
         .onReceive(NotificationCenter.default.publisher(for: WidgetFeed.overviewUpdated)) { _ in shelf = WidgetServerShelf.read() }
         .onReceive(NotificationCenter.default.publisher(for: UserDefaultsHostListStore.changed)) { _ in rows = loadRows() }
-        .alert("Rename Server", isPresented: Binding(get: { renameTarget != nil }, set: { if !$0 { renameTarget = nil } }), presenting: renameTarget) { target in
-            TextField("Name", text: $name)
-            Button("Cancel", role: .cancel) {}
-            Button("Save") { rename(target, name); rows = loadRows() }
+        .alert(tr("Rename Server"), isPresented: Binding(get: { renameTarget != nil }, set: { if !$0 { renameTarget = nil } }), presenting: renameTarget) { target in
+            TextField(tr("Name"), text: $name)
+            Button(tr("Cancel"), role: .cancel) {}
+            Button(tr("Save")) { rename(target, name); rows = loadRows() }
         }
-        .alert("Forget server?", isPresented: Binding(get: { forgetTarget != nil }, set: { if !$0 { forgetTarget = nil } }), presenting: forgetTarget) { target in
-            Button("Cancel", role: .cancel) {}
-            Button("Forget Server", role: .destructive) { forget(target); dismiss() }
+        .alert(tr("Forget server?"), isPresented: Binding(get: { forgetTarget != nil }, set: { if !$0 { forgetTarget = nil } }), presenting: forgetTarget) { target in
+            Button(tr("Cancel"), role: .cancel) {}
+            Button(tr("Forget Server"), role: .destructive) { forget(target); dismiss() }
         } message: { target in
-            Text("Remove \(HostRecord.defaultLabel(for: target.canonicalKey)) and its saved sign-in from this Mac? The server and its chats are unchanged.")
+            Text(tr("Remove {server} and its saved sign-in from this Mac? The server and its chats are unchanged.", ["server": HostRecord.defaultLabel(for: target.canonicalKey)]))
         }
     }
 
@@ -114,16 +115,16 @@ struct ServerOverview: View {
                         }
                     }
                     Spacer()
-                    if item.current { Image(systemName: "checkmark").accessibilityLabel("Current server") }
+                    if item.current { Image(systemName: "checkmark").accessibilityLabel(tr("Current server")) }
                 }.contentShape(Rectangle())
             }.buttonStyle(.plain)
                 .disabled(!item.current && item.switchRequest(offersThisMac: offersThisMac) == nil)
             if case .host(let target, _, _) = item {
                 Menu {
-                    Button("Rename") { name = item.label; renameTarget = target }
-                    Button("Forget Server…", role: .destructive) { forgetTarget = target }
+                    Button(tr("Rename")) { name = item.label; renameTarget = target }
+                    Button(tr("Forget Server…"), role: .destructive) { forgetTarget = target }
                 } label: { Image(systemName: "ellipsis") }
-                .menuIndicator(.hidden).fixedSize().accessibilityLabel("Options for \(item.label)")
+                .menuIndicator(.hidden).fixedSize().accessibilityLabel(tr("Options for {server}", ["server": item.label]))
             }
             if case .thisMac = item, let controls = thisMacEngine, let engineState {
                 let actions = ThisMacEngineRow.actions(state: engineState, current: item.current)
@@ -142,7 +143,7 @@ struct ServerOverview: View {
                             }
                         }
                     } label: { Image(systemName: "ellipsis") }
-                    .menuIndicator(.hidden).fixedSize().accessibilityLabel("Options for \(item.label)")
+                    .menuIndicator(.hidden).fixedSize().accessibilityLabel(tr("Options for {server}", ["server": item.label]))
                 }
             }
         }.padding(.vertical, 3)
@@ -154,24 +155,24 @@ struct ServerOverview: View {
         case .thisMac: id = WidgetServerChoice.thisMac.id
         case .host(let origin, _, _): id = WidgetServerChoice(origin: origin.canonicalKey, label: "").id
         }
-        guard let content = shelf.snapshots[id]?.visibleContent(at: .now) else { return "Activity unavailable" }
-        if content.status == .signedOut { return "Sign in to see activity" }
-        guard content.status == .ready else { return "Activity unavailable" }
-        return content.rows.first?.title ?? "No recent chats"
+        guard let content = shelf.snapshots[id]?.visibleContent(at: .now) else { return tr("Activity unavailable") }
+        if content.status == .signedOut { return tr("Sign in to see activity") }
+        guard content.status == .ready else { return tr("Activity unavailable") }
+        return content.rows.first?.title ?? tr("No recent chats")
     }
 
     @ViewBuilder private var activity: some View {
         switch feedState {
         case .loaded(let snapshot) where snapshot.origin == connected:
-            if let count = snapshot.attentionCount, count > 0 { Text("\(count) need your attention").font(.subheadline.bold()) }
-            if snapshot.chats.isEmpty { Text("No recent chats").foregroundStyle(.secondary) }
+            if let count = snapshot.attentionCount, count > 0 { Text(tr("{n} need your attention", ["n": count])).font(.subheadline.bold()) }
+            if snapshot.chats.isEmpty { Text(tr("No recent chats")).foregroundStyle(.secondary) }
             ForEach(snapshot.chats.prefix(2), id: \.chatID) { chat in
-                Label(MenuTextSanitizer.sanitize(chat.title, limit: 96, fallback: "Untitled chat"), systemImage: chat.needsInput ? "bubble.left.and.exclamationmark.bubble.right" : "bubble.left")
+                Label(MenuTextSanitizer.sanitize(chat.title, limit: 96, fallback: tr("Untitled chat")), systemImage: chat.needsInput ? "bubble.left.and.exclamationmark.bubble.right" : "bubble.left")
                     .font(.subheadline).lineLimit(2)
             }
-        case .unavailable(.notSignedIn): Text("Sign in to see activity").foregroundStyle(.secondary)
-        case .unavailable, .disconnected: Text("Activity unavailable").foregroundStyle(.secondary)
-        default: Text("Loading activity…").foregroundStyle(.secondary)
+        case .unavailable(.notSignedIn): Text(tr("Sign in to see activity")).foregroundStyle(.secondary)
+        case .unavailable, .disconnected: Text(tr("Activity unavailable")).foregroundStyle(.secondary)
+        default: Text(tr("Loading activity…")).foregroundStyle(.secondary)
         }
     }
 }

@@ -125,6 +125,7 @@ struct RingMark: View {
 /// ring and opening again while it connects, then a slow hint if it takes a
 /// while. The toolbar stays available to switch servers throughout.
 struct ServerConnectingView: View {
+    @ObservedObject private var language = InterfaceLanguage.shared
     let label: String
     let origin: Origin
     @State private var slow = false
@@ -134,7 +135,7 @@ struct ServerConnectingView: View {
             Spacer(minLength: 24)
             VStack(spacing: 8) {
                 RingMark(size: 112)
-                Text("Saying ciao to \(label)…")
+                Text(tr("Saying ciao to {server}…", ["server": label]))
                     .font(.title2.weight(.semibold))
                     .foregroundStyle(BrandColor.ink)
                     .multilineTextAlignment(.center)
@@ -170,8 +171,8 @@ struct ServerConnectingView: View {
 
     private var hint: String {
         origin.usesTLS
-            ? "Taking a while? Check that Tailscale is on and the computer is awake."
-            : "Taking a while? Check that Ciaobot is still running."
+            ? tr("Taking a while? Check that Tailscale is on and the computer is awake.")
+            : tr("Taking a while? Check that Ciaobot is still running.")
     }
 }
 

@@ -1,3 +1,4 @@
+import { t } from '../i18n'
 import { computed, nextTick, ref, toValue, watch, type MaybeRefOrGetter, type Ref } from 'vue'
 
 type MentionKind = 'file' | 'agent' | 'chat' | 'project'
@@ -77,7 +78,7 @@ export function buildMentionItems(
       kind: 'agent',
       label: name,
       insertText: name,
-      description: agent.description?.trim() || 'Named agent',
+      description: agent.description?.trim() || t('Named agent'),
     })
   }
 
@@ -93,7 +94,7 @@ export function buildMentionItems(
       kind: 'chat',
       label: title,
       insertText: `chat/${chatId}`,
-      description: context.length ? `Chat · ${context.join(' · ')}` : 'Chat',
+      description: context.length ? `${t('Chat')} · ${context.join(' · ')}` : t('Chat'),
     })
   }
 
@@ -109,7 +110,7 @@ export function buildMentionItems(
       kind: 'project',
       label: name,
       insertText: `project/${projectId}`,
-      description: workspace ? `Project · ${workspace}` : 'Project',
+      description: workspace ? `${t('Project')} · ${workspace}` : t('Project'),
     })
   }
 
@@ -123,7 +124,7 @@ export function buildMentionItems(
       kind: 'file',
       label: vaultPath,
       insertText: vaultPath,
-      description: file.path.trim() || 'Vault file',
+      description: file.path.trim() || t('Vault file'),
     })
   }
 

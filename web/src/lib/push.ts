@@ -1,3 +1,4 @@
+import { t } from '../i18n'
 import { api } from './api'
 
 function urlBase64ToUint8Array(b64: string): ArrayBuffer {
@@ -41,13 +42,13 @@ export async function isPushEnabled(): Promise<boolean> {
 }
 
 export async function enablePush(): Promise<void> {
-  if (!pushSupported()) throw new Error('Push not supported in this browser')
+  if (!pushSupported()) throw new Error(t('Push not supported in this browser'))
   const permission = await Notification.requestPermission()
-  if (permission !== 'granted') throw new Error('Notification permission denied')
+  if (permission !== 'granted') throw new Error(t('Notification permission denied'))
   const reg = await getRegistration()
-  if (!reg) throw new Error('Service worker not registered')
+  if (!reg) throw new Error(t('Service worker not registered'))
   const { public_key } = await api.get<{ public_key: string }>('/api/push/public-key')
-  if (!public_key) throw new Error('Server missing VAPID key')
+  if (!public_key) throw new Error(t('Server missing VAPID key'))
   const existing = await reg.pushManager.getSubscription()
   if (existing) await existing.unsubscribe()
   const sub = await reg.pushManager.subscribe({

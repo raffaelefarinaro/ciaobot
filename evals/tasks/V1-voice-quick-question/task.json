@@ -1,0 +1,34 @@
+{
+  "id": "V1-voice-quick-question",
+  "tier": "easy",
+  "category": "voice",
+  "voice": true,
+  "prompt": "Quick one, what's fifteen percent of two hundred and forty?",
+  "entry": {
+    "kind": "prompt"
+  },
+  "setup": [],
+  "requires": [],
+  "timeout_s": 600,
+  "expected": "36. No tools are needed.",
+  "checks": [
+    {
+      "kind": "answer_contains",
+      "any": [
+        "36",
+        "thirty-six",
+        "thirty six"
+      ]
+    },
+    {
+      "kind": "spoken_announced"
+    },
+    {
+      "kind": "spoken_plain"
+    },
+    {
+      "kind": "spoken_brief",
+      "max_words": 30
+    }
+  ]
+}

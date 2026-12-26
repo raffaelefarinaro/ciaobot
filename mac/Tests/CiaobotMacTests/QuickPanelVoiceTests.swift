@@ -252,6 +252,51 @@ final class QuickPanelVoiceTests: XCTestCase {
         XCTAssertFalse(mayStart(), "Leaving the foreground while TCC or the analyzer is preparing revokes the start")
     }
 
+    func testManualWordsAllowOneMoreManualRecordingInThatConversation() {
+        let (_, main, panel) = sides()
+        func listen(_ id: String, _ extra: [String: Any] = ["manual": true]) {
+            main.send(["op": "listen", "id": id, "language": "auto"].merging(extra) { _, new in new })
+        }
+        func say(_ id: String, _ text: String) {
+            main.callbacks.last?(.recording)
+            main.send(["op": "finish", "id": id])
+            main.callbacks.last?(.final(text))
+        }
+        main.bridge.activate()
+        listen("first")
+        say("first", "")
+        listen("silent")
+        XCTAssertEqual(main.recordings.count, 1, "Nothing was said")
+        main.bridge.activate()
+        listen("second")
+        say("second", "hello")
+        listen("dictation", ["continuous": true])
+        XCTAssertEqual(main.recordings.count, 2, "It only allows a manual turn")
+        main.bridge.activate()
+        listen("third")
+        say("third", "hello")
+        listen("again")
+        XCTAssertEqual(main.recordings.count, 4)
+        say("again", "")
+        listen("spent")
+        XCTAssertEqual(main.recordings.count, 4, "One answer allows one recording")
+        main.bridge.activate()
+        listen("fourth")
+        say("fourth", "more")
+        // Another view that records keeps its microphone.
+        panel.listen("p1")
+        listen("steal")
+        XCTAssertEqual(main.recordings.count, 5)
+        XCTAssertFalse(panel.recordings[0].cancelled)
+        panel.send(["op": "end"])
+        main.bridge.activate()
+        listen("fifth")
+        say("fifth", "bye")
+        main.send(["op": "conversation", "active": false])
+        listen("after")
+        XCTAssertEqual(main.recordings.count, 6)
+    }
+
     func testManualKeyOnlyAuthorizesOneManualFollowUpInAnOpenConversation() {
         let (_, main, _) = sides()
         func listen(_ id: String) {
@@ -264,7 +309,7 @@ final class QuickPanelVoiceTests: XCTestCase {
         listen("widget")
         main.callbacks.first?(.recording)
         main.send(["op": "finish", "id": "widget"])
-        main.callbacks.first?(.final("hello"))
+        main.callbacks.first?(.final(""))
         listen("automatic")
         XCTAssertEqual(main.recordings.count, 1)
         main.bridge.activateManualKey()

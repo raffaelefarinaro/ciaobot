@@ -1,3 +1,5 @@
+import { t } from '../i18n'
+
 /** Per-workspace accent presets (Option A: accents only). */
 
 export type WorkspaceColorId = 'amber' | 'pink' | 'cyan' | 'emerald' | 'violet' | 'blue' | 'teal' | 'lime' | 'fuchsia'
@@ -21,15 +23,15 @@ export interface WorkspaceColorPreset {
 }
 
 export const WORKSPACE_COLOR_PRESETS: WorkspaceColorPreset[] = [
-  { id: 'amber', label: 'Ciao Orange', swatch: '#fb923c' },
-  { id: 'pink', label: 'Rose Pink', swatch: '#ff4d6d' },
-  { id: 'cyan', label: 'Terminal Cyan', swatch: '#38bdf8' },
-  { id: 'emerald', label: 'Emerald Mint', swatch: '#34d399' },
-  { id: 'violet', label: 'Violet Iris', swatch: '#a78bfa' },
-  { id: 'blue', label: 'Sky Blue', swatch: '#60a5fa', extra: true },
-  { id: 'teal', label: 'Deep Teal', swatch: '#2dd4bf', extra: true },
-  { id: 'lime', label: 'Lime Pop', swatch: '#a3e635', extra: true },
-  { id: 'fuchsia', label: 'Fuchsia Neon', swatch: '#e879f9', extra: true },
+  { id: 'amber', get label() { return t('Ciao Orange') }, swatch: '#fb923c' },
+  { id: 'pink', get label() { return t('Rose Pink') }, swatch: '#ff4d6d' },
+  { id: 'cyan', get label() { return t('Terminal Cyan') }, swatch: '#38bdf8' },
+  { id: 'emerald', get label() { return t('Emerald Mint') }, swatch: '#34d399' },
+  { id: 'violet', get label() { return t('Violet Iris') }, swatch: '#a78bfa' },
+  { id: 'blue', get label() { return t('Sky Blue') }, swatch: '#60a5fa', extra: true },
+  { id: 'teal', get label() { return t('Deep Teal') }, swatch: '#2dd4bf', extra: true },
+  { id: 'lime', get label() { return t('Lime Pop') }, swatch: '#a3e635', extra: true },
+  { id: 'fuchsia', get label() { return t('Fuchsia Neon') }, swatch: '#e879f9', extra: true },
 ]
 
 const PRESET_IDS = new Set<string>(WORKSPACE_COLOR_PRESETS.map((p) => p.id))

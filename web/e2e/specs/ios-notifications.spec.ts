@@ -22,7 +22,6 @@ test('Settings menu, Back and notifications have independent phone targets', asy
   await expect(back).toBeVisible()
   const collapse = page.getByRole('button', { name: 'Collapse sidebar' })
   await quiesce(page)
-  if (await collapse.isVisible()) await collapse.tap()
   await expect(page.locator('.sidebar-backdrop')).toBeHidden()
   const badge = bell.locator('.notif-bell-count')
   await expect(badge).toBeVisible()

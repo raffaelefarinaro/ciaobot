@@ -111,11 +111,11 @@
         />
         <div v-else-if="error" class="pfp-error">
           <template v-if="downloadHref">
-            {{ error === 'Unsupported file type.' ? t('No preview available for this file.') : error }}
+            {{ error === 'Unsupported file type.' ? t('No preview available for this file.') : t(error) }}
             <button v-if="overridePath" type="button" class="btn-small file-download-recovery" @click="displayAnyway">{{ t('Display anyway') }}</button>
             <a class="file-download-recovery" :href="downloadHref" download>{{ t('Download original') }}</a>
           </template>
-          <template v-else>{{ error }}</template>
+          <template v-else>{{ t(error) }}</template>
         </div>
         <div v-else-if="kind === 'image' && imageError" class="pfp-error" role="alert">{{ imageError }}</div>
         <img

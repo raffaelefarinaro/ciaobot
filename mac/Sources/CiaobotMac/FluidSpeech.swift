@@ -1,6 +1,9 @@
 import Accelerate
 import AVFoundation
 import FluidAudio
+#if canImport(CiaobotWidgetData)
+import CiaobotWidgetData
+#endif
 
 enum FluidSpeech {
     typealias Decoder = @Sendable ([Float]) async throws -> String
@@ -190,17 +193,17 @@ final class FluidRecording: VoiceRecording {
         work = Task { [weak self] in
             guard !Task.isCancelled else { return }
             guard Bundle.main.object(forInfoDictionaryKey: "NSMicrophoneUsageDescription") != nil else {
-                result(.error("Dictation requires the Ciaobot app bundle."))
+                result(.error(tr("Dictation requires the Ciaobot app bundle.")))
                 return
             }
             let allowed = await AVCaptureDevice.requestAccess(for: .audio)
             guard !Task.isCancelled, let self else { return }
             guard allowed else {
-                result(.error("Allow Microphone access in System Settings."))
+                result(.error(tr("Allow Microphone access in System Settings.")))
                 return
             }
             guard self.mayStart?() != false else {
-                result(.error("Voice activation expired. Select the microphone to start again."))
+                result(.error(tr("Voice activation expired. Select the microphone to start again.")))
                 return
             }
             self.mayStart = nil
@@ -208,7 +211,7 @@ final class FluidRecording: VoiceRecording {
             let input = engine.inputNode
             let format = input.outputFormat(forBus: 0)
             guard format.sampleRate > 0, format.channelCount > 0 else {
-                result(.error("No microphone is available."))
+                result(.error(tr("No microphone is available.")))
                 return
             }
             do {
@@ -218,7 +221,7 @@ final class FluidRecording: VoiceRecording {
                 result(.recording)
             } catch {
                 self.cancel()
-                result(.error("Could not start the microphone."))
+                result(.error(tr("Could not start the microphone.")))
             }
         }
     }
@@ -245,7 +248,7 @@ final class FluidRecording: VoiceRecording {
                 let text = try await decode(turn)
                 if !Task.isCancelled { result(.final(text)) }
             } catch {
-                if !Task.isCancelled { result(.error("On-device dictation failed.")) }
+                if !Task.isCancelled { result(.error(tr("On-device dictation failed."))) }
             }
         }
     }

@@ -1,4 +1,5 @@
 import AppKit
+import CiaobotWidgetData
 import Combine
 import Foundation
 import WebKit
@@ -17,17 +18,17 @@ enum TrayChatTier: Int, CaseIterable, Equatable {
     /// line; the glyph carries the accessible description below.
     var statusPhrase: String {
         switch self {
-        case .needsYou: return "waiting for you"
-        case .working: return "agent is working"
-        case .unread: return "new reply"
+        case .needsYou: return tr("waiting for you")
+        case .working: return tr("agent is working")
+        case .unread: return tr("new reply")
         }
     }
 
     var glyphDescription: String {
         switch self {
-        case .needsYou: return "Needs your answer"
-        case .working: return "Working"
-        case .unread: return "Unread chat"
+        case .needsYou: return tr("Needs your answer")
+        case .working: return tr("Working")
+        case .unread: return tr("Unread chat")
         }
     }
 }
@@ -64,16 +65,16 @@ enum TrayRelativeTime {
     static func label(from raw: String, now: Date = Date()) -> String? {
         guard let timestamp = parse(raw) else { return nil }
         let elapsed = max(0, Int(now.timeIntervalSince(timestamp).rounded(.down)))
-        if elapsed < 60 { return "now" }
+        if elapsed < 60 { return tr("now") }
         let minutes = elapsed / 60
-        if minutes < 60 { return "\(minutes)m" }
+        if minutes < 60 { return tr("{n}m", ["n": minutes]) }
         let hours = minutes / 60
-        if hours < 24 { return "\(hours)h" }
+        if hours < 24 { return tr("{n}h", ["n": hours]) }
         let days = hours / 24
-        if days < 7 { return "\(days)d" }
+        if days < 7 { return tr("{n}d", ["n": days]) }
         let weeks = days / 7
-        if weeks < 4 { return "\(weeks)w" }
-        return "\(max(1, days / 30))mo"
+        if weeks < 4 { return tr("{n}w", ["n": weeks]) }
+        return tr("{n}mo", ["n": max(1, days / 30)])
     }
 
     private static func parse(_ raw: String) -> Date? {
@@ -196,7 +197,7 @@ enum TrayChatList {
     /// The cleaned labels of every workspace in the feed, keyed exactly as the
     /// menu's headers are, so one label cannot appear twice under two names.
     private static func workspaceLabels(of chats: [MenubarChat]) -> Set<String> {
-        Set(chats.map { MenuTextSanitizer.sanitize($0.workspace, limit: 48, fallback: "Workspace") })
+        Set(chats.map { MenuTextSanitizer.sanitize($0.workspace, limit: 48, fallback: tr("Workspace")) })
     }
 
     /// Splits the tier-ordered rows by workspace. A workspace takes the
@@ -209,7 +210,7 @@ enum TrayChatList {
             // Group by the cleaned label, not the raw server string, so two
             // names that only differ by invisible/control characters cannot
             // present duplicate-looking workspace headers.
-            let workspace = MenuTextSanitizer.sanitize(row.chat.workspace, limit: 48, fallback: "Workspace")
+            let workspace = MenuTextSanitizer.sanitize(row.chat.workspace, limit: 48, fallback: tr("Workspace"))
             if grouped[workspace] == nil {
                 order.append(workspace)
                 grouped[workspace] = []
@@ -255,12 +256,12 @@ enum ChatActivityState: Equatable {
         case .inactive:
             return nil
         case .connecting(let stateOrigin):
-            return stateOrigin == origin ? "Working status connecting…" : nil
+            return stateOrigin == origin ? tr("Working status connecting…") : nil
         case .unavailable(let stateOrigin, let failure):
             guard stateOrigin == origin else { return nil }
             switch failure {
-            case .notSignedIn: return "Working status unavailable — sign in"
-            case .unavailable: return "Working status unavailable"
+            case .notSignedIn: return tr("Working status unavailable — sign in")
+            case .unavailable: return tr("Working status unavailable")
             }
         case .live:
             return nil

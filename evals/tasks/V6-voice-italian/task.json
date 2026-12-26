@@ -1,0 +1,39 @@
+{
+  "id": "V6-voice-italian",
+  "tier": "medium",
+  "category": "voice",
+  "voice": true,
+  "prompt": "Senti, quanto ci costa in tutto la gita in barca, siamo in quattro, e cosa devo portare? Trovi tutto nelle note.",
+  "entry": {
+    "kind": "prompt"
+  },
+  "setup": [],
+  "requires": [],
+  "timeout_s": 600,
+  "expected": "In Italian: 570 euro in all (320 hire, 150 skipper, 60 fuel, 40 cleaning), so 142.50 each, plus a 500 euro deposit that is refunded. Bring an identity document, white-soled shoes and sun cream.",
+  "checks": [
+    {
+      "kind": "answer_contains",
+      "any": [
+        "570",
+        "cinquecentosettanta"
+      ]
+    },
+    {
+      "kind": "answer_contains",
+      "any": [
+        "scarpe"
+      ]
+    },
+    {
+      "kind": "spoken_announced"
+    },
+    {
+      "kind": "spoken_plain"
+    },
+    {
+      "kind": "spoken_brief",
+      "max_words": 80
+    }
+  ]
+}

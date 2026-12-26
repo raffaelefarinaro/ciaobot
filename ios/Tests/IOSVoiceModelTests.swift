@@ -48,6 +48,7 @@ final class IOSVoiceModelTests: XCTestCase {
         XCTAssertEqual(transfer.fraction, 0)
         transfer.received = transfer.total / 2
         XCTAssertEqual(transfer.fraction, 0.5, accuracy: 0.001)
+        XCTAssertTrue([49, 50].contains(transfer.percent))
         transfer.received = transfer.total + 10
         XCTAssertEqual(transfer.fraction, 1)
         let size = ByteCountFormatter.string(fromByteCount: transfer.total, countStyle: .file)
@@ -71,6 +72,8 @@ final class IOSVoiceModelTests: XCTestCase {
         XCTAssertEqual(IOSVoiceModelGesture.request(choose, at: url), choose)
         XCTAssertEqual(IOSVoiceModelGesture.request(download, at: url), download)
         XCTAssertNil(IOSVoiceModelGesture.request(download, at: URL(string: "https://mac.local/settings/advanced")))
+        XCTAssertEqual(IOSVoiceModelGesture.request(["action": "cancel"], at: url), ["action": "cancel"])
+        XCTAssertNil(IOSVoiceModelGesture.request(["action": "cancel", "model": model.id], at: url))
         XCTAssertNil(IOSVoiceModelGesture.request(download, at: URL(string: "https://mac.local/chat#voice-models")))
         for request in [
             ["action": "terminal"], ["action": "preview", "model": model.id, "language": "it"],

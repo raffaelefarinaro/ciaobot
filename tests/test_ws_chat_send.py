@@ -468,6 +468,33 @@ def test_distinct_implicit_send_ids_and_redelivery_on_raw_wire(ids):
     assert len(started) == 2 and started[0]["send_id"] != started[1]["send_id"]
 
 
+def test_only_voice_mode_messages_tell_the_model_they_were_spoken(admission_case, monkeypatch):
+    """Sent at once or queued behind a turn, and never carried to a later one."""
+    manager, chat, _ = admission_case
+    probe = _socket_probe(manager, chat, monkeypatch)
+    recorded = manager.stream_chat
+    spoken = []
+
+    async def stream_chat(chat_id, prompt, images=None, **kwargs):
+        spoken.append((prompt, "voice=true" in manager._build_prompt_prefix(chat)))
+        async for event in recorded(chat_id, prompt, images, **kwargs):
+            yield event
+
+    monkeypatch.setattr(manager, "stream_chat", stream_chat)
+    with signed_in(TestClient(_storage_app(manager))).websocket_connect(f"/ws/chat/{chat.chat_id}") as ws:
+        try:
+            _send_run(ws, "spoken", send_id="s1", voice=True)
+            _send_run(ws, "queued", send_id="s2", voice=True)
+            frames = _frames_until(ws, lambda f: f[-1]["type"] == "queued")
+            _finish_socket_probe(ws, manager, probe)
+            _frames_until(ws, lambda f: sum(e["type"] == "result" for e in frames + f) == 2)
+            _send_run(ws, "typed", send_id="s3")
+            _frames_until(ws, lambda f: f[-1]["type"] == "result")
+        finally:
+            _finish_socket_probe(ws, manager, probe)
+    assert spoken == [("spoken", True), ("queued", True), ("typed", False)]
+
+
 def test_queue_preserves_run_identity_distinct_from_send_id(admission_case, monkeypatch):
     manager, chat, _ = admission_case
     probe = _socket_probe(manager, chat, monkeypatch)

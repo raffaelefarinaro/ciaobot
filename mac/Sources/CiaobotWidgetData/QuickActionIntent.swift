@@ -6,9 +6,9 @@ public enum QuickAction: String, CaseIterable {
 
     public var label: String {
         switch self {
-        case .chat: "New chat"
-        case .voice: "Voice"
-        case .dictate: "Dictate"
+        case .chat: tr("New chat")
+        case .voice: tr("Voice")
+        case .dictate: tr("Dictate")
         }
     }
 

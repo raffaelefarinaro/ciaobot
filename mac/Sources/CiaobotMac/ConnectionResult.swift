@@ -1,3 +1,4 @@
+import CiaobotWidgetData
 import SwiftUI
 import AppKit
 
@@ -39,10 +40,10 @@ struct ConnectionResult: Equatable, Identifiable {
     static let successAutoClearSeconds: TimeInterval = 12
     var autoClearDelay: TimeInterval? { succeeded ? Self.successAutoClearSeconds : nil }
 
-    static let dismissTitle = "Dismiss"
+    static var dismissTitle: String { tr("Dismiss") }
 
-    static let checkingTitle = "Checking the Ciaobot on this Mac…"
-    static let tryAgainTitle = "Try again"
+    static var checkingTitle: String { tr("Checking the Ciaobot on this Mac…") }
+    static var tryAgainTitle: String { tr("Try again") }
 
     static func checking(title: String = checkingTitle, now: Date = Date()) -> ConnectionResult {
         ConnectionResult(kind: .checking, title: title, reason: "", nextStep: nil,
@@ -63,11 +64,11 @@ struct ConnectionResult: Equatable, Identifiable {
             detail = Detail(.info, TakeoverCopy.doneTitle)
         case .rolledBack("legacy_upgrade_failed", let old, let message):
             origin = old
-            detail = Detail(.attention, "The upgrade didn’t finish", retry: true,
-                            nextStep: message.isEmpty ? "Use Ciaobot on This Mac to try again." : message)
+            detail = Detail(.attention, tr("The upgrade didn’t finish"), retry: true,
+                            nextStep: message.isEmpty ? tr("Use Ciaobot on This Mac to try again.") : message)
         case .rolledBack(_, let old, _):
             origin = old
-            detail = Detail(.attention, "Moving into the app did not finish", retry: true)
+            detail = Detail(.attention, tr("Moving into the app did not finish"), retry: true)
         case .refused(let code, let old, let advice):
             origin = old
             detail = Self.detail(forRefusal: code, advice: advice)
@@ -105,64 +106,64 @@ struct ConnectionResult: Equatable, Identifiable {
         }
     }
 
-    private static let keepUsing = "Keep using your existing Ciaobot: enter its address below."
-    private static let upgradeFallback = "Update to Ciaobot 1.10.0, then try again."
+    private static var keepUsing: String { tr("Keep using your existing Ciaobot: enter its address below.") }
+    private static var upgradeFallback: String { tr("Update to Ciaobot 1.10.0, then try again.") }
 
     private static func detail(forRefusal code: String, advice: String = "") -> Detail {
         let text = TakeoverCopy.cleanedAdvice(advice)
         let step = text.isEmpty ? nil : text
         if code == "rollback_failed" {
-            return Detail(.failure, "Your existing Ciaobot could not be restored", nextStep: step)
+            return Detail(.failure, tr("Your existing Ciaobot could not be restored"), nextStep: step)
         }
         if code == "rollback_unconfirmed" {
-            return Detail(.failure, "Ciaobot couldn’t confirm that your setup was restored")
+            return Detail(.failure, tr("Ciaobot couldn’t confirm that your setup was restored"))
         }
         if code == "plan_failed" {
-            return Detail(.attention, "Ciaobot couldn’t finish checking this Mac", retry: true,
-                          nextStep: "Check that your workspace drive is connected and its files are readable. If the check keeps failing, contact support.")
+            return Detail(.attention, tr("Ciaobot couldn’t finish checking this Mac"), retry: true,
+                          nextStep: tr("Check that your workspace drive is connected and its files are readable. If the check keeps failing, contact support."))
         }
         if TakeoverRefusal.stateUnknown.contains(code) {
-            return Detail(.attention, "Could not check your existing Ciaobot", retry: true, nextStep: step)
+            return Detail(.attention, tr("Could not check your existing Ciaobot"), retry: true, nextStep: step)
         }
         switch code {
         case "downgrade":
-            return Detail(.info, "Your Ciaobot on this Mac is newer", nextStep: keepUsing)
+            return Detail(.info, tr("Your Ciaobot on this Mac is newer"), nextStep: keepUsing)
         case "engine_too_old":
-            return Detail(.attention, "Ciaobot can’t upgrade this installation yet",
+            return Detail(.attention, tr("Ciaobot can’t upgrade this installation yet"),
                           retry: true, nextStep: step ?? upgradeFallback)
         case "custom_data_location":
-            return Detail(.info, "Your data is in a custom location", nextStep: keepUsing)
+            return Detail(.info, tr("Your data is in a custom location"), nextStep: keepUsing)
         case "port_mismatch":
-            return Detail(.info, "Your Ciaobot uses a different port", nextStep: keepUsing)
+            return Detail(.info, tr("Your Ciaobot uses a different port"), nextStep: keepUsing)
         case "legacy_desktop", "unknown_program":
-            return Detail(.info, "Your Ciaobot was installed another way", nextStep: keepUsing)
+            return Detail(.info, tr("Your Ciaobot was installed another way"), nextStep: keepUsing)
         case "no_workspace":
-            return Detail(.info, "Your Ciaobot data was not found", nextStep: keepUsing)
+            return Detail(.info, tr("Your Ciaobot data was not found"), nextStep: keepUsing)
         case "unfinished_migration":
-            return Detail(.attention, "A Ciaobot 1.10 update is not finished", retry: true,
-                          nextStep: step ?? "Open Ciaobot 1.10, finish its update task, then try again.")
+            return Detail(.attention, tr("A Ciaobot 1.10 update is not finished"), retry: true,
+                          nextStep: step ?? tr("Open Ciaobot 1.10, finish its update task, then try again."))
         case "legacy_upgrade_failed":
-            return Detail(.attention, "The upgrade didn’t finish", retry: true, nextStep: step)
+            return Detail(.attention, tr("The upgrade didn’t finish"), retry: true, nextStep: step)
         case "upgrade_confirmation_required":
-            return Detail(.attention, "Review the upgrade again", retry: true)
+            return Detail(.attention, tr("Review the upgrade again"), retry: true)
         case "blockers_unavailable":
-            return Detail(.attention, "Ciaobot couldn’t check for active chats", retry: true,
-                          nextStep: "Open your existing Ciaobot and let any active chats finish, then try again.")
+            return Detail(.attention, tr("Ciaobot couldn’t check for active chats"), retry: true,
+                          nextStep: tr("Open your existing Ciaobot and let any active chats finish, then try again."))
         case "service_missing":
-            return Detail(.attention, "Your older Ciaobot's service is missing", retry: true,
+            return Detail(.attention, tr("Your older Ciaobot's service is missing"), retry: true,
                           nextStep: step ?? TakeoverCopy.serviceMissingFallback)
         case "already_settled":
-            return Detail(.info, "The move already completed", retry: true)
+            return Detail(.info, tr("The move already completed"), retry: true)
         case "plist_changed":
-            return Detail(.attention, "Your Ciaobot changed during the check", retry: true)
+            return Detail(.attention, tr("Your Ciaobot changed during the check"), retry: true)
         case "plist_changed_stopped":
-            return Detail(.failure, "Your previous Ciaobot was changed")
+            return Detail(.failure, tr("Your previous Ciaobot was changed"))
         case "moved_not_ready":
-            return Detail(.failure, "Ciaobot moved in but could not start", retry: true)
+            return Detail(.failure, tr("Ciaobot moved in but could not start"), retry: true)
         case "cancelled_past_trash":
-            return Detail(.attention, "The move did not finish", retry: true)
+            return Detail(.attention, tr("The move did not finish"), retry: true)
         default:
-            return Detail(.attention, "Ciaobot could not be moved in just now", retry: true)
+            return Detail(.attention, tr("Ciaobot could not be moved in just now"), retry: true)
         }
     }
 
@@ -170,9 +171,10 @@ struct ConnectionResult: Equatable, Identifiable {
     /// stale one. Past a minute the clock time stays put.
     func checkedLabel(now: Date) -> String {
         let seconds = now.timeIntervalSince(checkedAt)
-        if seconds < 10 { return "Checked just now" }
-        if seconds < 60 { return "Checked \(Int(seconds)) seconds ago" }
-        return "Checked at " + checkedAt.formatted(date: .omitted, time: .shortened)
+        if seconds < 10 { return tr("Checked just now") }
+        if seconds < 60 { return tr("Checked {n} seconds ago", ["n": Int(seconds)]) }
+        return tr("Checked at {time}", ["time": checkedAt.formatted(
+            Date.FormatStyle(date: .omitted, time: .shortened, locale: NativeLanguage.locale))])
     }
 
     /// One announcement for VoiceOver when the result changes.
@@ -189,7 +191,7 @@ enum SignInPersistenceHint: Equatable {
     case toggle(help: String)
     case line(String)
 
-    static let httpsOnlyLine = "Signed-in sessions are kept only for https addresses."
+    static var httpsOnlyLine: String { tr("Signed-in sessions are kept only for https addresses.") }
 
     static func make(origin: Origin?, canPersist: Bool, explanation: String) -> SignInPersistenceHint {
         guard let origin else { return .hidden }
@@ -242,6 +244,7 @@ struct ResultBanner: View {
 /// The result card of the connection screen: an icon, a title, one reason, the
 /// next step, and Try again where a retry can help. System fonts and colors.
 struct ConnectionResultCard: View {
+    @ObservedObject private var language = InterfaceLanguage.shared
     let result: ConnectionResult
     /// Try again is offered only where running the check is safe: not over a
     /// live connection.
@@ -264,16 +267,16 @@ struct ConnectionResultCard: View {
                         if let nextStep = result.nextStep { Text(verbatim: nextStep).textSelection(.enabled) }
                     }
                     if let guide = result.upgradeGuide {
-                        Link("How to upgrade to 1.10.0", destination: guide)
+                        Link(tr("How to upgrade to 1.10.0"), destination: guide)
                     }
                     if let address = result.existingAddress {
-                        Text("Your existing Ciaobot: \(address)").foregroundStyle(.secondary)
+                        Text(tr("Your existing Ciaobot: {address}", ["address": address])).foregroundStyle(.secondary)
                     }
                     HStack(spacing: 12) {
                         if result.canTryAgain, let onTryAgain {
                             Button(ConnectionResult.tryAgainTitle, action: onTryAgain)
                                 .disabled(tryAgainDisabled)
-                                .accessibilityHint("Runs the check on the Ciaobot on this Mac again.")
+                                .accessibilityHint(tr("Runs the check on the Ciaobot on this Mac again."))
                         }
                         if !result.succeeded {
                             TimelineView(.periodic(from: result.checkedAt, by: 5)) { context in

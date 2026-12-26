@@ -1,3 +1,4 @@
+import { t } from '../i18n'
 import { isQuickEntryPage, QUICK_SIGN_IN_REQUIRED_EVENT } from './quickPanelBridge'
 
 /** The JSON body an error response may carry. Every field is best-effort. */
@@ -78,7 +79,7 @@ async function requestForm<T>(method: string, path: string, form: FormData): Pro
     }
     if (looksLikeHtml || (res.status === 404 && !err.error)) {
       throw new ApiError(
-        `API route ${path} is not available on the running server yet. Use Settings → Deploy, then restart Ciaobot.`,
+        t('API route {path} is not available on the running server yet. Use Settings → Deploy, then restart Ciaobot.').replace('{path}', () => path),
         { status: res.status, payload: err },
       )
     }
@@ -92,14 +93,14 @@ async function requestForm<T>(method: string, path: string, form: FormData): Pro
   }
   if (looksLikeHtml || !looksLikeJson) {
     throw new ApiError(
-      `API route ${path} is not available on the running server yet. Use Settings → Deploy, then restart Ciaobot.`,
+      t('API route {path} is not available on the running server yet. Use Settings → Deploy, then restart Ciaobot.').replace('{path}', () => path),
       { status: res.status },
     )
   }
   try {
     return JSON.parse(raw) as T
   } catch {
-    throw new ApiError(`Invalid JSON from ${path}`, { status: res.status })
+    throw new ApiError(t('Invalid JSON from {path}').replace('{path}', () => path), { status: res.status })
   }
 }
 
@@ -161,7 +162,7 @@ async function request<T>(method: string, path: string, body?: unknown, signal?:
     // either behind "redeploy" and the user goes and redeploys a healthy build.
     if (looksLikeHtml || (res.status === 404 && !err.error)) {
       throw new ApiError(
-        `API route ${path} is not available on the running server yet. Use Settings → Deploy, then restart Ciaobot.`,
+        t('API route {path} is not available on the running server yet. Use Settings → Deploy, then restart Ciaobot.').replace('{path}', () => path),
         { status: res.status, payload: err },
       )
     }
@@ -175,14 +176,14 @@ async function request<T>(method: string, path: string, body?: unknown, signal?:
   }
   if (looksLikeHtml || !looksLikeJson) {
     throw new ApiError(
-      `API route ${path} is not available on the running server yet. Use Settings → Deploy, then restart Ciaobot.`,
+      t('API route {path} is not available on the running server yet. Use Settings → Deploy, then restart Ciaobot.').replace('{path}', () => path),
       { status: res.status },
     )
   }
   try {
     return JSON.parse(raw) as T
   } catch {
-    throw new ApiError(`Invalid JSON from ${path}`, { status: res.status })
+    throw new ApiError(t('Invalid JSON from {path}').replace('{path}', () => path), { status: res.status })
   }
 }
 

@@ -31,6 +31,9 @@ final class AppModel: ObservableObject {
     /// The chat the web view shows, read from its URL. A turn starting there
     /// is one the person just sent, which is what earns a Live Activity.
     @Published var visibleChatID: String?
+    /// Published so native screens redraw when the page's language changes.
+    @Published private(set) var language = NativeLanguage.current
+    private var reportedLanguages: [UUID: Any] = [:]
 
     private let store = ServerStore.shared
     private var streams: [UUID: EventStream] = [:]
@@ -99,7 +102,7 @@ final class AppModel: ObservableObject {
     enum PageState: Equatable {
         case loading
         case ready
-        case failed(String)
+        case failed(PageFailure)
     }
 
     func addServer(_ start: AddServerStart) {
@@ -121,7 +124,7 @@ final class AppModel: ObservableObject {
 
     /// The server can't show its page (down, or a gateway error): cover the
     /// web view with the reason and Try Again, even if it had loaded before.
-    func pageFailed(_ reason: String, for serverID: UUID) {
+    func pageFailed(_ reason: PageFailure, for serverID: UUID) {
         if selected?.id == serverID { webViews.stopVoice() }
         pageState[serverID] = .failed(reason)
     }
@@ -154,9 +157,24 @@ final class AppModel: ObservableObject {
         guard selectedID != id else { return }
         selectedID = id
         store.selectedID = id
+        if let language = reportedLanguages[id] { languageReported(language, by: id) }
         WidgetReloads.request(QuickAction.widgetKind)
         visibleChatID = nil
         Haptic.selection.play()
+    }
+
+    /// Each server's page keeps its own choice of interface language. Native
+    /// text and the widgets follow the server the app has open.
+    func languageReported(_ body: Any, by id: UUID) {
+        reportedLanguages[id] = body
+        if selected?.id == id { followLanguage(body) }
+    }
+
+    func followLanguage(_ body: Any) {
+        guard NativeLanguage.report(body) else { return }
+        language = NativeLanguage.current
+        NotificationCenterDelegate.registerCategories()
+        WidgetReloads.request(WidgetSnapshot.kind, TaskGlance.kind, QuickAction.widgetKind)
     }
 
     func rename(_ id: UUID, to label: String) {
@@ -177,6 +195,7 @@ final class AppModel: ObservableObject {
         feeds[id] = nil
         serversWithHomeSwitcher.remove(id)
         pageAppearance[id] = nil
+        reportedLanguages[id] = nil
         pageState[id] = nil
         reload()
         WidgetReloads.request(WidgetSnapshot.kind, TaskGlance.kind, QuickAction.widgetKind)
@@ -263,7 +282,7 @@ final class AppModel: ObservableObject {
             // rather than a page that no longer answers.
             if let server = selected, pageState[server.id] == .ready {
                 Task {
-                    if await !ServerProbe.isUp(server.origin) { pageFailed(ServerProbe.downReason(server.origin), for: server.id) }
+                    if await !ServerProbe.isUp(server.origin) { pageFailed(.notAnswering(server.origin), for: server.id) }
                 }
             }
         case .background:

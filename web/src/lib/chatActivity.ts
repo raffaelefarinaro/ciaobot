@@ -1,4 +1,4 @@
-import { formatLocale } from '../i18n'
+import { formatLocale, t } from '../i18n'
 import type { ChatMessage } from './types'
 import { formatConnectorLabel } from './mcpLabels'
 import { isDeliverablePath, isPlausibleFilePath } from './filePaths'
@@ -211,13 +211,13 @@ export function formatTokenUsage(usage?: Record<string, unknown>): string {
   if (!usage) return ''
   const parts: string[] = []
   // This footer renders as HTML. Only a formatted count may enter the span.
-  function append(value: unknown, label: 'in' | 'out') {
+  function append(value: unknown, label: string) {
     const count = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value
     if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0) return
-    parts.push(`<span class="token-number">${count.toLocaleString(formatLocale.value)}</span> ${label}`)
+    parts.push(label.replace('{n}', () => `<span class="token-number">${count.toLocaleString(formatLocale.value)}</span>`))
   }
-  append(usage.input_tokens ?? usage.inputTokens, 'in')
-  append(usage.output_tokens ?? usage.outputTokens, 'out')
+  append(usage.input_tokens ?? usage.inputTokens, t('{n} in'))
+  append(usage.output_tokens ?? usage.outputTokens, t('{n} out'))
   if (!parts.length) return ''
   // "8 in / 1,915 out": the in/out pair already says these are tokens, and
   // the slash keeps them one unit beside the footer's other ` · ` facts.
@@ -374,37 +374,37 @@ export function traceSummaryMetaParts(steps: ChatMessage[]): MetaPart[] {
   if (agentCount) {
     parts.push({
       key: 'agents',
-      text: `${agentCount} subagent${agentCount === 1 ? '' : 's'}`,
+      text: agentCount === 1 ? t('1 subagent') : t('{n} subagents').replace('{n}', String(agentCount)),
       isImportant: true,
     })
   }
   if (thinkingCount) {
     parts.push({
       key: 'thoughts',
-      text: `${thinkingCount} thought${thinkingCount === 1 ? '' : 's'}`,
-      shortText: `${thinkingCount} th`
+      text: thinkingCount === 1 ? t('1 thought') : t('{n} thoughts').replace('{n}', String(thinkingCount)),
+      shortText: t('{n} th').replace('{n}', String(thinkingCount))
     })
   }
   if (textCount) {
     parts.push({
       key: 'notes',
-      text: `${textCount} note${textCount === 1 ? '' : 's'}`,
-      shortText: `${textCount} n`
+      text: textCount === 1 ? t('1 note') : t('{n} notes').replace('{n}', String(textCount)),
+      shortText: t('{n} n').replace('{n}', String(textCount))
     })
   }
   if (toolCount) {
     parts.push({
       key: 'tools',
-      text: `${toolCount} tool call${toolCount === 1 ? '' : 's'}`,
-      shortText: `${toolCount} tool${toolCount === 1 ? '' : 's'}`,
+      text: toolCount === 1 ? t('1 tool call') : t('{n} tool calls').replace('{n}', String(toolCount)),
+      shortText: toolCount === 1 ? t('1 tool') : t('{n} tools').replace('{n}', String(toolCount)),
       isImportant: true
     })
   }
   if (fileCount) {
     parts.push({
       key: 'files',
-      text: `${fileCount} file${fileCount === 1 ? '' : 's'}`,
-      shortText: `${fileCount} f`
+      text: fileCount === 1 ? t('1 file') : t('{n} files').replace('{n}', String(fileCount)),
+      shortText: t('{n} f').replace('{n}', String(fileCount))
     })
   }
   return parts
@@ -583,25 +583,25 @@ export function describeToolStep(line: string): string {
   const detail = summary.toLowerCase() === lower ? '' : summary
   const base = (value: string) => value.split(/[\\/]/).filter(Boolean).pop() || value
   const first = detail.split(/\s+/)[0] || ''
-  if (lower === 'read') return first ? `Reading ${base(first)}` : 'Reading a file'
+  if (lower === 'read') return first ? t('Reading {name}').replace('{name}', () => base(first)) : t('Reading a file')
   if (['write', 'edit', 'multiedit', 'patch', 'notebookedit'].includes(lower)) {
-    return first ? `Editing ${base(first)}` : 'Editing a file'
+    return first ? t('Editing {name}').replace('{name}', () => base(first)) : t('Editing a file')
   }
-  if (lower === 'grep' || lower === 'glob' || lower === 'codesearch') return detail ? `Searching ${detail}` : 'Searching'
-  if (lower === 'websearch') return detail ? `Searching the web for ${detail}` : 'Searching the web'
-  if (lower === 'webfetch') return detail ? `Reading ${detail}` : 'Reading a web page'
-  if (lower === 'bash') return detail || 'Running a command'
+  if (lower === 'grep' || lower === 'glob' || lower === 'codesearch') return detail ? t('Searching {name}').replace('{name}', () => detail) : t('Searching')
+  if (lower === 'websearch') return detail ? t('Searching the web for {query}').replace('{query}', () => detail) : t('Searching the web')
+  if (lower === 'webfetch') return detail ? t('Reading {name}').replace('{name}', () => detail) : t('Reading a web page')
+  if (lower === 'bash') return detail || t('Running a command')
   if (lower === 'agent' || lower === 'task' || lower === 'subagent') {
-    return detail ? `Subagent: ${detail}` : 'Running a subagent'
+    return detail ? t('Subagent: {name}').replace('{name}', () => detail) : t('Running a subagent')
   }
   if (lower === 'skill') {
     // A skill named "skill" is the echoed tool name, not a name.
     const skill = skillNameFrom(detail)
-    return skill && skill.toLowerCase() !== 'skill' ? `Using the ${skill} skill` : 'Using a skill'
+    return skill && skill.toLowerCase() !== 'skill' ? t('Using the {name} skill').replace('{name}', () => skill) : t('Using a skill')
   }
-  if (lower === 'todowrite' || lower === 'taskcreate' || lower === 'taskupdate') return 'Updating the plan'
+  if (lower === 'todowrite' || lower === 'taskcreate' || lower === 'taskupdate') return t('Updating the plan')
   // Claude Code's deferred-tool loader: plumbing, not a step worth naming.
-  if (lower === 'toolsearch') return 'Loading tools'
+  if (lower === 'toolsearch') return t('Loading tools')
   const mcp = /^mcp__(.+?)__(.+)$/.exec(name)
   if (mcp) return `${mcp[1]} · ${mcp[2].replace(/_/g, ' ')}`
   return detail ? `${name} ${detail}` : name

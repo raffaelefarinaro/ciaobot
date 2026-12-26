@@ -12,6 +12,7 @@
  * The detail page's "At" row is not handled here: it keeps naming the configured
  * zone on purpose.
  */
+import { formatLocale, t } from '../i18n'
 import type { Schedule } from './types'
 
 const WEEK = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']
@@ -153,18 +154,20 @@ function zoneLabel(s: Schedule): string {
  * "Weekly on Sat, Sun at 02:01", "Every 30 min".
  */
 export function cadenceSummary(s: Schedule, now: number = Date.now()): string {
-  if (s.frequency === 'manual') return 'Only when you run it'
-  if (s.frequency === 'interval') return `Every ${s.interval_minutes} min`
+  if (s.frequency === 'manual') return t('Only when you run it')
+  if (s.frequency === 'interval') return t('Every {n} min').replace('{n}', String(s.interval_minutes))
   const at = localAt(s, now)
   const clock = scheduleClock(s, now)
-  const atText = clock ? ` at ${clock}` : ''
+  const timed = (english: string) => t(english).replace('{time}', () => clock)
   if (s.frequency === 'once') {
-    if (!s.run_at_date) return `Once${atText}`
-    return `Once on ${at ? at.date : s.run_at_date}${atText}`
+    if (!s.run_at_date) return clock ? timed('Once at {time}') : t('Once')
+    return timed(clock ? 'Once on {date} at {time}' : 'Once on {date}').replace('{date}', at ? at.date : s.run_at_date)
   }
-  if (s.frequency === 'monthly') return `Monthly on day ${s.day_of_month}${atText}`
+  if (s.frequency === 'monthly') {
+    return timed(clock ? 'Monthly on day {day} at {time}' : 'Monthly on day {day}').replace('{day}', String(s.day_of_month))
+  }
   if (s.frequency === 'weekly') {
-    if (!s.days_of_week?.length) return `Weekly${atText}`
+    if (!s.days_of_week?.length) return clock ? timed('Weekly at {time}') : t('Weekly')
     const shift = at ? at.dayShift : 0
     const days = s.days_of_week
       .map(d => {
@@ -174,10 +177,10 @@ export function cadenceSummary(s: Schedule, now: number = Date.now()): string {
         return { order: moved, name: WEEK[moved] }
       })
       .sort((a, b) => a.order - b.order)
-      .map(d => capitalise(d.name))
-    return `Weekly on ${days.join(', ')}${atText}`
+      .map(d => weekdayWord(d.name, d.order))
+    return timed(clock ? 'Weekly on {days} at {time}' : 'Weekly on {days}').replace('{days}', () => days.join(', '))
   }
-  return `Every day${atText}`
+  return clock ? timed('Every day at {time}') : t('Every day')
 }
 
 /** One-off row time for the sidebar: "06-14 09:30" in local time. */
@@ -185,6 +188,13 @@ export function oneOffWhen(s: Schedule, now: number = Date.now()): string {
   const at = localAt(s, now)
   if (!at) return `${s.run_at_date?.slice(5) ?? ''} ${s.daily_time_utc}`.trim()
   return `${at.date.slice(5)} ${scheduleClock(s, now)}`
+}
+
+/** A weekday as the interface language abbreviates it; an unknown value stays as stored. */
+function weekdayWord(day: string, order: number): string {
+  if (order >= WEEK.length || formatLocale.value.startsWith('en')) return capitalise(day)
+  // 1 January 2024 was a Monday.
+  return new Date(Date.UTC(2024, 0, 1 + order)).toLocaleDateString(formatLocale.value, { weekday: 'short', timeZone: 'UTC' })
 }
 
 function capitalise(day: string): string {

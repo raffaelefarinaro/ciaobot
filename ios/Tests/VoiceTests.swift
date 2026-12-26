@@ -380,6 +380,12 @@ final class VoiceTests: XCTestCase {
         XCTAssertEqual(VoiceBridge.listenLanguage(body), "it-IT")
         XCTAssertEqual(VoiceBridge.listenLanguage(body.merging(["continuous": true]) { _, new in new }), "it-IT")
         XCTAssertNil(VoiceBridge.listenLanguage(["continuous": "true"]))
+        let manual = body.merging(["manual": true]) { _, new in new }
+        XCTAssertEqual(VoiceBridge.listenLanguage(manual), "it-IT")
+        XCTAssertTrue(VoiceBridge.manual(manual))
+        XCTAssertFalse(VoiceBridge.manual(body))
+        XCTAssertNil(VoiceBridge.listenLanguage(["manual": "true"]))
+        XCTAssertNil(VoiceBridge.listenLanguage(manual.merging(["continuous": true]) { _, new in new }))
         XCTAssertEqual(VoiceBridge.listenLanguage(["op": "listen", "id": "turn"]), "auto")
         XCTAssertNil(VoiceBridge.listenLanguage(body.merging(["recognizer": "apple"]) { _, new in new }))
         XCTAssertNil(VoiceBridge.listenLanguage(["op": "listen", "id": "turn", "language": 1]))
@@ -493,6 +499,60 @@ final class VoiceTests: XCTestCase {
             XCTAssertEqual(gate.consume(at: chat, conversational: true), monitored)
             XCTAssertFalse(gate.consume(at: chat, conversational: true))
         }
+    }
+
+    func testRefusedListenTellsThePageToAskForATap() {
+        let detail = VoiceBridge.refusal("turn")
+        XCTAssertEqual(detail["id"], "turn")
+        XCTAssertEqual(detail["type"], "error")
+        XCTAssertEqual(detail["reason"], "activation")
+    }
+
+    func testManualTurnNeverAuthorizesTheNextOneOrASpokenInterruption() {
+        let now = Date()
+        var gate = VoiceActivation()
+        gate.record(now: now)
+        // The bridge passes `conversational: false` for a manual turn.
+        XCTAssertTrue(gate.consume(conversational: false, now: now))
+        gate.completed("final", text: "Hello", now: now)
+        XCTAssertFalse(gate.canMonitor(now: now))
+        XCTAssertFalse(gate.consume(conversational: false, now: now))
+        gate.record(now: now)
+        XCTAssertTrue(gate.consume(conversational: false, now: now))
+    }
+
+    func testWordsInAManualTurnAllowOneMoreManualRecording() {
+        let now = Date()
+        var gate = VoiceActivation()
+        gate.record(now: now)
+        XCTAssertTrue(gate.consume(manual: true, now: now))
+        XCTAssertFalse(gate.consume(manual: true, now: now), "Nothing was said yet")
+        gate.record(now: now)
+        XCTAssertTrue(gate.consume(manual: true, now: now))
+        gate.completed("final", text: "", now: now)
+        XCTAssertFalse(gate.canListenAgain(now: now))
+        gate.record(now: now)
+        XCTAssertTrue(gate.consume(manual: true, now: now))
+        gate.completed("final", text: "hello", now: now)
+        // The answer plays, or is skipped, before the next turn.
+        gate.interrupt("stop")
+        gate.completed("end", now: now)
+        XCTAssertFalse(gate.canMonitor(now: now), "It never allows listening during playback")
+        XCTAssertFalse(gate.canListenAgain(now: now.addingTimeInterval(1801)))
+        let later = now.addingTimeInterval(1200)
+        XCTAssertTrue(gate.consume(manual: true, now: later))
+        XCTAssertFalse(gate.consume(manual: true, now: later))
+        for revoke in [{ $0.endConversation() }, { $0.clear() }, { $0.interrupt("cancel") }] as [(inout VoiceActivation) -> Void] {
+            gate.record(now: now)
+            XCTAssertTrue(gate.consume(manual: true, now: now))
+            gate.completed("final", text: "hello", now: now)
+            revoke(&gate)
+            XCTAssertFalse(gate.canListenAgain(now: now))
+        }
+        gate.record(now: now)
+        XCTAssertTrue(gate.consume(manual: true, now: now))
+        gate.completed("final", text: "hello", now: now)
+        XCTAssertFalse(gate.consume(conversational: true, now: now), "Nor hands-free capture")
     }
 
     func testVoiceActivationNeedsOneGestureAndARealTranscript() {

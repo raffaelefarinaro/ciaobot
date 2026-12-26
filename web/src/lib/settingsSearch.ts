@@ -100,6 +100,13 @@ export function settingsControls(mac: MacAppSettings | null): SearchIndex {
     index[id].push(['Ask Ciao to write one', `#${id} .settings-card-header-actions .set-link`])
   }
   for (const [id, rows] of Object.entries(detailControls.value?.rows() ?? {})) index[id].push(...rows)
+  // Aliases match in the interface language too; the English words keep working.
+  for (const rows of Object.values(index)) {
+    for (const row of rows) {
+      const words = row[2] && t(row[2])
+      if (words && words !== row[2]) row[2] += ` ${words}`
+    }
+  }
   return index
 }
 

@@ -9,6 +9,7 @@
  * same row while following the default keeps following it (nothing is
  * pinned); once a model is pinned, one last row offers the way back.
  */
+import { t } from '../i18n'
 import {
   displayedModel,
   modelName,
@@ -73,7 +74,7 @@ export function newChatModelView(
       key: FOLLOW_DEFAULT_SECTION,
       label: '',
       models: [FOLLOW_DEFAULT_KEY],
-      modelLabels: { [FOLLOW_DEFAULT_KEY]: `Use workspace default (${providerModelLabel(response, fallback.provider, fallback.model)})` },
+      modelLabels: { [FOLLOW_DEFAULT_KEY]: t('Use workspace default ({model})').replace('{model}', () => providerModelLabel(response, fallback.provider, fallback.model)) },
     })
   }
   return {

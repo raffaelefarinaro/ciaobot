@@ -1,3 +1,4 @@
+import { t } from '../i18n'
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { api } from '../lib/api'
@@ -155,7 +156,7 @@ export const useEntityTypesStore = defineStore('entityTypes', () => {
       loadedWorkspace.value = workspace
     } catch (e) {
       if (seq !== requestSeq) return
-      loadError.value = apiErrorMessage(e, 'Could not load categories')
+      loadError.value = apiErrorMessage(e, t('Could not load categories'))
     } finally {
       if (seq === requestSeq) loading.value = false
     }
@@ -194,7 +195,7 @@ export const useEntityTypesStore = defineStore('entityTypes', () => {
       loadedWorkspace.value = workspace
       return true
     } catch (e) {
-      error.value = apiErrorMessage(e, 'Could not save categories')
+      error.value = apiErrorMessage(e, t('Could not save categories'))
       return false
     } finally {
       saving.value = false

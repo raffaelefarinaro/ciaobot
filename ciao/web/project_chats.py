@@ -1891,6 +1891,7 @@ class ProjectChatManager:
         # already-queued follow-ups) may finish, but idle chats must not start
         # new turns or the server could race a fresh provider request.
         self._restart_draining = False
+        self._spoken_sends: dict[tuple[str, str], None] = {}
         # Which operation owns the drain, when one was claimed rather than
         # requested by a Settings restart. Only the owner may cancel it, so a
         # child process cannot reopen admission under newer work. Empty means
@@ -7266,6 +7267,7 @@ class ProjectChatManager:
             canonical_doc=canonical_doc,
             workspace_vault_root=self._workspace_vault_display(workspace),
             unattended=unattended,
+            spoken=not unattended and self._is_spoken_turn(chat),
             handover=handover,
             include_stable=include_stable,
             linked_repo_block=repo_block,
@@ -8198,6 +8200,22 @@ class ProjectChatManager:
     def get_active_stream(self, chat_id: str) -> ChatStream | None:
         """Return the in-flight ChatStream for this chat, if any."""
         return self._broker.get(chat_id)
+
+    def note_spoken_send(self, chat_id: str, send_id: str) -> None:
+        """Remember that voice mode sent this message, so its turn can say so.
+
+        Kept in memory: a queued send that outlives a restart only loses the
+        hint that its reply is read aloud.
+        """
+        self._spoken_sends[(chat_id, send_id)] = None
+        while len(self._spoken_sends) > 256:
+            del self._spoken_sends[next(iter(self._spoken_sends))]
+
+    def _is_spoken_turn(self, chat: ChatInfo) -> bool:
+        """True when the chat's newest user turn came from voice mode."""
+        recorded = chat.user_turn_send_ids.get(str(chat.user_turn_count - 1), [])
+        send_ids = [recorded] if isinstance(recorded, str) else recorded
+        return any((chat.chat_id, send_id) in self._spoken_sends for send_id in send_ids)
 
     def has_pending_send(self, chat_id: str, send_id: str) -> bool:
         """True when a live or parked queue entry holds this client send id."""

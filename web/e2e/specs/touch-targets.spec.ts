@@ -381,7 +381,7 @@ async function checkTerminalPane(page: Page, afterOpen?: () => Promise<void>): P
   // The row is measured on its own: all nine keys are there, so the check
   // cannot pass on a zero-sized row.
   const row = await measure(page, '.terminal-pane .tp-keys')
-  expect(row.total, 'the key row has nine buttons').toBe(9)
+  expect(row.total, 'the key row has ten buttons').toBe(10)
   expect(row.bad, `keys under ${TOUCH_MIN}px:\n${row.bad.join('\n')}`).toEqual([])
 
   const pair = await measure(page, '.terminal-pane')

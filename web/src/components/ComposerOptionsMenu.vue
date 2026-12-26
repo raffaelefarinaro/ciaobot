@@ -177,8 +177,8 @@ const dictationTitle = computed(() => {
 
 const runningDetail = computed(() => {
   const parts: string[] = []
-  if (props.runningAgents) parts.push(props.runningAgents === 1 ? '1 agent' : `${props.runningAgents} agents`)
-  if (props.runningShells) parts.push(props.runningShells === 1 ? '1 shell' : `${props.runningShells} shells`)
+  if (props.runningAgents) parts.push(props.runningAgents === 1 ? t('1 agent') : t('{n} agents').replace('{n}', String(props.runningAgents)))
+  if (props.runningShells) parts.push(props.runningShells === 1 ? t('1 shell') : t('{n} shells').replace('{n}', String(props.runningShells)))
   return parts.join(' · ')
 })
 </script>

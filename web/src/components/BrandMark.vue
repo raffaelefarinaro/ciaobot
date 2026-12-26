@@ -2,8 +2,8 @@
   <button
     type="button"
     class="brand"
-    :title="refreshing ? 'Reloading...' : 'Click to reload the latest app build'"
-    aria-label="Reload Ciaobot"
+    :title="refreshing ? t('Reloading...') : t('Click to reload the latest app build')"
+    :aria-label="t('Reload Ciaobot')"
     :aria-busy="refreshing"
     @pointerenter="move(1)"
     @pointerleave="move(0)"
@@ -20,6 +20,7 @@
 // closes the C into a ring; leaving opens it again from wherever it got to, so
 // the motion can be stopped midway and reversed.
 import { onBeforeUnmount, ref } from 'vue'
+import { t } from '../i18n'
 import CiaoMark from './CiaoMark.vue'
 
 // Share of the remaining distance covered per frame: slow enough to read as a

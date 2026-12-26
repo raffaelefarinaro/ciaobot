@@ -23,7 +23,7 @@ import {
 import { scheduleCardFromResult, type ScheduleCardRef } from './scheduleCard'
 
 export function runInput(threadId: string, { text, ...ciao }: {
-  text: string; send_id: string; images?: string[]; mode?: 'queue'; origin?: 'retry'; entry_id?: string
+  text: string; send_id: string; images?: string[]; mode?: 'queue'; origin?: 'retry'; entry_id?: string; voice?: true
 }): RunAgentInput {
   return {
     protocolVersion: PROTOCOL_VERSION,
@@ -426,7 +426,7 @@ export function conversationReducer({
         // The card keeps its bounded steps; step_count stays the full count.
         msgs.push({
           role: 'system',
-          content: subagentTitle(entry.card),
+          content: subagentTitle(entry.card, english => english),
           timestamp: now,
           tool_name: '_subagent',
           ...(revision && !entry.workflow_tool_use_id && {
@@ -559,7 +559,7 @@ export function conversationReducer({
           }
         }
         msgs.splice(owner + 1, 0, {
-          role: 'system', tool_name: '_subagent', subagent: card, content: subagentTitle(card),
+          role: 'system', tool_name: '_subagent', subagent: card, content: subagentTitle(card, english => english),
           timestamp: msgs[owner].timestamp, workflow_tool_use_id: workflowId,
           ...(slot != null && { i: slot, run_row: ordinal }),
         })

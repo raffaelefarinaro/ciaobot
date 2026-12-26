@@ -45,11 +45,11 @@ private struct ChatTimeline<Intent: WidgetTargetIntent>: AppIntentTimelineProvid
     }
 
     private func sample() -> ChatEntry {
-        var content = WidgetContent(status: .ready, workspace: "Work", rows: [
-            .init(id: "review", title: "Review release notes", section: .needsYou, project: "Release"),
-            .init(id: "summary", title: "Summarise this week's inbox", section: .unread, project: "Inbox"),
-            .init(id: "index", title: "Index project files", section: .working, project: "Docs"),
-            .init(id: "roadmap", title: "Roadmap notes", section: .earlier, project: "Planning"),
+        var content = WidgetContent(status: .ready, workspace: tr("Work"), rows: [
+            .init(id: "review", title: tr("Review release notes"), section: .needsYou, project: tr("Release")),
+            .init(id: "summary", title: tr("Summarise this week's inbox"), section: .unread, project: tr("Inbox")),
+            .init(id: "index", title: tr("Index project files"), section: .working, project: tr("Docs")),
+            .init(id: "roadmap", title: tr("Roadmap notes"), section: .earlier, project: tr("Planning")),
         ])
         content.attention = 2
         if taskPreview { content.tasks = .example }
@@ -65,7 +65,7 @@ private struct ChatWidgetView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            GlanceHeader("Chats", source: entry.source ?? "", accent: accent)
+            GlanceHeader(tr("Chats"), source: entry.source ?? "", accent: accent)
                 .layoutPriority(1)
             if entry.content.status == .ready {
                 switch family {
@@ -77,9 +77,9 @@ private struct ChatWidgetView: View {
                     VStack(spacing: 8) {
                         Divider()
                         HStack {
-                            if let count = entry.content.attention { Text(ChatGlanceWords.attention(count)).font(.caption2).foregroundStyle(.secondary).lineLimit(1) }
+                            if let count = entry.content.attention { Text(ChatGlanceWords.attention(count)).font(.caption2).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8) }
                             Spacer(minLength: 3)
-                            if let key = entry.routeKey { Link("New chat", destination: WidgetLink.newChat(key).url).font(.caption.weight(.semibold)).foregroundStyle(.primary) }
+                            if let key = entry.routeKey { Link(tr("New chat"), destination: WidgetLink.newChat(key).url).font(.caption.weight(.semibold)).foregroundStyle(.primary) }
                         }
                     }
                     .fixedSize(horizontal: false, vertical: true)
@@ -88,7 +88,7 @@ private struct ChatWidgetView: View {
             } else {
                 Spacer(minLength: 0)
                 Text(statusText).font(.headline)
-                Text("Open Ciaobot").font(.caption.weight(.semibold)).foregroundStyle(accent)
+                Text(tr("Open Ciaobot")).font(.caption.weight(.semibold)).foregroundStyle(accent)
                 Spacer(minLength: 0)
             }
         }
@@ -109,14 +109,14 @@ private struct ChatWidgetView: View {
             if row.section != .earlier {
                 HStack(spacing: 6) {
                     glyph(row.section)
-                    Text(row.section.heading).font(.caption.monospaced()).foregroundStyle(row.section == .needsYou ? accent : Color.secondary)
+                    Text(row.section.heading).font(.caption.monospaced()).lineLimit(1).minimumScaleFactor(0.8).foregroundStyle(row.section == .needsYou ? accent : Color.secondary)
                 }
             }
             Text(row.title).font(.headline).lineLimit(2).privacySensitive()
             projectLabel(row)
             Spacer(minLength: 0)
         } else {
-            Text("New chat").font(.headline)
+            Text(tr("New chat")).font(.headline)
             Spacer(minLength: 0)
         }
     }
@@ -134,7 +134,7 @@ private struct ChatWidgetView: View {
             if let first = entry.content.rows.first {
                 mediumRow(first).fixedSize(horizontal: false, vertical: true)
             } else {
-                Text("No open chats").foregroundStyle(.secondary)
+                Text(tr("No open chats")).foregroundStyle(.secondary)
             }
             Color.clear.frame(height: 0)
         }
@@ -178,7 +178,7 @@ private struct ChatWidgetView: View {
                 }
             }
             if !entry.content.workingKnown {
-                Text("working status unavailable").font(.caption2.monospaced()).foregroundStyle(.secondary)
+                Text(tr("working status unavailable")).font(.caption2.monospaced()).foregroundStyle(.secondary)
             }
         }
     }
@@ -257,10 +257,10 @@ private struct ChatWidgetView: View {
 
     private var statusText: String {
         switch entry.content.status {
-        case .closed: return "Ciaobot is closed"
-        case .connecting: return "Waiting for connection"
-        case .signedOut: return "Sign in to see chats"
-        case .unavailable, .stale, .ready: return "Chat status unavailable"
+        case .closed: return tr("Ciaobot is closed")
+        case .connecting: return tr("Waiting for connection")
+        case .signedOut: return tr("Sign in to see chats")
+        case .unavailable, .stale, .ready: return tr("Chat status unavailable")
         }
     }
 }
@@ -304,7 +304,7 @@ private struct CiaobotTaskWidget: Widget {
     var body: some WidgetConfiguration {
         AppIntentConfiguration(kind: TaskGlance.kind, intent: WidgetTaskIntent.self, provider: ChatTimeline<WidgetTaskIntent>(taskPreview: true)) { entry in
             let tasks = entry.content.tasks
-            TaskGlanceView(tasks, source: entry.source ?? "", message: entry.content.status == .signedOut ? "Sign in to see tasks" : "Open Ciaobot to see tasks", workspaceColor: entry.content.color) { id in
+            TaskGlanceView(tasks, source: entry.source ?? "", message: entry.content.status == .signedOut ? tr("Sign in to see tasks") : tr("Open Ciaobot to see tasks"), workspaceColor: entry.content.color) { id in
                 guard tasks != nil, let key = entry.routeKey else { return nil }
                 return WidgetLink.tasks(id, key).url
             }

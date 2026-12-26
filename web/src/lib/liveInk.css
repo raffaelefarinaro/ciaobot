@@ -36,42 +36,12 @@
   }
   .live-ink > span { color: var(--fg); }
   .live-ink-active::placeholder { color: transparent !important; }
-  .live-ink .speech-caret {
-    display: inline-flex;
-    position: relative;
-    vertical-align: middle;
-    align-items: center;
-    height: min(1lh, 20px);
-    gap: 2px;
-    margin-inline: 5px 4px;
-    padding-inline: 8px;
-    border-radius: 999px;
-    background: var(--accent);
-    color: var(--on-accent);
-    direction: ltr;
-  }
+  .live-ink .speech-caret { margin-inline: 5px 4px; }
   .live-ink .speech-caret::before {
     content: '';
     position: absolute;
     inset: 1px auto 1px -5px;
     background: var(--accent);
     width: 2px;
-  }
-  .live-ink .speech-caret i {
-    width: 2px;
-    background: currentColor;
-    border-radius: 2px;
-  }
-  @media (prefers-reduced-motion: no-preference) {
-    .live-ink .speech-caret i { transition: height 90ms ease-out; }
-  }
-  .live-ink .speech-caret::after {
-    content: attr(data-elapsed);
-    margin-left: 3px;
-    font-size: 12px;
-    line-height: 1;
-    font-weight: 650;
-    font-variant-numeric: tabular-nums;
-    letter-spacing: normal;
   }
 }

@@ -35,12 +35,12 @@ onMounted(ensureCapabilities)
 
 function safeTerminalError(reason: unknown): string {
   switch (reason) {
-    case 'not_on_host': return 'Opening a terminal is only available on the computer running Ciaobot.'
-    case 'unavailable_headless': return 'Ciaobot cannot open a terminal without a desktop session.'
-    case 'no_terminal_found': return 'No supported terminal app was found on the computer running Ciaobot.'
-    case 'unsupported_platform': return 'Opening a terminal is not supported on this operating system.'
-    case 'not_applicable': return 'This update is no longer needed.'
-    default: return 'Could not open a terminal. Please try again.'
+    case 'not_on_host': return t('Opening a terminal is only available on the computer running Ciaobot.')
+    case 'unavailable_headless': return t('Ciaobot cannot open a terminal without a desktop session.')
+    case 'no_terminal_found': return t('No supported terminal app was found on the computer running Ciaobot.')
+    case 'unsupported_platform': return t('Opening a terminal is not supported on this operating system.')
+    case 'not_applicable': return t('This update is no longer needed.')
+    default: return t('Could not open a terminal. Please try again.')
   }
 }
 
@@ -55,7 +55,7 @@ async function launch() {
     done.value = result.launched
   } catch (e) {
     const reason = errorPayload(e)?.reason
-    error.value = props.safeErrors ? safeTerminalError(reason) : apiErrorMessage(e, 'Could not open a terminal.')
+    error.value = props.safeErrors ? safeTerminalError(reason) : apiErrorMessage(e, t('Could not open a terminal.'))
     if (reason === 'not_applicable') emit('not-applicable')
   } finally {
     pending.value = false

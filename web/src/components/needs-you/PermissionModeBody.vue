@@ -23,7 +23,7 @@ const chat = computed(() => store.chats.find(c => c.chat_id === props.chatId))
 const bodyEl = ref<HTMLElement | null>(null)
 
 function labelFor(mode: unknown): string {
-  return isBridgeMode(mode) ? modeLabel(mode) : 'unknown'
+  return isBridgeMode(mode) ? modeLabel(mode) : t('unknown')
 }
 const nowLabel = computed(() => labelFor(chat.value?.mode))
 const requestedLabel = computed(() => labelFor(props.action.params.mode))

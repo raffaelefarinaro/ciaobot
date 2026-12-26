@@ -128,8 +128,13 @@ export function canReviewSuggestion(entry: ChangeEntry): boolean {
   return entry.status === 'draft' || entry.status === 'ready'
 }
 
-function plural(n: number, one: string, many = `${one}s`): string {
+function plural(n: number, one: string, many: string): string {
   return `${n} ${n === 1 ? one : many}`
+}
+
+/** `one` for a single item, else `many` with its `{n}`. Both arrive translated. */
+function counted(n: number, one: string, many: string): string {
+  return n === 1 ? one : many.replace('{n}', String(n))
 }
 
 function quoted(text: string): string {
@@ -137,12 +142,16 @@ function quoted(text: string): string {
 }
 
 function regionWords(region: string): string {
-  return region === 'profile' ? 'your always-loaded profile' : 'always-loaded memory'
+  return region === 'profile' ? t('your always-loaded profile') : t('always-loaded memory')
 }
 
 function where(entry: ChangeEntry): string {
   if (entry.region) return regionWords(entry.region)
-  return entry.path || entry.target || 'a note'
+  return entry.path || entry.target || t('a note')
+}
+
+function fill(sentence: string, entry: ChangeEntry, place: string): string {
+  return sentence.replace(/\{(quote|place)\}/g, (_, key) => key === 'quote' ? quoted(entry.quote || '') : place)
 }
 
 function capital(text: string): string {
@@ -155,21 +164,25 @@ function capital(text: string): string {
  */
 export function entrySentence(entry: ChangeEntry): string {
   switch (entry.kind) {
-    case 'note-created': return `Created the note ${quoted(entry.title || 'Untitled')}`
+    case 'note-created': return t('Created the note {title}').replace('{title}', () => quoted(entry.title || t('Untitled')))
     case 'memory-remove':
     case 'note-edit': {
       const place = where(entry)
-      return entry.quote ? `Replaced or removed ${quoted(entry.quote)} in ${place}` : `Replaced or removed a line in ${place}`
+      return fill(entry.quote ? t('Replaced or removed {quote} in {place}') : t('Replaced or removed a line in {place}'), entry, place)
     }
     case 'merge':
-      return entry.quote ? `Merged ${quoted(entry.quote)} out of ${where(entry)}` : `Merged a line out of ${where(entry)}`
+      return fill(entry.quote ? t('Merged {quote} out of {place}') : t('Merged a line out of {place}'), entry, where(entry))
     case 'care-step':
     case 'task-closed':
       return capital(entry.text || '')
     case 'skill-suggestion':
-      return entry.target ? `Suggested a change to the ${entry.target} skill` : `Suggested a skill change: ${entry.title || 'untitled'}`
+      return entry.target
+        ? t('Suggested a change to the {skill} skill').replace('{skill}', () => entry.target || '')
+        : t('Suggested a skill change: {title}').replace('{title}', () => entry.title || t('untitled'))
     case 'chat-processed':
-      return entry.title ? `Read the archived chat ${quoted(entry.title)} for memory` : 'Read an archived chat for memory'
+      return entry.title
+        ? t('Read the archived chat {title} for memory').replace('{title}', () => quoted(entry.title || ''))
+        : t('Read an archived chat for memory')
   }
 }
 
@@ -181,15 +194,20 @@ const STATUS_WORDS: Record<string, string> = {
 }
 
 /** Who wrote an undo-log entry, in words; a pass is named by the chat it read when the feed has it. */
-export function writerWords(by: ChangeWriter | undefined, passTitles: Map<string, string> = new Map()): string {
+export function writerWords(
+  by: ChangeWriter | undefined,
+  passTitles: Map<string, string> = new Map(),
+  // The undo draft is read by the model, so it keeps the English words.
+  words: (english: string) => string = t,
+): string {
   if (!by) return ''
   switch (by.kind) {
-    case 'care': return `Workspace care · ${stepName(by.id)}`
+    case 'care': return `${words('Workspace care')} · ${stepName(by.id)}`
     case 'memory_pass': {
       const title = passTitles.get(by.id)
-      return title ? `Memory pass for ${quoted(title)}` : 'Memory pass'
+      return title ? words('Memory pass for {title}').replace('{title}', () => quoted(title)) : words('Memory pass')
     }
-    case 'chat': return 'A chat, with you'
+    case 'chat': return words('A chat, with you')
     default: return by.text
   }
 }
@@ -198,19 +216,19 @@ export function writerWords(by: ChangeWriter | undefined, passTitles: Map<string
 export function entrySource(entry: ChangeEntry, passTitles: Map<string, string> = new Map()): string {
   switch (entry.kind) {
     case 'note-created': return entry.open_path
-      ? 'Confirmed by you · Current file matches saved bytes · Undo unavailable'
-      : 'Confirmed by you · Could not verify current file bytes · Undo unavailable'
+      ? t('Confirmed by you · Current file matches saved bytes · Undo unavailable')
+      : t('Confirmed by you · Could not verify current file bytes · Undo unavailable')
     case 'memory-remove':
     case 'note-edit':
     case 'merge':
       return [writerWords(entry.by, passTitles), entry.why].filter(Boolean).join(' · ')
     case 'care-step':
     case 'task-closed':
-      return `Workspace care · ${stepName(entry.step || '')}`
+      return `${t('Workspace care')} · ${stepName(entry.step || '')}`
     case 'skill-suggestion':
-      return [entry.target ? entry.title : '', STATUS_WORDS[entry.status || ''] || ''].filter(Boolean).join(' · ')
+      return [entry.target ? entry.title : '', t(STATUS_WORDS[entry.status || ''] || '')].filter(Boolean).join(' · ')
     case 'chat-processed':
-      return 'Memory pass'
+      return t('Memory pass')
   }
 }
 
@@ -252,10 +270,10 @@ export function feedDayLabel(day: string): string {
 
 /** "Today", "Yesterday" or "Nov 26" for a `YYYY-MM-DD` day. */
 export function dayLabel(day: string, now: Date = new Date()): string {
-  if (day === localDay(now)) return 'Today'
+  if (day === localDay(now)) return t('Today')
   const yesterday = new Date(now)
   yesterday.setDate(now.getDate() - 1)
-  if (day === localDay(yesterday)) return 'Yesterday'
+  if (day === localDay(yesterday)) return t('Yesterday')
   return feedDayLabel(day)
 }
 
@@ -270,24 +288,24 @@ export function groupTitle(group: ChangeGroup, now: Date = new Date()): string {
   const day = dayLabel(group.date, now)
   if (group.kind === 'care') {
     const at = clockOf(group.at)
-    return `${day} · Workspace care${at ? `, ${at}` : ''}`
+    return `${day} · ${t('Workspace care')}${at ? `, ${at}` : ''}`
   }
   const chats = group.entries.filter(e => e.kind === 'chat-processed').length
-  return chats ? `${day} · ${plural(chats, 'archived chat')}` : day
+  return chats ? `${day} · ${counted(chats, t('1 archived chat'), t('{n} archived chats'))}` : day
 }
 
 /** The quiet count at the right of a group's title. */
 export function groupMeta(group: ChangeGroup): string {
-  const changes = plural(group.entries.length, 'change')
-  return group.kind === 'care' && group.steps ? `${plural(group.steps, 'step')} · ${changes}` : changes
+  const changes = counted(group.entries.length, t('1 change'), t('{n} changes'))
+  return group.kind === 'care' && group.steps ? `${counted(group.steps, t('1 step'), t('{n} steps'))} · ${changes}` : changes
 }
 
 /** The care card's line: what the run's undo-log lines and suggestions add up to; '' for none. */
 export function careRunWords(run: ChangesFeed['care_run']): string {
   if (!run) return ''
   const parts: string[] = []
-  if (run.lines_changed) parts.push(`Changed ${plural(run.lines_changed, 'line')}`)
-  if (run.skill_suggestions) parts.push(plural(run.skill_suggestions, 'skill suggestion'))
+  if (run.lines_changed) parts.push(counted(run.lines_changed, t('Changed 1 line'), t('Changed {n} lines')))
+  if (run.skill_suggestions) parts.push(counted(run.skill_suggestions, t('1 skill suggestion'), t('{n} skill suggestions')))
   return parts.join(' · ')
 }
 
@@ -340,7 +358,7 @@ export function undoSeed(entry: ChangeEntry, options: { pinned: string; undoLogP
   const pinnedIsLog = options.pinned === options.undoLogPath
   const written = [
     `Where: ${entry.region ? `the ciao:${entry.region} region of the workspace guide` : entry.path || entry.target || '(not given)'}`,
-    `Changed by: ${writerWords(entry.by, options.passTitles) || '(not given)'}${entry.date ? `, ${entry.date}` : ''}`,
+    `Changed by: ${writerWords(entry.by, options.passTitles, english => english) || '(not given)'}${entry.date ? `, ${entry.date}` : ''}`,
     `Earlier text: ${entry.quote || '(not given)'}`,
   ]
   if (entry.why) written.push(`Why it was changed: ${entry.why}`)

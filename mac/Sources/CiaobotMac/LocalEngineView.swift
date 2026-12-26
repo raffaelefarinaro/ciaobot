@@ -1,3 +1,4 @@
+import CiaobotWidgetData
 import SwiftUI
 
 /// The local-mode engine screen (#3129 S5b): what the user sees while the
@@ -7,6 +8,7 @@ import SwiftUI
 /// each state shows is `LocalEnginePresentation`.
 @MainActor
 struct LocalEngineView: View {
+    @ObservedObject private var language = InterfaceLanguage.shared
     @ObservedObject var supervisor: EngineSupervisor
     /// The connection's phase and whether a manual retry is still allowed.
     let connection: LocalConnectionModel.Phase
@@ -41,17 +43,17 @@ struct LocalEngineView: View {
                         .fixedSize(horizontal: false, vertical: true)
                     HStack(spacing: 8) {
                         if shown.actions.contains(.tryAgain) {
-                            Button("Try Again", action: onTryAgain)
-                                .accessibilityHint("Tries the engine again.")
+                            Button(tr("Try Again"), action: onTryAgain)
+                                .accessibilityHint(tr("Tries the engine again."))
                         }
                         if shown.actions.contains(.showLog) {
-                            Button("Show Log") { openLog(supervisor.home.logFile) }
-                                .accessibilityHint("Opens the engine log from this launch.")
+                            Button(tr("Show Log")) { openLog(supervisor.home.logFile) }
+                                .accessibilityHint(tr("Opens the engine log from this launch."))
                         }
                         Spacer(minLength: 8)
                         if shown.actions.contains(.connectElsewhere) {
-                            Button("Connect to Another Server…", action: onConnectExternal)
-                                .accessibilityHint("Shows the connection screen for another server. Ciaobot on this Mac is left as it is.")
+                            Button(tr("Connect to Another Server…"), action: onConnectExternal)
+                                .accessibilityHint(tr("Shows the connection screen for another server. Ciaobot on this Mac is left as it is."))
                         }
                     }
                 }
@@ -64,8 +66,8 @@ struct LocalEngineView: View {
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                    Button("Retry Forget saved sign-in", action: onForgetSavedSignIn)
-                        .accessibilityHint("Retries removing the saved sign-in after the session view closes.")
+                    Button(tr("Retry Forget saved sign-in"), action: onForgetSavedSignIn)
+                        .accessibilityHint(tr("Retries removing the saved sign-in after the session view closes."))
                 }
             } else if let forgetMessage {
                 Text(forgetMessage)

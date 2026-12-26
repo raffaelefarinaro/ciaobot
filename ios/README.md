@@ -48,8 +48,8 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
 ## How it works
 
 - **Apple on-device recognition.** `{op: "listen", id, language}` uses the selected
-  language (`auto` uses the device locale for Apple). Conversations and playback
-  interruption detection always use Apple, as does dictation by default.
+  language (`auto` uses the device locale for Apple). Hands-free conversations and
+  playback interruption detection always use Apple, as does dictation by default.
   On iOS 26+, Apple recognition uses SpeechAnalyzer with an
   installed language model. Only microphone permission is required. If the
   model is unavailable, listening reports the affected locale and asks you
@@ -117,7 +117,17 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
   memory and returns only to the same visible page. If iOS interrupts inference,
   the app retries locally once on return. Cancel, navigation and server changes
   discard the take. Force-quitting the app also loses it.
-- **Conversation turns.** After the first words, the native bridge sends
+- **Manual conversation turns.** The page sees `window.ciaoManualVoice = true` and
+  voice mode adds `manual: true` to `listen` by default. The turn uses the dictation
+  model (Fluid or Apple), sends no partial words or `silence` events and has no
+  60-second cap. It ends on `finish`. With `window.ciaoVoiceTurns`, a
+  nonempty final allows one more `manual` recording within 30 minutes, so the page can
+  reopen the microphone after the answer. `cancel`, ending the conversation and any
+  reset revoke it. In the background the listen is refused and the page offers
+  **Resume**. Pressing a `data-voice-hold` button counts as a tap when the finger goes
+  down, so holding records and releasing sends. `manual` and `continuous` cannot be combined. Turn on
+  **Hands-free mode for future conversations** in Voice settings for the turns below.
+- **Hands-free conversation turns.** After the first words, the native bridge sends
   `ciao-voice` events with `{id, type: "silence", text: "3350"}`. `text` is
   the remaining milliseconds whenever the deadline changes, or `"0"` to clear
   it. The page waits 350 ms after the last renewal, then shows a three-second countdown.
@@ -213,6 +223,30 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
   tap when a toast shows, and a selection tick on every button press
   (`installTapHaptics()`; opt a control out with `data-haptic="none"`). One
   gesture plays one haptic: a repeat or trailing tick within 350 ms is dropped.
+
+## Native text and language
+
+Native screens, notifications, widgets and the Share sheet use the language
+chosen in the PWA (Settings → Interface language), else the device's. The page
+reports it through `ciaobotLanguage`; `AppModel.language` then redraws the
+native screens without touching the web views and registers the notification
+categories again.
+
+- Write text as `tr("English text", ["name": value])`, never as a SwiftUI
+  literal: `Text("…")` follows the device's language. Call `tr` when drawing.
+  Keep a reason (`PageFailure`), not its words, in state that outlives a screen.
+- Translations are in `../mac/Localization`, shared with the Mac app: the
+  English text is the key, with the same keys in all five languages.
+- iOS looks up Siri and Shortcuts text itself, in the device's language: titles,
+  descriptions, parameter summaries (`Ask Ciaobot ${message}`) and dialogs
+  (`Sent to %@.`) in `Localizable.strings`, phrases in `App/*.lproj/AppShortcuts.strings`,
+  permission prompts in `App/*.lproj/InfoPlist.strings`.
+- Chat titles and prompts the app writes stay in English: they go to the
+  engine. So does `Preparing Phonon…`, which the page matches.
+
+`python -m pytest tests/test_native_strings.py` from the repository root finds
+missing translations. To look at a language in the Simulator, launch with
+`-AppleLanguages "(de)"`.
 
 ## Not yet
 

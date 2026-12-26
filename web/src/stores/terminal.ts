@@ -1,3 +1,4 @@
+import { t } from '../i18n'
 import { defineStore } from 'pinia'
 import { computed, onScopeDispose, ref, shallowRef } from 'vue'
 import { api } from '../lib/api'
@@ -291,10 +292,10 @@ export const useTerminalStore = defineStore('terminal', () => {
     if (target.value && 'workspace' in target.value && workspaceListAccepted.value
       && !activeSession.value && sessions.value.length === MAX_SESSIONS
       && sessions.value.every((session) => session.exited)) {
-      return 'All four terminal slots are occupied. End a session in this workspace, then try again.'
+      return t('All four terminal slots are occupied. End a session in this workspace, then try again.')
     }
     return globalCapacity.value
-      ? 'All four terminal slots are occupied. End a terminal session in its chat, project, or workspace, then try again.'
+      ? t('All four terminal slots are occupied. End a terminal session in its chat, project, or workspace, then try again.')
       : ''
   })
   const focusOpen = shallowRef<{ token: number; opener: HTMLElement | null } | null>(null)
@@ -351,6 +352,8 @@ export const useTerminalStore = defineStore('terminal', () => {
   let terminalReady = false
   /** True from `ready` until `replay_end`: output frames are the replay, not live output. */
   let replaying = false
+  // The words last shown for a takeover, so a reconnect clears only that message.
+  let takeoverError = ''
   /** Automatic reconnect attempts since the last completed handshake. */
   let reconnectAttempts = 0
   /** When the last valid frame arrived, in milliseconds. */
@@ -526,7 +529,7 @@ export const useTerminalStore = defineStore('terminal', () => {
     if (surface.attached) {
       truncated.value = true
       warning.value =
-        'The retained output was truncated, so the terminal may not show the full screen state.'
+        t('The retained output was truncated, so the terminal may not show the full screen state.')
     }
   }
 
@@ -590,7 +593,7 @@ export const useTerminalStore = defineStore('terminal', () => {
           surface.inflightSince = null
           surface.queued -= chunk.bytes.length
           if (surface.attached && visible.value) {
-            fail('The terminal view could not be written to.')
+            fail(t('The terminal view could not be written to.'))
           }
           return
         }
@@ -639,8 +642,8 @@ export const useTerminalStore = defineStore('terminal', () => {
         surface.inflightSince !== null && Date.now() - surface.inflightSince >= RENDER_STALL_MS
       fail(
         stalled
-          ? RENDER_STALL_MESSAGE
-          : 'The shell is producing output faster than the terminal can show it.',
+          ? t(RENDER_STALL_MESSAGE)
+          : t('The shell is producing output faster than the terminal can show it.'),
       )
       return
     }
@@ -723,7 +726,7 @@ export const useTerminalStore = defineStore('terminal', () => {
       // closed and retried, and it costs the retry budget.
       readyTimer = scheduleTimer(() => {
         if (socket !== ws) return
-        error.value = 'The terminal did not complete its handshake.'
+        error.value = t('The terminal did not complete its handshake.')
         closeSocket()
         handleClose(1006)
       }, READY_TIMEOUT_MS)
@@ -733,14 +736,14 @@ export const useTerminalStore = defineStore('terminal', () => {
       if (socket !== ws) return
       const raw = event.data
       if (typeof raw !== 'string') {
-        fail('The terminal sent a frame this app could not read.')
+        fail(t('The terminal sent a frame this app could not read.'))
         return
       }
       const frame = parseTerminalServerFrame(raw)
       if (!frame) {
         // A frame that does not parse is not a frame to act on, and guessing
         // would move the offset somewhere the engine never was.
-        fail('The terminal sent a frame this app could not read.')
+        fail(t('The terminal sent a frame this app could not read.'))
         return
       }
       // Any valid frame proves the socket is alive.
@@ -757,7 +760,7 @@ export const useTerminalStore = defineStore('terminal', () => {
 
     ws.onerror = () => {
       if (socket !== ws) return
-      if (!error.value) error.value = 'The terminal connection reported an error.'
+      if (!error.value) error.value = t('The terminal connection reported an error.')
     }
   }
 
@@ -767,7 +770,7 @@ export const useTerminalStore = defineStore('terminal', () => {
     switch (frame.type) {
       case 'ready': {
         if (frame.session_id !== activeSession.value?.session_id) {
-          fail('The terminal connected to a different session.')
+          fail(t('The terminal connected to a different session.'))
           return
         }
         // The handshake is complete: the terminal is live, and the retry
@@ -780,7 +783,7 @@ export const useTerminalStore = defineStore('terminal', () => {
         phase.value = 'live'
         // An explicit takeover that connected has no takeover to report. Other
         // errors are left alone: they may describe state this frame does not settle.
-        if (error.value === TAKEOVER_MESSAGE) error.value = ''
+        if (takeoverError && error.value === takeoverError) error.value = ''
         // Only a live terminal is worth keeping alive with a ping: a socket
         // that never got here is closed by the handshake timeout instead.
         startPingTimer()
@@ -792,7 +795,7 @@ export const useTerminalStore = defineStore('terminal', () => {
             // The engine no longer holds the bytes between the client's cursor
             // and its buffer, and does not admit to having lost them: the
             // stream cannot be continued without inventing bytes.
-            fail('The terminal skipped output that never reached this browser.')
+            fail(t('The terminal skipped output that never reached this browser.'))
             return
           }
           // The retained stream starts after the cursor and the engine says
@@ -806,7 +809,7 @@ export const useTerminalStore = defineStore('terminal', () => {
           surface.pendingReset = frame.replay_start
           truncated.value = true
           warning.value =
-            'The retained output was truncated, so the terminal may not show the full screen state.'
+            t('The retained output was truncated, so the terminal may not show the full screen state.')
         }
         if (frame.truncated) truncated.value = true
         break
@@ -822,7 +825,7 @@ export const useTerminalStore = defineStore('terminal', () => {
         // the renderer must not be handed a hole.
         const slice = terminalOutputSlice(frame, surface.shown)
         if (!slice) {
-          fail('The terminal sent output this browser never received.')
+          fail(t('The terminal sent output this browser never received.'))
           return
         }
         // A duplicate carries no new bytes. It is discarded, and it
@@ -885,19 +888,19 @@ export const useTerminalStore = defineStore('terminal', () => {
         return
       case 'origin':
         phase.value = 'error'
-        error.value = 'The engine refused this terminal connection from this origin.'
+        error.value = t('The engine refused this terminal connection from this origin.')
         return
       case 'gone':
         phase.value = 'ended'
-        error.value = 'That terminal session is gone.'
+        error.value = t('That terminal session is gone.')
         return
       case 'takeover':
         phase.value = 'takeover'
-        error.value = TAKEOVER_MESSAGE
+        error.value = takeoverError = t(TAKEOVER_MESSAGE)
         return
       case 'slow':
         phase.value = 'error'
-        error.value = 'The terminal connection was too slow and was closed.'
+        error.value = t('The terminal connection was too slow and was closed.')
         return
       case 'retry':
         void scheduleRetry()
@@ -922,7 +925,7 @@ export const useTerminalStore = defineStore('terminal', () => {
     reconnectAttempts += 1
     if (reconnectAttempts > MAX_AUTO_RECONNECT_ATTEMPTS) {
       phase.value = 'error'
-      error.value = 'The terminal connection could not be re-established.'
+      error.value = t('The terminal connection could not be re-established.')
       return
     }
     phase.value = 'reconnecting'
@@ -1055,7 +1058,7 @@ export const useTerminalStore = defineStore('terminal', () => {
     if ('workspace' in next && (!next.workspace || next.workspace !== next.workspace.trim())) return
     const id = 'chatId' in next ? next.chatId : 'projectId' in next ? next.projectId : next.workspace
     if (!id || !id.trim()) {
-      error.value = 'The terminal needs a chat or a project to run in.'
+      error.value = t('The terminal needs a chat or a project to run in.')
       phase.value = 'error'
       return
     }
@@ -1101,7 +1104,7 @@ export const useTerminalStore = defineStore('terminal', () => {
       if (myScope !== scopeEpoch || myOpen !== openEpoch || !visible.value) return
       const parsed = parseStatus(raw)
       if (!parsed) {
-        error.value = 'The engine did not report a terminal status this app understands.'
+        error.value = t('The engine did not report a terminal status this app understands.')
         phase.value = 'error'
         return
       }
@@ -1140,7 +1143,7 @@ export const useTerminalStore = defineStore('terminal', () => {
       await finishOpen(myScope, myOpen, myInteraction, options.ensureSession === true, listed)
     } catch {
       if (myScope !== scopeEpoch || myOpen !== openEpoch || !visible.value) return
-      error.value = 'The engine could not be asked whether the terminal is available.'
+      error.value = t('The engine could not be asked whether the terminal is available.')
       phase.value = 'error'
     }
   }
@@ -1184,7 +1187,7 @@ export const useTerminalStore = defineStore('terminal', () => {
     reconnectAttempts += 1
     if (reconnectAttempts > MAX_AUTO_RECONNECT_ATTEMPTS) {
       phase.value = 'error'
-      error.value = 'The terminal connection could not be re-established.'
+      error.value = t('The terminal connection could not be re-established.')
       return
     }
     const granted = await acquireGrant()
@@ -1231,7 +1234,7 @@ export const useTerminalStore = defineStore('terminal', () => {
       if (expires === null) {
         unlocked.value = false
         phase.value = 'locked'
-        error.value = 'The engine did not confirm the terminal grant.'
+        error.value = t('The engine did not confirm the terminal grant.')
         return false
       }
       unlocked.value = true
@@ -1240,16 +1243,16 @@ export const useTerminalStore = defineStore('terminal', () => {
       if (myScope !== scopeEpoch || myOpen !== openEpoch || !visible.value) return false
       unlocked.value = false
       phase.value = 'locked'
-      error.value = 'The terminal grant could not be obtained.'
+      error.value = t('The terminal grant could not be obtained.')
       return false
     }
   }
 
   function unavailableMessage(reason: string): string {
     if (reason === 'https_required') {
-      return 'The terminal needs a secure connection. Open the app over HTTPS to use it.'
+      return t('The terminal needs a secure connection. Open the app over HTTPS to use it.')
     }
-    return 'The terminal is not available on this engine right now.'
+    return t('The terminal is not available on this engine right now.')
   }
 
   /**
@@ -1336,8 +1339,8 @@ export const useTerminalStore = defineStore('terminal', () => {
         || (owner && (!visible.value || owner.myOpen !== openEpoch || owner.settlement !== createSettlementEpoch))) return false
       const parsed = parseSessionList(raw)
       if (!parsed) {
-        const message = 'The engine did not report a session list this app understands.'
-        error.value = unconfirmedScopes.has(scopeKey(scope)) ? `${UNCONFIRMED_CREATE} ${message}` : message
+        const message = t('The engine did not report a session list this app understands.')
+        error.value = unconfirmedScopes.has(scopeKey(scope)) ? `${t(UNCONFIRMED_CREATE)} ${message}` : message
         return false
       }
       sessions.value = parsed
@@ -1363,8 +1366,8 @@ export const useTerminalStore = defineStore('terminal', () => {
       // the newer one's error to show.
       if (myScope !== scopeEpoch || myRefresh !== refreshEpoch
         || (owner && (!visible.value || owner.myOpen !== openEpoch || owner.settlement !== createSettlementEpoch))) return false
-      const message = 'The terminal sessions could not be listed.'
-      error.value = unconfirmedScopes.has(scopeKey(scope)) ? `${UNCONFIRMED_CREATE} ${message}` : message
+      const message = t('The terminal sessions could not be listed.')
+      error.value = unconfirmedScopes.has(scopeKey(scope)) ? `${t(UNCONFIRMED_CREATE)} ${message}` : message
       return false
     }
   }
@@ -1418,7 +1421,7 @@ export const useTerminalStore = defineStore('terminal', () => {
       unconfirmed = !session
       if (myScope !== scopeEpoch || myOpen !== openEpoch) return null
       if (!session) {
-        error.value = 'The engine did not report the new session.'
+        error.value = t('The engine did not report the new session.')
         return null
       }
       unconfirmedScopes.delete(scopeKey(scope))
@@ -1452,7 +1455,7 @@ export const useTerminalStore = defineStore('terminal', () => {
         return null
       }
       if (isRefusal(caught)) {
-        error.value = 'The engine refused to start a terminal session.'
+        error.value = t('The engine refused to start a terminal session.')
       } else {
         // The answer never arrived, so whether the session exists is unknown.
         // The request is not repeated: a second POST could start a second
@@ -1547,7 +1550,7 @@ export const useTerminalStore = defineStore('terminal', () => {
       if (myScope !== scopeEpoch) return false
       if (!parseOk(raw)) {
         if (activeSession.value?.session_id !== selectedAtStart) return false
-        error.value = 'The engine did not confirm the end of the session.'
+        error.value = t('The engine did not confirm the end of the session.')
         return false
       }
       // A list started before this confirmed End cannot restore the removed row.
@@ -1565,7 +1568,7 @@ export const useTerminalStore = defineStore('terminal', () => {
       // not the successor's error to show.
       if (myScope !== scopeEpoch) return false
       if (activeSession.value?.session_id !== selectedAtStart) return false
-      error.value = 'The terminal session could not be ended.'
+      error.value = t('The terminal session could not be ended.')
       return false
     } finally {
       ending.value = false
@@ -1584,12 +1587,12 @@ export const useTerminalStore = defineStore('terminal', () => {
   function attachRenderer(next: TerminalRenderer): void {
     const session = activeSession.value
     if (session && next.sessionId !== session.session_id) {
-      error.value = 'The terminal view and the selected session do not match.'
+      error.value = t('The terminal view and the selected session do not match.')
       return
     }
     const known = surfaces.get(next)
     if (known && known.sessionId !== next.sessionId) {
-      error.value = 'A terminal view cannot be reused for another session.'
+      error.value = t('A terminal view cannot be reused for another session.')
       return
     }
     if (renderer === next) return
@@ -1653,17 +1656,17 @@ export const useTerminalStore = defineStore('terminal', () => {
   function sendInput(bytes: Uint8Array): boolean {
     const ws = socket
     if (!ws || ws.readyState !== WebSocket.OPEN || !terminalReady) {
-      error.value = 'The terminal is not connected.'
+      error.value = t('The terminal is not connected.')
       return false
     }
     if (bytes.length > TERMINAL_INPUT_MAX_BYTES) {
-      error.value = 'That input is too large for the terminal.'
+      error.value = t('That input is too large for the terminal.')
       return false
     }
     if (bytes.length === 0) return true
     const frame = JSON.stringify({ type: 'input', data: encodeTerminalBytes(bytes) })
     if (ws.bufferedAmount + frame.length > SEND_BUFFER_MAX_BYTES) {
-      error.value = 'The terminal is not keeping up. Try again in a moment.'
+      error.value = t('The terminal is not keeping up. Try again in a moment.')
       return false
     }
     ws.send(frame)

@@ -33,12 +33,12 @@ private struct TaskProvider: AppIntentTimelineProvider {
     }
     private func load(_ configuration: TasksIntent) async -> TaskEntry {
         let server = ServerEntity.resolve(configuration.server)
-        guard let server else { return TaskEntry(server: nil, glance: nil, message: "Add a server") }
+        guard let server else { return TaskEntry(server: nil, glance: nil, message: tr("Add a server")) }
         do {
             let glance = try await CiaoClient(server: server).taskGlance(workspace: configuration.workspace)
             return TaskEntry(server: server, glance: glance, message: "")
-        } catch CiaoClientError.signedOut { return TaskEntry(server: server, glance: nil, message: "Sign in to see tasks") }
-        catch { return TaskEntry(server: server, glance: nil, message: "Task board unavailable") }
+        } catch CiaoClientError.signedOut { return TaskEntry(server: server, glance: nil, message: tr("Sign in to see tasks")) }
+        catch { return TaskEntry(server: server, glance: nil, message: tr("Task board unavailable")) }
     }
 }
 struct TasksWidget: Widget {

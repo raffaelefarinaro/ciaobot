@@ -106,6 +106,51 @@ final class FluidSpeechAssetsTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: parent.path), [])
     }
 
+    func testMetadataChangeKeepsInstallWhileChangedContentsRetireIt() async throws {
+        let store = await makeStore { _, target, _ in try Data("abc".utf8).write(to: target) }
+        await store.download()?.value
+        let license = root.appendingPathComponent("LICENSE")
+        let installed = store.generation
+        let url = { await Task.detached { store.installedURL }.value }
+
+        XCTAssertEqual(chmod(license.path, 0o600), 0)
+        XCTAssertEqual(store.status["state"] as? String, "checking")
+        XCTAssertEqual(store.status["engine"] as? String, "fluid")
+        let kept = await url()
+        XCTAssertEqual(kept?.path, root.path)
+        XCTAssertEqual(store.status["state"] as? String, "installed")
+        XCTAssertEqual(store.generation, installed)
+
+        // The first off-main read waits for the check that it starts.
+        XCTAssertEqual(chmod(license.path, 0o644), 0)
+        let waited = await url()
+        XCTAssertEqual(waited?.path, root.path)
+
+        try Data("bad".utf8).write(to: license)
+        let damaged = await url()
+        XCTAssertNil(damaged)
+        XCTAssertEqual(store.status["state"] as? String, "error")
+        XCTAssertEqual(store.status["engine"] as? String, "apple")
+        XCTAssertGreaterThan(store.generation, installed)
+    }
+
+    func testDroppedConnectionsRetryButOtherFailuresAndCancellationDoNot() async throws {
+        var calls = 0
+        try await FluidSpeechAssets.retrying(pause: .zero) {
+            calls += 1
+            if calls < 3 { throw URLError(.networkConnectionLost) }
+        }
+        XCTAssertEqual(calls, 3)
+        for (code, expected) in [(URLError.Code.networkConnectionLost, 3), (.badServerResponse, 1), (.cancelled, 1)] {
+            calls = 0
+            do {
+                try await FluidSpeechAssets.retrying(pause: .zero) { calls += 1; throw URLError(code) }
+                XCTFail("expected a failure")
+            } catch { XCTAssertEqual((error as? URLError)?.code, code) }
+            XCTAssertEqual(calls, expected)
+        }
+    }
+
     func testOnlyInitiatingServerCanCancelItsCurrentTransfer() async throws {
         let owner = UUID(), other = UUID()
         let store = await makeStore { _, _, _ in try await Task.sleep(for: .seconds(30)) }

@@ -16,14 +16,14 @@ struct ChatsEntry: TimelineEntry {
     static func sample(server: Server, now: Date = .now) -> ChatsEntry {
         func ago(_ minutes: Double) -> String { ISO8601DateFormatter().string(from: now.addingTimeInterval(-minutes * 60)) }
         let chats = [
-            ChatSummary(chatID: "a", title: "Approve the Q1 planning note", workspace: "Work", lastActivityAt: ago(4), unread: false, needsInput: true, project: "Planning", workspaceColor: "amber"),
-            ChatSummary(chatID: "b", title: "Weekly sales report", workspace: "Work", lastActivityAt: ago(1), unread: false, needsInput: false, project: "Reports", workspaceColor: "amber"),
-            ChatSummary(chatID: "c", title: "Summarise this week's inbox", workspace: "Personal", lastActivityAt: ago(52), unread: true, needsInput: false, project: "Inbox", workspaceColor: "cyan"),
-            ChatSummary(chatID: "d", title: "Daily Turkish practice - Nov 13", workspace: "Personal", lastActivityAt: ago(60 * 9), unread: false, needsInput: false, project: "Turkish", workspaceColor: "cyan"),
-            ChatSummary(chatID: "e", title: "Daily Turkish practice - Nov 12", workspace: "Personal", lastActivityAt: ago(60 * 33), unread: false, needsInput: false, project: "Turkish", workspaceColor: "cyan"),
-            ChatSummary(chatID: "f", title: "Draft the launch email", workspace: "Work", lastActivityAt: ago(60 * 50), unread: false, needsInput: false, project: "Launch", workspaceColor: "amber"),
-            ChatSummary(chatID: "g", title: "Daily Turkish practice - Nov 11", workspace: "Personal", lastActivityAt: ago(60 * 57), unread: false, needsInput: false, project: "Turkish", workspaceColor: "cyan"),
-            ChatSummary(chatID: "h", title: "Book the Lisbon flights", workspace: "Personal", lastActivityAt: ago(60 * 80), unread: false, needsInput: false, project: "Travel", workspaceColor: "cyan"),
+            ChatSummary(chatID: "a", title: tr("Approve the Q1 planning note"), workspace: tr("Work"), lastActivityAt: ago(4), unread: false, needsInput: true, project: tr("Planning"), workspaceColor: "amber"),
+            ChatSummary(chatID: "b", title: tr("Weekly sales report"), workspace: tr("Work"), lastActivityAt: ago(1), unread: false, needsInput: false, project: tr("Reports"), workspaceColor: "amber"),
+            ChatSummary(chatID: "c", title: tr("Summarise this week's inbox"), workspace: tr("Personal"), lastActivityAt: ago(52), unread: true, needsInput: false, project: tr("Inbox"), workspaceColor: "cyan"),
+            ChatSummary(chatID: "d", title: tr("Daily Turkish practice") + " - 13", workspace: tr("Personal"), lastActivityAt: ago(60 * 9), unread: false, needsInput: false, project: tr("Turkish"), workspaceColor: "cyan"),
+            ChatSummary(chatID: "e", title: tr("Daily Turkish practice") + " - 12", workspace: tr("Personal"), lastActivityAt: ago(60 * 33), unread: false, needsInput: false, project: tr("Turkish"), workspaceColor: "cyan"),
+            ChatSummary(chatID: "f", title: tr("Draft the launch email"), workspace: tr("Work"), lastActivityAt: ago(60 * 50), unread: false, needsInput: false, project: tr("Launch"), workspaceColor: "amber"),
+            ChatSummary(chatID: "g", title: tr("Daily Turkish practice") + " - 11", workspace: tr("Personal"), lastActivityAt: ago(60 * 57), unread: false, needsInput: false, project: tr("Turkish"), workspaceColor: "cyan"),
+            ChatSummary(chatID: "h", title: tr("Book the Lisbon flights"), workspace: tr("Personal"), lastActivityAt: ago(60 * 80), unread: false, needsInput: false, project: tr("Travel"), workspaceColor: "cyan"),
         ]
         return ChatsEntry(date: now, state: .feed(server, ChatTiers.tiered(chats, working: ["b"]), attention: 2, updatedAt: now, live: true))
     }
@@ -57,18 +57,18 @@ struct ChatsWidgetView: View {
     @ViewBuilder private var home: some View {
         switch entry.state {
         case .noServer:
-            Message(symbol: "qrcode.viewfinder", title: "Add a server", detail: "Open Ciaobot to connect.", url: DeepLink.addServer.url)
+            Message(symbol: "qrcode.viewfinder", title: tr("Add a server"), detail: tr("Open Ciaobot to connect."), url: DeepLink.addServer.url)
         case .signedOut(let server):
-            Message(symbol: "person.crop.circle.badge.exclamationmark", title: "Signed out", detail: "Sign in to \(server.label) in Ciaobot.", url: DeepLink.open.url)
+            Message(symbol: "person.crop.circle.badge.exclamationmark", title: tr("Signed out"), detail: tr("Sign in to {server} in Ciaobot.", ["server": server.label]), url: DeepLink.open.url)
         case .unavailable(let server):
-            Message(symbol: "wifi.exclamationmark", title: "Can't reach \(server.label)", detail: "Chats show here when it's back.", url: DeepLink.open.url)
+            Message(symbol: "wifi.exclamationmark", title: tr("Can't reach {server}", ["server": server.label]), detail: tr("Chats show here when it's back."), url: DeepLink.open.url)
         case .feed(let server, let rows, let attention, let updatedAt, let live):
             VStack(alignment: .leading, spacing: 0) {
-                GlanceHeader("Chats", source: server.label, accent: WorkspaceAccent.color(rows.first?.chat.workspaceColor, scheme: scheme))
+                GlanceHeader(tr("Chats"), source: server.label, accent: WorkspaceAccent.color(rows.first?.chat.workspaceColor, scheme: scheme))
                     .padding(.bottom, family == .systemLarge ? 12 : 8)
                 if rows.isEmpty {
                     Spacer(minLength: 0)
-                    Text("No open chats")
+                    Text(tr("No open chats"))
                         .font(.subheadline)
                         .foregroundStyle(Color("MutedInkColor"))
                     Spacer(minLength: 0)
@@ -84,10 +84,10 @@ struct ChatsWidgetView: View {
                 if family != .systemSmall {
                     Divider().padding(.vertical, 3)
                     HStack {
-                        if !live { Text(updatedAt, style: .relative).accessibilityLabel("Last updated") }
-                        else { Text(ChatGlanceWords.attention(attention)).lineLimit(1) }
+                        if !live { Text(updatedAt, style: .relative).environment(\.locale, NativeLanguage.locale).accessibilityLabel(tr("Last updated")) }
+                        else { Text(ChatGlanceWords.attention(attention)).lineLimit(1).minimumScaleFactor(0.8) }
                         Spacer(minLength: 3)
-                        Link("New chat", destination: DeepLink.newChat(server: server.id).url)
+                        Link(tr("New chat"), destination: DeepLink.newChat(server: server.id).url)
                             .font(.caption.weight(.semibold)).foregroundStyle(.primary)
                     }.font(.caption2).foregroundStyle(.secondary)
                 }
@@ -111,9 +111,9 @@ struct ChatsWidgetView: View {
     /// its words and drops the rest: "2 need you", "1 working".
     private var accessoryWords: String {
         let c = counts
-        if c.needsYou + c.unread > 0 { return "\(c.needsYou + c.unread) need you" }
-        if c.working > 0 { return "\(c.working) working" }
-        return "All clear"
+        if c.needsYou + c.unread > 0 { return tr("{n} need you", ["n": c.needsYou + c.unread]) }
+        if c.working > 0 { return tr("{n} working", ["n": c.working]) }
+        return tr("All clear")
     }
 
     /// The full sentence, for assistive technology.
@@ -121,7 +121,7 @@ struct ChatsWidgetView: View {
         let c = counts
         if c.needsYou + c.unread > 0 { return ChatGlanceWords.attention(c.needsYou + c.unread) }
         if c.working > 0 { return ChatGlanceWords.working(c.working) }
-        return "Nothing needs you"
+        return tr("Nothing needs you")
     }
 
     @ViewBuilder private var inline: some View {
@@ -133,9 +133,9 @@ struct ChatsWidgetView: View {
             } else if c.working > 0 {
                 Label(accessoryWords, systemImage: ChatGlanceStatus.working.systemImage)
             } else {
-                Label("Ciaobot: all clear", systemImage: "checkmark.circle")
+                Label(tr("Ciaobot: all clear"), systemImage: "checkmark.circle")
             }
-        case .signedOut: Label("Ciaobot: signed out", systemImage: "person.crop.circle.badge.exclamationmark")
+        case .signedOut: Label(tr("Ciaobot: signed out"), systemImage: "person.crop.circle.badge.exclamationmark")
         default: Label("Ciaobot", systemImage: "bubble.left")
         }
     }
@@ -179,7 +179,7 @@ struct ChatsWidgetView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .widgetURL(top.map { DeepLink.chat(server: server.id, chatID: $0.chat.chatID).url } ?? DeepLink.open.url)
         case .signedOut:
-            Text("Ciaobot signed out").font(.headline)
+            Text(tr("Ciaobot signed out")).font(.headline)
         default:
             Text("Ciaobot").font(.headline)
         }
@@ -312,7 +312,7 @@ private struct ProjectLine: View {
                         .lineLimit(1)
                 }
             }
-            .accessibilityLabel([name.map { "Project \($0)" }, phrase].compactMap { $0 }.joined(separator: ", "))
+            .accessibilityLabel([name.map { tr("Project {name}", ["name": $0]) }, phrase].compactMap { $0 }.joined(separator: ", "))
         }
     }
 }
@@ -341,6 +341,7 @@ private struct SmallFocus: View {
                         .font(.caption.monospaced())
                         .foregroundStyle(top.tier == .needsYou ? Color("AccentColor") : Color("MutedInkColor"))
                         .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                 }
             }
             Text(top.chat.title)
@@ -349,15 +350,15 @@ private struct SmallFocus: View {
                 .lineLimit(3)
             ProjectLine(chat: top.chat, phrase: nil)
             if more > 0 {
-                Text("+\(more) more")
+                Text(tr("+{n} more", ["n": more]))
                     .font(.caption2)
                     .foregroundStyle(Color("MutedInkColor"))
                     .padding(.top, 1)
             } else if !live {
-                Text(updatedAt, style: .relative)
+                Text(updatedAt, style: .relative).environment(\.locale, NativeLanguage.locale)
                     .font(.caption2)
                     .foregroundStyle(Color("MutedInkColor"))
-                    .accessibilityLabel("Last updated")
+                    .accessibilityLabel(tr("Last updated"))
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -403,11 +404,11 @@ enum RelativeTime {
     static func short(_ date: Date, now: Date = .now) -> String {
         let seconds = max(0, now.timeIntervalSince(date))
         switch seconds {
-        case ..<60: return "now"
-        case ..<3600: return "\(Int(seconds / 60))m"
-        case ..<86_400: return "\(Int(seconds / 3600))h"
-        case ..<(7 * 86_400): return "\(Int(seconds / 86_400))d"
-        default: return date.formatted(.dateTime.month(.abbreviated).day())
+        case ..<60: return tr("now")
+        case ..<3600: return tr("{n}m", ["n": Int(seconds / 60)])
+        case ..<86_400: return tr("{n}h", ["n": Int(seconds / 3600)])
+        case ..<(7 * 86_400): return tr("{n}d", ["n": Int(seconds / 86_400)])
+        default: return date.formatted(.dateTime.month(.abbreviated).day().locale(NativeLanguage.locale))
         }
     }
 }

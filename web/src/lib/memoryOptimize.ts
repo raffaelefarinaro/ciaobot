@@ -10,6 +10,7 @@
  * prompt asks the agent to show the trimmed version and wait for approval
  * before it changes anything.
  */
+import { t } from '../i18n'
 import { startFileDiscussion } from './fileDiscussion'
 import { fetchWorkspaceGuide } from './workspaceGuide'
 import type { useProjectStore } from '../stores/projects'
@@ -45,7 +46,7 @@ export async function startMemoryOptimizeChat(
     const guide = await fetchWorkspaceGuide(workspace)
     path = guide.path
     if (!path) {
-      store.pushErrorToast('Cannot start chat', guide.error || `The ${workspace} workspace has no AGENTS.md yet.`)
+      store.pushErrorToast(t('Cannot start chat'), guide.error || t('The {workspace} workspace has no AGENTS.md yet.').replace('{workspace}', () => workspace))
       return null
     }
   }

@@ -282,7 +282,9 @@ const skippedWords = computed(() => {
   const parts: string[] = []
   if (skills.error) parts.push(t('The latest proposal read failed.'))
   if (list.value && !list.value.found && list.value.folder_state !== 'missing') parts.push(t('The proposals folder was not read.'))
-  if (list.value?.skipped) parts.push(`${list.value.skipped} proposal ${list.value.skipped === 1 ? 'file was' : 'files were'} not read: a link, too large or unreadable.`)
+  if (list.value?.skipped) parts.push(list.value.skipped === 1
+    ? t('1 proposal file was not read: a link, too large or unreadable.')
+    : t('{n} proposal files were not read: a link, too large or unreadable.').replace('{n}', String(list.value.skipped)))
   if (list.value?.truncated) parts.push(t('The proposal listing was truncated.'))
   return parts.join(' ')
 })
@@ -428,7 +430,9 @@ function say(text: string): void {
 }
 function where(): string {
   const item = selected.value
-  return item ? `Now ${position.value} of ${items.value.length}: “${skillTitle(item)}”.` : t('Nothing else is waiting.')
+  if (!item) return t('Nothing else is waiting.')
+  const values: Record<string, string> = { n: String(position.value), total: String(items.value.length), title: skillTitle(item) }
+  return t('Now {n} of {total}: “{title}”.').replace(/\{(n|total|title)\}/g, (_, key) => values[key])
 }
 
 async function settleFocus(): Promise<void> {
@@ -573,7 +577,7 @@ async function reject(item: SkillProposalItem): Promise<void> {
       await forgetProposalPath()
     }
     lastReject.value = { path: item.path, kind: item.type, workspace, receipt, title: skillTitle(item) }
-    text = `Rejected “${skillTitle(item)}”.`
+    text = t('Rejected “{title}”.').replace('{title}', () => skillTitle(item))
     undoable = true
   } catch (cause) {
     if (!stillCurrent()) return
@@ -615,7 +619,7 @@ function skip(): void {
   const item = selected.value
   if (all.length < 2 || !item) return
   select(all[(all.indexOf(item) + 1) % all.length])
-  say(`Skipped. ${where()}`)
+  say(`${t('Skipped.')} ${where()}`)
 }
 
 async function undo(): Promise<void> {
@@ -638,7 +642,7 @@ async function undo(): Promise<void> {
   if (problem) { notice.value = { text: problem, undo: false }; say(problem); return }
   lastReject.value = null
   selectedPath.value = action.path
-  const text = `“${action.title}” is back on the list.`
+  const text = t('“{title}” is back on the list.').replace('{title}', () => action.title)
   notice.value = { text, undo: false }
   say(`${text} ${where()}`)
   await nextTick()

@@ -30,7 +30,6 @@ from typing import Any
 
 from ciao import proposal_files
 from ciao.care_report import _fd_relative_supported, _is_link, _read_bounded, _read_fd, list_vault_folder
-from ciao.redact import redact_text
 from ciao.file_kernel import queue_lock
 
 PROPOSALS_PARTS = ("Workspace", proposal_files.PROPOSALS_DIR)
@@ -41,7 +40,6 @@ SKILL_EDIT = "skill-edit"
 # rejected and other kinds count toward the reads only).
 MAX_ITEMS = 200
 MAX_READS = 1000
-_WORD_EDGES = "\"'`()[]{}<>,;."
 _SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*\.md")
 _TEXT_FIELDS = ("target", "title", "summary", "rationale", "proposed_change")
 
@@ -110,25 +108,6 @@ def _list_names(vault_root: Path) -> tuple[str, list[str]]:
     return "available", sorted(name for name in names if _SLUG.fullmatch(name))
 
 
-def _bounded_metadata(value: object) -> bool:
-    """Refuse cyclic or excessively complex YAML before traversing its values."""
-    pending = [(value, 0)]
-    seen: set[int] = set()
-    visited = 0
-    while pending:
-        item, depth = pending.pop()
-        visited += 1
-        if visited > 4096 or depth > 64:
-            return False
-        if isinstance(item, (dict, list)):
-            if id(item) in seen:
-                return False
-            seen.add(id(item))
-            children = item.values() if isinstance(item, dict) else item
-            pending.extend((child, depth + 1) for child in children)
-    return True
-
-
 def _text(value: object) -> str:
     return value if isinstance(value, str) else ""
 
@@ -141,52 +120,19 @@ def _date(value: object) -> str:
     return value if isinstance(value, str) else ""
 
 
-def _strings(value: object) -> list[str]:
-    if isinstance(value, str):
-        return [value]
-    if isinstance(value, list):
-        return [entry for item in value for entry in _strings(item)]
-    if isinstance(value, dict):
-        return [entry for item in value.values() for entry in _strings(item)]
-    return []
-
-
-def _shaped(text: str) -> bool:
-    return redact_text(text) != text
-
-
-def _credential_shaped(text: str, fields: dict[str, Any], body: str) -> bool:
-    """Whether the file holds anything `redact_text` would redact.
-
-    Checked on each raw line (what `ciao proposal-check` checks), and again on
-    each decoded front matter string and each word of it and of the body, so a
-    token behind a harmless label (`key is <blob>`) or one spelled with YAML
-    escapes is caught too. A short token with no credential shape still passes:
-    these are `redact_text`'s rules, not a secret scanner.
-    """
-    if any(_shaped(line) for line in text.splitlines()):
-        return True
-    for value in [*_strings(fields), body]:
-        if _shaped(value):
-            return True
-        if any(_shaped(word.strip(_WORD_EDGES)) for word in value.split()):
-            return True
-    return False
-
-
 def _item(name: str, text: str, kinds: tuple[str, ...], statuses: tuple[str, ...] = OPEN_STATUSES) -> dict[str, Any] | None:
     """One file as the page shows it, or None when it is not an open skill edit."""
     parsed = proposal_files.read_front_matter(text)
     if parsed is None:
         return None
     fields, body = parsed
-    if not _bounded_metadata(fields):
+    if not proposal_files.bounded_metadata(fields):
         raise ValueError("proposal metadata is cyclic or too complex")
     if fields.get("type") not in kinds or fields.get("status") not in statuses:
         return None
     path = "/".join((*PROPOSALS_PARTS, name))
     problems = proposal_files.check(text, filename=name, parent=proposal_files.PROPOSALS_DIR)
-    if _credential_shaped(text, fields, body):
+    if proposal_files.credential_problem(text, fields, body):
         return {
             "path": path, "withheld": True, "status": fields["status"], "created": _date(fields.get("created")),
             "type": fields["type"], "target": "", "title": "", "summary": "", "rationale": "",
@@ -211,6 +157,7 @@ def _item(name: str, text: str, kinds: tuple[str, ...], statuses: tuple[str, ...
 
 
 def _read_proposals(vault_root: Path, kinds: tuple[str, ...], *, include_state: bool = False,
+                    diagnostics: list[dict[str, str]] | None = None,
                     statuses: tuple[str, ...] = OPEN_STATUSES) -> dict[str, Any]:
     """The open skill-edit proposals under `<vault_root>/Workspace/Proposals/`. Never raises.
 
@@ -225,6 +172,13 @@ def _read_proposals(vault_root: Path, kinds: tuple[str, ...], *, include_state: 
     skipped = 0
     reads = 0
     truncated = False
+
+    def skip(name: str, reason: str) -> None:
+        nonlocal skipped
+        skipped += 1
+        if diagnostics is not None:
+            diagnostics.append({"path": "/".join((*PROPOSALS_PARTS, name)), "reason": reason})
+
     for name in names:
         if len(items) >= MAX_ITEMS or reads >= MAX_READS:
             truncated = True
@@ -237,17 +191,17 @@ def _read_proposals(vault_root: Path, kinds: tuple[str, ...], *, include_state: 
                 status, raw, _mtime = _read_bounded(vault_root, (*PROPOSALS_PARTS, name))
                 file_identity = ""
         except (OSError, ValueError, RuntimeError):
-            skipped += 1
+            skip(name, "unreadable proposal")
             continue
         if status != "ok":
-            skipped += 1
+            skip(name, "unreadable proposal")
             continue
         try:
             item = _item(name, raw.decode("utf-8", errors="replace"), kinds, statuses)
             if item is None and statuses == proposal_files.PROPOSAL_STATUSES:
-                skipped += 1
+                skip(name, "invalid proposal")
         except (ValueError, RecursionError):
-            skipped += 1
+            skip(name, "invalid proposal")
             continue
         if item is not None:
             if include_state:
@@ -268,18 +222,33 @@ def _read_proposals(vault_root: Path, kinds: tuple[str, ...], *, include_state: 
     return result
 
 
-def learning_history(vault_root: Path) -> dict[str, Any]:
+def learning_history(vault_root: Path, *, today: _dt.date | None = None) -> dict[str, Any]:
     """Bounded decision history, without file contents or review credentials."""
+    diagnostics: list[dict[str, str]] = []
     result = _read_proposals(vault_root, proposal_files.PROPOSAL_TYPES,
-                             statuses=proposal_files.PROPOSAL_STATUSES, include_state=True)
+                             statuses=proposal_files.PROPOSAL_STATUSES, include_state=True,
+                             diagnostics=diagnostics)
     items = result["items"]
+    folder = "/".join(PROPOSALS_PARTS)
+    if result["truncated"]:
+        diagnostics.append({"path": folder, "reason": "scan limit reached"})
+    if result["folder_state"] == "unreadable":
+        diagnostics.append({"path": folder, "reason": "unreadable folder"})
+    today = today or _dt.datetime.now(_dt.UTC).date()
+    history = []
+    for item in items:
+        if item["withheld"] or item["problems"]:
+            reason = "credential-shaped text" if item["withheld"] else "invalid proposal"
+            diagnostics.append({"path": item["path"], "reason": reason})
+        elif item["type"] in (SKILL_EDIT, "automation"):
+            if _dt.date.fromisoformat(item["created"]) > today:
+                diagnostics.append({"path": item["path"], "reason": "future creation date"})
+            else:
+                history.append({key: item[key] for key in ("type", "status", "created", "target")})
     return {
-        "incomplete": bool(result["skipped"] or result["truncated"]
-                           or result["folder_state"] == "unreadable"
-                           or any(i["withheld"] or i["problems"] for i in items)),
-        "items": [{key: i[key] for key in ("type", "status", "created", "target")}
-                  for i in items if i["type"] in (SKILL_EDIT, "automation")
-                  and not i["withheld"] and not i["problems"]],
+        "incomplete": bool(diagnostics),
+        "diagnostics": diagnostics,
+        "items": history,
     }
 
 
@@ -413,7 +382,7 @@ def _legacy_bullet(vault_root: Path, workspace: str, key: str) -> dict[str, Any]
             return None
         if not _legacy_pointer_open(vault_root, workspace, kind, target, source, decisions):
             return None
-        if _credential_shaped(line, {}, ""):
+        if proposal_files.credential_problem(line, {}, ""):
             return {"withheld": True}
         return {"kind": kind, "target": target, "text": text, "source": source,
                 "request": request, "decider": (match[6] or "").lower(),
@@ -540,7 +509,7 @@ def _legacy_skill(vault_root: Path, workspace: str, key: str) -> dict[str, Any] 
             continue
         if not _legacy_skill_is_open(vault_root, workspace, skill, proposal_id, change, origins):
             return None
-        if _credential_shaped(text, fields, body):
+        if proposal_files.credential_problem(text, fields, body):
             return {"withheld": True}
         return {"kind": "skill", "target": skill, "text": change, "withheld": False}
     return None
@@ -616,7 +585,7 @@ def decide_proposal(vault_root: Path, path: str, kind: str, revision: str, op: s
             if parsed is None:
                 raise ProposalConflict("Proposal is not readable")
             fields, _ = parsed
-            if not _bounded_metadata(fields):
+            if not proposal_files.bounded_metadata(fields):
                 raise ProposalConflict("Proposal metadata cannot be safely read")
             status = fields.get("status")
             if fields.get("type") != kind or (status not in OPEN_STATUSES if op == "reject" else status != "rejected"):
@@ -640,7 +609,7 @@ def decide_proposal(vault_root: Path, path: str, kind: str, revision: str, op: s
                 updated = text[:start] + "rejected" + suffix + text[end:]
             checked = proposal_files.read_front_matter(updated)
             wanted_status = "rejected" if op == "reject" else previous_status
-            if checked is None or not _bounded_metadata(checked[0]) or checked[0].get("status") != wanted_status:
+            if checked is None or not proposal_files.bounded_metadata(checked[0]) or checked[0].get("status") != wanted_status:
                 raise ProposalConflict("Proposal status rewrite is invalid")
             before_fields = dict(fields)
             after_fields = dict(checked[0])

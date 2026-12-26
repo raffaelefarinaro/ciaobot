@@ -11,6 +11,7 @@
  * Vue imports.
  * ------------------------------------------------------------------ */
 
+import { t } from '../i18n'
 import type { Schedule } from './types'
 
 /** The same keys on the wire, in history rows and in the client's message cache. */
@@ -84,5 +85,5 @@ export function scheduleCardTitle(card: ScheduleCardRef, schedule: Pick<Schedule
   if (schedule?.title) return schedule.title
   if (card.title) return card.title
   const first = (schedule?.prompt || '').split('\n')[0].trim()
-  return first || 'Schedule'
+  return first || t('Schedule')
 }

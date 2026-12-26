@@ -685,9 +685,11 @@ states and emitted actions.
 
 ### Native chat voice
 
-When the Mac bridge advertises `window.ciaoManualVoice`, **Start voice mode** defaults to manual turns. It adds `manual: true` to `listen`, using the same local Apple or Fluid engine as Dictate. Wait for **Listening**, speak, then press Enter or Space to send. Pauses never submit and the dock shows no live words. The next press starts another recording, even during work or narration; press again to send through the normal queue. Starting capture stops speech. Manual playback omits `monitor` and never opens the microphone. Focused controls keep their keys. After switching away, use **Resume**.
+When the Mac or iOS bridge advertises `window.ciaoManualVoice`, **Start voice mode** defaults to manual turns. It adds `manual: true` to `listen`, using the same local Apple or Fluid engine as Dictate. Wait for **Listening**, speak, then press Enter or Space to send. Pauses never submit and the dock shows no live words; the dictation pill (`lib/recordingPill.ts`) beside **Listening…** shows the microphone level and elapsed time from the `recording` event until Send. The next press starts another recording, even during work or narration; press again to send through the normal queue. Starting capture stops speech. Manual playback omits `monitor` and never opens the microphone. Focused controls keep their keys. After switching away, use **Resume**.
 
-**Voice settings → Hands-free mode for future conversations** stores `ciao.voice.handsFree` for the next session so changing modes preserves the current recording. iOS and older Mac bridges keep the existing hands-free behavior. Live captions, silence deadlines, transcript editing and spoken interruption below apply to hands-free conversations only.
+When the bridge also sets `window.ciaoVoiceTurns`, the page sends the next manual `listen` itself once the answer has been read, unless **Listen after replies** is off, the microphone is muted or a message is queued. Nothing is sent on a pause; after 60 seconds without speech the microphone closes and a tap or key starts it again. Hold **Dictate follow-up** or Space to record and release to send. A press under 350 ms, or a release before `recording`, keeps recording until Send. An answer that arrives during a recording is read after that recording is sent, before the next turn's answer. An interrupted answer continues from about where it stopped, estimated from the speaking rate.
+
+**Voice settings → Hands-free mode for future conversations** stores `ciao.voice.handsFree` for the next session so changing modes preserves the current recording. Older iOS and Mac bridges keep the existing hands-free behavior. On iOS each manual recording starts with a tap on **Speak** or **Dictate follow-up**; Enter or Space can only send. Live captions, silence deadlines, transcript editing and spoken interruption below apply to hands-free conversations only.
 
 Speech is transcribed on device. Each recording sends `{ op: 'listen', id, language }` to the native bridge, adding `continuous: true` for standalone dictation. **Voice settings → Language** defaults to **Auto (device language)** and remembers the selection in `ciao.voice.language`. Standalone dictation on Auto names the interface language when Fluid Speech Pro lacks it (`lib/voiceLanguages.ts`, today Turkish), so Apple takes it.
 
@@ -723,7 +725,7 @@ On Mac and iOS with the `ciaobotVoiceModels` bridge, **Settings → Voice** sele
 
 The iOS app sets `window.ciaobotSingleVoiceModel` and reports `macSource: true` on the library and dictation status. Enable a transfer only with `available: true` on the selected model or dictation status. Install missing models in **Settings → Voice** on the connected Mac, then **Recheck** on iOS. The Mac supplies files only. Playback and transcription run locally even after disconnecting. Keep `select#voice-model-picker`, `button[data-voice-op][data-model]` and `button[data-dictation-op]` for trusted native gestures. Older iOS dictation handlers without `macSource` must never receive `download`, including on retry. Keep removal available and ask the user to update.
 
-The normal composer keeps **Dictate** beside Stop while the agent works. **Send** sends or queues the combined message. Leaving dictation saves recognized words as a draft unless explicitly discarded. In voice mode, **Thinking · Mic paused** means speech is not recorded. If the agent has not started speaking after four seconds, the app speaks a short committed update or one acknowledgement. Further progress cues are spaced at least twenty seconds apart. **Voice settings → Spoken replies** controls both updates and answers. Skip silences narration. End closes voice mode; use Stop in the normal composer to cancel the running turn.
+The normal composer keeps **Dictate** beside Stop while the agent works. **Send** sends or queues the combined message. Leaving dictation saves recognized words as a draft unless explicitly discarded. In voice mode, **Thinking · Mic paused** means speech is not recorded. Voice mode sends `voice: true` with each message while **Spoken replies** is on, and the engine asks the model to say what it is about to do before it uses tools. The app never speaks a stock phrase of its own: if the agent has not started speaking after four seconds, it speaks a short committed update when there is one and otherwise stays silent. Further progress cues are spaced at least twenty seconds apart. **Voice settings → Spoken replies** controls both updates and answers. Skip silences narration. End closes voice mode; use Stop in the normal composer to cancel the running turn.
 
 While **Thinking**, the paused microphone offers **Dictate follow-up**. Each tap starts one recording. In hands-free mode, silence submits through the normal composer queue unless you choose **Edit** or **Use text**. If the agent finishes during capture, sending starts a new turn. The microphone returns to its previous mute setting. The running task is never interrupted.
 
@@ -880,14 +882,17 @@ engine's computer: provider sign-in, skill updates, the engine's own update.
   shell keeps Tab and a pane that cannot be left is a keyboard trap.
 - **A soft keyboard gets a key row.** Under `(pointer: coarse)` the pane shows
   `components/TerminalKeyRow.vue` under the screen while a session has one:
-  Esc, Tab, Ctrl+C, Ctrl+D, the four arrows and Enter, 44px native buttons
+  Paste, Esc, Tab, Ctrl+C, Ctrl+D, the four arrows and Enter, 44px native buttons
   disabled until the session is live. The bytes come from
   `lib/terminalKeys.ts` and go through `store.sendInput`, like a keystroke;
   the arrows follow the screen's cursor-key mode (DECCKM, read from
   `TerminalRenderer.applicationCursorKeys`), CSI normally and SS3 in
   application mode. A tap prevents the pointerdown and mousedown defaults so
   the focus (and the soft keyboard) stays on the shell, and a key that took
-  the focus anyway hands it back to the screen.
+  the focus anyway hands it back to the screen. Paste reads the clipboard and
+  goes through `TerminalRenderer.paste`; when the page may not read it (no
+  consent, or not a secure page), a field opens above the row and whatever is
+  pasted there goes to the shell.
 - **Hide is not End.** Hide detaches: the socket closes and the shell keeps
   running on the engine. End asks the engine to stop it. They are two
   buttons, and only one of them stops the process.

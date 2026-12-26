@@ -1,3 +1,4 @@
+import { t } from '../i18n'
 import { ref, type Ref } from 'vue'
 import type { UploadProgressHandler } from '../lib/chatAttachments'
 import { clearNativeDropCapture, dropHost, requestNativeDropGrant, type DropZone, type NativeDropGrant } from '../lib/nativeDrop'
@@ -44,12 +45,12 @@ export function useComposerFileInputs(options: ComposerInputOptions) {
     try {
       const grant = await requestNativeDropGrant(op, hostWindow)
       if (!grant) {
-        if (op === 'grant') throw new Error('The app did not see the dropped files. Drop them again.')
+        if (op === 'grant') throw new Error(t('The app did not see the dropped files. Drop them again.'))
         return
       }
       await applyGrant(grant)
     } catch (error) {
-      options.error('Could not use the file in place', error instanceof Error ? error.message : String(error))
+      options.error(t('Could not use the file in place'), error instanceof Error ? error.message : String(error))
     } finally {
       inPlacePending.value--
     }
@@ -72,7 +73,7 @@ export function useComposerFileInputs(options: ComposerInputOptions) {
     handleNativeFileDragLeave()
     const detail = (event as CustomEvent<{ grantId?: string; names?: string[]; error?: string }>).detail || {}
     if (detail.error || !detail.grantId) {
-      options.error('Could not attach file', detail.error || 'The native file-drop grant was missing.')
+      options.error(t('Could not attach file'), detail.error || t('The native file-drop grant was missing.'))
       return
     }
     void options.native({ grantId: detail.grantId, names: detail.names || [] })
@@ -106,9 +107,9 @@ export function useComposerFileInputs(options: ComposerInputOptions) {
       files.push(...Array.from(transfer.files || []))
     }
 
-    if (hasFolder) options.error('Could not attach folder', host === 'native'
-      ? 'Only files are copied. Drop a folder on "Use in place" to hand the agent its path.'
-      : 'Only files are copied. Drop individual files instead.')
+    if (hasFolder) options.error(t('Could not attach folder'), host === 'native'
+      ? t('Only files are copied. Drop a folder on "Use in place" to hand the agent its path.')
+      : t('Only files are copied. Drop individual files instead.'))
     await options.files(files)
   }
 

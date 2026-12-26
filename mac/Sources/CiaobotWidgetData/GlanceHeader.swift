@@ -21,7 +21,7 @@ public struct GlanceHeader: View {
                 .fill(renderingMode == .fullColor ? accent : Color.primary)
                 .frame(width: 17, height: 17)
                 .accessibilityHidden(true)
-            Text(title).font(.caption.weight(.semibold)).lineLimit(1)
+            Text(title).font(.caption.weight(.semibold)).lineLimit(1).layoutPriority(1)
             Spacer(minLength: 4)
             Text(source).font(.caption2).foregroundStyle(.secondary).lineLimit(1).privacySensitive()
         }

@@ -1,3 +1,5 @@
+import { t } from '../i18n'
+
 export const APP_NAME = 'ciaobot'
 
 export function formatDocumentTitle(pageTitle?: string | null, unread = 0): string {
@@ -10,11 +12,11 @@ export function formatDocumentTitle(pageTitle?: string | null, unread = 0): stri
 export function settingsTabTitle(tab: string | undefined): string {
   switch (tab) {
     case 'providers':
-      return 'providers'
+      return t('providers')
     case 'skills':
-      return 'agent assets'
+      return t('agent assets')
     case 'home':
     default:
-      return 'settings'
+      return t('settings')
   }
 }

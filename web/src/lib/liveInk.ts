@@ -1,6 +1,7 @@
-import { watch, type ObjectDirective } from 'vue'
+import type { ObjectDirective } from 'vue'
 import type { LiveDictation } from './liveDictation'
 import type { WritingField } from '../composables/useComposerDictation'
+import { attachRecordingPill } from './recordingPill'
 import './liveInk.css'
 
 type LiveInk = Pick<LiveDictation, 'typedRanges' | 'speechCaret'> & { since: number; levels: number[] }
@@ -12,18 +13,7 @@ function attach(el: WritingField, recording: LiveInk) {
   ink.className = 'chat-input live-ink'
   const marker = document.createElement('span')
   marker.className = 'speech-caret'
-  const bars = Array.from({ length: 5 }, () => marker.appendChild(document.createElement('i')))
-  const stopLevels = watch(() => recording.levels.slice(-bars.length), samples => {
-    bars.forEach((bar, i) => {
-      bar.style.height = `${3 + 11 * (samples[i] ?? 0)}px`
-    })
-  }, { immediate: true })
-  function tick() {
-    const seconds = Math.floor((performance.now() - recording.since) / 1000)
-    marker.dataset.elapsed = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
-  }
-  tick()
-  const clock = window.setInterval(tick, 1000)
+  const detachPill = attachRecordingPill(marker, recording)
   ink.setAttribute('aria-hidden', 'true')
   el.after(ink)
   const field = !el.parentElement?.classList.contains('composer-surface')
@@ -147,8 +137,7 @@ function attach(el: WritingField, recording: LiveInk) {
       fit()
     },
     dispose() {
-      window.clearInterval(clock)
-      stopLevels()
+      detachPill()
       el.removeEventListener('click', place)
       el.removeEventListener('selectionchange', updateSelection)
       el.removeEventListener('focus', updateSelection)

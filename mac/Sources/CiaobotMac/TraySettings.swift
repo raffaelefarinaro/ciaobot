@@ -1,4 +1,5 @@
 import AppKit
+import CiaobotWidgetData
 import Security
 import ServiceManagement
 
@@ -54,11 +55,11 @@ enum LoginItemUnavailableCopy {
     static func title(for cause: LoginItemUnavailableCause) -> String {
         switch cause {
         case .bareExecutable:
-            return "Start at Login Unavailable"
+            return tr("Start at Login Unavailable")
         case .notInApplications:
-            return "Start at Login — Move Ciaobot to Applications…"
+            return tr("Start at Login — Move Ciaobot to Applications…")
         case .unsignedOrAdHoc:
-            return "Start at Login — Needs the Signed Release…"
+            return tr("Start at Login — Needs the Signed Release…")
         }
     }
 
@@ -67,9 +68,9 @@ enum LoginItemUnavailableCopy {
         case .bareExecutable:
             return SystemLoginItem.bareExecutableReason
         case .notInApplications:
-            return "macOS only offers Start at Login for an app installed in Applications. Move Ciaobot.app into Applications and open it from there, or install the notarized release."
+            return tr("macOS only offers Start at Login for an app installed in Applications. Move Ciaobot.app into Applications and open it from there, or install the notarized release.")
         case .unsignedOrAdHoc:
-            return "This build is not signed with a Developer ID team, so macOS will not accept it as a login item. Install the signed, notarized Ciaobot release to use Start at Login."
+            return tr("This build is not signed with a Developer ID team, so macOS will not accept it as a login item. Install the signed, notarized Ciaobot release to use Start at Login.")
         }
     }
 }
@@ -93,8 +94,9 @@ protocol LoginItemControlling: AnyObject {
 final class SystemLoginItem: LoginItemControlling {
     /// The fixed long-standing message stays addressable from tests and the
     /// state machine, so it is not tied to the main actor.
-    nonisolated static let bareExecutableReason =
-        "Start at Login requires the bundled Ciaobot.app. A bare debug executable cannot register itself as a login item."
+    nonisolated static var bareExecutableReason: String {
+        tr("Start at Login requires the bundled Ciaobot.app. A bare debug executable cannot register itself as a login item.")
+    }
     /// `SMAppService.mainApp` resolves only for an app installed here. A copy
     /// running translocated from a download is not installed either.
     static let applicationsDirectory = "/Applications"
@@ -212,13 +214,13 @@ final class SystemLoginItem: LoginItemControlling {
             // An unrecognised future status is not one of the diagnosed
             // causes: keep the generic disabled row with the raw reason.
             return .unavailable(
-                LoginItemUnavailability(reason: "macOS reported an unknown login-item status.")
+                LoginItemUnavailability(reason: tr("macOS reported an unknown login-item status."))
             )
         }
     }
 
     static func message(for error: Error) -> String {
-        "macOS could not change the login item: \(error.localizedDescription)"
+        tr("macOS could not change the login item: {error}", ["error": error.localizedDescription])
     }
 }
 

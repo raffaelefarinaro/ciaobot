@@ -94,16 +94,16 @@ public enum ShareDeliveryError: Error, Equatable, LocalizedError {
 
     public var errorDescription: String? {
         switch self {
-        case .signedOut: return "Signed out. Open Ciaobot and sign in to this server again."
-        case .server(let status, let message): return message.isEmpty ? "The server answered \(status)." : message
-        case .unreachable(let reason): return "Can't reach the server. \(reason)"
-        case .invalidResponse: return "The server sent something Ciaobot doesn't understand."
+        case .signedOut: return tr("Signed out. Open Ciaobot and sign in to this server again.")
+        case .server(let status, let message): return message.isEmpty ? tr("The server answered {status}.", ["status": status]) : message
+        case .unreachable(let reason): return tr("Can't reach the server. {reason}", ["reason": reason])
+        case .invalidResponse: return tr("The server sent something Ciaobot doesn't understand.")
         case .files(let failures):
             let names = failures.map(\.name).joined(separator: ", ")
-            return failures.count == 1 ? "\(names) could not be attached. Nothing was sent."
-                : "\(failures.count) files could not be attached (\(names)). Nothing was sent."
+            return failures.count == 1 ? tr("{names} could not be attached. Nothing was sent.", ["names": names])
+                : tr("{n} files could not be attached ({names}). Nothing was sent.", ["n": failures.count, "names": names])
         case .promptRefused(_, let reason):
-            return "The chat was created, but the message may not have been sent. \(reason) Check the chat in Ciaobot before sharing again."
+            return tr("The chat was created, but the message may not have been sent. {reason} Check the chat in Ciaobot before sharing again.", ["reason": reason])
         }
     }
 
@@ -111,15 +111,15 @@ public enum ShareDeliveryError: Error, Equatable, LocalizedError {
     /// host, and this text is written into the App Group.
     public static func unreachable(code: URLError.Code) -> ShareDeliveryError {
         switch code {
-        case .timedOut: return .unreachable("The request timed out.")
+        case .timedOut: return .unreachable(tr("The request timed out."))
         case .notConnectedToInternet, .networkConnectionLost, .dataNotAllowed:
-            return .unreachable("The network connection is offline.")
-        case .cannotFindHost, .dnsLookupFailed: return .unreachable("The server's name could not be found.")
-        case .cannotConnectToHost: return .unreachable("The server is not answering.")
+            return .unreachable(tr("The network connection is offline."))
+        case .cannotFindHost, .dnsLookupFailed: return .unreachable(tr("The server's name could not be found."))
+        case .cannotConnectToHost: return .unreachable(tr("The server is not answering."))
         case .serverCertificateUntrusted, .serverCertificateHasBadDate, .serverCertificateHasUnknownRoot,
              .serverCertificateNotYetValid, .secureConnectionFailed, .clientCertificateRejected, .cancelled:
-            return .unreachable("The secure connection failed.")
-        default: return .unreachable("The connection failed.")
+            return .unreachable(tr("The secure connection failed."))
+        default: return .unreachable(tr("The connection failed."))
         }
     }
 }
@@ -303,7 +303,7 @@ public struct ShareDelivery {
         var parsed = ParsedImages()
         for (index, file) in files.enumerated() {
             guard index < entries.count else {
-                parsed.failures.append(.init(name: file.filename, reason: "The server did not accept this image."))
+                parsed.failures.append(.init(name: file.filename, reason: tr("The server did not accept this image.")))
                 continue
             }
             let entry = entries[index]
@@ -314,7 +314,7 @@ public struct ShareDelivery {
                 if let notice = entry.notice, !notice.isEmpty { parsed.notices.append("\(file.filename): \(notice)") }
             } else {
                 parsed.failures.append(.init(name: file.filename,
-                                             reason: Self.bounded(entry.error) ?? "The server did not accept this image."))
+                                             reason: Self.bounded(entry.error) ?? tr("The server did not accept this image.")))
             }
         }
         return parsed
@@ -331,13 +331,13 @@ public struct ShareDelivery {
             throw ShareDeliveryError.invalidResponse
         }
         var failures = (response.errors ?? []).map {
-            ShareFailure(name: Self.bounded($0["filename"]) ?? "file",
-                         reason: Self.bounded($0["error"]) ?? "The server did not accept this file.")
+            ShareFailure(name: Self.bounded($0["filename"]) ?? tr("file"),
+                         reason: Self.bounded($0["error"]) ?? tr("The server did not accept this file."))
         }
         let missing = files.count - response.file_refs.count - failures.count
         if missing > 0 {
-            failures.append(.init(name: missing == 1 ? "1 file" : "\(missing) files",
-                                  reason: "The server did not accept the upload."))
+            failures.append(.init(name: missing == 1 ? tr("1 file") : tr("{n} files", ["n": missing]),
+                                  reason: tr("The server did not accept the upload.")))
         }
         return (response.file_refs, failures)
     }

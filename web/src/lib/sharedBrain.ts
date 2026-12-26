@@ -1,4 +1,4 @@
-import { formatLocale } from '../i18n'
+import { formatLocale, t } from '../i18n'
 // Pure helpers for the Settings "Shared brains" card. No Vue imports.
 import type { SharedBrainState } from './types'
 
@@ -88,7 +88,7 @@ export function sharedBrainStatus(state: SharedBrainState): SharedBrainStatus {
 
   const last = state.last_update
   if (!last) return { text: 'Linked. First update pending.', tone: 'ok', detail: '' }
-  if (last.outcome === 'updated') return { text: `Updated ${localTime(last.at)}`, tone: 'ok', detail: '' }
+  if (last.outcome === 'updated') return { text: t('Updated {time}').replace('{time}', () => localTime(last.at)), tone: 'ok', detail: '' }
   if (last.outcome === 'up_to_date') return { text: 'Up to date', tone: 'ok', detail: '' }
   // A stale reason that names a problem code reads as that problem.
   if (PROBLEM_TEXT[last.reason]) return PROBLEM_TEXT[last.reason]

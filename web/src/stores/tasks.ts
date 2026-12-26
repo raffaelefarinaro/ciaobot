@@ -1,3 +1,4 @@
+import { t } from '../i18n'
 import { defineStore } from 'pinia'
 import { computed, onScopeDispose, ref, watch } from 'vue'
 import { api } from '../lib/api'
@@ -92,7 +93,7 @@ export const useTaskStore = defineStore('tasks', () => {
     modelGeneration.value++
     if (models.value) models.value = withoutProviderCatalogs(models.value, [provider])
     modelLoading.value = false
-    modelError.value = `Model availability for ${provider} is uncertain. Verify provider status before refreshing.`
+    modelError.value = t('Model availability is uncertain for {providers}. Verify provider status before refreshing.').replace('{providers}', () => provider)
     modelResult.value = 'error'
     modelStale.value = false
   }
@@ -195,7 +196,7 @@ export const useTaskStore = defineStore('tasks', () => {
         if (requestId !== scheduleRequestId) return await activeScheduleRead!.promise
         scheduleLoadError.value = error instanceof Error
           ? error.message
-          : 'Could not load automations.'
+          : t('Could not load automations.')
         throw error
       } finally {
         if (requestId === scheduleRequestId) scheduleLoading.value = false
@@ -234,14 +235,14 @@ export const useTaskStore = defineStore('tasks', () => {
       modelResult.value = 'success'
       modelStale.value = false
       if (modelCatalogUncertain.value) {
-        modelError.value = `Model availability is uncertain for ${uncertainModelProviders.value.join(', ')}. Verify provider status before refreshing.`
+        modelError.value = t('Model availability is uncertain for {providers}. Verify provider status before refreshing.').replace('{providers}', () => uncertainModelProviders.value.join(', '))
       }
       return { status: 'success', workspace, generation }
     } catch {
       if (!current()) return { status: 'superseded', workspace, generation }
       modelError.value = modelCatalogUncertain.value
-        ? `Model availability is uncertain for ${uncertainModelProviders.value.join(', ')}. Verify provider status before refreshing.`
-        : 'Could not load models.'
+        ? t('Model availability is uncertain for {providers}. Verify provider status before refreshing.').replace('{providers}', () => uncertainModelProviders.value.join(', '))
+        : t('Could not load models.')
       modelResult.value = 'error'
       return { status: 'error', workspace, generation, error: modelError.value }
     } finally {
@@ -332,7 +333,7 @@ export const useTaskStore = defineStore('tasks', () => {
 
   async function updateSchedule(scheduleId: string, updates: ScheduleUpdate, reservation?: symbol) {
     const owner = reservation ?? reserveScheduleUpdate(scheduleId)
-    if (!owner || scheduleUpdateOwners.get(scheduleId) !== owner) throw new Error('This automation is already being updated.')
+    if (!owner || scheduleUpdateOwners.get(scheduleId) !== owner) throw new Error(t('This automation is already being updated.'))
     try {
       const known = schedules.value.find(x => x.schedule_id === scheduleId)?.revision
       const body = known && updates.revision === undefined ? { ...updates, revision: known } : updates

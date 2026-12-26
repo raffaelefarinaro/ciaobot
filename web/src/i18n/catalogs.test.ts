@@ -25,7 +25,7 @@ it('supplies complete translations for each supported language and preserves pla
 
 it('has a translation for every literal passed to t in interface source files', () => {
   const components = import.meta.glob<string>(
-    ['../components/**/*.vue', '../lib/*.ts', '../composables/*.ts', '!../**/*.test.ts'],
+    ['../components/**/*.vue', '../lib/*.ts', '../composables/*.ts', '../stores/*.ts', '!../**/*.test.ts'],
     { query: '?raw', eager: true, import: 'default' },
   )
   const missing = new Set<string>()

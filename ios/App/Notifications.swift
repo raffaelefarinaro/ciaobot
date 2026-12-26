@@ -107,7 +107,7 @@ enum Notifications {
     static func postResult(server: Server, chatID: String, title: String, snippet: String, workspace: String, needsYou: Bool, eventID: String? = nil) {
         let content = UNMutableNotificationContent()
         content.title = title.isEmpty ? "Ciaobot" : title
-        content.subtitle = needsYou ? "Needs your answer" : [server.label, workspace].filter { !$0.isEmpty }.joined(separator: " · ")
+        content.subtitle = needsYou ? tr("Needs your answer") : [server.label, workspace].filter { !$0.isEmpty }.joined(separator: " · ")
         content.body = snippet
         content.sound = .default
         content.categoryIdentifier = needsYou ? needsYouCategory : resultCategory
@@ -175,10 +175,11 @@ enum ForegroundPresentationPolicy {
 final class NotificationCenterDelegate: NSObject, UNUserNotificationCenterDelegate {
     static let shared = NotificationCenterDelegate()
 
+    /// At launch, and again when the language changes: iOS keeps the titles.
     @MainActor static func registerCategories() {
-        let reply = UNTextInputNotificationAction(identifier: Notifications.replyAction, title: "Reply",
-                                                  options: [], textInputButtonTitle: "Send", textInputPlaceholder: "Message")
-        let open = UNNotificationAction(identifier: Notifications.openAction, title: "Answer", options: [.foreground])
+        let reply = UNTextInputNotificationAction(identifier: Notifications.replyAction, title: tr("Reply"),
+                                                  options: [], textInputButtonTitle: tr("Send"), textInputPlaceholder: tr("Message"))
+        let open = UNNotificationAction(identifier: Notifications.openAction, title: tr("Answer"), options: [.foreground])
         UNUserNotificationCenter.current().setNotificationCategories([
             UNNotificationCategory(identifier: Notifications.resultCategory, actions: [reply], intentIdentifiers: []),
             // A pending question has its own form in the chat, so the banner
@@ -236,7 +237,7 @@ final class NotificationCenterDelegate: NSObject, UNUserNotificationCenterDelega
             } catch {
                 guard Notifications.enabled else { return }
                 let content = UNMutableNotificationContent()
-                content.title = "Reply not sent"
+                content.title = tr("Reply not sent")
                 content.body = error.localizedDescription
                 try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
             }

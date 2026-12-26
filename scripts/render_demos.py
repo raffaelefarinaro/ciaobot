@@ -695,7 +695,44 @@ def mobile_voice(t):
     txt(513, 381, model if phonon else "Apple", 39, violet)
 
 
+def hold_to_talk(t):
+    held = 1.2 <= t < 3.9
+    sent = t >= 3.9
+    box(68, 10, 396, 520, 48, "#10101b", "#9495b2", 3)
+    box(81, 23, 370, 494, 36, panel)
+    box(218, 34, 96, 17, 9, "#10101b")
+    txt(109, 85, "Voice mode", 27)
+    box(357, 62, 76, 46, 23, "#353859")
+    mid(395, 85, "End", 23, paper, 1)
+    line([(82, 121), (450, 121)], edge, 2)
+    txt(109, 156, "Listening…" if held else "Working…", 27, gold if held else violet)
+    if held:
+        for i in range(32):
+            h = 8 + 70 * (sin(i * pi / 31) ** 0.8) * sin(i * 0.42 + t * 6) ** 2
+            box(108 + i * 10, 236 - h / 2, 6, h, 3, gold)
+        mid(266, 318, f"0:0{int(t - 1.2)}", 27, paper, 1)
+    else:
+        for i in range(32):
+            h = 6 + 6 * sin(i * 0.42 + t * 4) ** 2
+            box(108 + i * 10, 236 - h / 2, 6, h, 3, violet)
+    if sent:
+        box(105, 292, 322, 52, 16, ink, gold)
+        mid(266, 318, "“And book the window seat.”", 22, paper, 1)
+    dot(266, 408, 46 if held else 40, gold if held else "#353859")
+    mic(266, 406)
+    mid(266, 481, "Release to send" if held else "Hold the microphone to talk", 23, faint, 0)
+    pulse(266, 408, t - 1.15)
+    pulse(266, 408, t - 3.9)
+    mic(534, 164)
+    txt(580, 164, "Hold to talk", 41)
+    title = "Hold and speak" if held else "Release to send" if sent else "Ciaobot is working"
+    txt(513, 236, title, 41, gold)
+    txt(513, 330, "Your words go out", 33, faint, 0)
+    txt(513, 374, "after this reply", 33, faint, 0)
+
+
 SCENES = {
+    "hold-to-talk": (hold_to_talk, 2.6),
     "artifact-home": (artifact_home, 5.92),
     "artifact-chat": (artifact_chat, 5.3),
     "mobile-voice": (mobile_voice, 5.3),

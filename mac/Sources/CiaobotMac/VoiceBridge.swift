@@ -10,7 +10,10 @@ struct VoiceActivation {
     private let gesture = DocumentClickGesture()
     private var followUp: Date?
     private var renewAfterPlayback = false
+    private var manualTurn: Date?
     private static let followUpInterval: TimeInterval = 300
+    /// A manual turn's answer can take a long task to arrive.
+    private static let manualTurnInterval: TimeInterval = 1800
 
     func record(now: Date = Date()) {
         gesture.record(generation: 0, now: now)
@@ -40,6 +43,19 @@ struct VoiceActivation {
         return canMonitor(now: now)
     }
 
+    mutating func endManualTurn() { manualTurn = nil }
+
+    /// The person sent words in a manual turn, so one manual recording may
+    /// follow its answer. It never allows hands-free or monitored capture.
+    mutating func manualTurnSent(now: Date = Date()) {
+        manualTurn = now
+    }
+
+    func canListenAgain(now: Date = Date()) -> Bool {
+        guard let manualTurn else { return false }
+        return (0...Self.manualTurnInterval).contains(now.timeIntervalSince(manualTurn))
+    }
+
     func canMonitor(now: Date = Date()) -> Bool {
         guard let followUp else { return false }
         return (0...Self.followUpInterval).contains(now.timeIntervalSince(followUp))
@@ -51,12 +67,15 @@ struct VoiceActivation {
             followUp = nil
             renewAfterPlayback = false
         }
+        // Skipping an answer keeps the turn; dropping a recording ends it.
+        if op == "cancel" { manualTurn = nil }
     }
 
     mutating func clear() {
         gesture.clear()
         followUp = nil
         renewAfterPlayback = false
+        manualTurn = nil
     }
 }
 
@@ -109,8 +128,8 @@ final class VoiceOwnership {
 
 @MainActor
 final class VoiceBridge: NSObject, WKScriptMessageHandler, VoiceSessionOwner {
-    static let movedText = "Voice moved to another Ciaobot window."
-    static let panelClosedText = "Voice stopped when the panel closed."
+    static var movedText: String { tr("Voice moved to another Ciaobot window.") }
+    static var panelClosedText: String { tr("Voice stopped when the panel closed.") }
     private static let log = Logger(subsystem: "app.ciaobot.voice", category: "handoff")
     private weak var coordinator: WebWindow.Coordinator?
     private var observations = Set<AnyCancellable>()
@@ -131,7 +150,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler, VoiceSessionOwner {
         self.makeVoice = makeVoice ?? { NativeVoice(emit: $0) }
         super.init()
         controller.add(self, name: "ciaoVoice")
-        controller.addUserScript(WKUserScript(source: "window.ciaoVoicePhrases = true; window.ciaoManualVoice = true; window.ciaoVoicePause = true",
+        controller.addUserScript(WKUserScript(source: "window.ciaoVoicePhrases = true; window.ciaoManualVoice = true; window.ciaoVoiceTurns = true; window.ciaoVoicePause = true",
                                               injectionTime: .atDocumentStart, forMainFrameOnly: true))
         // Page scripts cannot manufacture activation by posting to the intent
         // handler. Record only actual clicks and the PWA's voice shortcut.
@@ -141,6 +160,10 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler, VoiceSessionOwner {
             (() => {
               const send = value => window.webkit.messageHandlers.ciaoVoiceIntent.postMessage(value);
               addEventListener('click', e => { if (e.isTrusted) send('activate'); }, true);
+              // Hold to talk: this button records from the press, not the click.
+              addEventListener('pointerdown', e => {
+                if (e.isTrusted && e.button === 0 && e.target.closest?.('button[data-voice-hold]')) send('activate');
+              }, true);
               addEventListener('keydown', e => {
                 if (e.isTrusted && e.code === 'KeyV' && e.ctrlKey && e.altKey &&
                     !e.shiftKey && !e.metaKey && !e.repeat) send('activate');
@@ -242,6 +265,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler, VoiceSessionOwner {
             if body["active"] as? Bool == false {
                 voice?.leaveConversation()
                 manualKey.clear()
+                activation.endManualTurn()
             }
             return
         }
@@ -254,6 +278,9 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler, VoiceSessionOwner {
                 guard let self else { return }
                 let conversational = self.voice?.emittingConversationFinal == true
                 self.activation.completed(detail["type"], text: conversational ? detail["text"] : nil)
+                if detail["type"] == "final", detail["text"]?.isEmpty == false, self.voice?.manualConversation == true {
+                    self.activation.manualTurnSent()
+                }
                 if detail["type"] == "final" || detail["type"] == "end" {
                     Self.log.notice("Voice turn finished; follow-up authorized: \(self.activation.canMonitor())")
                 }
@@ -273,9 +300,13 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler, VoiceSessionOwner {
         if (op == "speak" || op == "resume") && !visible { return }
         if op == "speak" { activation.beginPlayback(conversational: body["monitor"] != nil) }
         let widgetListen = op == "listen" && visible ? widgetActivation?(body["continuous"] as? Bool == true) : nil
-        let manual = body["manual"] as? Bool == true && manualKey.isPending(generation: 0)
+        // An answer that ends while another view records must not take its microphone.
+        let again = body["manual"] as? Bool == true && activation.canListenAgain()
+            && (ownership.current == nil || ownership.current === self)
+        let manual = body["manual"] as? Bool == true && manualKey.isPending(generation: 0) || again
         if op == "listen" {
             manualKey.clear()
+            activation.endManualTurn()
             widgetActivation = nil
         }
         let activated = visible && (op == "listen" ? activation.consume() || widgetListen != nil || manual :

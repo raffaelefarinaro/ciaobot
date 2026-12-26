@@ -1,4 +1,5 @@
 import AppKit
+import CiaobotWidgetData
 import CoreServices
 
 /// Why this app was asked to quit (#3129 S6). A quit from any user surface —
@@ -63,8 +64,8 @@ enum EngineLifecycle {
     // MARK: Quit confirmation copy
 
     /// The quit confirmation's two buttons, in presentation order.
-    static let quitConfirmButton = "Quit"
-    static let quitCancelButton = "Cancel"
+    static var quitConfirmButton: String { tr("Quit") }
+    static var quitCancelButton: String { tr("Cancel") }
 
     /// The quit confirmation's fixed copy. The body always states what
     /// stopping the engine means. `restart_blockers` counts more than chats
@@ -72,11 +73,11 @@ enum EngineLifecycle {
     /// it reports anything the body says "chats or background work", not a
     /// chat count.
     static func quitMessage(blockers: Int?) -> (title: String, body: String) {
-        var body = "This also stops Ciaobot on this Mac: chats, schedules and access from your phone pause until you open Ciaobot again."
+        var body = tr("This also stops Ciaobot on this Mac: chats, schedules and access from your phone pause until you open Ciaobot again.")
         if let blockers, blockers > 0 {
-            body += " Chats or background work are still running and will be interrupted."
+            body += " " + tr("Chats or background work are still running and will be interrupted.")
         }
-        return ("Quit Ciaobot?", body)
+        return (tr("Quit Ciaobot?"), body)
     }
 
     // MARK: Termination plan
@@ -142,17 +143,17 @@ enum EngineLifecycle {
     }
 
     /// The Stop confirmation's two buttons, in presentation order.
-    static let stopConfirmButton = "Stop"
-    static let stopCancelButton = "Cancel"
+    static var stopConfirmButton: String { tr("Stop") }
+    static var stopCancelButton: String { tr("Cancel") }
 
     /// The Stop confirmation's fixed copy (Servers page). The blocker line
     /// follows the quit dialog's rules.
     static func stopMessage(blockers: Int?) -> (title: String, body: String) {
-        var body = "Chats and schedules on this Mac stop until you start it again."
+        var body = tr("Chats and schedules on this Mac stop until you start it again.")
         if let blockers, blockers > 0 {
-            body += " Chats or background work are still running and will be interrupted."
+            body += " " + tr("Chats or background work are still running and will be interrupted.")
         }
-        return ("Stop Ciaobot on This Mac?", body)
+        return (tr("Stop Ciaobot on This Mac?"), body)
     }
 
     /// The real AppKit confirmation: a two-button modal alert with `confirm`
@@ -344,8 +345,8 @@ enum ThisMacEngineRow {
         case start
     }
 
-    static let stopTitle = "Stop Ciaobot on This Mac…"
-    static let startTitle = "Start Ciaobot on This Mac"
+    static var stopTitle: String { tr("Stop Ciaobot on This Mac…") }
+    static var startTitle: String { tr("Start Ciaobot on This Mac") }
 
     /// Stop while the engine is starting or running, offered only when This
     /// Mac is not the window's server (the current one is stopped by quitting).
@@ -362,13 +363,13 @@ enum ThisMacEngineRow {
     /// The row's engine line while This Mac is not the window's server.
     static func subtitle(state: EngineState) -> String {
         switch state {
-        case .running: return "Running in the background"
-        case .starting: return "Starting…"
-        case .stopping: return "Stopping…"
-        case .stopped: return "Stopped"
-        case .portInUse(let port): return "Stopped: port \(port) is in use"
+        case .running: return tr("Running in the background")
+        case .starting: return tr("Starting…")
+        case .stopping: return tr("Stopping…")
+        case .stopped: return tr("Stopped")
+        case .portInUse(let port): return tr("Stopped: port {port} is in use", ["port": port])
         case .failed(let message):
-            return MenuTextSanitizer.sanitize(message, limit: 96, fallback: "Could not start")
+            return MenuTextSanitizer.sanitize(message, limit: 96, fallback: tr("Could not start"))
         }
     }
 }

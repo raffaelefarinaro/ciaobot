@@ -82,8 +82,8 @@ const sub = computed(() => {
   const s = props.schedule
   if (isLoop.value) {
     // Not in the loaded chats yet: the engine's label is the owner's title.
-    const owner = chatTitle(s.owner_chat_id, s.context_label || 'a chat that no longer exists')
-    return `In “${owner}” · ${loopCadenceLabel(s)} · ${loopEndsLabel(s, Date.now())}`
+    const owner = chatTitle(s.owner_chat_id, s.context_label || t('a chat that no longer exists'))
+    return `${t('In “{chat}”').replace('{chat}', () => owner)} · ${loopCadenceLabel(s)} · ${loopEndsLabel(s, Date.now())}`
   }
   // Ciaobot's own routines run where the engine puts them; their cadence is the whole story.
   if (s.scope === 'system') return cadenceSummary(s)
@@ -114,7 +114,7 @@ const when = computed(() => {
     const day = new Date(`${s.last_triggered_on}T12:00:00`)
     if (!Number.isNaN(day.getTime())) return day.toLocaleDateString(formatLocale.value, { weekday: 'short', day: 'numeric', month: 'short' })
   }
-  return s.frequency === 'manual' ? 'runs when you ask' : 'not run yet'
+  return s.frequency === 'manual' ? t('runs when you ask') : t('not run yet')
 })
 </script>
 

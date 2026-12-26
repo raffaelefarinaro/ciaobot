@@ -13,8 +13,8 @@ settings:
     SWIFT_VERSION: "5.10"
     DEVELOPMENT_TEAM: AXBFS96Y9F
     CODE_SIGN_STYLE: Automatic
-    MARKETING_VERSION: "1.2.0"
-    CURRENT_PROJECT_VERSION: "13"
+    MARKETING_VERSION: "1.3.0"
+    CURRENT_PROJECT_VERSION: "14"
     CIAOBOT_APP_GROUP: group.com.raffaelefarinaro.ciaobot
 targets:
   Ciaobot:
@@ -42,6 +42,9 @@ targets:
       - path: ../mac/Sources/CiaobotWidgetData/ShareTitle.swift
       - path: ../mac/Sources/CiaobotWidgetData/GlanceHeader.swift
       - path: ../mac/Sources/CiaobotWidgetData/NativeDisplayText.swift
+      - path: ../mac/Sources/CiaobotWidgetData/NativeLanguage.swift
+      - path: ../mac/Localization
+        includes: ["*.lproj/Localizable.strings"]
       - path: ../mac/Sources/CiaobotWidgetData/TaskGlance.swift
       - path: ../mac/Sources/CiaobotWidgetData/WidgetReloadCoalescer.swift
       - path: ../mac/Sources/CiaobotWidgetData/WorkingGlyphFrame.swift
@@ -110,6 +113,9 @@ targets:
       - path: ../mac/Sources/CiaobotWidgetData/GlanceGlyphs.swift
       - path: ../mac/Sources/CiaobotWidgetData/GlanceHeader.swift
       - path: ../mac/Sources/CiaobotWidgetData/NativeDisplayText.swift
+      - path: ../mac/Sources/CiaobotWidgetData/NativeLanguage.swift
+      - path: ../mac/Localization
+        includes: ["*.lproj/Localizable.strings"]
       - path: ../mac/Sources/CiaobotWidgetData/TaskGlance.swift
       - path: ../mac/Sources/CiaobotWidgetData/TaskGlanceView.swift
       - path: ../mac/Sources/CiaobotWidgetData/WorkingGlyphFrame.swift
@@ -142,6 +148,9 @@ targets:
       - path: ../mac/Sources/CiaobotWidgetData/ShareTitle.swift
       - path: ../mac/Sources/CiaobotWidgetData/GlanceHeader.swift
       - path: ../mac/Sources/CiaobotWidgetData/NativeDisplayText.swift
+      - path: ../mac/Sources/CiaobotWidgetData/NativeLanguage.swift
+      - path: ../mac/Localization
+        includes: ["*.lproj/Localizable.strings"]
       - path: ../mac/Sources/CiaobotWidgetData/TaskGlance.swift
       - path: ../mac/Sources/CiaobotWidgetData/WorkingGlyphFrame.swift
     entitlements:

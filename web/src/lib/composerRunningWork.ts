@@ -1,3 +1,4 @@
+import { t } from '../i18n'
 import type { useProjectStore } from '../stores/projects'
 import { runningWorkFrom, type RunningWork, type WorkCard } from './runningWork'
 
@@ -19,7 +20,7 @@ export function composerRunningWork(store: ReturnType<typeof useProjectStore>, c
   ) : []
   const anonymous = store.chatRunningAgents(chatId) - work.agents.length
   for (let index = 0; index < anonymous; index++) {
-    work.agents.push({ tool_use_id: `live-agent-${index}`, label: 'Subagent', detail: '' })
+    work.agents.push({ tool_use_id: `live-agent-${index}`, label: t('Subagent'), detail: '' })
   }
   if (work.shells.length && store.chatRunningShells(chatId) === 0) return { ...work, shells: [] }
   return work

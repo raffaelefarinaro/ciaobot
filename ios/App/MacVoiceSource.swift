@@ -52,7 +52,9 @@ struct MacVoiceSource: Sendable {
 
     func download(model: String, index: Int, size: Int64, to target: URL,
                   progress: @escaping @Sendable (Int64) -> Void) async throws {
-        try await FluidSpeechAssets.receive(request(model: model, index: index), size: size,
-                                            target: target, report: progress)
+        try await FluidSpeechAssets.retrying {
+            try await FluidSpeechAssets.receive(request(model: model, index: index), size: size,
+                                                target: target, report: progress)
+        }
     }
 }

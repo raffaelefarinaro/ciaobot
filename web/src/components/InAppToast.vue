@@ -1,46 +1,46 @@
 <template>
   <div class="toast-stack" :class="{ 'toast-stack--under-modal': modalOpen }" v-if="visibleToasts.length">
     <div
-      v-for="t in visibleToasts"
-      :key="t.id"
+      v-for="toast in visibleToasts"
+      :key="toast.id"
       class="toast"
-      :data-chat-id="t.chat_id"
-      :data-notification-kind="t.notificationKind"
-      :data-notification-event-id="t.notificationEventId"
-      :class="{ 'toast-error': t.variant === 'error', 'toast-swiping': swipeId === t.id }"
-      :style="swipeId === t.id ? swipeStyle : undefined"
-      :role="t.variant === 'error' ? 'alert' : 'status'"
-      @click="onClick(t)"
-      @pointerdown="onPointerDown(t, $event)"
+      :data-chat-id="toast.chat_id"
+      :data-notification-kind="toast.notificationKind"
+      :data-notification-event-id="toast.notificationEventId"
+      :class="{ 'toast-error': toast.variant === 'error', 'toast-swiping': swipeId === toast.id }"
+      :style="swipeId === toast.id ? swipeStyle : undefined"
+      :role="toast.variant === 'error' ? 'alert' : 'status'"
+      @click="onClick(toast)"
+      @pointerdown="onPointerDown(toast, $event)"
       @pointermove="onPointerMove($event)"
-      @pointerup="onPointerUp(t)"
-      @pointercancel="onPointerUp(t)"
+      @pointerup="onPointerUp(toast)"
+      @pointercancel="onPointerUp(toast)"
     >
-      <div class="toast-title">{{ t.title }}</div>
-      <div class="toast-body">{{ t.body }}</div>
+      <div class="toast-title">{{ toast.title }}</div>
+      <div class="toast-body">{{ toast.body }}</div>
       <button
-        v-if="t.variant === 'error' && !t.noFix"
+        v-if="toast.variant === 'error' && !toast.noFix"
         class="toast-fix"
-        @click.stop="onFix(t)"
-      >{{ t.restoreDraft ? 'Restore draft' : (t.fixRoute ? (t.fixLabel || 'Fix in Settings') : 'Fix this error') }}</button>
+        @click.stop="onFix(toast)"
+      >{{ toast.restoreDraft ? t('Restore draft') : (toast.fixRoute ? (toast.fixLabel || t('Fix in Settings')) : t('Fix this error')) }}</button>
       <button
-        v-else-if="t.onAction"
+        v-else-if="toast.onAction"
         class="toast-link toast-action"
         type="button"
-        @click.stop="onAction(t)"
-      >{{ t.actionLabel || 'Open' }}</button>
+        @click.stop="onAction(toast)"
+      >{{ toast.actionLabel || t('Open') }}</button>
       <a
-        v-else-if="t.linkUrl"
+        v-else-if="toast.linkUrl"
         class="toast-link"
-        :href="t.linkUrl"
+        :href="toast.linkUrl"
         target="_blank"
         rel="noopener noreferrer"
         @click.stop
-      >{{ t.linkLabel || 'Open' }}</a>
+      >{{ toast.linkLabel || t('Open') }}</a>
       <button
         class="toast-close"
-        @click.stop="onDismiss(t)"
-        aria-label="Dismiss"
+        @click.stop="onDismiss(toast)"
+        :aria-label="t('Dismiss')"
       >&times;</button>
     </div>
   </div>
@@ -50,6 +50,8 @@
 import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useProjectStore } from '../stores/projects'
+import { t } from '../i18n'
+import { errorToast } from './errorToast'
 import { clearChatDraft } from '../lib/chatDrafts'
 import { useModalOpen } from '../composables/useModalOpen'
 import type { InAppToast } from '../lib/types'
@@ -162,7 +164,7 @@ async function onFix(toast: InAppToast) {
       await store.restoreDraft(toast.restoreDraft)
       store.dismissToast(toast.id)
     } catch {
-      store.pushErrorToast('Could not restore draft', 'Reload the page and try again.')
+      errorToast(store, t => [t('Could not restore draft'), t('Reload the page and try again.')])
     }
     return
   }
@@ -176,7 +178,7 @@ async function onFix(toast: InAppToast) {
   try {
     await store.fixError({ errorText: toast.errorText || toast.body, title: 'Fix error', source: toast.errorSource })
   } catch (e) {
-    store.pushErrorToast('Could not open fix chat', `${(e as Error)?.message || e}`)
+    errorToast(store, t => [t('Could not open fix chat'), `${(e as Error)?.message || e}`])
   }
 }
 </script>
