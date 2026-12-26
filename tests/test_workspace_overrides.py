@@ -527,7 +527,7 @@ def test_schedule_runs_take_the_workspace_default_mode(tmp_path: Path) -> None:
     assert ciao_main.schedule_run_mode(config, user, "claude", "work") == "bypass"
 
 
-def test_system_routine_runs_bypass_whatever_the_workspace_default(tmp_path: Path) -> None:
+def test_system_routine_runs_bypass_on_the_auto_default(tmp_path: Path) -> None:
     """The packaged system-memory-curation routine runs unattended and needs bypass
     on a default install, where the default is auto."""
     config = _config(tmp_path, provider_default_modes={"claude": "auto"})
@@ -536,6 +536,24 @@ def test_system_routine_runs_bypass_whatever_the_workspace_default(tmp_path: Pat
                            scope="system")
     assert config.default_mode_for_provider("claude", "personal") == "auto"
     assert ciao_main.schedule_run_mode(config, system, "claude", "personal") == "bypass"
+
+
+def test_system_routine_keeps_a_stricter_default(tmp_path: Path) -> None:
+    """Manual means "ask for every action", for Workspace care too (#4209)."""
+    system = ScheduleEntry(schedule_id="system-memory-curation@work", daily_time_utc="03:00",
+                           prompt="care", chat_id=0, created_at="2026-01-01T00:00:00Z",
+                           scope="system")
+
+    # Set for one workspace: the other one keeps the auto default.
+    one = _config(tmp_path, {"claude": {"permission_mode": "manual"}},
+                  provider_default_modes={"claude": "auto"})
+    assert ciao_main.schedule_run_mode(one, system, "claude", "work") == "normal"
+    assert ciao_main.schedule_run_mode(one, system, "claude", "personal") == "bypass"
+
+    # Set for the provider everywhere.
+    for mode in ("normal", "plan"):
+        pinned = _config(tmp_path, provider_default_modes={"claude": mode})
+        assert ciao_main.schedule_run_mode(pinned, system, "claude", "personal") == mode
 
 
 def test_agent_edit_of_a_routines_text_does_not_pin_a_mode(tmp_path: Path) -> None:
