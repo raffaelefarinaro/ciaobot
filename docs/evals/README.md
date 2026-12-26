@@ -4,6 +4,7 @@ Each file here records one run of `python -m evals` (see [TASK_EVAL.md](../TASK_
 
 | File | Engine | Models |
 |---|---|---|
+| [v2.3.1.md](v2.3.1.md) | v2.3.1 candidate, develop `13a8c9793852` | claude/haiku, opencode/deepseek-v4.1-flash |
 | [voice-2026-12-25.md](voice-2026-12-25.md) | develop `ed911636e` and the revised voice instruction | claude/sonnet, claude/haiku, judged by claude/opus |
 | [v2.3.0.md](v2.3.0.md) | v2.3.0 candidate, `3b4339685a8e` | claude/haiku, opencode/deepseek-v4.1-flash |
 | [v2.2.0.md](v2.2.0.md) | v2.2.0 candidate, develop `546a265e` | claude/sonnet, opencode/openai/gpt-6.1-terra |
