@@ -1792,7 +1792,7 @@ An automation fires its prompt as an ordinary user turn, so without a marker it 
 - WS `user_echo` gains `unattended: true` on such turns; `GET /api/chats/{chat_id}/messages` sets the same flag on the user entry, read back from `ChatInfo.user_turn_unattended` (keyed by turn index). The SDK session file records no sender, so the flag has to come from our own per-turn record. Absent = interactive, so old chats are unaffected.
 - The PWA renders a `↻ auto` marker in the bubble footer.
 - The model gets a matching line inside the injected-context block (stripped from rendered history) telling it the turn is unattended, that nobody is watching, and not to ask questions or wait for approvals.
-- Permission mode for these turns is the chat's own mode, the same as on every other turn. Nobody is watching, so an approval request is denied at once ("Scheduled runs cannot wait for interactive approval") rather than left waiting. An automation that needs a first-time write or network access therefore needs a chat, or a workspace default, in `bypass`. Deny rules still apply.
+- Permission mode for these turns is the chat's own mode, the same as on every other turn. An approval request stays pending as a card until the user answers it. An automation that must finish without anyone answering therefore needs a chat, or a workspace default, in `bypass`. Workspace care runs in `bypass` where the default is `auto`, and keeps a `manual` default. Deny rules still apply.
 
 **Injected turns (origin)**
 

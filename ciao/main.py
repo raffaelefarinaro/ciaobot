@@ -149,12 +149,15 @@ def schedule_run_mode(
     """The permission mode a schedule run's chat starts in.
 
     A user routine takes the provider default for its workspace, exactly like a
-    new chat. A system routine (the packaged care routines) runs unattended with
-    nobody to approve anything, so it runs in bypass whatever the default is.
+    new chat. A system routine (the packaged care routines) runs with nobody
+    watching, so it runs in bypass where the default is auto. A default that asks
+    for every action, or only plans, is the user's own limit and holds here too:
+    the run then raises approval cards and waits for them (#4209).
     """
-    if getattr(entry, "scope", "user") == "system":
+    mode = config.default_mode_for_provider(provider, workspace)
+    if getattr(entry, "scope", "user") == "system" and mode == "auto":
         return "bypass"
-    return config.default_mode_for_provider(provider, workspace)
+    return mode
 
 
 def _refresh_vault_index(

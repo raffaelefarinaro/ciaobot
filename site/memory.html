@@ -141,7 +141,7 @@
 
     <section id="care" aria-labelledby="care-h">
       <h2 id="care-h">Workspace care</h2>
-      <p>Each enabled workspace gets a daily Care run while Ciaobot is running. You can change its time or pause it in Automations. A missed run is caught up once when Ciaobot starts again. Care runs unattended and puts anything that needs a decision in its report.</p>
+      <p>Each enabled workspace gets a daily Care run while Ciaobot is running. You can change its time or pause it in Automations. A missed run is caught up once when Ciaobot starts again. Care runs unattended and puts anything that needs a decision in its report. It works without asking for approval, unless you set the permission mode to Manual: then it asks before every action and waits for you.</p>
 
       <h3 id="care-queue">What Care checks in Queue</h3>
       <p>After a successful Care run, the engine checks the workspace's pending proposals together in one pass. It compares exact text from the same source, preserves the keeper, and can archive an eligible duplicate after seven days without new qualifying evidence. Explicit and conflicting proposals are protected. The check does not call an agent for each item, group by project, or merge similar statements.</p>
