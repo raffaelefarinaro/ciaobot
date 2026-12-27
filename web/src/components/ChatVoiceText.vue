@@ -1,9 +1,9 @@
 <template>
-  <div class="voice-text" :class="{ 'voice-text--embedded': embedded, editing }"
+  <div class="voice-text" :class="{ 'voice-text--embedded': embedded, 'voice-text--stacked': stacked, editing }"
     :data-manual-voice-ready="mac?.manual && !muted && (mac.idle || phase === 'thinking' || phase === 'speaking') ? '' : undefined">
     <div v-if="showPause" class="countdown" :style="{ animationDuration: `${countdown}ms` }" aria-hidden="true"></div>
     <DictationWave v-else-if="!editing && !mac?.preparing && !mac?.finishing && (dictating || showMic || progressAudio)"
-      :levels="muted ? [] : levels.mic" :output-only="progressAudio"
+      :levels="muted ? [] : levels.mic"
       :output="phase === 'speaking' || progressAudio ? levels.output : undefined" />
     <textarea v-if="editing" ref="editor" class="chat-input editor" rows="3" :aria-label="t('Transcript')"
       :value="caption" autocorrect="off" autocapitalize="off" spellcheck="false"
@@ -16,7 +16,7 @@
       @blur="stopHolding" @contextmenu="canExtend && $event.preventDefault()"
       @click="canExtend && !$event.detail && emit('extend')">
       <span class="status-line">
-        <span class="status" role="status" :class="[phase, { 'sr-only': visibleCaption && !preparing && phase !== 'thinking' && phase !== 'error' }]">{{ status }}<span v-if="preparing || phase === 'thinking'" class="paused-note">{{ t('Mic paused') }}</span></span>
+        <span class="status" role="status" :class="[phase, { 'sr-only': visibleCaption && !(embedded && micPaused) && !preparing && phase !== 'thinking' && phase !== 'error' }]">{{ status }}<span v-if="(preparing || phase === 'thinking') && !(embedded && mac?.manual)" class="paused-note">{{ t('Mic paused') }}</span></span>
         <span v-if="recordingSince !== undefined" :key="recordingSince" ref="pill" aria-hidden="true"></span>
       </span>
       <span v-if="visibleCaption" ref="captionEl" class="caption" aria-live="polite"
@@ -24,7 +24,7 @@
       <span v-if="showPause || holding" class="pause-hint">{{ holding ? t('Still listening…') : t('Speak or hold here') }}</span>
       <span v-else-if="mac?.manual && !muted && !mac.preparing && !mac.finishing" class="pause-hint">
         {{ capturing && mac.holding ? t('Release to send') : capturing ? (touch ? t('Tap Send when you finish') : t('Enter or Space to send'))
-          : mac.turns && (phase === 'thinking' || phase === 'speaking') ? (touch ? t('Hold the microphone to talk') : t('Hold Space to talk'))
+          : mac.turns && (phase === 'thinking' || phase === 'speaking') ? (touch ? t('Hold to talk') : t('Hold Space to talk'))
           : mac.idle || phase === 'thinking' || phase === 'speaking' ? (touch ? t('Tap the microphone to speak') : t('Enter or Space to speak')) : '' }}
       </span>
     </component>
@@ -49,6 +49,8 @@ const props = defineProps<{
   phase: 'listening' | 'dictating' | 'thinking' | 'speaking' | 'paused' | 'error'
   caption: string
   countdown?: number
+  /** The chat shows the words being read, so they are not repeated here. */
+  marking?: boolean
   levels: { mic: number[]; output: number[] }
   muted: boolean
 }>()
@@ -93,10 +95,13 @@ const micPaused = computed(() => props.muted && (props.phase === 'listening' || 
 const showMic = computed(() => (props.phase === 'listening' && !props.muted) || (props.phase === 'speaking' && !preparing.value))
 const visibleCaption = computed(() => {
   if (micPaused.value) return t('Unmute to continue.')
-  if (props.phase === 'thinking' && !progressAudio.value) return ''
+  if (props.phase === 'thinking' && (!progressAudio.value || props.marking)) return ''
+  if (props.marking && props.phase === 'speaking' && !preparing.value) return ''
   const caption = props.caption.trim()
   return preparing.value ? t(caption) : caption
 })
+// Words take their own line above the controls. Otherwise everything is one row.
+const stacked = computed(() => props.editing || (!!visibleCaption.value && !micPaused.value))
 const editor = ref<HTMLTextAreaElement>()
 watch(editor, el => {
   if (!el) return
@@ -172,11 +177,16 @@ const status = computed(() => micPaused.value ? t('Microphone muted') : ({
 .voice-text {
   min-width: 0;
 }
-.voice-text--embedded {
-  padding: 10px 12px;
+.voice-text--embedded { padding-inline: 4px; }
+.voice-text--stacked { padding: 10px 12px 4px; }
+.voice-text--embedded .transcript {
+  width: 100%; height: auto; min-height: var(--touch);
+  flex-direction: column; align-items: stretch; justify-content: center; gap: 0;
 }
-.voice-text--embedded .transcript { height: auto; min-height: calc(var(--touch) - 20px); }
-.voice-text--embedded .transcript.capturing { justify-content: center; }
+.voice-text--stacked .transcript { min-height: 0; }
+.voice-text--embedded .status { color: var(--fg); }
+.voice-text--embedded:not(.voice-text--stacked) .status { white-space: nowrap; }
+.voice-text--embedded .pause-hint { text-wrap: balance; }
 .countdown {
   position: absolute; inset: -1px var(--radius-composer) auto; pointer-events: none;
   height: 2px; border-radius: 2px; background: var(--accent);
@@ -216,6 +226,12 @@ button.transcript {
 @container voice (max-width: 440px) {
   .transcript:has(.paused-note) .caption { display: none; }
   .transcript:has(.error) .status { display: none; }
+}
+/* The timer already says it is recording; the smallest phones have no room for both. */
+@container voice (max-width: 300px) {
+  .voice-text--embedded .status-line:has([aria-hidden]) .status {
+    position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%);
+  }
 }
 @media (max-width: 767px) {
   .voice-text--embedded .transcript { font-size: max(16px, var(--text-base)); line-height: 1.25; }

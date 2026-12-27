@@ -469,6 +469,7 @@
                 v-if="voice.canRead"
                 type="button"
                 class="message-action-btn"
+                :data-voice-key="voiceKey(item)"
                 :class="{ 'voice-playing': voice.playing === voiceKey(item) }"
                 :aria-label="voice.playing === voiceKey(item) ? t('Stop reading') : t('Listen to message')"
                 @click.stop="readAnswer($event, item)"
@@ -1301,6 +1302,8 @@
                 @stop-loop="stopComposerLoop"
                 @dictate="handleComposerDictate"
                 @start-voice="voice.start()"
+                :in-voice="voiceDockOpen"
+                @voice-settings="voiceSettingsOpen = true"
               />
               <DropdownMenuTrigger as-child>
                 <button
@@ -1470,6 +1473,9 @@
           :levels="voice.levels"
           :caption="voice.caption"
           :countdown="voice.countdown"
+          :marking="voice.marking || (view.isStreaming && isNearBottom)"
+          :compact="compactComposerBar"
+          v-model:settings="voiceSettingsOpen"
           :muted="voice.muted"
           :sound="voice.sound"
           embedded
@@ -5033,6 +5039,9 @@ const voiceState = {
   get liveText() { return view.isStreaming ? view.currentStreamingText : '' },
   get commentary() { return store.isCommentaryFor(props.chatId) },
   get reply() { return lastVoiceReply.value },
+  // Read outside rendering, so the row is on the page.
+  replyBody: (key: string) => messagesEl.value?.querySelector(`[data-voice-key="${key}"]`)
+    ?.closest('.message-row')?.querySelector('.message-content'),
   get update() {
     if (!view.isStreaming) return ''
     const step = view.currentTimeline[liveCommittedIndex.value]
@@ -5064,6 +5073,9 @@ watch(voiceDockOpen, open => { if (!open) voiceAttachmentFailed = false }, { flu
 const router = useRouter()
 const composerOptionsBtn = ref<HTMLButtonElement | null>(null)
 const compactComposerBar = ref(false)
+const voiceSettingsOpen = ref(false)
+/** Below this, voice mode keeps the model, attach and voice settings in the options menu. */
+const VOICE_ROW_MIN = 560
 const chatLoops = computed(() => (chat.value?.archived
   ? []
   : loopsForChat(taskStore.schedules, chat.value?.chat_id || '')))
@@ -5153,12 +5165,11 @@ function fullComposerBarFits(bar: HTMLElement): boolean {
 function syncComposerBarFit() {
   const bar = composerBarEl.value
   if (!bar || showModelPicker.value) return
-  // Only the conversational dock needs its own wrapping layout.
-  if (voiceDockOpen.value) {
-    if (compactComposerBar.value) compactComposerBar.value = false
-    return
-  }
-  const next = !fullComposerBarFits(bar)
+  // Voice mode is one row with its status, so the width of the whole composer
+  // decides, not the bar's own.
+  const next = voiceDockOpen.value
+    ? (bar.parentElement?.clientWidth || VOICE_ROW_MIN) < VOICE_ROW_MIN
+    : !fullComposerBarFits(bar)
   if (compactComposerBar.value !== next) compactComposerBar.value = next
 }
 
@@ -5171,12 +5182,14 @@ onMounted(() => {
     composerBarWidth = bar.clientWidth
     if (typeof ResizeObserver !== 'undefined') {
       composerBarObserver = new ResizeObserver(entries => {
-        const width = entries[0]?.contentRect.width ?? bar.clientWidth
+        if (voiceDockOpen.value) { syncComposerBarFit(); return }
+        const width = entries.find(entry => entry.target === bar)?.contentRect.width ?? bar.clientWidth
         if (Math.abs(width - composerBarWidth) < 0.5) return
         composerBarWidth = width
         syncComposerBarFit()
       })
       composerBarObserver.observe(bar)
+      if (bar.parentElement) composerBarObserver.observe(bar.parentElement)
     }
     syncComposerBarFit()
   })
@@ -7832,27 +7845,39 @@ onMounted(() => {
   padding: 4px 0 16px;
 }
 /* Conversational voice shares the text composer shell, model chip and attach
-   control. Its waveform is positioned against the same surface, and the voice
-   controls join the composer bar as a wrapping flex item on narrow screens. */
+   control. Close, status, tools and the microphone share one row. Live words
+   and the transcript editor take a full line above it, as typed text does. */
 .composer-surface--voice {
   margin-block-start: 20px;
   position: relative;
   container: voice / inline-size;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  grid-auto-flow: row dense;
+  align-items: center;
+}
+.composer-surface--voice > * { grid-column: 1 / -1; }
+.composer-surface--voice :deep(.voice-text) { grid-column: 2; }
+.composer-surface--voice :deep(.voice-text--stacked) { grid-column: 1 / -1; }
+.composer-surface--voice :deep(.end) { grid-column: 1; }
+.composer-surface--voice :deep(.voice-settings) { grid-column: 3; }
+.composer-surface .composer-bar--voice.input-actions {
+  grid-column: 4;
+  flex-wrap: nowrap;
+  container-type: normal;
+  column-gap: 2px;
+  padding: 0;
+  border-top: 0;
 }
 .voice-text-target,
 .voice-actions-target { display: contents; }
-.composer-surface--voice .voice-text-target {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: start;
-}
 /* Extra actions (recording, background work, attachments with secondary
    voice) can require another row. Let the normal toolbar shrink its labels. */
 .composer-surface .input-actions {
   --bar-button: 36px;
   row-gap: 2px;
 }
-.input-actions:is(.composer-bar--voice, :has(.composer-activity-segs, .recording, .voice-start.image-btn)) {
+.input-actions:has(.composer-activity-segs, .recording, .voice-start.image-btn) {
   flex-wrap: wrap;
   justify-content: flex-end;
 }

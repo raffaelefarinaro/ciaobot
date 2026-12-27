@@ -4446,6 +4446,6 @@ export default {
   "Paste into the terminal": "Coller dans le terminal",
   "Touch and hold to paste": "Appui long pour coller",
   "Release to send": "Relâchez pour envoyer",
-  "Hold the microphone to talk": "Maintenez le micro pour parler",
+  "Hold to talk": "Maintenir pour parler",
   "Hold Space to talk": "Maintenez Espace pour parler",
 }

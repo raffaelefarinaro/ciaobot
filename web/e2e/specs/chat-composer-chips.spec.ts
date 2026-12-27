@@ -106,19 +106,33 @@ for (const width of [320, 360]) {
 
       await bar.getByRole('button', { name: 'Start voice mode' }).click()
       await expect(page.getByText('Listening…', { exact: true })).toBeVisible()
-      const header = page.locator('.voice-text-target')
       const dock = page.locator('.voice-dock')
       expect((await dock.locator('.waves').boundingBox())!.y + (await dock.locator('.waves').boundingBox())!.height)
         .toBeLessThanOrEqual((await dock.boundingBox())!.y + 1)
-      await expect(header.getByLabel('Voice settings')).toBeVisible()
-      await expect(header.getByLabel('End voice mode')).toBeVisible()
-      await expect(bar.getByLabel('Edit transcript')).toHaveCount(0)
+      // One row: close, status, options and Send. Model, attach and the voice
+      // settings wait in the options menu, still mounted for the draft.
+      const middle = async (locator: ReturnType<typeof page.locator>) => {
+        const box = (await locator.boundingBox())!
+        return box.y + box.height / 2
+      }
+      const close = dock.getByLabel('End voice mode')
+      const send = bar.getByLabel('Send', { exact: true })
+      const options = bar.getByRole('button', { name: 'Composer options' })
+      for (const control of [close, send]) {
+        await expect(control).toBeInViewport({ ratio: 1 })
+        expect(Math.abs(await middle(control) - await middle(options))).toBeLessThanOrEqual(1)
+      }
+      expect((await dock.boundingBox())!.height).toBeLessThan(80)
       await expect(bar.getByLabel('Mute', { exact: true })).toHaveCount(0)
-      await expect(bar.getByLabel('Send', { exact: true })).toBeVisible()
-      await expect(model).toBeVisible()
-      await expect(attach).toBeVisible()
-      expect(await model.evaluate((element, original) => element === original, originalModel)).toBe(true)
-      expect(await attach.evaluate((element, original) => element === original, originalAttach)).toBe(true)
+      expect(await originalModel!.evaluate(element => element.isConnected)).toBe(true)
+      expect(await originalAttach!.evaluate(element => element.isConnected)).toBe(true)
+      await options.click()
+      await expect(page.getByRole('menuitem', { name: /Model/ })).toBeVisible()
+      await expect(page.getByRole('menuitem', { name: /Attach files/ })).toBeVisible()
+      await page.getByRole('menuitem', { name: 'Voice settings' }).click()
+      await expect(page.getByRole('dialog', { name: 'Voice' })).toBeVisible()
+      await page.getByRole('button', { name: 'Done' }).click()
+      await expect(page.getByRole('dialog', { name: 'Voice' })).toBeHidden()
       for (const control of await bar.locator('button:visible').all()) {
         await expect(control).toBeInViewport({ ratio: 1 })
         expect((await control.boundingBox())!.height).toBeGreaterThanOrEqual(TOUCH_FLOOR)

@@ -24,6 +24,8 @@ export type VoiceState = {
   update?: string
   loading: boolean
   reply?: { key: string; text: string }
+  /** The rendered answer, to mark the phrase being read. */
+  replyBody?: (key: string) => Element | null | undefined
 }
 type NativeVoice = { postMessage: (message: Record<string, unknown>) => void }
 type VoiceEvent = { id: string; type: string; text?: string; mic?: number | string; output?: number | string; reason?: string }
@@ -146,6 +148,8 @@ export function useChatVoice(
     inline: false, inlineFinal: false, preparing: false, recordingSince: undefined as number | undefined, setComposing,
     selectionEnd: 0, speechCaret: 0, typedRanges: [] as LiveDictation['typedRanges'],
     levels: { mic: [] as number[], output: [] as number[] },
+    /** The phrase being read is marked in the chat, on screen. */
+    marking: false,
     open: false, phase: 'paused' as Phase, caption: '', muted: false, playing: '', error: '',
     progress: '', countdown: 0,
     output: useStorage<VoiceOutput>('ciao.voice.output', 'phonon', undefined, {
@@ -157,6 +161,7 @@ export function useChatVoice(
     interrupt, mute, toggleSound, extend,
   })
   watch(() => voice.open, open => {
+    if (open && !state.dictationOnly) loadMarker()
     if (open) openVoices.set(owner, !!state.dictationOnly)
     else openVoices.delete(owner)
   }, { flush: 'sync' })
@@ -214,12 +219,43 @@ export function useChatVoice(
   // Only explicit Listen owns the message-row Stop button.
   let replyKey = ''
   let chunks: string[] = []
-  let highlight: ReturnType<typeof listenHighlight> | undefined
+  type Tracker = NonNullable<ReturnType<typeof listenHighlight>>
+  let highlight: Tracker | undefined
   let readGeneration = 0
-  let markers: ReturnType<ReturnType<typeof listenHighlight>['prepare']> | undefined
+  let markers: ReturnType<Tracker['prepare']> | undefined
+  // Chunks still to play before the marked answer starts.
+  let unmarked = 0
   function clearHighlight() {
     highlight?.clear()
     highlight = markers = undefined
+    unmarked = 0
+    voice.marking = false
+  }
+  function nextMarkers() {
+    markers = undefined
+    if (unmarked) {
+      unmarked--
+      return
+    }
+    markers = highlight?.prepare()
+    voice.marking = !!markers?.visible
+  }
+  // New history can rebuild the answer while it is read.
+  watch(() => state.reply, () => { if (highlight) voice.marking = highlight.refresh() }, { flush: 'post' })
+  function showPhrase(index: number) {
+    if (markers) voice.marking = markers.show(index)
+  }
+  // Loaded when voice mode opens: an answer must not wait for it.
+  let marker: typeof listenHighlight | undefined
+  const canMark = () => !!(window as Window & { ciaoVoicePhrases?: boolean }).ciaoVoicePhrases &&
+    !!globalThis.CSS?.highlights && typeof Highlight !== 'undefined'
+  function loadMarker() {
+    if (!marker && canMark()) void import('../lib/listenHighlight').then(m => { marker = m.listenHighlight }, () => {})
+  }
+  /** Mark a manual turn's answer. Apps reject markers while they monitor the microphone. */
+  function markAnswer(key: string, text: string, playing = ''): Tracker | undefined {
+    const body = voice.manual && marker && canMark() ? state.replyBody?.(key) : undefined
+    return body ? marker!(body, { rest: speechChunks(text).join(' '), playing, find: () => state.replyBody?.(key) }) : undefined
   }
   let afterSpeech: (() => void) | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -425,19 +461,27 @@ export function useChatVoice(
       voice.phase = 'speaking'
       voice.caption = text
     }
-    markers = highlight?.prepare()
+    nextMarkers()
     bridge?.postMessage({ op: 'speak', id, text, language: voice.language, rate: voice.rate, output: voice.output,
       ...(nativeQueue && chunks.length > 1 ? { remaining: chunks.slice(1),
         ...(highlight ? { remainingPhrases: highlight.phrases.slice(1) } : {}) } : {}),
       ...(markers ? { phrases: markers.phrases } : {}),
       ...(automaticReply && !voice.manual && replyKey !== 'update' ? { monitor: !voice.muted } : {}) })
   }
-  function appendSpeech(text: string) {
-    const remaining = speechChunks(text)
+  function appendSpeech(text: string, tracker?: Tracker) {
+    const remaining = tracker?.chunks ?? speechChunks(text)
+    if (tracker) {
+      clearHighlight()
+      highlight = tracker
+      unmarked = Math.max(0, chunks.length - 1)
+      // The sentence already playing has no markers of its own.
+      voice.marking = tracker.passage()
+    }
     chunks.push(...remaining)
-    if (nativeQueue && remaining.length) bridge?.postMessage({ op: 'appendSpeech', id: current, remaining })
+    if (nativeQueue && remaining.length) bridge?.postMessage({ op: 'appendSpeech', id: current, remaining,
+      ...(tracker ? { remainingPhrases: tracker.phrases } : {}) })
   }
-  function speak(id: string, text: string, done: () => void, conversational = false, tracker?: typeof highlight) {
+  function speak(id: string, text: string, done: () => void, conversational = false, tracker?: Tracker) {
     cancel()
     highlight = tracker
     automaticReply = conversational
@@ -459,7 +503,7 @@ export function useChatVoice(
       return
     }
     if (!voice.readingPaused && pendingMarker != null) {
-      markers?.show(pendingMarker)
+      showPhrase(pendingMarker)
       pendingMarker = undefined
     }
     bridge?.postMessage({ op: voice.readingPaused ? 'pause' : 'resume', id: current })
@@ -470,9 +514,8 @@ export function useChatVoice(
     if (voice.playing === id) { interrupt(); return }
     // Older Mac bridges reject unknown keys. Load the range mapper only
     // for explicit Listen on a client that advertises playback markers.
-    let tracker: typeof highlight
-    if (body && (window as Window & { ciaoVoicePhrases?: boolean }).ciaoVoicePhrases &&
-        globalThis.CSS?.highlights && typeof Highlight !== 'undefined') {
+    let tracker: Tracker | undefined
+    if (body && canMark()) {
       const generation = ++readGeneration
       const module = await import('../lib/listenHighlight').catch(() => null)
       if (generation !== readGeneration || !active() || voice.micBusy) return
@@ -582,7 +625,10 @@ export function useChatVoice(
     let text = last && turn(last.key) && turn(last.key) === turn(reply.key) && reply.text.startsWith(last.text)
       ? reply.text.slice(last.text.length) : reply.text
     if (narration) text = [narration.rest, unspoken(text, narration)].filter(Boolean).join(' ')
-    if (speechChunks(text).length) (session.unread ??= []).push({ key: reply.key, text })
+    // The last sentence can still be playing when the turn ends. Keep the answer
+    // until it is heard, or the next turn would cut it off.
+    const playing = !!narration && !!current && !capture && automaticReply
+    if (playing || speechChunks(text).length) (session.unread ??= []).push({ key: reply.key, text })
   }
   /** Read the oldest unread answer. True while one is playing. */
   function readNext(): boolean {
@@ -602,11 +648,11 @@ export function useChatVoice(
     if (automaticReply && current) {
       // Finish the sentence being read first.
       replyKey = answer.key
-      appendSpeech(answer.text)
+      appendSpeech(answer.text, markAnswer(answer.key, answer.text, chunks.join(' ')))
       // What a follow-up keeps now includes that sentence.
       afterSpeech = done
     } else {
-      speak(answer.key, answer.text, done, true)
+      speak(answer.key, answer.text, done, true, markAnswer(answer.key, answer.text))
     }
     reading = true
     return true
@@ -757,7 +803,7 @@ export function useChatVoice(
       chunks.shift()
       playingSince = undefined
       pendingMarker = undefined
-      markers = highlight?.prepare()
+      nextMarkers()
       if (voice.open) voice.caption = chunks[0]
       return
     }
@@ -787,7 +833,7 @@ export function useChatVoice(
     }
     if (type === 'phrase' && text && /^\d+$/.test(text)) {
       if (voice.readingPaused) pendingMarker = Number(text)
-      else markers?.show(Number(text))
+      else showPhrase(Number(text))
       return
     }
     if (voice.editing && type !== 'final' && type !== 'error') return

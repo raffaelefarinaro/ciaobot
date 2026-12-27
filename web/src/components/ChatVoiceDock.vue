@@ -12,6 +12,7 @@
         :caption="caption"
         :countdown="countdown"
         :muted="muted"
+        :marking="marking"
         @update:caption="emit('update:caption', $event)"
         @extend="emit('extend')"
       />
@@ -23,6 +24,8 @@
         @hold="emit('hold', $event)"
         :header-target="textTarget"
         v-model:output="output"
+        v-model:settings="settings"
+        :compact="compact"
         :embedded="true"
         :editing="editing"
         :reviewing="reviewing"
@@ -105,7 +108,10 @@ import ChatVoiceText from './ChatVoiceText.vue'
 import ComposerSurface from './ComposerSurface.vue'
 
 const output = defineModel<VoiceOutput>('output', { required: true })
+const settings = defineModel<boolean>('settings', { default: false })
 const props = defineProps<{
+  compact?: boolean
+  marking?: boolean
   mac?: MacVoiceControls
   followUp?: boolean
   editing?: boolean
