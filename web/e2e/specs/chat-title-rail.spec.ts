@@ -358,6 +358,9 @@ test.describe('chat title rail, phone', () => {
       await page.evaluate(() => window.dispatchEvent(new Event('blur')))
       await expect(hint).toHaveCount(0)
       await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+      // The hint disappears at the start of the return animation. A tap
+      // aimed at the moving header can otherwise land outside the button.
+      await expect(page.locator('.chat-panel')).toHaveCSS('transform', 'none')
       await page.locator('.header-hamburger').tap()
       await expect(page.locator('.sidebar-backdrop')).toBeVisible()
       await expect(page).toHaveURL(/\/chat\/alpha-chat-1$/)
