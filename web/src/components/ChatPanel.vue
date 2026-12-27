@@ -1264,7 +1264,11 @@
           ></textarea>
           <div
             class="input-actions composer-bar"
-            :class="{ 'composer-bar--voice': voiceDockOpen, 'composer-bar--compact': compactComposerBar }"
+            :class="{
+              'composer-bar--voice': voiceDockOpen,
+              'composer-bar--dictating': voice.inline || voice.preparing,
+              'composer-bar--compact': compactComposerBar,
+            }"
             ref="composerBarEl"
             tabindex="-1"
             role="group"
@@ -5141,10 +5145,8 @@ function fullComposerBarFits(bar: HTMLElement): boolean {
 function syncComposerBarFit() {
   const bar = composerBarEl.value
   if (!bar || showModelPicker.value) return
-  // Active dictation and conversational voice keep the full bar: their
-  // controls are already laid out to wrap on narrow phones, and hiding them
-  // behind the options menu would take away the recording controls.
-  if (voiceDockOpen.value || voice.inline || voice.preparing) {
+  // Only the conversational dock needs its own wrapping layout.
+  if (voiceDockOpen.value) {
     if (compactComposerBar.value) compactComposerBar.value = false
     return
   }
@@ -7986,9 +7988,13 @@ onMounted(() => {
 .composer-bar--compact :deep(.chat-loop-chip),
 .composer-bar--compact :deep(.composer-attach),
 .composer-bar--compact :deep(.composer-activity),
-.composer-bar--compact :deep(.dictate),
+.composer-bar--compact:not(.composer-bar--dictating) :deep(.dictate),
 .composer-bar--compact :deep(.voice-start.image-btn) { display: none; }
 .composer-bar--compact .composer-kbd { display: none; }
+.composer-surface .input-actions.composer-bar--compact.composer-bar--dictating {
+  column-gap: var(--space-1);
+}
+.composer-bar--dictating .composer-more-btn { margin-inline-end: auto; }
 
 .archived-notice {
   flex: 1;

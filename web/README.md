@@ -653,19 +653,16 @@ the send hint, then shrinks and reduces Model and an active Loop to icons as
 space runs out; both keep their full accessible names and tooltips. When a
 Loop, running-work count and Dictate are all present with the model, Attach and
 voice/Send, the six controls stay on one row down to a 320px phone viewport
-with 44px touch targets. When the pane is narrower than the six icon buttons
-(phones below 300px and splits below 350px), active dictation and voice modes
-wrap their controls, while the normal toolbar switches to the compact bar
-described next. Chat imports `ChatVoiceButtons` eagerly so native quick actions
+with 44px touch targets. Chat imports `ChatVoiceButtons` eagerly so native quick actions
 have recording controls mounted as soon as the empty composer advertises
 readiness.
 `composer-split-layout.spec.ts` checks the pinned-file split and phone layouts.
 
 When the full chat composer row still cannot fit on one line after those
-shrink rules, and no dictation or voice mode is active, the chat bar collapses
+shrink rules, the chat bar collapses
 to its primary action (Send, Stop generation or Start voice mode) and a gear
-button. Active dictation and conversational voice keep their full wrapping
-controls so recording stays reachable.
+button. During standalone dictation, Cancel and Stop stay beside Send in
+the compact bar. Only the conversational voice dock keeps wrapping controls.
 The collapse is measured from the live controls on mount, pane resize and
 control-state changes — not a fixed breakpoint — and the normal full bar stays
 unchanged whenever it fits, with the gear hidden and the model chip in place.
