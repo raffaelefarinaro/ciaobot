@@ -54,6 +54,7 @@
             <button class="btn-small" type="button" :disabled="pending || !!captureId || settings.keyboard_shortcuts[id] === undefined"
               :aria-label="`${t('Reset')}: ${shortcutLabel(id)}`" @click="resetBinding(id)">{{ t('Reset') }}</button>
           </div>
+          <p v-if="platform !== 'pc' && replacesTypedKey(settings, id)" class="hint shortcut-typing-note">{{ t('Also works while you type, replacing what this key normally does in a text field.') }}</p>
         </div>
       </div>
     </details>
@@ -67,10 +68,9 @@
 import { t } from '../../i18n'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useKeyboardSettings } from '../../composables/useKeyboardSettings'
-import { bindingFromEvent, currentShortcutProfile, DEFAULT_SHORTCUTS, displayBinding, effectiveBinding, SHORTCUT_LABELS, type KeyboardSettings, type ShortcutId, type ShortcutProfile } from '../../lib/keyboardShortcuts'
+import { bindingFromEvent, currentShortcutProfile, DEFAULT_SHORTCUTS, displayBinding, effectiveBinding, isMacAppProfile, replacesTypedKey, SHORTCUT_LABELS, type KeyboardSettings, type ShortcutId, type ShortcutProfile } from '../../lib/keyboardShortcuts'
 import SettingsMacDevice from './SettingsMacDevice.vue'
 import { isDesktopClient } from '../../lib/pwaPlatform'
-import { isApplePlatform } from '../../lib/platform'
 
 const shortcutIds = Object.keys(DEFAULT_SHORTCUTS) as ShortcutId[]
 function shortcutLabel(id: ShortcutId): string {
@@ -86,10 +86,10 @@ const shortcutGroups: { title: string; detail: string; ids: ShortcutId[] }[] = [
 ]
 const { settings, load, save } = useKeyboardSettings()
 const shortcutProfile = currentShortcutProfile()
-const nativeMac = shortcutProfile !== 'browser'
-const platform = ref(nativeMac ? 'mac-app' : isApplePlatform() ? 'mac' : 'pc')
+const nativeMac = isMacAppProfile(shortcutProfile)
+const platform = ref(nativeMac ? 'mac-app' : shortcutProfile === 'apple-browser' ? 'mac' : 'pc')
 const previewProfile = computed<ShortcutProfile>(() =>
-  platform.value === 'mac-app' ? (nativeMac ? shortcutProfile : 'mac-app') : 'browser')
+  platform.value === 'mac-app' ? (nativeMac ? shortcutProfile : 'mac-app') : platform.value === 'mac' ? 'apple-browser' : 'browser')
 const modifier = computed(() => platform.value === 'pc' ? 'Ctrl' : '⌘')
 const pending = ref(false)
 const error = ref('')
@@ -128,7 +128,7 @@ function onCaptureKeydown(event: KeyboardEvent): void {
     captureError.value = ''
     return
   }
-  const binding = bindingFromEvent(event, captureId.value.startsWith('workspace'), nativeMac)
+  const binding = bindingFromEvent(event, captureId.value.startsWith('workspace'), shortcutProfile)
   if (!binding) return
   const conflict = shortcutIds.find(id => id !== captureId.value && effectiveBinding(settings.value, id, shortcutProfile) === binding)
   if (conflict) {
@@ -188,6 +188,7 @@ function restoreDefaults(): Promise<void> {
 .shortcut-setting-row .shortcut-setting-name { flex: 1 1 12rem; }
 .shortcut-setting-row kbd { padding: 2px var(--space-2); color: var(--fg); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--bg-elev); }
 .shortcut-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.shortcut-typing-note { flex-basis: 100%; margin: 0; }
 .shortcut-setting-name { font-size: var(--text-sm); }
 .shortcut-send-setting { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-4); padding: var(--space-3) 0; }
 .shortcut-send-setting > span, .shortcut-heading label { display: grid; gap: var(--space-1); }

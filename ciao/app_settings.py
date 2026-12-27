@@ -639,7 +639,7 @@ class AppSettingsStore:
                     if shortcut_id not in _KEYBOARD_SHORTCUT_IDS:
                         raise ValueError(f"Unknown keyboard shortcut: {shortcut_id}")
                     if binding != "disabled" and not re.fullmatch(
-                        r"(?:Digit[1-9]|(?:(?:Alt|Mod|Shift)\+){1,3}[A-Za-z0-9]+)", binding
+                        r"(?:Digit[1-9]|(?:(?:Alt|Ctrl|Mod|Shift)\+){1,4}[A-Za-z0-9]+)", binding
                     ):
                         raise ValueError(f"Invalid keyboard shortcut: {binding}")
                     cleaned[shortcut_id] = binding

@@ -515,7 +515,14 @@
             :chat-title="chat.title"
             :schedule="injectedSchedule"
             :known-paths="knownFilePaths"
-          />
+          >
+            <!-- The failed request the new agent has not run yet. -->
+            <template v-if="isHandoverItem(i) && recoveryForError(i) && !hasPendingRetry && !chat.archived" #actions>
+              <div class="error-actions">
+                <button type="button" class="retry-btn" :disabled="view.isStreaming || handoverContinuing" @click="continueAfterHandover(i)">{{ t('Continue') }}</button>
+              </div>
+            </template>
+          </InjectedPromptCard>
         </div>
         <details
           v-else-if="item.kind === 'system' && keptReply.test(item.msg.content)"
@@ -5592,7 +5599,10 @@ watch(
     recoverySentWithoutSession.value = false
     const chatId = chat.value?.chat_id
     if (!chatId || view.isStreaming) return
-    const index = renderItems.value.findIndex((_it, i) => isErrorItem(i) && !hasLaterItem(i))
+    const index = renderItems.value.findIndex((_it, i) => (isErrorItem(i) || isHandoverItem(i)) && !hasLaterItem(i))
+    // A handover keeps the failure it followed: its card then offers the request.
+    const handedOver = isHandoverItem(index)
+    if (handedOver && !chat.value.failure_id) return
     const item = renderItems.value[index]
     if (!item || !('msg' in item) || typeof item.msg.i !== 'number') return
     const displayed = item.msg
@@ -5606,7 +5616,7 @@ watch(
       if (!Array.isArray(history)) {
         let page = history
         let offset = 0
-        while (!rows.some(row => row.role === 'user') && page.hasMore) {
+        while (!handedOver && !rows.some(row => row.role === 'user') && page.hasMore) {
           if (typeof page.nextOffset !== 'number' || page.nextOffset <= offset) return
           offset = page.nextOffset
           const older = readHistory(await api.get<HistoryPage>(`${path}/messages?offset=${offset}&limit=50`))
@@ -5628,9 +5638,10 @@ watch(
           || !before.failure_id || before.failure_id !== after.failure_id || chat.value.failure_id !== after.failure_id
           || !(after.resend_eligible || after.replay_eligible || after.recovery_eligible)
           || before.user_turn_count !== after.user_turn_count || typeof after.user_turn_count !== 'number'
-          || lastUser?.turn_index !== after.user_turn_count - 1
+          || (!handedOver && lastUser?.turn_index !== after.user_turn_count - 1)
+          || (handedOver && !after.resend_eligible && !after.replay_eligible)
           || !last || last.i !== displayed.i || last.content.trim() !== displayed.content.trim()
-          || !(last.is_error || (last.role === 'system' && isErrorMsg(last.content)))) return
+          || !(handedOver ? last.origin === 'handover' : last.is_error || (last.role === 'system' && isErrorMsg(last.content)))) return
       const mode = after.replay_eligible ? 'replay' : after.resend_eligible ? 'resend' : 'continue'
       readyRecovery.value = { chatId, failureId: after.failure_id, rowIndex, mode }
     } catch {
@@ -5733,6 +5744,10 @@ function isErrorItem(k: number): boolean {
   return Boolean(it) && ((it.kind === 'assistant' && Boolean(it.msg.is_error))
     || (it.kind === 'system' && isErrorMsg(it.msg.content)))
 }
+function isHandoverItem(k: number): boolean {
+  const it = renderItems.value[k]
+  return Boolean(it) && it.kind === 'system' && injectedPrompts.value.get(it.msg)?.kind === 'handover'
+}
 // A retry-origin turn whose next row is an error: the retry failed again.
 function retryFailedAgain(idx: number): boolean {
   const it = renderItems.value[idx]
@@ -5798,6 +5813,17 @@ async function retryFromError(errorIdx: number) {
     errorToast(store, t => [ready.mode === 'continue' ? t('Could not continue') : t('Could not retry'), store.unknownRecoveryOutcomes[ready.chatId]
       ? t('The outcome is unknown. Check recovery status and reconcile the chat; do not retry yet.')
       : `${t('The failure may have changed or another retry is pending. Inspect the saved schedule.')} ${errorMessage(e)}`], { source: { chatId: ready.chatId } })
+  }
+}
+// Runs the failed request on the agent the chat was handed to; a double tap sends it once.
+const handoverContinuing = ref(false)
+async function continueAfterHandover(idx: number) {
+  if (handoverContinuing.value) return
+  handoverContinuing.value = true
+  try {
+    await retryFromError(idx)
+  } finally {
+    handoverContinuing.value = false
   }
 }
 
@@ -6322,9 +6348,8 @@ async function continueChat() {
   }
 }
 
-// Cmd+Backspace mirrors the header archive button (including its confirm
-// dialog). Fires even while a text field is focused: that is the point of the
-// binding, and the confirm dialog is what makes it safe.
+// The archive shortcut mirrors the header archive button, including its confirm
+// dialog. ChatLayout decides whether it applies while a text field is focused.
 function archiveActiveChat() {
   if (!chat.value || chat.value.archived) return
   void doArchive()

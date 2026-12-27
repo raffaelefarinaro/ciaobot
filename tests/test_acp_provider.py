@@ -2563,12 +2563,15 @@ async def test_a_managed_turn_failing_after_link_unlinks_the_credential(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("background", [False, True])
+@pytest.mark.parametrize("agent", ["fake", "claude"])
+@pytest.mark.parametrize("pending", [None, "shell", "unread"])
 async def test_a_refused_credential_respawns_only_an_idle_process(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, background: bool,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, agent: str, pending: str | None,
 ) -> None:
+    """Neither the respawn nor Claude's discovery reconnect may discard running work or an unread completion (#4193)."""
     config, calls = _install(monkeypatch, tmp_path, initialize={"mcpCapabilities": {"http": True}},
                              sessions=["sess-1", "sess-2"], prompts=[_text_turn("first"), _text_turn("second")])
+    monkeypatch.setattr(FakeAcpProvider, "spec", replace(FakeAcpProvider.spec, id=agent))
     service = ProviderService(config)  # type: ignore[arg-type]
     registry = AgentSessionRegistry()
     original = AcpSession.open.__func__
@@ -2600,14 +2603,18 @@ async def test_a_refused_credential_respawns_only_an_idle_process(
             assert isinstance(events[-1], ResultEvent)
             return events[-1], token
 
-        if background:
+        if pending:
             with monkeypatch.context() as patch:
-                patch.setattr(AcpSession, "background_shells_running", property(lambda self: True))
+                if pending == "shell":
+                    patch.setattr(AcpSession, "background_shells_running", property(lambda self: True))
+                else:
+                    patch.setattr(session, "_late_followups_pending", True)
+                    assert not service.provider.background_work_outstanding
                 patch.setattr("ciao.providers.acp.provider._MANAGED_MCP_DISCOVERY_TIMEOUT_S", 0)
                 result, rejected_grant = await next_turn()
                 assert result.is_error and result.prompt_not_sent
                 assert result.result == (
-                    "fake could not complete the turn. Managed MCP discovery timed out after a refused request. "
+                    f"{agent} could not complete the turn. Managed MCP discovery timed out after a refused request. "
                     "The session was kept open for background work. The prompt was not sent."
                 )
                 assert not result.network_unavailable
@@ -2615,6 +2622,7 @@ async def test_a_refused_credential_respawns_only_an_idle_process(
                 assert _count(calls, "initialize") == 1 and _count(calls, "session/prompt") == 1
                 assert service.provider._connection is connection and service.provider._session is session
                 assert registry.resolve(credential) == rejected_grant and registry.link_rejected(credential)
+                assert session.late_followups_pending == (pending == "unread")
         result, _ = await next_turn()
         assert not result.is_error
         assert _count(calls, "initialize") == 2 and _count(calls, "session/prompt") == 2

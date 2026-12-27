@@ -163,7 +163,7 @@ class _AdmissionSnapshot:
         "user_turn_count", "turn_owner", "last_activity_at", "last_read_at", "archive_suggested_at",
         "user_turn_images", "user_turn_ids", "user_turn_timings", "user_turn_unattended",
         "user_turn_origin", "user_turn_hops", "user_turn_send_ids", "helper", "postprocess",
-        "failure_id", "failure_resend", "retry_recovery", "retry_schedule_id", "queue_held",
+        "failure_id", "failure_resend", "failure_request", "retry_recovery", "retry_schedule_id", "queue_held",
     )
 
     def __init__(self, chat: ChatInfo, *, source_only: bool = False) -> None:
@@ -1164,6 +1164,9 @@ class ChatInfo:
     # Saved with failure_id: prompt (unsent) OR replay_prompt (may have run,
     # explicit confirmation required), plus images and unattended provenance.
     failure_resend: dict = field(default_factory=dict)
+    # The failed request while its session can still continue. A handover drops
+    # that session and promotes this to failure_resend, so it can run again.
+    failure_request: dict = field(default_factory=dict)
     # restart_resume.PROCESS_TOKEN of the process running this chat's turn, set
     # when a turn starts and cleared when it ends; a foreign token at boot is a
     # turn a restart or crash cut off (#2128). Never sent to clients.
@@ -2026,6 +2029,7 @@ class ProjectChatManager:
                 last_error=cd.get("last_error", ""),
                 failure_id=cd.get("failure_id", ""),
                 failure_resend=_stored_failure_resend(cd.get("failure_resend")),
+                failure_request=_stored_failure_resend(cd.get("failure_request")),
                 turn_owner=str(cd.get("turn_owner", "") or ""),
                 user_turn_count=cd.get("user_turn_count", 0),
                 turn_index_base=int(cd.get("turn_index_base", 0) or 0),
@@ -2269,6 +2273,7 @@ class ProjectChatManager:
                     "last_error": c.last_error,
                     "failure_id": c.failure_id,
                     "failure_resend": c.failure_resend,
+                    "failure_request": c.failure_request,
                     "turn_owner": c.turn_owner,
                     "user_turn_count": c.user_turn_count,
                     "turn_index_base": c.turn_index_base,
@@ -5738,6 +5743,11 @@ class ProjectChatManager:
         # Thinking levels are provider-native and don't carry across a handover.
         chat.thinking_level = ""
         chat.session_id = ""
+        # The failed request can no longer continue its session, but the new
+        # agent can run it once the person confirms.
+        if chat.failure_request and not chat.failure_resend:
+            chat.failure_resend = chat.failure_request
+        chat.failure_request = {}
         chat.context_digest = ""
         chat.context_session_id = ""
         # Provider switch: the new provider has its own session numbering, so
@@ -10773,6 +10783,7 @@ class ProjectChatManager:
                     chat_meta.last_error = ""
                     chat_meta.failure_id = ""
                     chat_meta.failure_resend = {}
+                    chat_meta.failure_request = {}
                     with stream.publish_lock:
                         turn_index = chat_meta.user_turn_count
                         self._note_turn_start(chat_id, turn_index)
