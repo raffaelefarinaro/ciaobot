@@ -1152,6 +1152,30 @@ test.for(['foreground', 'refresh', 'hidden', 'skipped'])('iOS progress cue and a
   expect(spoken).toEqual(mode === 'skipped' ? [p.state.update, p.state.liveText.trim()] : [p.state.update, p.state.reply.text])
 })
 
+test.for(['Listen', 'voice mode'])('iOS app switch keeps a short message playing: %s', async (mode, { onTestFinished }) => {
+  const p = backgroundPane('app-switch-' + mode)
+  onTestFinished(p.close)
+  if (mode === 'Listen') await p.voice.read('short', 'This message is still playing.')
+  else {
+    p.voice.start()
+    event('recording')
+    p.voice.submit()
+    event('final', 'question')
+    p.state.reply = { key: 'short', text: 'This message is still playing.' }
+    await nextTick()
+  }
+  expect(last().op).toBe('speak')
+  const playback = last().id
+  event('ready')
+  event('level')
+  await p.hide()
+  expect(last()).toMatchObject({ op: 'speak', id: playback })
+  await p.hide(false)
+  event('end', '', playback)
+  expect(last().op).toBe('speak')
+  p.voice.end()
+})
+
 test('iOS queues long Listen audio once and accepts completion while locked', async ({ onTestFinished }) => {
   const p = backgroundPane('locked')
   onTestFinished(p.close)
