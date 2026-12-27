@@ -67,6 +67,10 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
   transcript in an active conversation allows a follow-up for five minutes.
   Dictation never grants another listen. Ending the conversation, leaving the
   page or backgrounding the app clears the follow-up.
+- **App Store reviews.** After replies viewed on three different days, returning
+  from a completed chat to an idle Home screen can trigger a StoreKit request.
+  Allow one attempt per app version, at least 180 days apart. The counts and
+  dates stay on the device. Apple suppresses the prompt in TestFlight.
 - **Foreground voice.** `{op: "conversation", active: true}` keeps the screen
   awake between turns, including while waiting for a reply. Send `active: false`
   on close. Capture and playback (including Listen) also keep the screen awake.

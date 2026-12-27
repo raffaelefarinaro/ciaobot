@@ -46,6 +46,7 @@ struct PageAppearance: Equatable {
 final class WebViewPool: NSObject {
     private var views: [UUID: WKWebView] = [:]
     private var voices: [UUID: VoiceBridge] = [:]
+    var voiceBusy: Bool { voices.values.contains { $0.isRequestActive } }
     private var launch: QuickActionLaunch?
 
     func cancelQuickAction() {
@@ -159,7 +160,7 @@ final class WebViewPool: NSObject {
                 delegate.downloads?.locationChanged(to: route)
                 voice.locationChanged(to: view.url)
                 guard AppModel.shared.selectedID == server.id || AppModel.shared.selected?.id == server.id else { return }
-                AppModel.shared.visibleChatID = Self.chatID(in: view.url)
+                AppModel.shared.visiblePageChanged(server: server.id, page: view)
             }
         }
         AppModel.shared.pageChanged(.loading, for: server.id)
