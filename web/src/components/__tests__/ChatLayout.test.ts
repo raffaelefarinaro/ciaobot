@@ -947,7 +947,7 @@ describe('ChatLayout', () => {
     wrapper.unmount()
   })
 
-  it('archives with Option+Backspace from a focused text field', async () => {
+  it('archives with Alt+Backspace from a focused text field off Apple', async () => {
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1180 })
 
     const router = createRouter({
@@ -1085,6 +1085,69 @@ describe('ChatLayout', () => {
       }
     },
   )
+
+  describe('default shortcuts in a text field on Apple', () => {
+    const key = (init: KeyboardEventInit) => new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init })
+    async function withComposer(run: (textarea: HTMLTextAreaElement) => void | Promise<void>) {
+      Object.defineProperty(navigator, 'platform', { value: 'MacIntel', configurable: true })
+      const wrapper = await mountOpenChat()
+      const textarea = document.createElement('textarea')
+      document.body.appendChild(textarea)
+      textarea.focus()
+      try { await run(textarea) } finally {
+        applyKeyboardSettings({ keyboard_shortcuts: {} })
+        textarea.remove()
+        wrapper.unmount()
+        vi.unstubAllGlobals()
+        delete (navigator as unknown as Record<string, unknown>).platform
+      }
+    }
+
+    it('leaves every Option chord to the field, also when held, and works outside it', () => withComposer(textarea => {
+      for (const code of ['Backspace', 'ArrowLeft', 'ArrowRight', 'KeyN', 'KeyS', 'KeyM', 'KeyR', 'Equal', 'Minus']) {
+        for (const repeat of [false, true]) {
+          const event = key({ code, altKey: true, repeat })
+          textarea.dispatchEvent(event)
+          expect(event.defaultPrevented, code).toBe(false)
+        }
+      }
+      expect(archiveActiveChat).not.toHaveBeenCalled()
+      expect(selectAdjacentChat).not.toHaveBeenCalled()
+      textarea.blur()
+      window.dispatchEvent(key({ code: 'Backspace', altKey: true }))
+      window.dispatchEvent(key({ code: 'ArrowLeft', altKey: true }))
+      expect(archiveActiveChat).toHaveBeenCalledOnce()
+      expect(selectAdjacentChat).toHaveBeenCalledWith(-1)
+    }))
+
+    it('fires a saved Option chord from the field', () => withComposer(textarea => {
+      applyKeyboardSettings({ keyboard_shortcuts: { archiveChat: 'Alt+Backspace' } })
+      const event = key({ code: 'Backspace', altKey: true })
+      textarea.dispatchEvent(event)
+      expect(archiveActiveChat).toHaveBeenCalledOnce()
+      expect(event.defaultPrevented).toBe(true)
+    }))
+
+    it('uses Command+Shift+brackets in the Mac app and leaves text-editing Command chords alone', () => {
+      vi.stubGlobal('__CIAOBOT_DESKTOP__', true)
+      vi.stubGlobal('__CIAOBOT_DESKTOP_COMMAND_M__', true)
+      return withComposer(textarea => {
+        for (const code of ['Backspace', 'ArrowLeft', 'ArrowRight']) {
+          const event = key({ code, metaKey: true })
+          textarea.dispatchEvent(event)
+          expect(event.defaultPrevented, code).toBe(false)
+        }
+        expect(archiveActiveChat).not.toHaveBeenCalled()
+        expect(selectAdjacentChat).not.toHaveBeenCalled()
+        textarea.dispatchEvent(key({ code: 'BracketLeft', metaKey: true, shiftKey: true }))
+        textarea.dispatchEvent(key({ code: 'BracketRight', metaKey: true, shiftKey: true }))
+        expect(selectAdjacentChat.mock.calls).toEqual([[-1], [1]])
+        textarea.blur()
+        window.dispatchEvent(key({ code: 'Backspace', metaKey: true }))
+        expect(archiveActiveChat).toHaveBeenCalledOnce()
+      })
+    })
+  })
 
   it('consumes Option+Right at the end of the chat rail', async () => {
     selectAdjacentChat.mockReturnValue(false)

@@ -6335,9 +6335,8 @@ async function continueChat() {
   }
 }
 
-// Cmd+Backspace mirrors the header archive button (including its confirm
-// dialog). Fires even while a text field is focused: that is the point of the
-// binding, and the confirm dialog is what makes it safe.
+// The archive shortcut mirrors the header archive button, including its confirm
+// dialog. ChatLayout decides whether it applies while a text field is focused.
 function archiveActiveChat() {
   if (!chat.value || chat.value.archived) return
   void doArchive()

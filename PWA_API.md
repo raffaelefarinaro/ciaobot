@@ -1234,9 +1234,9 @@ curl -sS -b /tmp/ciao.jar -X PATCH "http://localhost:${PWA_PORT:-8443}/api/setti
 ```bash
 # Read engine-shared shortcut overrides and send mode.
 # Missing shortcut keys use the PWA's built-in binding; "disabled" turns one
-# off. Bindings use physical KeyboardEvent codes and the Mod/Alt/Shift
-# modifiers. The send mode is "modifier" (Cmd/Ctrl+Enter) or "enter". The
-# same fields ride in the /ws/events snapshot and in `keyboard_settings_changed`,
+# off. Bindings use physical KeyboardEvent codes and the Ctrl/Mod/Alt/Shift
+# modifiers. On Apple, Mod is Command and Ctrl is Control; elsewhere both are Ctrl.
+# The send mode is "modifier" (Cmd/Ctrl+Enter) or "enter". The same fields ride in the /ws/events snapshot and in `keyboard_settings_changed`,
 # and are part of `revision`.
 curl -sS -b /tmp/ciao.jar "http://localhost:${PWA_PORT:-8443}/api/settings/keyboard"
 

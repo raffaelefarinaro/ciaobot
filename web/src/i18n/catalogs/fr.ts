@@ -622,6 +622,7 @@ export default {
   "All run-now requests failed.": "Toutes les demandes d’exécution immédiate ont échoué.",
   "All workspaces": "Tous les espaces de travail",
   "Already in your list:": "Déjà dans votre liste :",
+  "Also works while you type, replacing what this key normally does in a text field.": "Fonctionne aussi pendant la saisie et remplace l’action habituelle de cette touche dans un champ de texte.",
   "Always loaded": "Toujours chargé",
   "Always required": "Toujours requis",
   "An agent browser": "Navigateur pour agents",
