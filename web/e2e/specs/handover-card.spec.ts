@@ -41,4 +41,40 @@ test.describe('handover card', () => {
     await expect(region).toContainText('Assistant: The native wizard worker hit the usage limit mid-change.')
     await card.screenshot({ path: test.info().outputPath('handover-open.png') })
   })
+
+  test('offers Continue after a failed turn and runs the request once confirmed', async ({ page }) => {
+    await boot(page, '/chat/alpha-chat-1', COMPOSER)
+    const chat = {
+      failure_id: 'failure-1', session_id: '', user_turn_count: 1,
+      last_error: 'Provider authentication failed.', replay_eligible: true,
+    }
+    await page.evaluate(async (row) => {
+      const post = (path: string, body: unknown) => fetch(path, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+      })
+      await post('/__fixture__/transcript', { shape: 'handover-failed' })
+      await post('/__fixture__/inbox', { chats: { 'alpha-chat-1': row } })
+    }, chat)
+    const sent: unknown[] = []
+    await page.route('**/api/chats/alpha-chat-1/retry', async route => {
+      sent.push(route.request().postDataJSON())
+      const current = await (await page.request.get('/api/chats/alpha-chat-1')).json()
+      await route.fulfill({ json: { ...current, failure_id: '', replay_eligible: false } })
+    })
+    await page.reload()
+
+    const card = page.locator('.injected-card--handover')
+    const button = card.getByRole('button', { name: 'Continue', exact: true })
+    await expect(button).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Retry', exact: true })).toHaveCount(0)
+    const box = (await button.boundingBox())!
+    expect(box.height).toBeGreaterThanOrEqual(TOUCH_FLOOR)
+    await page.screenshot({ path: test.info().outputPath('handover-continue.png') })
+
+    await button.click()
+    expect(sent).toEqual([])
+    await page.getByRole('button', { name: 'Retry request' }).click()
+    await expect.poll(() => sent).toEqual([{ action: 'confirm_replay', failure_id: 'failure-1' }])
+    await expect(button).toHaveCount(0)
+  })
 })
