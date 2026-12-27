@@ -1,25 +1,24 @@
 <template>
   <svg class="waves" aria-hidden="true" viewBox="0 0 600 14" preserveAspectRatio="none">
-    <path v-if="output" class="output" :d="trace(output, true)" />
-    <path v-if="!outputOnly" class="mic" :d="trace(levels, false)" />
+    <path v-if="output" class="output" :d="trace(output)" />
+    <path v-else class="mic" :d="trace(levels)" />
   </svg>
 </template>
 
 <script setup lang="ts">
-// Position against the composer's outer edge. Only conversational voice
-// supplies a second channel (or shows playback alone during a progress cue).
-const props = defineProps<{ levels: number[]; output?: number[]; outputOnly?: boolean }>()
+// Position against the composer's outer edge. One line at a time: the agent's
+// voice while it plays, otherwise the microphone.
+defineProps<{ levels: number[]; output?: number[] }>()
 
-// Mirror the newest level at the centre. Keep duplex audio on opposite sides.
-function trace(samples: number[], output: boolean) {
-  const duplex = props.output && !props.outputOnly
-  const base = duplex ? 6 : 1
+// Mirror the newest level at the centre.
+function trace(samples: number[]) {
+  const base = 1
   let path = `M0 ${base}`
   let prev = base
   for (let i = -14; i <= 15; i++) {
     const age = Math.abs(i)
     const level = (samples.at(-1 - age) ?? 0) * Math.min(1, (15 - age) / 5)
-    const y = base + level * (duplex ? (output ? -5 : 5) : 6)
+    const y = base + level * 6
     const x = 300 + 20 * i
     path += ` C${x - 10} ${prev} ${x - 10} ${y} ${x} ${y}`
     prev = y

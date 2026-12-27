@@ -3,7 +3,7 @@
     :data-manual-voice-ready="mac?.manual && !muted && (mac.idle || phase === 'thinking' || phase === 'speaking') ? '' : undefined">
     <div v-if="showPause" class="countdown" :style="{ animationDuration: `${countdown}ms` }" aria-hidden="true"></div>
     <DictationWave v-else-if="!editing && !mac?.preparing && !mac?.finishing && (dictating || showMic || progressAudio)"
-      :levels="muted ? [] : levels.mic" :output-only="progressAudio"
+      :levels="muted ? [] : levels.mic"
       :output="phase === 'speaking' || progressAudio ? levels.output : undefined" />
     <textarea v-if="editing" ref="editor" class="chat-input editor" rows="3" :aria-label="t('Transcript')"
       :value="caption" autocorrect="off" autocapitalize="off" spellcheck="false"

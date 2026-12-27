@@ -30,18 +30,16 @@ it('renews the deadline while held and stops on release or phase change', async 
   }
 })
 
-it('renders separate live input and output traces and clears the mic when muted', async () => {
+it('draws only the agent voice while it speaks and only the microphone while listening', async () => {
   const dock = mount(ChatVoiceDock, { props: { ...props, phase: 'speaking' } })
   const trace = (name: string) => dock.get(`.waves .${name}`).attributes('d')
-  const silent = trace('mic')
+  const silent = trace('output')
   await dock.setProps({ levels: { mic: [0.4], output: [0.9] } })
+  expect(trace('output')).not.toBe(silent)
+  expect(dock.findAll('.waves path')).toHaveLength(1)
+  await dock.setProps({ phase: 'listening' })
   expect(trace('mic')).not.toBe(silent)
-  const output = trace('output')
-  await dock.setProps({ muted: true })
-  expect(trace('mic')).toBe(silent)
-  expect(trace('output')).toBe(output)
-  await dock.setProps({ phase: 'listening', muted: false })
-  expect(dock.find('.waves .output').exists()).toBe(false)
+  expect(dock.findAll('.waves path')).toHaveLength(1)
   dock.unmount()
 })
 
