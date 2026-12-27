@@ -5024,6 +5024,7 @@ const voiceState = {
   get streaming() { return view.isStreaming },
   get queued() { return store.queuedFor(props.chatId).some(entry => !entry.waiting) },
   get liveText() { return view.isStreaming ? view.currentStreamingText : '' },
+  get commentary() { return store.isCommentaryFor(props.chatId) },
   get reply() { return lastVoiceReply.value },
   get update() {
     if (!view.isStreaming) return ''

@@ -20,6 +20,7 @@ export type VoiceState = {
   streaming: boolean
   queued?: boolean
   liveText?: string
+  commentary?: boolean
   update?: string
   loading: boolean
   reply?: { key: string; text: string }
@@ -529,11 +530,11 @@ export function useChatVoice(
     }
     live.prefix += part
     if (current) appendSpeech(part)
-    else say(part, committed)
+    else say(part, committed || state.commentary)
   }
-  function say(part: string, committed = false) {
+  function say(part: string, progress = false) {
     if (live) live.part = part
-    speak(committed ? 'update' : 'stream', part, () => {
+    speak(progress ? 'update' : 'stream', part, () => {
       voice.phase = 'thinking'
       voice.caption = ''
       voice.levels.mic.length = voice.levels.output.length = 0
@@ -813,7 +814,7 @@ export function useChatVoice(
       return
     }
     if (type === 'interrupt') {
-      if (voice.manual || !automaticReply || !session || voice.muted || !ready()) return
+      if (voice.manual || !automaticReply || replyKey === 'update' || !session || voice.muted || !ready()) return
       // Native keeps the same recognizer and ID so the first second isn't lost.
       if (live) live.skipped = true
       else session.heard = replyKey
@@ -1087,7 +1088,7 @@ export function useChatVoice(
       cancelFollowUp()
       return
     }
-    if (!voice.manual && automaticReply && current) {
+    if (!voice.manual && automaticReply && replyKey !== 'update' && current) {
       voice.levels.mic.length = 0
       bridge?.postMessage({ op: 'monitor', id: current, enabled: !voice.muted })
     }

@@ -16,7 +16,7 @@ function pane(key: string, native = true, dictationOnly = false) {
     postMessage: (message: { op: string }) => (message.op === 'conversation' ? conversation : post)(message),
   } } })
   const state = reactive({ dictationOnly, active: true, blocked: false, hasDraft: false, loading: false, streaming: false, update: '',
-    queued: false, liveText: '', reply: { key: 'old', text: 'Old reply' } })
+    queued: false, liveText: '', commentary: false, reply: { key: 'old', text: 'Old reply' } })
   let voice!: ReturnType<typeof useChatVoice>
   const wrapper = mount(defineComponent({ setup() {
     voice = useChatVoice(key, state, send, draft)
@@ -1746,6 +1746,29 @@ test('repeat follow-ups queue once each and do not reopen the mic between queued
   expect(last()).toMatchObject({ op: 'speak', text: 'Done' })
   p.voice.end()
   p.close()
+})
+
+test('hands-free streamed commentary stays output-only until answer playback', async () => {
+  const p = pane('streamed-commentary')
+  try {
+    p.voice.start()
+    event('final', 'Check the result')
+    p.state.streaming = p.state.commentary = true
+    p.state.liveText = 'I will check. '
+    await nextTick()
+    expect(last()).toMatchObject({ op: 'speak', text: 'I will check.' })
+    expect(last()).not.toHaveProperty('monitor')
+    p.voice.mute()
+    p.voice.mute()
+    expect(last().op).toBe('speak')
+    event('interrupt', 'nearby conversation')
+    expect(p.voice.phase).toBe('speaking')
+    event('end')
+    p.state.commentary = false
+    p.state.liveText = 'It passed. '
+    await nextTick()
+    expect(last()).toMatchObject({ op: 'speak', text: 'It passed.', monitor: true })
+  } finally { p.close() }
 })
 
 test('a committed update speaks immediately and hands off to the final without recording between them', async () => {
