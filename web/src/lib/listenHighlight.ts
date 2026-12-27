@@ -148,9 +148,11 @@ export function listenHighlight(body: Element, unread?: Unread): Tracker | undef
     const all = letters(readBatches(body).flatMap(batch => batch.phrases).join(''))
     const rest = letters(unread.rest)
     const playing = letters(unread.playing ?? '')
-    if (!(playing + rest) || !all.endsWith(playing + rest)) return undefined
+    // A progress update may be playing instead of the start of this answer.
+    const joined = !!playing && all.endsWith(playing + rest)
+    if (!joined && (!rest || !all.endsWith(rest))) return undefined
     heard = all.length - rest.length
-    from = heard - playing.length
+    from = joined ? heard - playing.length : heard
   }
   let batches = readBatches(body, heard)
   const phrases = batches.map(batch => batch.phrases)

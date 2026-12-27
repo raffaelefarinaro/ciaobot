@@ -54,6 +54,10 @@ test('starts at the unread text and refuses an answer that does not match', () =
   body.innerHTML = '<p>It costs <b>4.200</b> euros (net).</p><p>-5 degrees outside.</p>'
   const plan = listenHighlight(body, { rest: '-5 degrees outside.', playing: 'It costs 4.200 euros (net).' })!
   expect(plan.chunks).toEqual(['-5 degrees outside.'])
+  const update = listenHighlight(body, { rest: body.textContent!, playing: 'I am checking.' })!
+  expect(update.passage()).toBe(false)
+  expect(update.chunks).toEqual(['It costs 4.200 euros (net). -5 degrees outside.'])
+  expect(listenHighlight(body, { rest: '', playing: 'I am checking.' })).toBeUndefined()
   expect(listenHighlight(body, { rest: 'Another answer.' })).toBeUndefined()
   expect(listenHighlight(body, { rest: '' })).toBeUndefined()
 })
