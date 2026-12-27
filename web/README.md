@@ -130,7 +130,9 @@ Bulk starts include only missed slots that did not run.
 
 In the failed chat, **Retry** resumes a session or resends an unsent request.
 If no session survived and the request may have run, Retry asks before
-replaying the saved request. A successful replay clears the failed slot;
+replaying the saved request. After a handover that follows a failure, the
+**Handed over** card offers **Continue**, which runs that request on the new
+agent with the same check. A successful replay clears the failed slot;
 an unrelated reply does not count as recovery.
 
 The chat panel and pinned-file panel load when their views need them; a direct

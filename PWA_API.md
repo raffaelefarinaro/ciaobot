@@ -930,6 +930,9 @@ curl -sS -b /tmp/ciao.jar -X POST "http://localhost:${PWA_PORT:-8443}/api/chats/
 # {"action":"confirm_replay","failure_id":"<current failure_id>"}.
 # The engine reuses the saved prompt and attachments. Wrong mode, stale failure,
 # busy chat or pending retry returns 409. Never schedule this action automatically.
+# A handover after a failure keeps `failure_id`. The old session is gone, so a
+# failure that was `recovery_eligible` becomes `replay_eligible`, and an unsent
+# request stays `resend_eligible`. Both run on the new provider.
 # When an unsent failure was caused by the network, the engine arms a retry itself:
 # an unattended run (schedule, webhook) gets the `network` retry kind (10, 20,
 # then 40 minutes, three attempts; its schedule row reads "retrying" until the
