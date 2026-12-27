@@ -6,6 +6,16 @@ const promptBytes = 320
 const blocks = 'p,div,li,blockquote,h1,h2,h3,h4,h5,h6,pre,th,td,dt,dd'
 type Position = { node: Text; offset: number }
 type Batch = { phrases: string[]; ranges: Range[] }
+type Tracker = {
+  clear: () => void
+  chunks: string[]
+  phrases: string[][]
+  /** Paint what was already playing. True when the reader can see it. */
+  passage: () => boolean
+  /** Paint the same words again after the page changed. */
+  refresh: () => boolean
+  prepare: () => { phrases: string[]; show: (index: number) => boolean; visible: boolean }
+}
 
 // Pack whole sentences when possible. Only split inside a sentence if it
 // cannot fit on its own. Iterate by code point so a hard cut preserves UTF-16.
@@ -31,11 +41,21 @@ function* spans(text: string) {
   }
 }
 
+// Only letters and digits survive both Markdown stripping and rendering, so they
+// align the text still to be read with the rendered answer.
+const closes = /[\s.,;:!?…)\]}"'”’。！？、]/
+const silent = '.code-block-head,[aria-hidden="true"],[hidden],script,style'
+const spoken = /[\p{L}\p{N}]/u
+const letters = (text: string) => text.split('').filter(char => spoken.test(char)).join('')
+
 // Speech and paint share one traversal of the rendered answer. Each block
 // (including each table cell) owns its offsets even when its text repeats.
-function readBatches(body: Element) {
+function readBatches(body: Element, heard = 0) {
   const batches: Batch[] = []
   let length = 0
+  let skip = heard
+  // Punctuation that closes the last heard sentence belongs to it.
+  let closing = heard > 0
   let text = ''
   const positions: Position[] = []
   function flush() {
@@ -65,13 +85,19 @@ function readBatches(body: Element) {
     if (node instanceof Text) {
       for (let offset = 0; offset < node.length; offset++) {
         const char = node.data[offset]
+        if (skip) {
+          if (spoken.test(char)) skip--
+          continue
+        }
+        if (closing && closes.test(char)) continue
+        closing = false
         if (/\s/.test(char)) {
           if (!text || text.endsWith(' ')) continue
           text += ' '
         } else text += char
         positions.push({ node, offset })
       }
-    } else if (node instanceof Element && !node.matches('.code-block-head,[aria-hidden="true"],[hidden],script,style')) {
+    } else if (node instanceof Element && !node.matches(silent)) {
       const block = node.matches(blocks) || node.tagName === 'BR'
       if (block) flush()
       for (const child of node.childNodes) visit(child)
@@ -83,28 +109,90 @@ function readBatches(body: Element) {
   return batches
 }
 
-export function listenHighlight(body: Element) {
-  let batches = readBatches(body)
+const PASSAGE = -2
+/** The rendered text from one letter to another, by their position among the letters. */
+function passageRange(body: Element, from: number, to: number) {
+  const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT)
+  const range = document.createRange()
+  let count = 0
+  for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
+    if (node.parentElement?.closest(silent)) continue
+    for (let offset = 0; offset < node.length; offset++) {
+      if (!spoken.test(node.data[offset])) continue
+      if (count === from) range.setStart(node, offset)
+      if (++count !== to) continue
+      while (offset + 1 < node.length && closes.test(node.data[offset + 1]) && node.data[offset + 1].trim()) offset++
+      range.setEnd(node, offset + 1)
+      return range
+    }
+  }
+  return undefined
+}
+
+type Unread = {
+  /** The end of the answer still to read. Marking starts there. */
+  rest: string
+  /** What is already playing, just before `rest`. */
+  playing?: string
+  /** The answer again, after its row was rebuilt. */
+  find?: () => Element | null | undefined
+}
+
+/** Without a match between the unread text and the rendered answer, nothing is marked. */
+export function listenHighlight(body: Element): Tracker
+export function listenHighlight(body: Element, unread: Unread): Tracker | undefined
+export function listenHighlight(body: Element, unread?: Unread): Tracker | undefined {
+  let heard = 0
+  let from = 0
+  if (unread) {
+    const all = letters(readBatches(body).flatMap(batch => batch.phrases).join(''))
+    const rest = letters(unread.rest)
+    const playing = letters(unread.playing ?? '')
+    if (!(playing + rest) || !all.endsWith(playing + rest)) return undefined
+    heard = all.length - rest.length
+    from = heard - playing.length
+  }
+  let batches = readBatches(body, heard)
   const phrases = batches.map(batch => batch.phrases)
   let index = -1
   let current = -1
   let active: Highlight | undefined
-  function show(i: number) {
+  /** Paint a phrase. True when the reader can see it. */
+  function show(i: number): boolean {
     current = i
+    if (i !== -1 && !body.isConnected) {
+      const next = unread?.find?.()
+      if (next && next !== body) {
+        body = next
+        observer.disconnect()
+        observer.observe(body, options)
+        rebind()
+      }
+    }
     if (active && CSS.highlights.get(name) === active) CSS.highlights.delete(name)
     active = undefined
-    const range = batches[index]?.ranges[i]
-    if (!range) return
+    const range = i === PASSAGE ? passageRange(body, from, heard) : batches[index]?.ranges[i]
+    if (!range) return false
     active = new Highlight(range)
     CSS.highlights.set(name, active)
+    return inView(range)
+  }
+  function inView(range: Range) {
+    const phrase = range.getBoundingClientRect?.()
+    const pane = body.closest('.messages')?.getBoundingClientRect()
+    return !!phrase && !!pane && phrase.bottom > pane.top && phrase.top < pane.bottom
   }
   // Applying or removing comment marks replaces text nodes and collapses live
   // ranges. Rebind only if the new text still matches the queued audio.
-  const observer = new MutationObserver(() => {
-    const updated = readBatches(body)
+  const options = { childList: true, characterData: true, subtree: true }
+  function rebind() {
+    const updated = readBatches(body, heard)
     batches = updated.length === phrases.length && updated.every((b, i) =>
       b.phrases.length === phrases[i].length && b.phrases.every((part, j) => part === phrases[i][j]))
       ? updated : []
+  }
+  const observer = new MutationObserver(() => {
+    rebind()
     show(current)
   })
   return {
@@ -114,10 +202,17 @@ export function listenHighlight(body: Element) {
     },
     chunks: phrases.map(parts => parts.join(' ')),
     phrases,
+    passage() {
+      if (from === heard) return false
+      if (index === -1) observer.observe(body, options)
+      return show(PASSAGE)
+    },
+    refresh: () => show(current),
     prepare() {
       show(-1)
-      if (index === -1) observer.observe(body, { childList: true, characterData: true, subtree: true })
-      return { phrases: phrases[++index], show }
+      if (index === -1) observer.observe(body, options)
+      const range = batches[++index]?.ranges[0]
+      return { phrases: phrases[index], show, visible: !!range && inView(range) }
     },
   }
 }

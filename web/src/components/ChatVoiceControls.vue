@@ -3,8 +3,13 @@
     <button v-if="!embedded && (dictating || editing)" class="btn-icon" type="button" :aria-label="t('Cancel')" :title="t('Cancel dictation')" @click="emit('end')">
       <AppIcon name="close" :size="20" />
     </button>
+    <!-- Before the microphone, so that one never moves under the finger. -->
+    <button v-if="phase === 'speaking'" class="btn-icon" type="button"
+      :aria-label="t('Interrupt')" :title="t('Skip narration')" @click="emit('interrupt')">
+      {{ t('Skip') }}
+    </button>
     <button v-if="pressing || ((phase === 'thinking' || (mac?.manual && phase === 'speaking')) && !(mac?.manual && muted))" class="btn-icon" type="button"
-      :class="{ 'voice-hold': holds, 'voice-send': pressing }" :data-voice-hold="holds ? '' : undefined"
+      :class="{ 'voice-hold': holds, 'voice-send': pressing, 'voice-talk': embedded && mac?.manual && !pressing }" :data-voice-hold="holds ? '' : undefined"
       :aria-label="t('Dictate follow-up')" :title="t('Dictate follow-up')"
       @pointerdown="press" @pointerup="release(true)" @pointercancel="release(false)" @lostpointercapture="release(false)"
       @contextmenu="holds && $event.preventDefault()" @click="tapFollowUp">
@@ -32,11 +37,7 @@
         <path v-else d="M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0ZM5 11v1a7 7 0 0 0 14 0v-1M12 19v3" />
       </svg>
     </button>
-    <button v-if="phase === 'speaking'" class="btn-icon" type="button"
-      :aria-label="t('Interrupt')" :title="t('Skip narration')" @click="emit('interrupt')">
-      {{ t('Skip') }}
-    </button>
-    <button v-else-if="!pressing && !reviewing && phase !== 'thinking' && !dictating && !micPaused" type="button" class="btn-icon"
+    <button v-if="!pressing && !reviewing && phase !== 'speaking' && phase !== 'thinking' && !dictating && !micPaused" type="button" class="btn-icon"
       :class="{ 'voice-send': embedded && (phase === 'listening' || speakNext) }"
       :disabled="mac?.preparing || mac?.finishing"
       :aria-label="submitLabel" :title="submitLabel" @click="emit('submit')">
@@ -50,8 +51,13 @@
     </button>
     <Teleport :to="headerTarget || 'body'" :disabled="!embedded || !headerTarget">
     <div :class="embedded ? 'controls voice-header-tools' : 'standalone-tools'">
+    <button v-if="embedded" class="btn-icon end" type="button"
+      :aria-label="dictating || editing ? t('Cancel') : t('End voice mode')"
+      :title="dictating || editing ? t('Cancel dictation') : t('End voice mode')" @click="emit('end')">
+      <AppIcon name="close" :size="20" />
+    </button>
     <DialogRoot v-model:open="settings">
-      <DialogTrigger class="btn-icon" :aria-label="t('Voice settings')" :title="t('Voice settings')">
+      <DialogTrigger v-if="!compact" class="btn-icon voice-settings" :aria-label="t('Voice settings')" :title="t('Voice settings')">
         <svg viewBox="0 0 24 24" aria-hidden="true">
           <path d="M3 6h18M3 12h18M3 18h18M9 3v6m8 0v6M6 15v6" />
         </svg>
@@ -103,11 +109,6 @@
         </DialogOverlay>
       </DialogPortal>
     </DialogRoot>
-    <button v-if="embedded" class="btn-icon end" type="button"
-      :aria-label="dictating || editing ? t('Cancel') : t('End voice mode')"
-      :title="dictating || editing ? t('Cancel dictation') : t('End voice mode')" @click="emit('end')">
-      <AppIcon name="close" :size="20" />
-    </button>
     </div>
     </Teleport>
     <template v-if="dictating || editing">
@@ -138,11 +139,14 @@ import { hasVoiceModels } from '../lib/voiceModels'
 import { isIosClient } from '../lib/pwaPlatform'
 
 const output = defineModel<VoiceOutput>('output', { required: true })
+const settings = defineModel<boolean>('settings', { default: false })
 const props = defineProps<{
   mac?: MacVoiceControls
   editing?: boolean
   reviewing?: boolean
   embedded?: boolean
+  /** Phones reach the settings from the composer's options menu. */
+  compact?: boolean
   headerTarget?: HTMLElement | null
   phase: 'listening' | 'dictating' | 'thinking' | 'speaking' | 'paused' | 'error'
   caption: string
@@ -187,7 +191,6 @@ function tapFollowUp() {
 }
 onBeforeUnmount(() => release(false))
 
-const settings = ref(false)
 useOverlayBackEntry(() => settings.value, async () => { settings.value = false; return true })
 const library = hasVoiceModels()
 const singlePicker = library && (globalThis as { ciaobotSingleVoiceModel?: boolean }).ciaobotSingleVoiceModel === true
@@ -228,10 +231,14 @@ const submitLabel = computed(() => {
 .controls .btn-icon { color: var(--fg2); font-size: var(--text-base); padding-inline: 6px; }
 .controls .end { color: var(--fg); font-weight: 600; }
 .standalone-tools { display: contents; }
-.controls.voice-header-tools { flex-wrap: nowrap; gap: 0; }
+.controls.voice-header-tools { display: contents; }
 .controls .btn-icon.voice-send {
   width: var(--touch); height: var(--touch); padding: 0;
   background: var(--accent); color: var(--on-accent); border-radius: 50%;
+}
+.controls .btn-icon.voice-talk {
+  width: var(--touch); height: var(--touch); padding: 0; border-radius: 50%;
+  color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent);
 }
 .controls .voice-hold { touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 .controls .voice-send:hover { background: var(--accent-strong); }

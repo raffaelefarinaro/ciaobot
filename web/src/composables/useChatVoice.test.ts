@@ -2161,6 +2161,78 @@ test('Listen keeps prose together and marks the correct repeated table cell', as
   event('end')
 })
 
+async function manualTurn(key: string, turns = true) {
+  vi.stubGlobal('ciaoManualVoice', true)
+  vi.stubGlobal('ciaoVoiceTurns', turns)
+  const p = pane(key)
+  p.voice.start()
+  event('recording')
+  p.voice.submit()
+  event('final', 'Which offer?')
+  p.state.streaming = true
+  await nextTick()
+  return p
+}
+
+test('the last sentence is read to its end when the turn finishes while it plays', async ({ onTestFinished }) => {
+  vi.useFakeTimers()
+  const p = await manualTurn('last-sentence')
+  onTestFinished(p.close)
+  p.state.liveText = 'Take the Bianchi offer.'
+  await nextTick()
+  vi.advanceTimersByTime(300)
+  expect(last()).toMatchObject({ op: 'speak', text: 'Take the Bianchi offer.' })
+  const calls = post.mock.calls.length
+  Object.assign(p.state, { streaming: false, liveText: '', reply: { key: 'new', text: 'Take the Bianchi offer.' } })
+  await nextTick()
+  await nextTick()
+  expect(post).toHaveBeenCalledTimes(calls)
+  expect(p.voice.phase).toBe('speaking')
+  event('end')
+  expect(last()).toMatchObject({ op: 'listen', manual: true })
+})
+
+test('voice mode marks the answer it reads, from the sentence already playing', async ({ onTestFinished }) => {
+  const highlights = new Map<string, Set<Range>>()
+  vi.stubGlobal('CSS', { highlights })
+  vi.stubGlobal('Highlight', class extends Set<Range> {
+    constructor(...ranges: Range[]) { super(ranges) }
+  })
+  vi.stubGlobal('ciaoVoicePhrases', true)
+  const p = await manualTurn('marked')
+  onTestFinished(p.close)
+  await vi.dynamicImportSettled()
+  const marked = () => [...(highlights.get('ciao-listen') ?? [])][0]?.toString()
+  const rendered = () => {
+    const body = document.createElement('div')
+    body.innerHTML = '<p>Take the <strong>Bianchi</strong> offer.</p><p>It starts in January. Rossi starts in March.</p>'
+    document.body.replaceChildren(body)
+    return body
+  }
+  let body = rendered()
+  Object.assign(p.state, { replyBody: (key: string) => key === 'new' ? body : null })
+  p.state.liveText = 'Take the **Bianchi** offer. '
+  await nextTick()
+  expect(last()).not.toHaveProperty('phrases')
+  expect(marked()).toBeUndefined()
+  const text = 'Take the **Bianchi** offer.\n\nIt starts in January. Rossi starts in March.'
+  Object.assign(p.state, { streaming: false, liveText: '', reply: { key: 'new', text } })
+  await nextTick()
+  expect(marked()).toBe('Take the Bianchi offer.')
+  body = rendered()
+  p.state.reply = { key: 'new', text }
+  await nextTick()
+  expect(marked()).toBe('Take the Bianchi offer.')
+  event('end')
+  expect(last()).toMatchObject({ op: 'speak', phrases: ['It starts in January. Rossi starts in March.'] })
+  expect(last()).not.toHaveProperty('monitor')
+  event('phrase', '0')
+  expect(marked()).toBe('It starts in January. Rossi starts in March.')
+  event('end')
+  expect(marked()).toBeUndefined()
+  expect(last().op).toBe('listen')
+})
+
 test('Listen tracks playback markers across inline markup, repeats and stale requests', async ({ onTestFinished }) => {
   const highlights = new Map<string, Set<Range>>()
   vi.stubGlobal('CSS', { highlights })

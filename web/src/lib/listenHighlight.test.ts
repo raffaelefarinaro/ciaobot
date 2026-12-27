@@ -48,3 +48,12 @@ test('tracks inline emphasis and ignores rendered code controls across requests'
   highlight.clear()
   expect(highlights.size).toBe(0)
 })
+
+test('starts at the unread text and refuses an answer that does not match', () => {
+  const body = document.createElement('div')
+  body.innerHTML = '<p>It costs <b>4.200</b> euros (net).</p><p>-5 degrees outside.</p>'
+  const plan = listenHighlight(body, { rest: '-5 degrees outside.', playing: 'It costs 4.200 euros (net).' })!
+  expect(plan.chunks).toEqual(['-5 degrees outside.'])
+  expect(listenHighlight(body, { rest: 'Another answer.' })).toBeUndefined()
+  expect(listenHighlight(body, { rest: '' })).toBeUndefined()
+})

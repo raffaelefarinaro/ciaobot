@@ -163,7 +163,7 @@ for (const phone of [true, false]) {
       }, toolCall('Read', '/fixture/first.md', 'read-1'))
       const dock = page.locator('.voice-text')
       const mic = page.getByRole('button', { name: 'Dictate follow-up' })
-      await expect(dock).toContainText(phone ? 'Hold the microphone to talk' : 'Hold Space to talk')
+      await expect(dock).toContainText(phone ? 'Hold to talk' : 'Hold Space to talk')
       await page.screenshot({ path: test.info().outputPath('hold-ready.png') })
       const before = await mic.boundingBox()
       if (phone) {
