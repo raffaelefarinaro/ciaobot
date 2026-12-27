@@ -925,13 +925,14 @@ const isCommentable = computed(() =>
 // Shared file-comment subsystem (selection anchoring, draft/edit state,
 // highlight helpers, image uploads) lives in useFileComments — the same
 // logic PinnedFilePanel uses. Only the surface-specific inputs are wired
-// here: the path/content sources and the anchor coordinate root (modalEl).
+// here. The absolute trigger lives inside .fv-main, whose clipping edge
+// starts below the header. Modal-relative coordinates push it off the bottom.
 const comments = useFileComments({
   path: () => cleanPath(store.path),
   content: () => store.content,
   commentsForFile: activeFileComments,
   isCommentable,
-  containerEl: modalEl,
+  containerEl: mainEl,
   bodyEl,
   mdEl,
   preEl,
@@ -952,9 +953,8 @@ comments.setApplyHighlights(applyHighlights)
 
 // ── Artifact comments (HTML preview) ─────────────────────────────────
 // Same flow as PinnedFilePanel: the bridge inside the frame posts selection/
-// element anchors, this stages them as pending file comments. The modal's
-// read popover is modal-local (not Teleported), so the frame coords convert
-// through modalEl; the compose popover is Teleported, so it wants viewport.
+// element anchors, this stages them as pending file comments. The trigger
+// uses pane coordinates; the composer takes viewport coordinates.
 const artifactViewerRef = ref<InstanceType<typeof HtmlArtifactViewer> | null>(null)
 
 // Anchor captured with the compose flow; null for non-artifact drafts.
@@ -1128,7 +1128,7 @@ useTypeToComment({
 // the button below is the Markdown trigger, placed from the reported box.
 const artifactSelection = useArtifactSelection({
   draftAnchor, draftHighlight: artifactDraftHighlight,
-  containerEl: modalEl,
+  containerEl: mainEl,
   frameEl: () => artifactViewerRef.value?.frameEl,
 })
 

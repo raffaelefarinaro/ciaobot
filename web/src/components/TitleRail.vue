@@ -8,8 +8,7 @@
     :aria-label="`${groupLabel}, ${t('{n} of {total}').replace('{n}', String(neighbours.index + 1)).replace('{total}', String(items.length))}`"
     @pointerdown="onPointerDown"
     @pointermove="onPointerMove"
-    @pointerup="onPointerUp"
-    @pointercancel="onPointerCancel"
+    @lostpointercapture.self="onPointerCancel"
   >
     <!-- One item fills the strip; the neighbours sit off-screen and only slide in
          while a swipe or a step is under way, so the title keeps its place. -->
@@ -398,6 +397,13 @@ watch(() => props.busy, (busy, wasBusy) => {
 const PULL_LOCK_PX = 8
 let drag: { id: number; x0: number; y0: number; t0: number; left0: number; axis: 'x' | 'y' | 'none' | null } | null = null
 let didDrag = false
+let dragListeners: AbortController | null = null
+
+function clearDrag(): void {
+  drag = null
+  dragListeners?.abort()
+  dragListeners = null
+}
 
 function preventDragClick(e: MouseEvent): void {
   if (e.detail > 0 && didDrag) e.stopImmediatePropagation()
@@ -407,6 +413,23 @@ function onPointerDown(e: PointerEvent): void {
   if (e.button !== 0 || sliding || props.busy || drag) return
   didDrag = false
   drag = { id: e.pointerId, x0: e.clientX, y0: e.clientY, t0: performance.now(), left0: strip.value?.scrollLeft ?? 0, axis: null }
+  // The release can land outside the rail, or iOS can suspend the view
+  // without sending pointerup. Only listen while this rail owns a drag.
+  dragListeners = new AbortController()
+  const { signal } = dragListeners
+  // A new primary contact of the same type proves the old one ended,
+  // even if WebKit delivered no terminal event at all.
+  const pointerType = e.pointerType
+  window.addEventListener('pointerdown', next => {
+    if (next.isPrimary && next.pointerType === pointerType) cancelDrag()
+  }, { capture: true, signal })
+  window.addEventListener('pointerup', onPointerUp, { capture: true, signal })
+  window.addEventListener('pointercancel', onPointerCancel, { capture: true, signal })
+  window.addEventListener('blur', cancelDrag, { signal })
+  window.addEventListener('pagehide', cancelDrag, { signal })
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) cancelDrag()
+  }, { signal })
 }
 function onPointerMove(e: PointerEvent): void {
   if (!drag || e.pointerId !== drag.id) return
@@ -434,7 +457,7 @@ function onPointerMove(e: PointerEvent): void {
 function onPointerUp(e: PointerEvent): void {
   if (!drag || e.pointerId !== drag.id) return
   const d = drag
-  drag = null
+  clearDrag()
   const dx = e.clientX - d.x0
   const dy = e.clientY - d.y0
   const velocity = (d.axis === 'y' ? dy : Math.abs(dx)) / Math.max(1, performance.now() - d.t0)
@@ -450,9 +473,13 @@ function onPointerUp(e: PointerEvent): void {
 }
 
 function onPointerCancel(e: PointerEvent): void {
-  if (!drag || e.pointerId !== drag.id) return
+  if (drag && e.pointerId === drag.id) cancelDrag()
+}
+
+function cancelDrag(): void {
+  if (!drag) return
   const d = drag
-  drag = null
+  clearDrag()
   gestureSeen = false
   wheelFraction = null
   if (timer) { clearTimeout(timer); timer = null }
@@ -506,6 +533,8 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  if (drag?.axis === 'y') cancelDrag()
+  else clearDrag()
   headerObserver?.disconnect()
   headerObserver = null
   if (sliding) clearTimeout(sliding)

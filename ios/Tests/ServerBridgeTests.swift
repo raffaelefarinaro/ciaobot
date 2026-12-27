@@ -117,11 +117,24 @@ final class ServerBridgeTests: XCTestCase {
         XCTAssertEqual(reports, ["tr"])
     }
 
-    func testEveryLanguageShipsWithTheAppAndItsExtensions() {
+    func testEveryLanguageShipsWithTheAppAndItsExtensions() throws {
+        let plugins = try XCTUnwrap(Bundle.main.builtInPlugInsURL)
+        let extensions = try ["CiaobotWidgets", "CiaobotShare"].map { name in
+            try XCTUnwrap(Bundle(url: plugins.appendingPathComponent("\(name).appex")), name)
+        }
+        let labels = ["en": "New chat", "it": "Nuova chat", "de": "Neuer Chat",
+                      "fr": "Nouvelle discussion", "es": "Nuevo chat", "tr": "Yeni sohbet"]
+        XCTAssertEqual(Set(labels.keys), Set(NativeLanguage.supported))
         defer { _ = NativeLanguage.report("auto") }
-        for (language, label) in ["it": "Nuova chat", "de": "Neuer Chat", "fr": "Nouvelle discussion", "es": "Nuevo chat", "tr": "Yeni sohbet"] {
+        for (language, label) in labels {
             _ = NativeLanguage.report(language)
             XCTAssertEqual(QuickAction.chat.label, label)
+            // The host's lookup alone cannot detect a missing extension resource.
+            for bundle in [Bundle.main] + extensions {
+                XCTAssertTrue(bundle.localizations.contains(language), "\(bundle.bundleURL.lastPathComponent): \(language)")
+                XCTAssertEqual(NativeLanguage.text("New chat", language: language, in: bundle), label,
+                               "\(bundle.bundleURL.lastPathComponent): \(language)")
+            }
         }
     }
 

@@ -177,6 +177,60 @@ describe('TitleRail', () => {
     wrapper.unmount()
   })
 
+  it.each(['lostpointercapture', 'blur', 'pagehide', 'visibilitychange', 'pointercancel'])(
+    'resets an interrupted pull on %s and accepts the next gesture',
+    (event) => {
+      seed(['a'])
+      const wrapper = mountRail({ props: { items: [item('a')], currentId: 'a' }, attachTo: document.body })
+      const root = wrapper.get('.title-rail').element as HTMLElement
+      root.setPointerCapture = () => {}
+      root.dispatchEvent(pointer('pointerdown', 100, 10))
+      root.dispatchEvent(pointer('pointermove', 100, 180))
+      if (event === 'lostpointercapture') root.dispatchEvent(pointer(event, 100, 180))
+      else if (event === 'pointercancel') document.body.dispatchEvent(pointer(event, 100, 180))
+      else if (event === 'visibilitychange') {
+        const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+        document.dispatchEvent(new Event(event))
+        hidden.mockRestore()
+      } else window.dispatchEvent(new Event(event))
+      root.dispatchEvent(pointer('pointerup', 100, 180))
+      expect(wrapper.emitted('pullEnd')).toEqual([[0, 0]])
+      root.dispatchEvent(pointer('pointerdown', 100, 10))
+      root.dispatchEvent(pointer('pointermove', 100, 40))
+      expect(wrapper.emitted('pull')).toEqual([[170], [30]])
+      wrapper.unmount()
+    },
+  )
+
+  it('clears a stranded pull on the next primary touch anywhere if no end event arrived', () => {
+    seed(['a'])
+    const wrapper = mountRail({ props: { items: [item('a')], currentId: 'a' }, attachTo: document.body })
+    const root = wrapper.get('.title-rail').element as HTMLElement
+    root.setPointerCapture = () => {}
+    root.dispatchEvent(pointer('pointerdown', 100, 10))
+    root.dispatchEvent(pointer('pointermove', 100, 180))
+    const next = pointer('pointerdown', 50, 500, 'touch', 2)
+    Object.defineProperty(next, 'isPrimary', { value: true })
+    document.body.dispatchEvent(next)
+    expect(wrapper.emitted('pullEnd')).toEqual([[0, 0]])
+    wrapper.unmount()
+  })
+
+  it('keeps pulling through capture transfer from a child and handles release outside the rail once', () => {
+    seed(['a'])
+    const wrapper = mountRail({ props: { items: [item('a')], currentId: 'a' }, attachTo: document.body })
+    const root = wrapper.get('.title-rail').element as HTMLElement
+    root.setPointerCapture = () => {}
+    root.dispatchEvent(pointer('pointerdown', 100, 10))
+    root.dispatchEvent(pointer('pointermove', 100, 40))
+    wrapper.get('.title-rail-item').element.dispatchEvent(pointer('lostpointercapture', 100, 40))
+    expect(wrapper.emitted('pullEnd')).toBeUndefined()
+    document.body.dispatchEvent(pointer('pointerup', 100, 180))
+    root.dispatchEvent(pointer('lostpointercapture', 100, 180))
+    expect(wrapper.emitted('pullEnd')).toEqual([[170, expect.any(Number)]])
+    wrapper.unmount()
+  })
+
   it('restores the current title instead of selecting after a canceled mouse drag beyond the switch threshold', () => {
     vi.useFakeTimers()
     seed(['a', 'b', 'c'])

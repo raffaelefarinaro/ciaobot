@@ -12,7 +12,7 @@ import type { CsvCellComment, CsvCellRef } from '../components/CsvViewer.vue'
 // along on the next chat message. The anchor math, selection tracking, and
 // comment CRUD were previously copy-pasted between the two components; the
 // only real differences are which DOM node anchors are measured against
-// (the modal frame vs the panel main) and the surface-specific highlight
+// (the modal or pinned reading pane) and the surface-specific highlight
 // guards, so those are injected.
 //
 // The highlight application itself stays in the components: the two
@@ -86,7 +86,7 @@ export type UseFileCommentsOptions = {
   commentsForFile: ComputedRef<FileComment[]>
   /** True when selection should be tracked for commenting. */
   isCommentable: ComputedRef<boolean>
-  /** The element anchors are positioned against (modal frame or panel main). */
+  /** The reading pane that contains the absolutely positioned trigger. */
   containerEl: Ref<HTMLElement | undefined>
   bodyEl: Ref<HTMLElement | undefined>
   mdEl: Ref<HTMLElement | undefined>
@@ -178,8 +178,7 @@ export function useFileComments(options: UseFileCommentsOptions) {
   }
 
   // ── Anchor math ────────────────────────────────────────────────────
-  // All anchors are positioned against `containerEl` (the modal frame in
-  // FileViewerModal, the panel main in PinnedFilePanel). CommentComposePopover
+  // All anchors are positioned against the reading pane. CommentComposePopover
   // clamps itself to the viewport afterwards, so here we only translate.
   function toViewportAnchor(local: Anchor): Anchor {
     const container = containerEl.value
