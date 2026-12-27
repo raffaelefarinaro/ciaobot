@@ -88,8 +88,8 @@ for (const width of [320, 360]) {
         await expect.poll(async () => (await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
       }
 
-      // The toolbar's existing controls survive both recording modes. At
-      // these widths, the voice actions also need room to wrap without clipping.
+      // Dictation moves secondary actions into the gear without unmounting
+      // them. Conversational voice restores the same toolbar controls.
       await page.locator(COMPOSER).fill('')
       const model = bar.locator('.composer-model button').first()
       const attach = bar.getByRole('button', { name: /^Attach( files)?$/ })
@@ -97,8 +97,11 @@ for (const width of [320, 360]) {
       const originalAttach = await attach.elementHandle()
       await dictate.click()
       await expect(bar.getByRole('button', { name: 'Stop dictation' })).toBeVisible()
-      await expect(model).toBeVisible()
-      await expect(attach).toBeVisible()
+      await bar.getByRole('button', { name: 'Composer options' }).click()
+      await expect(page.getByRole('menuitem', { name: /Model/ })).toBeVisible()
+      await expect(page.getByRole('menuitem', { name: /Attach files/ })).toBeVisible()
+      await page.keyboard.press('Escape')
+      await expect(page.getByRole('menu')).toBeHidden()
       await bar.getByRole('button', { name: 'Cancel', exact: true }).click()
 
       await bar.getByRole('button', { name: 'Start voice mode' }).click()

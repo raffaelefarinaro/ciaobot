@@ -1,4 +1,4 @@
-import { toolCall } from '../../src/test/agUiFixtures'
+import { snapshot, toolCall } from '../../src/test/agUiFixtures'
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { COMPOSER, attachComposerFile, boot, isolate, settled, spillingComposerChips } from '../support/app'
 
@@ -336,6 +336,65 @@ for (const layout of ['split', 'touch split', 'phone']) {
     })
   })
 }
+
+test.describe('phone recording with background work', () => {
+  test.use({ viewport: { width: 430, height: 932 }, isMobile: true, hasTouch: true })
+
+  test('keeps Cancel, Stop and Send on one row during dictation', async ({ page }, info) => {
+    await isolate(page, `recording-${info.project.name}-${info.workerIndex}`)
+    await page.addInitScript(() => {
+      localStorage.setItem('ciao-theme', 'dark')
+      Object.assign(window, { webkit: { messageHandlers: { ciaoVoice: { postMessage() {} } } } })
+    })
+    await page.routeWebSocket('**/ws/events', ws => {
+      ws.connectToServer().onMessage(message => {
+        const frame = JSON.parse(String(message))
+        if (frame.type === 'snapshot') {
+          frame.running_agents = { 'alpha-chat-1': 3 }
+          frame.running_shells = { 'alpha-chat-1': 1 }
+        }
+        ws.send(JSON.stringify(frame))
+      })
+    })
+    await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: {
+      events: snapshot([{ role: 'system', content: 'npm test', tool_name: '_shell', i: 0,
+        shell: { tool_use_id: 's1', command: 'npm test', background: true, state: 'running', exit_code: null, output_tail: '' } }]),
+      total: 1, offset: 0, limit: 50, hasMore: false, nextOffset: null,
+    } }))
+    await boot(page, '/chat/alpha-chat-1', COMPOSER)
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64')
+    await page.route('**/api/chats/alpha-chat-1/images', route => route.fulfill({ json: [{ ref: 'shot' }] }))
+    await page.route('**/api/images/shot', route => route.fulfill({ contentType: 'image/png', body: png }))
+    await page.locator('.composer-attach-input').setInputFiles({ name: 'shot.png', mimeType: 'image/png', buffer: png })
+    await expect(page.locator(COMPOSER)).toHaveValue(/\[Image 1\]/)
+    const draft = await page.locator(COMPOSER).inputValue()
+    const bar = page.locator('.chat-panel .composer-bar')
+    await expect(bar.locator('.composer-activity-count')).toHaveText(['3', '1'])
+    await bar.getByRole('button', { name: 'Dictate' }).click()
+    const cancel = bar.getByRole('button', { name: 'Cancel', exact: true })
+    const stop = bar.getByRole('button', { name: 'Stop dictation' })
+    const send = bar.locator('.send-btn')
+    for (const width of [430, 390, 320]) {
+      await page.setViewportSize({ width, height: 932 })
+      await settled(page.locator('.chat-panel'))
+      await expect(stop).toBeVisible()
+      const row = (await stop.boundingBox())!.y
+      for (const control of [cancel, stop, send]) {
+        await expect(control).toBeInViewport({ ratio: 1 })
+        const box = (await control.boundingBox())!
+        expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44)
+        expect(box.y).toBeCloseTo(row, 0)
+      }
+      expect(await bar.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+      await page.locator('.composer-surface').screenshot({ path: info.outputPath(`recording-${width}.png`) })
+    }
+    await expect(bar.locator('.composer-more-btn')).toBeVisible()
+    await page.setViewportSize({ width: 700, height: 932 })
+    await expect(bar.locator('.composer-activity-segs')).toBeVisible()
+    await cancel.click()
+    await expect(page.locator(COMPOSER)).toHaveValue(draft)
+  })
+})
 
 for (const layout of ['desktop with pinned file', 'phone with dictation', 'touch split with dictation']) {
   const phone = layout === 'phone with dictation'
