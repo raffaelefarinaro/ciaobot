@@ -1,4 +1,5 @@
 import Combine
+import StoreKit
 import SwiftUI
 import WebKit
 
@@ -10,7 +11,13 @@ final class AppModel: ObservableObject {
 
     @Published private(set) var servers: [Server] = []
     @Published var selectedID: UUID? {
-        didSet { if oldValue != selectedID { webViews.stopVoice() } }
+        didSet {
+            if oldValue != selectedID {
+                reviewTask?.cancel()
+                reviewCandidate.reset()
+                webViews.stopVoice()
+            }
+        }
     }
     @Published var showingAddServer = false {
         didSet { if showingAddServer { webViews.stopVoice() } }
@@ -45,6 +52,36 @@ final class AppModel: ObservableObject {
     private var sceneIsActive = false
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
     let webViews = WebViewPool()
+    private let review = ReviewPrompt()
+    private var reviewCandidate = ReviewCandidate()
+    private var reviewTask: Task<Void, Never>?
+
+    func visiblePageChanged(server: UUID, page: WKWebView) {
+        reviewTask?.cancel()
+        let previous = visibleChatID
+        visibleChatID = WebViewPool.chatID(in: page.url)
+        guard previous != visibleChatID else { return }
+        defer { reviewCandidate.reset() }
+        guard reviewCandidate.completed, previous != nil,
+              page.url?.path == "/", sceneIsActive,
+              let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+              review.eligible(version: version) else { return }
+        reviewTask = Task { [weak self, weak page] in
+            try? await Task.sleep(for: .seconds(3))
+            guard !Task.isCancelled, let self, let page, page.url?.path == "/", !page.isLoading,
+                  let window = page.window, window.isKeyWindow, let scene = window.windowScene,
+                  scene.activationState == .foregroundActive, window.rootViewController?.presentedViewController == nil,
+                  ForegroundPresentationPolicy.isShowingInApp(notificationServer: server, self.foregroundSnapshot),
+                  self.working[server]?.isEmpty != false, !self.webViews.voiceBusy,
+                  let idle = try? await page.evaluateJavaScript("""
+                    !document.hidden && !document.activeElement?.matches('input,textarea,[contenteditable=true]') &&
+                    !document.querySelector('dialog[open],[aria-modal=true],.voice-dock')
+                    """) as? Bool, idle, !Task.isCancelled, self.sceneIsActive,
+                  self.selected?.id == server, !self.showingServers, !self.showingAddServer,
+                  self.review.takeRequest(version: version) else { return }
+            AppStore.requestReview(in: scene)
+        }
+    }
 
     init() {
         reload()
@@ -270,6 +307,7 @@ final class AppModel: ObservableObject {
     }
 
     func scenePhaseChanged(_ phase: ScenePhase) {
+        if phase != .active { reviewTask?.cancel() }
         if sceneIsActive && phase != .active { webViews.interruptQuickAction() }
         sceneIsActive = phase == .active
         switch phase {
@@ -332,10 +370,17 @@ final class AppModel: ObservableObject {
     private func handle(_ event: ChatEvent, from server: Server) {
         switch event {
         case .snapshot(let active):
+            if selected?.id == server.id, let visibleChatID, active.contains(visibleChatID) {
+                reviewCandidate.reset()
+            }
             working[server.id] = active
             WidgetSnapshot.updateWorking(active, serverID: server.id)
             WidgetReloads.request(WidgetSnapshot.kind)
         case .streamingStarted(let chatID):
+            if selected?.id == server.id {
+                reviewTask?.cancel()
+                if chatID == visibleChatID { reviewCandidate.reset() }
+            }
             ciaoLog.notice("Turn started in \(chatID, privacy: .public); visible \(self.visibleChatID ?? "none", privacy: .public)")
             working[server.id, default: []].insert(chatID)
             WidgetSnapshot.updateWorking(working[server.id] ?? [], serverID: server.id)
@@ -346,15 +391,20 @@ final class AppModel: ObservableObject {
             Task { await refreshFeed(server.id) }
         case .resultReady(let chatID, let title, let snippet, let workspace, let memoryPass, let quietLoopRun, let eventID):
             working[server.id]?.remove(chatID)
+            let reply = selected?.id == server.id && chatID == visibleChatID ? reviewCandidate.reset() : nil
             Task {
                 let feed = await refreshFeed(server.id)
-                let needsYou = feed?.chats.first { $0.chatID == chatID }?.needsInput ?? false
+                let needsInput = feed?.chats.first { $0.chatID == chatID }?.needsInput
+                let needsYou = needsInput ?? false
                 guard !memoryPass, !quietLoopRun else { return }
                 // The chat on screen also answers with a haptic, even when
                 // system notifications are turned off.
                 let watching = server.id == selected?.id && chatID == visibleChatID
                     && ForegroundPresentationPolicy.isShowingInApp(notificationServer: server.id, foregroundSnapshot)
                 if watching {
+                    if !snippet.isEmpty && reviewCandidate.confirm(reply, needsInput: needsInput) {
+                        review.recordReply()
+                    }
                     (needsYou ? Haptic.warning : Haptic.success).play()
                 }
                 Notifications.postResult(server: server, chatID: chatID, title: title, snippet: snippet,
