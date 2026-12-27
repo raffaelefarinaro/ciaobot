@@ -5019,12 +5019,12 @@ const voiceState = {
   get loading() { return view.messageHistoryLoading },
   get streaming() { return view.isStreaming },
   get queued() { return store.queuedFor(props.chatId).some(entry => !entry.waiting) },
-  get liveText() { return view.isStreaming ? store.narrationFor(props.chatId) : '' },
+  get liveText() { return view.isStreaming ? view.currentStreamingText : '' },
   get reply() { return lastVoiceReply.value },
   get update() {
     if (!view.isStreaming) return ''
     const step = view.currentTimeline[liveCommittedIndex.value]
-    return step?.kind === 'text' ? plainText(step.content) : ''
+    return step?.kind === 'text' ? step.content : ''
   },
 }
 const voice = composerDictation.connect({

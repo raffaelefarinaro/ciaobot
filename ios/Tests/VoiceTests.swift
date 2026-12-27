@@ -4,6 +4,96 @@ import WebKit
 @testable import Ciaobot
 
 final class VoiceTests: XCTestCase {
+    private final class ReadingPage: WKWebView {
+        override var url: URL? { URL(string: "https://mac.local/chat") }
+    }
+
+    @MainActor
+    func testBackgroundReadingDrainsOnlyForegroundChunksAndKeepsOneCompletion() throws {
+        XCTAssertTrue((Bundle.main.object(forInfoDictionaryKey: "UIBackgroundModes") as? [String])?.contains("audio") == true)
+        for monitor in [nil, true] as [Bool?] {
+            let bridge = VoiceBridge(server: Server(origin: ServerOrigin("https://mac.local")!))
+            defer { bridge.stop() }
+            let page = ReadingPage()
+            var body: [String: Any] = ["op": "speak", "id": "reply", "text": "First.",
+                                       "output": "apple", "remaining": ["Second."]]
+            body["monitor"] = monitor
+            bridge.handle(body, from: page, foreground: true)
+            let append: [String: Any] = ["op": "appendSpeech", "id": "reply", "remaining": ["Third."]]
+            bridge.handle(append, from: page, foreground: true)
+            bridge.handle(append.merging(["id": "old"]) { _, new in new }, from: page, foreground: true)
+            // Drive the graph synchronously before the Apple renderer calls back.
+            let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 24000, channels: 1))
+            let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 2400))
+            buffer.frameLength = 2400
+            bridge.enqueue(buffer)
+            bridge.recordActivation()
+            bridge.background()
+            XCTAssertTrue(bridge.isRequestActive)
+            XCTAssertFalse(UIApplication.shared.isIdleTimerDisabled)
+            XCTAssertEqual(AVAudioSession.sharedInstance().category, .playback)
+            XCTAssertFalse(bridge.activation.canMonitor())
+            bridge.handle(append, from: page, foreground: false)
+            bridge.handle(["op": "listen", "id": "mic"], from: page, foreground: false)
+            bridge.handle(["op": "speak", "id": "other", "text": "No."], from: page, foreground: false)
+            bridge.chunkFinished()
+            bridge.background() // Between the next render and its first buffer.
+            bridge.chunkFinished()
+            XCTAssertTrue(bridge.isRequestActive)
+            bridge.chunkFinished()
+            bridge.chunkFinished()
+            XCTAssertFalse(bridge.isRequestActive)
+            XCTAssertEqual(bridge.playbackEvents.pending.map { $0["type"] }, ["chunk", "chunk", "end"])
+            XCTAssertTrue(bridge.playbackEvents.pending.allSatisfy { $0["id"] == "reply" })
+            bridge.locationChanged(to: nil)
+            XCTAssertTrue(bridge.playbackEvents.pending.isEmpty)
+        }
+    }
+
+    @MainActor
+    func testBackgroundDoesNotStartPausedOrPreparingSpeech() {
+        for paused in [false, true] {
+            let bridge = VoiceBridge(server: Server(origin: ServerOrigin("https://mac.local")!))
+            let page = ReadingPage()
+            bridge.handle(["op": "speak", "id": "read", "text": "One.", "remaining": ["Two."],
+                           "output": "apple"], from: page, foreground: true)
+            if paused { bridge.handle(["op": "pause", "id": "read"], from: page, foreground: true) }
+            bridge.background()
+            XCTAssertFalse(bridge.isRequestActive)
+            XCTAssertEqual(bridge.playbackEvents.pending, [["type": "end", "id": "read"]])
+        }
+    }
+
+    func testPlaybackDeliveryRetriesVisibilityRaceAndIgnoresStaleAcknowledgments() throws {
+        var events = PlaybackEvents()
+        events.append(["type": "chunk"])
+        let first = try XCTUnwrap(events.begin(resuming: false))
+        XCTAssertNil(events.begin(resuming: true))
+        XCTAssertTrue(events.finish(first, accepted: false))
+        let retry = try XCTUnwrap(events.begin(resuming: false))
+        events.append(["type": "end"])
+        XCTAssertTrue(events.finish(retry, accepted: true))
+        XCTAssertEqual(events.pending, [["type": "end"]])
+        let last = try XCTUnwrap(events.begin(resuming: false))
+        XCTAssertFalse(events.finish(last, accepted: false))
+        let resumed = try XCTUnwrap(events.begin(resuming: true))
+        XCTAssertFalse(events.finish(last, accepted: true))
+        XCTAssertEqual(events.pending.count, 1)
+        XCTAssertFalse(events.finish(resumed, accepted: true))
+        XCTAssertNil(events.begin(resuming: true))
+    }
+
+    func testRemainingMarkersAreLocalToEachStandaloneChunk() {
+        let body: [String: Any] = ["remaining": ["One. Two.", "Three."],
+                                   "remainingPhrases": [["One.", "Two."], ["Other."]]]
+        let chunks = VoicePlayback.remaining(body, standalone: true)
+        XCTAssertEqual(chunks.map(\.text), ["One. Two.", "Three."])
+        XCTAssertEqual(chunks.map(\.phrases), [["One.", "Two."], nil])
+        XCTAssertTrue(VoicePlayback.remaining(body, standalone: false).allSatisfy { $0.phrases == nil })
+        XCTAssertTrue(VoicePlayback.remaining(["remaining": [String(repeating: "x", count: 2001)]],
+                                               standalone: true).isEmpty)
+    }
+
     @MainActor
     func testForegroundWarmsBeforeAnyServerPageAndReusesLoadUntilMemoryWarning() async throws {
         let app = AppDelegate()

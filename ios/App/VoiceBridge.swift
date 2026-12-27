@@ -440,6 +440,21 @@ struct SilenceProgress {
 }
 
 enum VoicePlayback {
+    struct Chunk {
+        let text: String
+        let phrases: [String]?
+    }
+
+    static func remaining(_ body: [String: Any], standalone: Bool) -> [Chunk] {
+        guard let texts = body["remaining"] as? [String],
+              texts.allSatisfy({ !$0.isEmpty && $0.utf16.count <= 2000 }) else { return [] }
+        let markers = standalone ? body["remainingPhrases"] as? [[String]] : nil
+        return texts.enumerated().map { index, text in
+            let parts = markers?.count == texts.count ? markers?[index] : nil
+            return Chunk(text: text, phrases: phrases(parts, text: text))
+        }
+    }
+
     static func phrases(_ value: Any?, text: String) -> [String]? {
         guard let parts = value as? [String], !parts.isEmpty, text.utf16.count <= 2000,
               parts.count <= 1000 else { return nil }
@@ -457,6 +472,38 @@ enum VoicePlayback {
             guard monitored else { throw error }
             try attempt(false)
         }
+    }
+}
+
+/// A visibility notification can race a WebKit response. A late acknowledgment
+/// may only remove its own prefix, never a new request's events.
+struct PlaybackEvents {
+    typealias Event = [String: String]
+    private(set) var pending = [Event]()
+    private var sending: (id: UUID, count: Int)?
+    private var resumed = false
+
+    mutating func append(_ event: Event) {
+        pending.append(event)
+    }
+
+    mutating func begin(resuming: Bool) -> UUID? {
+        guard sending == nil else {
+            if resuming { resumed = true }
+            return nil
+        }
+        guard !pending.isEmpty else { return nil }
+        resumed = false
+        let id = UUID()
+        sending = (id, pending.count)
+        return id
+    }
+
+    mutating func finish(_ id: UUID, accepted: Bool) -> Bool {
+        guard let sending, sending.id == id else { return false }
+        self.sending = nil
+        if accepted { pending.removeFirst(sending.count) }
+        return !pending.isEmpty && (accepted || resumed)
     }
 }
 
@@ -760,7 +807,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
     }
 
     private func updateIdleTimer() {
-        Self.holdIdleTimer(conversation || (id != nil && finalization?.suspended != true), owner: idleOwner)
+        Self.holdIdleTimer(!backgrounded && (conversation || (id != nil && finalization?.suspended != true)), owner: idleOwner)
     }
 
     func setConversation(_ active: Bool, at url: URL?) {
@@ -794,6 +841,13 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
     private var player: AVAudioPlayerNode?
     private(set) var queue = PlaybackQueue()
     private var standaloneReading = false
+    private var remaining: ArraySlice<VoicePlayback.Chunk> = []
+    private var playbackRate: Float?
+    private var playbackOutput: String?
+    private var monitorEnabled: Bool?
+    private var playbackStarted = false
+    private var backgrounded = false
+    private(set) var playbackEvents = PlaybackEvents()
     private var rendered = false
     private var language = "auto"
     private var spoken = ""
@@ -814,7 +868,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
     init(server: Server) {
         self.server = server
         super.init()
-        NotificationCenter.default.addObserver(self, selector: #selector(resumeFinalization),
+        NotificationCenter.default.addObserver(self, selector: #selector(resumeVoice),
             name: UIScene.didActivateNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(interrupted),
             name: AVAudioSession.interruptionNotification, object: nil)
@@ -823,7 +877,8 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
     @objc private func interrupted(_ notification: Notification) {
         guard let raw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
               AVAudioSession.InterruptionType(rawValue: raw) == .began else { return }
-        if finalization == nil { stop() }
+        if speaker != nil { complete("error", text: tr("Could not resume voice playback.")) }
+        else if finalization == nil { stop() }
     }
 
     private func visible(_ page: WKWebView) -> Bool {
@@ -845,7 +900,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
         let foreground = page.window?.windowScene?.activationState == .foregroundActive
         if message.name == "ciaoVoiceIntent" {
             if message.body as? String == "visible" {
-                resumeFinalization()
+                resumeVoice()
                 return
             }
             if foreground, message.body as? String == "activate" { activation.record() }
@@ -877,11 +932,15 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
         guard let op = body["op"] as? String else { return }
         if op == "conversation" {
             guard let active = body["active"] as? Bool, !active || foreground else { return }
+            if active { backgrounded = false }
             setConversation(active, at: page.url)
             return
         }
         guard let key = body["id"] as? String, !key.isEmpty else { return }
         switch op {
+        case "appendSpeech":
+            guard foreground, !backgrounded, key == id, speaker != nil, page === view, page.url == location else { return }
+            remaining.append(contentsOf: VoicePlayback.remaining(body, standalone: standaloneReading))
         case "pause", "resume":
             guard foreground, key == id, standaloneReading, speaker != nil else { return }
             let pause = op == "pause"
@@ -890,16 +949,20 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
             if pause {
                 player?.pause()
             } else if rendered && queue.isEmpty {
-                complete("end")
+                chunkFinished()
             } else if !queue.isEmpty {
                 player?.play()
+                playbackStarted = true
                 if let index = queue.takeBoundary() { emit("phrase", text: String(index)) }
             }
         case "monitor" where key == id, "stop" where key == id:
             let phase = PlaybackPhase(speaking: speaker != nil, conversational: conversational)
             switch phase.control(op, enabled: body["enabled"] as? Bool) {
             case .end: complete("end")
-            case .monitor(let enabled): monitor(enabled)
+            case .monitor(let enabled):
+                guard !enabled || foreground else { return }
+                monitorEnabled = enabled
+                monitor(enabled)
             case nil: break
             }
         case "extend" where key == id:
@@ -932,6 +995,8 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
             let monitored = requestedMonitor != nil && activation.canMonitor()
             activation.interrupt(op)
             if id != nil { complete(speaker == nil ? "error" : "end", cancelled: true) }
+            backgrounded = false
+            playbackEvents = PlaybackEvents()
             if op == "speak" { activation.beginPlayback(conversational: monitored) }
             id = key
             view = page
@@ -948,8 +1013,12 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
                 // A denied monitor grant still belongs to a conversation.
                 standaloneReading = body["monitor"] == nil && !text.isEmpty
                 let phrases = standaloneReading ? VoicePlayback.phrases(body["phrases"], text: text) : nil
-                speak(text, phrases: phrases, language: language, rate: body["rate"] as? Float,
-                      monitor: monitored ? requestedMonitor : nil, output: body["output"] as? String)
+                remaining = VoicePlayback.remaining(body, standalone: standaloneReading)[...]
+                playbackRate = body["rate"] as? Float
+                playbackOutput = body["output"] as? String
+                monitorEnabled = monitored ? requestedMonitor : nil
+                speak(text, phrases: phrases, language: language, rate: playbackRate,
+                      monitor: monitorEnabled, output: playbackOutput)
             }
         default: break
         }
@@ -976,6 +1045,16 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
     private func emit(_ type: String, text: String? = nil, mic: Float? = nil, output: Float? = nil) {
         guard let id, let view, let location, view.url == location else { return }
         activation.completed(type, text: text)
+        if speaker != nil || type == "chunk" {
+            if ["chunk", "phrase", "end", "error"].contains(type) {
+                var event = ["id": id, "type": type]
+                event["text"] = text
+                playbackEvents.append(event)
+                deliverPlaybackEvents()
+                return
+            }
+            if backgrounded { return }
+        }
         var detail: [String: Any] = ["id": id, "type": type]
         detail["text"] = text
         detail["mic"] = mic
@@ -986,18 +1065,64 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
             in: nil, in: .page, completionHandler: nil)
     }
 
-    func background() {
-        guard let finalization else { stop(); return }
-        // finish() already removed the tap and released the audio session.
-        activation.clear()
-        finalization.background()
-        setConversation(false, at: nil)
+    // WebKit can hide before the scene backgrounds, and thaw after activation.
+    // Keep ordered transitions until the original visible page acknowledges them,
+    // independently of the audio graph, which must be released on the last buffer.
+    private func deliverPlaybackEvents(resuming: Bool = false) {
+        guard !backgrounded,
+              let view, let location, view.url == location, visible(view),
+              view.window?.windowScene?.activationState == .foregroundActive,
+              let batch = playbackEvents.begin(resuming: resuming) else { return }
+        view.callAsyncJavaScript("""
+            if (location.href !== expected || document.hidden) return false;
+            for (const detail of events) window.dispatchEvent(new CustomEvent('ciao-voice', {detail}));
+            return true;
+            """, arguments: ["expected": location.absoluteString, "events": playbackEvents.pending],
+            in: nil, in: .page) { [weak self] response in
+                let accepted = (try? response.get()) as? Bool == true
+                guard let self, self.playbackEvents.finish(batch, accepted: accepted) else { return }
+                self.deliverPlaybackEvents()
+            }
     }
 
-    @objc private func resumeFinalization() {
-        guard let finalization, let view, view.url == location, visible(view),
+    func background() {
+        backgrounded = true
+        activation.clear()
+        setConversation(false, at: nil)
+        if let finalization {
+            // finish() already removed the tap and released the audio session.
+            finalization.background()
+            return
+        }
+        guard speaker != nil else {
+            if id != nil { stop() }
+            return
+        }
+        // Don't start audio for a paused request or a model still warming up.
+        guard playbackStarted, !queue.paused else { complete("end"); return }
+        conversational = false
+        monitorEnabled = nil
+        pendingMonitor = nil
+        recovery.reset()
+        stopMonitoring()
+        guard let engine, AVAudioSession.sharedInstance().category == .playAndRecord else { return }
+        do {
+            // Removing a tap alone leaves voice processing using the microphone.
+            engine.pause()
+            if engine.inputNode.isVoiceProcessingEnabled {
+                try engine.inputNode.setVoiceProcessingEnabled(false)
+            }
+            try configureSession(.playback, mode: .spokenAudio)
+            try engine.start()
+        } catch { complete("error", text: tr("Could not resume voice playback.")) }
+    }
+
+    @objc private func resumeVoice() {
+        guard let view, view.url == location, visible(view),
               view.window?.windowScene?.activationState == .foregroundActive else { return }
-        finalization.resume()
+        backgrounded = false
+        deliverPlaybackEvents(resuming: true)
+        finalization?.resume()
         updateIdleTimer()
     }
 
@@ -1037,8 +1162,9 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
     func stop() {
         activation.clear()
         setConversation(false, at: nil)
-        guard id != nil else { return }
-        complete(speaker == nil ? "error" : "end")
+        if id != nil { complete(speaker == nil ? "error" : "end") }
+        // A new document at the same URL must never inherit the previous ID.
+        playbackEvents = PlaybackEvents()
     }
 
     private func complete(_ type: String, text: String? = nil, cancelled: Bool = false, emitted: Bool = false) {
@@ -1051,6 +1177,9 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
         timer?.cancel()
         timer = nil
         token = UUID()
+        remaining = []
+        playbackStarted = false
+        monitorEnabled = nil
         preparing?.cancel()
         preparing = nil
         stopPlayback()
@@ -1086,6 +1215,23 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
         standaloneReading = false
         queue = PlaybackQueue()
         rendered = false
+    }
+
+    // Only a natural drain advances the message. Stop, an interruption or a
+    // failed render must never start the next chunk. Keep the session active
+    // across graphs (the next language or voice may use a different format).
+    func chunkFinished() {
+        guard speaker != nil else { return }
+        guard let next = remaining.popFirst() else { complete("end"); return }
+        token = UUID()
+        let standalone = standaloneReading
+        stopMonitoring()
+        stopPlayback()
+        engine?.stop()
+        standaloneReading = standalone
+        emit("chunk")
+        speak(next.text, phrases: next.phrases, language: language, rate: playbackRate,
+              monitor: monitorEnabled, output: playbackOutput)
     }
 
     private func finish() {
@@ -1370,6 +1516,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
         } else { return nil }
         monitoredHypothesis = nil
         // Leave the input tap, recognition task and operation id intact.
+        remaining = []
         stopPlayback()
         dictation = .recording(started: .now)
         emit("level", output: 0)
@@ -1540,12 +1687,12 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
 
     // Synthesis runs ahead of the speaker. Meter the rendered mixer and wait for
     // the last buffer to reach the device before handing the turn back to JS.
-    private func enqueue(_ buffer: AVAudioPCMBuffer?, rate: Float = 1, phrase: Int? = nil) {
+    func enqueue(_ buffer: AVAudioPCMBuffer?, rate: Float = 1, phrase: Int? = nil) {
         guard let engine, speaker != nil else { return }
         guard let buffer, buffer.frameLength > 0 else {
             guard player != nil else { complete("error", text: tr("The voice produced no audio.")); return }
             rendered = true
-            if queue.isEmpty && !queue.paused { complete("end") }
+            if queue.isEmpty && !queue.paused { chunkFinished() }
             return
         }
         if player == nil {
@@ -1577,9 +1724,10 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
         Self.schedule(buffer, on: player) { [weak self, token] in
             guard let self, self.token == token, self.player != nil else { return }
             if let index = self.queue.played() { self.emit("phrase", text: String(index)) }
-            if self.rendered && self.queue.isEmpty && !self.queue.paused { self.complete("end") }
+            if self.rendered && self.queue.isEmpty && !self.queue.paused { self.chunkFinished() }
         }
         if !queue.paused && !player.isPlaying { player.play() }
+        if !queue.paused { playbackStarted = true }
         if let starting { emit("phrase", text: String(starting)) }
     }
 

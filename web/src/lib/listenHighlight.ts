@@ -113,6 +113,7 @@ export function listenHighlight(body: Element) {
       show(-1)
     },
     chunks: phrases.map(parts => parts.join(' ')),
+    phrases,
     prepare() {
       show(-1)
       if (index === -1) observer.observe(body, { childList: true, characterData: true, subtree: true })

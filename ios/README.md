@@ -73,6 +73,17 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
   Backgrounding, navigating away, or an audio error releases the hold. If the
   monitored playback engine cannot start, the app retries the first buffer
   without microphone monitoring. Playback failures report `error` rather than `end`.
+- **Background playback.** With `window.ciaoBackgroundPlayback`, an audible
+  Listen or voice reply can finish while the app is backgrounded or locked.
+  The microphone, interruption monitoring and follow-up grants stop on background.
+  A paused or still-preparing message ends without starting audio. Include the
+  rest of the message in `speak` as `remaining: string[]` (up to 2,000 UTF-16
+  units per chunk), optionally with matching `remainingPhrases: string[][]`.
+  A finalized streaming tail can use `{op: "appendSpeech", id, remaining}`
+  while the same request is playing in the foreground. Each transition emits
+  `chunk`, resets phrase indices, and keeps the original ID. The batch emits
+  one `end` or `error`. Hidden pages receive pending transitions and completion
+  when the same document becomes visible again.
 - **Listen highlighting.** When `window.ciaoVoicePhrases` is true, standalone
   `speak` can include `phrases`, nonempty
   strings joined by one space to reproduce `text` exactly (up to 2,000 UTF-16
