@@ -186,7 +186,7 @@ Production hashed JavaScript and CSS under `/assets` use negotiated gzip above
 existing response path. Conditional and ranged asset requests retain their
 identity representation.
 
-The Mac app uses Command+Left and Right for the chat rail and Command+1–9 for workspaces. In browsers these remain Option/Alt+Left and Right and unmodified 1–9 outside text fields. The rail consumes matching chords at its ends, and the focused title still supports bare arrows. Configured Option shortcuts work in editable fields, including keys reported as dead keys; IME composition, AltGr and controls that claim their keys retain precedence. Explicit custom and disabled bindings are shared across clients and preserved.
+The Mac app uses Command+Shift+[ and ] for the chat rail and Command+1–9 for workspaces. In browsers these remain Option/Alt+Left and Right and unmodified 1–9 outside text fields. The rail consumes matching chords at its ends, and the focused title still supports bare arrows. Saved Option shortcuts work in editable fields, including keys reported as dead keys; the [typing rule](#keyboard-shortcuts-and-sending) limits the defaults on Apple; IME composition, AltGr and controls that claim their keys retain precedence. Explicit custom and disabled bindings are shared across clients and preserved.
 
 An incomplete proposal read (unreadable folder, skipped files or a truncated
 listing) cannot establish that the queue is empty or that a linked suggestion is
@@ -765,6 +765,14 @@ in text fields. A blocking question or permission card gets first refusal on
 the bare digits it displays. An overlay owns its keys while open; do not
 navigate behind it. Settings › Keyboard shortcuts can rebind or disable
 shortcuts, and its preferences (including Enter-to-send) are engine-wide.
+`lib/keyboardShortcuts.ts` owns the defaults per client and the typing rule: on
+Apple, a default never takes a key that types a character or edits text in a
+text field. There, Option defaults, Command+Backspace and Command+arrows stay
+with the field, while other Command defaults still fire. Off Apple, Alt defaults
+fire while typing. A saved binding keeps firing while typing with Option/Alt, or
+with Command in the Mac app, and beats any default it equals on that client.
+On Apple `Mod` is Command only and `Ctrl` is separate. Command+= and Command+-
+match the typed character, because layouts put them on different keys.
 Keep composing/IME input out of both paths.
 
 Desktop `chat-pane` widths under 386px keep Close and show a two-line title
@@ -772,7 +780,7 @@ beside the same ⋯ menu phones use for Chat details and Archive. Open the title
 to read the full name and project above recent chats.
 
 Option/Alt+R (Command+R in the Mac app) opens Recently opened on the focused
-chat's title, also from the composer. The recents popover is the only open
+chat's title, also from the composer except with the Option default on Apple. The recents popover is the only open
 layer the shortcut dispatcher reaches past (`data-recent-chats`), and only for
 that chord. Browsers keep Command/Ctrl+R as reload.
 
@@ -1354,7 +1362,7 @@ establish:
 | Spec | What only a real browser can decide |
 | --- | --- |
 | `interface-language.spec.ts` | Browser language detection, keyboard selection, persistence across reload, and the selector’s size and fit on a narrow touch screen. |
-| `workspace-shortcuts.spec.ts` | Where a typed character actually lands: the browser’s bare `1`–`9` shortcuts follow visible sidebar order and leave focused text fields alone. The Mac app uses Command for workspace switching and the model picker. Also walks Tab through primary navigation to catch click-only controls. |
+| `workspace-shortcuts.spec.ts` | Where a typed character actually lands: the browser’s bare `1`–`9` shortcuts follow visible sidebar order and leave focused text fields alone. The Mac app uses Command for workspace switching and the model picker. On Apple, the default shortcuts leave word and line editing keys to the composer. Also walks Tab through primary navigation to catch click-only controls. |
 | `chat-title-rail.spec.ts` | That the header's rail centres the title with the neighbours off-screen and the state track on the header's bottom edge, snaps and settles to a neighbour, slides and switches on the arrow key, keeps the 61px header and close on the title block's centre, and that the body never scrolls sideways.; and that dragging the title down closes the chat to Home, a short pull springs back, and a mouse drag sideways switches |
 | `chat-motion.spec.ts` | That a chat opened from Home rises into place, archiving opens the next chat in the rail order rather than Home, and the phone drawer slides out on close with its rows still in it.; Chat details stays closed in the next chat once closed; and a pinned file slides in after the chat |
 | `shared-brain-settings.spec.ts` | Shared brains on Settings › Shared brains: folder navigation has 44px touch targets, desktop supports keyboard focus and zoom, the review shows the derived name and Git update consent, mixed Folder and Git rows keep their kinds after reload and saves, local folder availability stays distinct from cloud sync status, a refused path shows the engine's words inline, and Remove asks first and runs from the keyboard. |

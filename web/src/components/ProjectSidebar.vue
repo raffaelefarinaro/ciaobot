@@ -962,7 +962,7 @@ import CodeMark from './CodeMark.vue'
 import BrandMark from './BrandMark.vue'
 import NotificationBell from './NotificationBell.vue'
 import { isApplePlatform } from '../lib/platform'
-import { ariaBinding, currentShortcutProfile, displayBinding, effectiveBinding, type ShortcutId } from '../lib/keyboardShortcuts'
+import { ariaBinding, currentShortcutProfile, displayBinding, effectiveBinding, isAppleProfile, type ShortcutId } from '../lib/keyboardShortcuts'
 import { useKeyboardSettings } from '../composables/useKeyboardSettings'
 import { scheduleInWorkspace, scheduleNeedsAttention } from '../lib/automationWorkspace'
 import { useWorkspaceSchedules } from '../composables/useWorkspaceSchedules'
@@ -1857,7 +1857,7 @@ async function addProject() {
 
 const { settings: keyboardSettings } = useKeyboardSettings()
 const shortcutProfile = currentShortcutProfile()
-const appleKeyboard = shortcutProfile !== 'browser' || isApplePlatform()
+const appleKeyboard = isAppleProfile(shortcutProfile)
 const workspaceShortcuts = computed(() => {
   const shortcuts = new Map<string, { aria: string; label: string; mark: string }>()
   for (const [index, workspace] of store.workspaceOptions.slice(0, 9).entries()) {

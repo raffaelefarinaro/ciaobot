@@ -88,6 +88,13 @@ def test_keyboard_preferences_accept_recent_chats_shortcut(tmp_path):
     assert AppSettingsStore(path).settings.keyboard_shortcuts == {"recentChats": "disabled"}
 
 
+@pytest.mark.parametrize("binding", ["Ctrl+KeyK", "Ctrl+Mod+KeyS", "Ctrl+Mod+Alt+Shift+KeyS"])
+def test_keyboard_preferences_accept_ctrl_as_its_own_modifier(tmp_path, binding):
+    path = tmp_path / "app_settings.json"
+    AppSettingsStore(path).update({"keyboard_shortcuts": {"newChat": binding}})
+    assert AppSettingsStore(path).settings.keyboard_shortcuts == {"newChat": binding}
+
+
 def test_keyboard_preferences_accept_side_by_side_shortcuts(tmp_path):
     path = tmp_path / "app_settings.json"
     store = AppSettingsStore(path)
@@ -110,6 +117,7 @@ def test_keyboard_preferences_accept_side_by_side_shortcuts(tmp_path):
 @pytest.mark.parametrize("changes", [
     {"keyboard_shortcuts": {"unknown": "Mod+KeyK"}},
     {"keyboard_shortcuts": {"archiveChat": "KeyK"}},
+    {"keyboard_shortcuts": {"archiveChat": "Control+KeyK"}},
     {"keyboard_send_mode": "sometimes"},
 ])
 def test_keyboard_preferences_reject_invalid_values(tmp_path, changes):

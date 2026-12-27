@@ -317,7 +317,7 @@ import { useReleaseNotes } from '../composables/useReleaseNotes'
 import { FONT_SCALE_STEP, useFontScale } from '../composables/useFontScale'
 import { useKeyboardSettings } from '../composables/useKeyboardSettings'
 import { useAppearanceSettings } from '../composables/useAppearanceSettings'
-import { currentShortcutProfile, matchesConfiguredShortcut, type ShortcutId } from '../lib/keyboardShortcuts'
+import { currentShortcutProfile, isMacAppProfile, matchesConfiguredShortcut, type ShortcutId } from '../lib/keyboardShortcuts'
 
 const store = useProjectStore()
 useReleaseNotes(() => store.serverRestarting ? null : store.packageStatus)
@@ -365,12 +365,13 @@ const taskBoardRef = ref<{
 const fontScale = useFontScale()
 const keyboard = useKeyboardSettings()
 const shortcutProfile = currentShortcutProfile()
-const nativeMacShortcuts = shortcutProfile !== 'browser'
+const nativeMacShortcuts = isMacAppProfile(shortcutProfile)
 void keyboard.load().catch(() => {})
 void useAppearanceSettings().load().catch(() => {})
 
-function matchesShortcut(event: KeyboardEvent, id: ShortcutId): boolean {
-  return matchesConfiguredShortcut(event, keyboard.settings.value, id, shortcutProfile)
+// Pass `typing` for a chord that must leave a focused text field's own keys alone.
+function matchesShortcut(event: KeyboardEvent, id: ShortcutId, typing = false): boolean {
+  return matchesConfiguredShortcut(event, keyboard.settings.value, id, shortcutProfile, typing)
 }
 
 // Wide enough for the nav row to show the active item's label ("automations" is
@@ -1366,10 +1367,8 @@ function isTypingTarget(el: EventTarget | null): boolean {
   return el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable
 }
 
-// Native Command chords are deliberate even from the composer. The browser
-// retains its existing Option/Alt chords and keeps bare digits typeable.
-function actionModifier(event: KeyboardEvent): boolean {
-  return event.altKey || (nativeMacShortcuts && event.metaKey)
+function isTyping(event: KeyboardEvent): boolean {
+  return isTypingTarget(event.target) || isTypingTarget(document.activeElement)
 }
 
 // Workspace bindings, bare arrows in the home grid, and Escape live here.
@@ -1399,8 +1398,8 @@ function onUnreservedKeydown(e: KeyboardEvent) {
   const bare = !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey
 
   // Workspace navigation is also useful from the automations view, where the
-  // chat-only shortcuts are disabled. Match the visible workspace order and
-  // keep unmodified and non-Alt shortcuts out of text fields so numbers remain typeable.
+  // chat-only shortcuts are disabled. Match the visible workspace order; the
+  // typing rule in keyboardShortcuts.ts keeps numbers typeable in text fields.
   //
   // An open AskUserQuestion card gets first refusal on the same digits. Two
   // features want 1-9, and the card wins *while it is up*: the model is blocked
@@ -1413,9 +1412,9 @@ function onUnreservedKeydown(e: KeyboardEvent) {
   // preventDefault. Both branches stay inside the existing viewShortcutsActive
   // and typing-target gates, so a confirm dialog or the file viewer still
   // swallows the digit and the composer still types it.
+  const editing = isTyping(e)
   const workspaceSlot = Array.from({ length: 9 }, (_, i) => i + 1)
-    .find(i => matchesShortcut(e, `workspace${i}` as ShortcutId))
-  const editing = isTypingTarget(e.target) || isTypingTarget(document.activeElement)
+    .find(i => matchesShortcut(e, `workspace${i}` as ShortcutId, editing))
   const canNavigateByKey = viewShortcutsActive.value && !e.defaultPrevented
     && !document.querySelector('[data-dismissable-layer]')
   const promptDigit = nativeMacShortcuts ? /^Digit[1-9]$/.test(e.code) : workspaceSlot !== undefined
@@ -1424,7 +1423,7 @@ function onUnreservedKeydown(e: KeyboardEvent) {
     e.preventDefault()
     return
   }
-  if (canNavigateByKey && (!editing || actionModifier(e)) && workspaceSlot) {
+  if (canNavigateByKey && workspaceSlot) {
     const workspace = store.workspaceOptions[workspaceSlot - 1]
     if (workspace) {
       e.preventDefault()
@@ -1638,12 +1637,12 @@ function onShortcutKeydown(e: KeyboardEvent) {
   // sweep against the one before it, so the panel kept snapping to a newer
   // chat instead of opening directly), and sidebar/model-picker
   // would otherwise toggle back and forth for as long as the key was held.
+  const typing = isTyping(e)
   if (e.repeat) {
     if (recentsOpen && matchesShortcut(e, 'recentChats')) e.preventDefault()
     if (nativeMacShortcuts && store.activeChat && matchesShortcut(e, 'modelPicker')) e.preventDefault()
-    if ((actionModifier(e) || (!isTypingTarget(e.target) && !isTypingTarget(document.activeElement)))
-      && store.activeChat && !besideInTile.value
-      && (matchesShortcut(e, 'previousChat') || matchesShortcut(e, 'nextChat'))) e.preventDefault()
+    if (store.activeChat && !besideInTile.value
+      && (matchesShortcut(e, 'previousChat', typing) || matchesShortcut(e, 'nextChat', typing))) e.preventDefault()
     return
   }
 
@@ -1694,15 +1693,13 @@ function onShortcutKeydown(e: KeyboardEvent) {
     return
   }
 
-  if (!actionModifier(e) && (isTypingTarget(e.target) || isTypingTarget(document.activeElement))) return
-
-  if (matchesShortcut(e, 'newChat')) {
+  if (matchesShortcut(e, 'newChat', typing)) {
     e.preventDefault()
     void handleNewChatShortcut()
     return
   }
 
-  if (matchesShortcut(e, 'archiveChat')) {
+  if (matchesShortcut(e, 'archiveChat', typing)) {
     if (!store.activeChat) return
     e.preventDefault()
     // The ref is on `<ChatPanel>`, but while the chunk is in flight the
@@ -1716,7 +1713,7 @@ function onShortcutKeydown(e: KeyboardEvent) {
 
   // Previous / next chat in the header rail's order (Home's order, this workspace).
   // Each pane has its own rail; the chord steps the pane with the keyboard.
-  const chatStep = matchesShortcut(e, 'previousChat') ? -1 : matchesShortcut(e, 'nextChat') ? 1 : 0
+  const chatStep = matchesShortcut(e, 'previousChat', typing) ? -1 : matchesShortcut(e, 'nextChat', typing) ? 1 : 0
   if (chatStep) {
     if (!store.activeChat) return
     e.preventDefault()
@@ -1726,19 +1723,19 @@ function onShortcutKeydown(e: KeyboardEvent) {
 
   // Recently opened on the focused pane's title: opens it with the first row
   // focused; pressed again while it is open, steps to the next row.
-  if (matchesShortcut(e, 'recentChats')) {
+  if (matchesShortcut(e, 'recentChats', typing)) {
     if (!store.activeChat) return
     if (focusedPanel.value?.openRecentChats?.()) e.preventDefault()
     return
   }
 
-  if (matchesShortcut(e, 'toggleSidebar')) {
+  if (matchesShortcut(e, 'toggleSidebar', typing)) {
     e.preventDefault()
     sidebarCollapsed.value = !sidebarCollapsed.value
     return
   }
 
-  if (matchesShortcut(e, 'modelPicker')) {
+  if (matchesShortcut(e, 'modelPicker', typing)) {
     if (!store.activeChat) return
     e.preventDefault()
     // Same as the archive chord above: the ref can be the loading
@@ -1750,8 +1747,8 @@ function onShortcutKeydown(e: KeyboardEvent) {
   // Step, bounds and persistence come from useFontScale, shared with the
   // Settings +/- buttons.
   {
-    const zoomIn = matchesShortcut(e, 'fontIncrease')
-    const zoomOut = matchesShortcut(e, 'fontDecrease')
+    const zoomIn = matchesShortcut(e, 'fontIncrease', typing)
+    const zoomOut = matchesShortcut(e, 'fontDecrease', typing)
     if (zoomIn) {
       e.preventDefault()
       fontScale.adjust(FONT_SCALE_STEP)
