@@ -20,6 +20,7 @@ export type VoiceState = {
   streaming: boolean
   queued?: boolean
   liveText?: string
+  commentary?: boolean
   update?: string
   loading: boolean
   reply?: { key: string; text: string }
@@ -115,6 +116,13 @@ export function useChatVoice(
   const bridge = (window as Window & { webkit?: { messageHandlers?: { ciaoVoice?: NativeVoice } } })
     .webkit?.messageHandlers?.ciaoVoice
   const visible = ref(!document.hidden)
+  const nativeQueue = !!bridge && isIosClient() &&
+    (window as Window & { ciaoBackgroundPlayback?: boolean }).ciaoBackgroundPlayback === true
+  let backgroundReading = false
+  let awaitingResume = false
+  // Returning to this chat may reload its history. Keep the outstanding
+  // voice answer through that refresh without renewing microphone access.
+  let pendingAnswer = false
   const owner = Symbol(key)
   const supportsManual = !!bridge && (window as Window & { ciaoManualVoice?: boolean }).ciaoManualVoice === true
   // Apps that can reopen the microphone after an answer and start on a press.
@@ -190,7 +198,7 @@ export function useChatVoice(
   let finishAction: 'draft' | 'send' | undefined
   let exitPrompt: typeof pendingConfirm.value = null
   let finishExit: ((saved: boolean) => void) | undefined
-  // Only iOS Fluid inference survives backgrounding. The model bridge
+  // Only iOS Fluid inference can finish a recording in the background. The model bridge
   // alone doesn't identify the engine chosen for this recording.
   let iosFluid = false
   const pendingIosFinal = () => iosFluid && (!!inline || (voice.manual && capture)) && !!finishAction &&
@@ -221,42 +229,6 @@ export function useChatVoice(
   const ready = (dictation = false) => active() && !state.blocked && !state.loading && (dictation || !state.hasDraft)
   const latest = () => state.reply?.key ?? ''
 
-  // A progress cue is output-only. Its completion must never start capture
-  // or mark a reply as heard. Only read finished, user-visible text steps.
-  let cue: { id: string; text: string } | undefined
-  let cueTimer: ReturnType<typeof setTimeout> | undefined
-  let lastCue = ''
-  let nextCueAt = 0
-  function clearCue(replacing = false) {
-    clearTimeout(cueTimer)
-    cueTimer = undefined
-    if (cue && !replacing) bridge?.postMessage({ op: 'stop', id: cue.id })
-    cue = undefined
-    lastCue = ''
-    nextCueAt = 0
-  }
-  function scheduleCue() {
-    if (!session || !ready() || !state.streaming || voice.phase !== 'thinking' || !voice.sound ||
-        cue || cueTimer !== undefined || session.needsGesture || live?.skipped || live?.prefix || live?.prior.length) return
-    if (lastCue && (!state.update || state.update === lastCue)) return
-    const delay = nextCueAt ? nextCueAt - Date.now() : 4000
-    if (delay > 0) {
-      nextCueAt = Date.now() + delay
-      cueTimer = setTimeout(() => { cueTimer = undefined; scheduleCue() }, delay)
-      return
-    }
-    const update = state.update?.trim()
-    const sentence = update?.match(/^.{1,180}?[.!?](?=\s|$)/u)?.[0]
-    const text = sentence || (update && update.length <= 180 ? update : '')
-    // Silence until the model speaks: never a stock phrase it did not write.
-    if (!text) return
-    cue = { id: requestID(), text }
-    lastCue = state.update || text
-    nextCueAt = Date.now() + 20000
-    bridge?.postMessage({ op: 'speak', ...cue, language: voice.language, rate: voice.rate, output: voice.output })
-  }
-  watch(() => state.update, scheduleCue)
-
   // Native owns the endpoint. Only show the remaining time after a quiet
   // beat so that word-by-word deadline renewals don't flash the indicator.
   let quietTimer: ReturnType<typeof setTimeout> | undefined
@@ -274,6 +246,7 @@ export function useChatVoice(
   }
   function cancel() {
     readGeneration++
+    backgroundReading = false
     voice.readingPaused = false
     pendingMarker = undefined
     clearHighlight()
@@ -289,7 +262,6 @@ export function useChatVoice(
     attended()
     dropHold()
     silence()
-    clearCue()
     clearTimeout(sentenceTimer)
     clearTimeout(timer)
     const id = current
@@ -313,6 +285,8 @@ export function useChatVoice(
     bridge?.postMessage({ op: capture ? 'cancel' : 'stop', id })
   }
   function leave(preserve = true) {
+    awaitingResume = false
+    pendingAnswer = false
     if (session?.manual) session.needsGesture = true
     if (session) session.unread = undefined
     const recovered = preserve && hasTranscript()
@@ -453,8 +427,15 @@ export function useChatVoice(
     }
     markers = highlight?.prepare()
     bridge?.postMessage({ op: 'speak', id, text, language: voice.language, rate: voice.rate, output: voice.output,
+      ...(nativeQueue && chunks.length > 1 ? { remaining: chunks.slice(1),
+        ...(highlight ? { remainingPhrases: highlight.phrases.slice(1) } : {}) } : {}),
       ...(markers ? { phrases: markers.phrases } : {}),
-      ...(automaticReply && !voice.manual ? { monitor: !voice.muted } : {}) })
+      ...(automaticReply && !voice.manual && replyKey !== 'update' ? { monitor: !voice.muted } : {}) })
+  }
+  function appendSpeech(text: string) {
+    const remaining = speechChunks(text)
+    chunks.push(...remaining)
+    if (nativeQueue && remaining.length) bridge?.postMessage({ op: 'appendSpeech', id: current, remaining })
   }
   function speak(id: string, text: string, done: () => void, conversational = false, tracker?: typeof highlight) {
     cancel()
@@ -511,9 +492,14 @@ export function useChatVoice(
   }
   function narrate(stable = false) {
     clearTimeout(sentenceTimer)
-    if (voice.reviewing || voice.followUp || !live || !session || !state.streaming || !ready() || !voice.sound || live.skipped) return
-    const text = state.liveText ?? ''
-    if (text.trim() && live.source && !text.startsWith(live.source)) {
+    if (voice.reviewing || voice.followUp || !live || !session || session.needsGesture ||
+        !state.streaming || !ready() || !voice.sound || live.skipped) return
+    // A short step can commit between Vue renders. Read the same main-agent
+    // text shown under Working, using the streaming prefix to avoid a replay.
+    const committed = !state.liveText?.trim()
+    const text = (committed ? state.update : state.liveText) ?? ''
+    if (committed && live.prior.some(step => step.trim() === text.trim())) return
+    if (text.trim() && live.source && !text.startsWith(live.source.trimEnd())) {
       // A tool committed this step. ACP may include its entire text (even an
       // incomplete tail) before the next step in the result.
       live.prior.push(live.source)
@@ -529,11 +515,12 @@ export function useChatVoice(
     // The stream can clear before the saved reply arrives. Retain the actual
     // spoken prefix until a new step replaces it or the reply settles.
     if (!text.trim()) return
-    // Backpressure: while native is playing, let further deltas accumulate in
-    // the chat store. Do not replace a speaking request on every text update.
-    if (current) return
+    // Deltas accumulate in the store. A committed step can disappear on
+    // the next tool call, so queue it before that happens.
+    if (current && (!committed || !automaticReply || reading || capture)) return
     const pending = text.slice(live.prefix.length)
-    const part = completeSentences(stable ? pending + ' ' : pending)
+    const part = committed && !live.prefix ? pending.trimEnd()
+      : completeSentences(stable || committed ? pending + ' ' : pending)
     if (!part) {
       // Allow time for a decimal, URL or punctuation split across deltas.
       if (!stable && /[.!?]["'”’*_)]*$/.test(pending) && !/\d\.$/.test(pending)) {
@@ -542,19 +529,19 @@ export function useChatVoice(
       return
     }
     live.prefix += part
-    say(part)
+    if (current) appendSpeech(part)
+    else say(part, committed || state.commentary)
   }
-  function say(part: string) {
+  function say(part: string, progress = false) {
     if (live) live.part = part
-    clearCue(true)
-    speak('stream', part, () => {
+    speak(progress ? 'update' : 'stream', part, () => {
       voice.phase = 'thinking'
       voice.caption = ''
       voice.levels.mic.length = voice.levels.output.length = 0
       narrate()
     }, true)
   }
-  watch(() => voice.open && state.liveText, () => narrate(), { flush: 'post' })
+  watch([() => voice.open && state.liveText, () => voice.open && state.update], () => narrate(), { flush: 'post' })
   /** Where to pick up `text` again: the last sentence end that has surely played. */
   function played(text: string) {
     if (playingSince === undefined) return 0
@@ -589,7 +576,7 @@ export function useChatVoice(
     session.last = { ...reply }
     session.answered = true
     if (!state.streaming && !state.queued) session.waiting = false
-    if (!voice.sound || session.needsGesture || narration?.skipped) return
+    if (!voice.sound || (session.needsGesture && !awaitingResume) || narration?.skipped) return
     // The saved text of the same turn can still grow. Read only what is new.
     const turn = (key = '') => key.includes(':') ? key.slice(0, key.indexOf(':')) : undefined
     let text = last && turn(last.key) && turn(last.key) === turn(reply.key) && reply.text.startsWith(last.text)
@@ -615,11 +602,10 @@ export function useChatVoice(
     if (automaticReply && current) {
       // Finish the sentence being read first.
       replyKey = answer.key
-      chunks.push(...speechChunks(answer.text))
+      appendSpeech(answer.text)
       // What a follow-up keeps now includes that sentence.
       afterSpeech = done
     } else {
-      clearCue(true)
       speak(answer.key, answer.text, done, true)
     }
     reading = true
@@ -657,11 +643,21 @@ export function useChatVoice(
     else end()
   }
   function reconcile() {
+    if (backgroundReading) return
     if (session && ready()) collect()
     if (voice.reviewing || voice.followUp || !session || !ready()) return
     voice.manual = session.manual
     if (voice.manual && current && capture) return
-    if (voice.manual && session.needsGesture) {
+    if ((voice.manual || awaitingResume) && session.needsGesture) {
+      if (pendingAnswer) {
+        if (reading) return
+        if (session.unread?.length) {
+          pendingAnswer = false
+          readNext()
+          return
+        }
+        if (session.answered) pendingAnswer = false
+      }
       voice.phase = 'paused'
       voice.caption = ''
       return
@@ -686,7 +682,6 @@ export function useChatVoice(
       voice.phase = 'thinking'
       voice.caption = ''
       narrate()
-      scheduleCue()
       return
     }
     const reply = state.reply
@@ -714,11 +709,10 @@ export function useChatVoice(
         const remaining = previous ? unspoken(reply.text, previous) : reply.text
         if (previous && automaticReply && current) {
           replyKey = reply.key
-          chunks.push(...speechChunks(remaining))
+          appendSpeech(remaining)
           afterSpeech = finish
           return
         }
-        clearCue(true)
         speak(reply.key, remaining, finish, true)
       }
       else finish()
@@ -753,23 +747,35 @@ export function useChatVoice(
   function receive(event: VoiceEvent) {
     const { id, type, text, mic, output, reason } = event
     // Native releases its idle hold on errors, even when the conversation
-    // survives (a failed progress cue, follow-up, or editable take).
-    if (type === 'error' && conversationActive && id && (id === current || id === cue?.id)) {
+    // survives (a failed follow-up or editable take).
+    if (type === 'error' && conversationActive && id && id === current) {
       conversationActive = false
-      if (voice.reviewing || voice.followUp || id === cue?.id) setConversation(true)
-    }
-    if (cue && id === cue.id) {
-      if (type === 'ready') voice.caption = cue.text
-      if (type === 'level') appendLevel(voice.levels.output, output)
-      if (type === 'end' || type === 'error') {
-        cue = undefined
-        voice.caption = ''
-        voice.levels.output.length = 0
-        scheduleCue()
-      }
-      return
+      if (voice.reviewing || voice.followUp) setConversation(true)
     }
     if (!id || current !== id) return
+    if (nativeQueue && !capture && type === 'chunk' && chunks.length > 1) {
+      chunks.shift()
+      playingSince = undefined
+      pendingMarker = undefined
+      markers = highlight?.prepare()
+      if (voice.open) voice.caption = chunks[0]
+      return
+    }
+    if (backgroundReading && (type === 'end' || type === 'error')) {
+      // Never follow a background read with another message or a microphone request.
+      if (reading) session?.unread?.shift()
+      current = ''
+      cancel()
+      if (session) {
+        if (!session.manual) session.heard = latest()
+        if (live && !pendingAnswer) live.skipped = true
+        voice.phase = 'paused'
+        voice.caption = ''
+        if (pendingAnswer && type === 'end') reconcile()
+      }
+      if (type === 'error') voice.error = text || t('Audio unavailable. Check device permissions.')
+      return
+    }
     const backgroundFinal = !visible.value && pendingIosFinal() && (type === 'final' || type === 'error')
     if (!active() && !backgroundFinal) return
     // Older bridges begin capture immediately and never send these events.
@@ -808,7 +814,7 @@ export function useChatVoice(
       return
     }
     if (type === 'interrupt') {
-      if (voice.manual || !automaticReply || !session || voice.muted || !ready()) return
+      if (voice.manual || !automaticReply || replyKey === 'update' || !session || voice.muted || !ready()) return
       // Native keeps the same recognizer and ID so the first second isn't lost.
       if (live) live.skipped = true
       else session.heard = replyKey
@@ -926,7 +932,11 @@ export function useChatVoice(
   function dictateFollowUp() {
     if (!session || !ready() || voice.micBusy) return
     if (voice.manual) {
-      if (voice.muted || session.needsGesture || !['thinking', 'speaking'].includes(voice.phase)) return
+      if (voice.muted || (session.needsGesture && !backgroundReading) || !['thinking', 'speaking'].includes(voice.phase)) return
+      if (backgroundReading) {
+        awaitingResume = false
+        session.needsGesture = false
+      }
       // Retire playback before opening input. Keep ownership of the mic
       // through stream updates, including a reply settling during capture.
       keepPlace()
@@ -950,7 +960,6 @@ export function useChatVoice(
     voice.phase = 'thinking'
     voice.caption = ''
     reconcile()
-    scheduleCue()
   }
   function appendTake(text = '') {
     return prefix + (text && /\S$/.test(prefix) ? ' ' : '') + text
@@ -1055,7 +1064,12 @@ export function useChatVoice(
     releaseHold()
   }
   function resumeListening() {
-    if (voice.manual && state.streaming) {
+    pendingAnswer = false
+    if (awaitingResume) {
+      awaitingResume = false
+      if (session?.manual && session.unread?.length) { reconcile(); return }
+    }
+    if ((voice.manual || nativeQueue) && state.streaming) {
       voice.followUp = true
       listen(true)
     } else listen(!session)
@@ -1074,7 +1088,7 @@ export function useChatVoice(
       cancelFollowUp()
       return
     }
-    if (!voice.manual && automaticReply && current) {
+    if (!voice.manual && automaticReply && replyKey !== 'update' && current) {
       voice.levels.mic.length = 0
       bridge?.postMessage({ op: 'monitor', id: current, enabled: !voice.muted })
     }
@@ -1086,7 +1100,6 @@ export function useChatVoice(
   function toggleSound() {
     voice.sound = !voice.sound
     if (!voice.sound && voice.phase === 'thinking') {
-      clearCue()
       voice.caption = ''
       voice.levels.output.length = 0
     }
@@ -1102,6 +1115,17 @@ export function useChatVoice(
     // A manual turn already sent with a tap keeps its place: native returns the
     // words once the page is visible, and the reply can then be read aloud.
     const sent = !!session && pendingIosFinal()
+    if (document.hidden && isIosClient() && session?.manual && session.waiting &&
+        !sent && !(current && capture) && !reading && !voice.playing && !live?.skipped && voice.sound) {
+      pendingAnswer = awaitingResume = true
+      conversationActive = false
+      if (current && !nativeQueue) cancel()
+    }
+    if (document.hidden && nativeQueue && current && !capture && (voice.playing || automaticReply)) {
+      backgroundReading = true
+      awaitingResume = !!session
+      conversationActive = false
+    }
     if (document.hidden && session && !sent) session.needsGesture = true
     if (document.hidden && sent) conversationActive = false
     if (document.hidden && !sent && pendingIosFinal()) finishAction = 'draft'
@@ -1151,6 +1175,14 @@ export function useChatVoice(
   }
   // Pane deactivation must still trigger cleanup while the document is hidden.
   watch([() => state.active, visible, () => state.blocked, () => state.loading, () => state.hasDraft, () => state.streaming, () => state.queued, latest, armedVoice], () => {
+    // A same-chat history refresh can temporarily remove the final message.
+    // Don't retire a sent turn or its playback while the store refills.
+    if (state.loading && active() && !state.blocked && !state.hasDraft && isIosClient() &&
+        session?.manual && (session.waiting || reading) && !(current && capture)) return
+    if ((backgroundReading || (awaitingResume && (!visible.value || state.loading))) && state.active && !state.blocked) {
+      if (awaitingResume && !state.loading) collect()
+      return
+    }
     if (!visible.value && pendingIosFinal()) return
     if (!active() || state.blocked || state.loading) { leave(); return }
     if (voice.open && !session) return

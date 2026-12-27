@@ -1857,21 +1857,23 @@ describe('per-chat WS auto-reconnect', () => {
     ])
   })
 
-  test('live narration follows main text, excluding commentary, thought and child deltas', () => {
+  test('live narration includes main commentary and answers, excluding thought and child deltas', () => {
     const store = useProjectStore()
     const id = 'live-voice'
     store.connectWs(id)
     const send = (event: Record<string, unknown>) => fakeSockets[0].onmessage?.({ data: JSON.stringify(event) })
     send({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm', delta: 'Progress.', ciao: { phase: 'commentary' } })
-    expect(store.narrationFor(id)).toBe('')
+    expect(store.streamingTextFor(id)).toBe('Progress.')
+    expect(store.isCommentaryFor(id)).toBe(true)
     send({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm', delta: 'Answer.', ciao: { phase: 'final_answer' } })
     send({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm', delta: 'Other.', ciao: { parent_tool_use_id: 'child' } })
-    expect(store.narrationFor(id)).toBe('Answer.')
+    expect(store.streamingTextFor(id)).toBe('Answer.')
+    expect(store.isCommentaryFor(id)).toBe(false)
     toolCall('Read', '{}').forEach(part => send(part))
     send({ type: 'REASONING_MESSAGE_CONTENT', messageId: 'm', delta: 'Thinking.' })
-    expect(store.narrationFor(id)).toBe('')
+    expect(store.streamingTextFor(id)).toBe('')
     send({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm', delta: 'Untagged.' })
-    expect(store.narrationFor(id)).toBe('Untagged.')
+    expect(store.streamingTextFor(id)).toBe('Untagged.')
   })
 
   test('a child tool between parent deltas cannot split the reply into Activity and a dangling suffix', () => {
