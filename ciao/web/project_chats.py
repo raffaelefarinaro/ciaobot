@@ -303,6 +303,7 @@ from ciao.context.capsule import (
 from ciao.context.capsule import (
     context_digest as stable_context_digest,
 )
+from ciao.background_notice import asks_the_person
 from ciao.frontmatter import split_frontmatter
 from ciao.model_tiers import MAX_MODEL_ID_CHARS, is_tier
 from ciao.repo_link import read_repo_instructions, repo_state
@@ -1415,6 +1416,20 @@ class ChatInfo:
     def __post_init__(self) -> None:
         if self.title_origin not in TITLE_ORIGINS:
             self.title_origin = "default" if self.title == DEFAULT_CHAT_TITLE else "user"
+
+    def needs_person(self) -> bool:
+        return bool(
+            self.pending_question or self.pending_permission
+            or any(action.state in ("open", "working", "waiting") for action in self.actions)
+        )
+
+    def record_send_time(self, index: int, *, unattended: bool, origin: str) -> str:
+        """A wake isn't a read. Only its announced answer changes recency."""
+        sent_at = chat_service._activity_iso()
+        self.user_turn_timings[str(index)] = {"sent_at": sent_at}
+        if not unattended and origin not in {"loop", "background_run", "cli_task_wake"}:
+            self.last_activity_at = self.last_read_at = sent_at
+        return sent_at
 
     def turn_reference(self, index: int) -> TurnReference | None:
         turn_id = self.user_turn_ids.get(str(index))
@@ -9982,7 +9997,10 @@ class ProjectChatManager:
             (chat.user_turn_count >= 2 or (chat.archived and chat.user_turn_count == 0))
             and chat.user_turn_origin.get("0") == "schedule"
             and chat.user_turn_unattended.get("0") is True and not chat.user_turn_images
-            and chat.last_response_status == "success" and bool(chat.last_response.strip())
+            # A live marker-only check succeeds with no prose. An ordinary
+            # empty reply has status "empty"; keep legacy archive evidence strict.
+            and chat.last_response_status == "success"
+            and (not chat.archived or bool(chat.last_response.strip()))
             and not chat.last_error and chat.retry_status != "pending"
         )
 
@@ -10855,10 +10873,7 @@ class ProjectChatManager:
                         chat_meta.turn_owner = restart_resume.PROCESS_TOKEN
                         if image_refs:
                             chat_meta.user_turn_images[str(turn_index)] = list(image_refs)
-                        sent_at_iso = chat_service._activity_iso()
-                        chat_meta.last_activity_at = sent_at_iso
-                        chat_meta.last_read_at = sent_at_iso
-                        chat_meta.user_turn_timings[str(turn_index)] = {"sent_at": sent_at_iso}
+                        sent_at_iso = chat_meta.record_send_time(turn_index, unattended=unattended, origin=origin)
                         if unattended:
                             chat_meta.user_turn_unattended[str(turn_index)] = True
                         if origin:
@@ -11318,6 +11333,11 @@ class ProjectChatManager:
         except Exception:
             logger.exception("Schedule run notice could not be published for %s", chat_id)
 
+    def loop_finished(self, loop_id: str) -> bool:
+        """A stopped or expired loop has no future wake to deliver an update."""
+        entry = self.schedule_store.get(loop_id) if self.schedule_store is not None else None
+        return entry is None or bool(loop_end_reason(entry, datetime.now(UTC)))
+
     def _loop_run_quiet(self, chat: ChatInfo) -> bool:
         """True for a clean run of a chat-owned loop that is still going.
 
@@ -11329,13 +11349,8 @@ class ProjectChatManager:
         last_origin = str(chat.user_turn_origin.get(str(chat.user_turn_count - 1)) or "")
         if last_origin != "loop":
             return False
-        if (
-            chat.pending_question
-            or chat.pending_permission
-            or chat.last_error
-            or chat.last_response_status != "success"
-            or any(action.state in ("open", "working", "waiting") for action in chat.actions)
-        ):
+        if (chat.needs_person() or chat.last_error or chat.last_response_status != "success"
+                or asks_the_person(chat.last_response)):
             return False
         store = self.schedule_store
         if store is None:
@@ -13312,10 +13327,7 @@ class ProjectChatManager:
         a card does not spend its runs.
         """
         chat = self._chats.get(chat_id)
-        return chat is not None and bool(
-            chat.pending_question or chat.pending_permission
-            or any(action.state in ("open", "working", "waiting") for action in chat.actions)
-        )
+        return chat is not None and chat.needs_person()
 
     def _rehome_interval_chat(
         self, entry: ScheduleEntry, prompt: str

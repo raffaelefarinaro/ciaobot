@@ -741,10 +741,10 @@ class AcpSession:
         self._report_shells()
         if self._prompt_active:
             self._note_turn_output(events)
-            for event in events:
-                self._queue.put_nowait(event)
-                self._text.feed(event)
-                self._journal_event(event)
+            for raw in events:
+                for event in self._text.feed(raw):
+                    self._queue.put_nowait(event)
+                    self._journal_event(event)
             return
         if self._managed and not self._late_open and not events and kind in _SETUP_QUIET_METADATA:
             # The adapter can send command discovery, usage, or configuration
@@ -981,10 +981,10 @@ class AcpSession:
                 for event in events
             ):
                 self._late_own = True
-        for event in events:
-            self._late_queue.put_nowait(event)
-            self._late_text.feed(event)
-            self._journal_event(event)
+        for raw in events:
+            for event in self._late_text.feed(raw):
+                self._late_queue.put_nowait(event)
+                self._journal_event(event)
         self._arm_quiet()
         if not self._late_own:
             # Background progress alone settles as soon as the host has read it.
@@ -1105,6 +1105,9 @@ class AcpSession:
             except Exception:
                 logger.exception("Late-turn managed grant could not be closed")
         event: ResultEvent | None = None
+        for delta in self._late_text.finish():
+            self._late_queue.put_nowait(delta)
+            self._journal_event(delta)
         if self._late_substantive:
             if interrupted:
                 # The journal already contains the partial chunks. Do not promote
@@ -1181,6 +1184,7 @@ class AcpSession:
         subagent's prompt and a block nobody typed (``replayed_prompt``) are not journaled.
         """
         normalizer = UpdateNormalizer(self.spec, self.session_id)
+        turn = TurnText()
         blocks: list[str] = []
         message: object = None
 
@@ -1210,6 +1214,9 @@ class AcpSession:
             if kind == "user_message_chunk":
                 if normalizer.parent_of(fields) is not None:
                     continue
+                for delta in turn.finish():
+                    self._journal_event(delta)
+                turn = TurnText()
                 # A message is the chunks that share a messageId (both real adapters stamp
                 # one); chunks without one are one message only while nothing came between.
                 message_id = fields.get("messageId")
@@ -1222,8 +1229,11 @@ class AcpSession:
                 continue
             flush()
             message = None
-            for event in normalizer.feed(body):
-                self._journal_event(event)
+            for raw in normalizer.feed(body):
+                for event in turn.feed(raw):
+                    self._journal_event(event)
+        for delta in turn.finish():
+            self._journal_event(delta)
         flush()
         # A replayed subagent with no end in the replay is not running in this process.
         for event in normalizer.stop_children():
@@ -1402,6 +1412,9 @@ class AcpSession:
                     if isinstance(exc, PromptDispatchRefused):
                         yield exc.event
                         return
+                    for delta in self._text.finish():
+                        self._journal_event(delta)
+                        yield delta
                     result = self._turn_result(task)
                     self._journal_event(result)
                     yield result

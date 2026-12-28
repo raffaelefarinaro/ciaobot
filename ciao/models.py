@@ -550,6 +550,8 @@ class ResultEvent(StreamEvent):
     # segment; an empty string is an explicit "no answer block" (#2139).
     # Internal normalized metadata: ``event_to_json`` does not publish it.
     final_text: str | None = None
+    # Internal only: the final top-level segment requested no notification.
+    silent: bool = False
     # OpenCode only: the "background runs finished" notice for the shells that
     # woke this execution. Recorded with the wake turn; never serialised.
     wake_notice: str = ""

@@ -28,6 +28,7 @@
   - Esc closes the second chat.
   - The split is remembered per workspace in that browser and hidden on narrow windows.
 - Push notifications; the PWA is installable on desktop and mobile.
+- Routine progress can stay in the chat without a push, unread badge or change to recents. Prefix the reply with `[silent] `, or use `[silent]` alone for an unchanged check with no reply bubble. Always report decisions, blockers, failures and final results normally. A final loop wake still announces its outcome.
 - Attended chats can spawn a child with `chat {action:'create'}`, subject to its scoped grant.
 - **Continue after background work:** a provider-native late reply receives its own scoped managed grant while it runs, so it can complete already requested actions such as creating chats or archiving. If the action needs a fresh managed turn, call `chat {action:'follow_up'}` before yielding. The fresh turn can create the requested chats with `chat {action:'create', prompt:'…'}`. Check results and skip work already done. No new user message is needed.
 - **Not responding:** a turn with no update for 10 minutes, or 30 while a tool or subagent is open, is shown as **Not responding** in the chat and under **Needs you** on Home. Choose **Stop and continue** or **Stop**. Nothing stops by itself. While the disk is full, free some space first.

@@ -25,6 +25,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
+from ciao.background_notice import asks_the_person
 from ciao.cli_envelopes import RELOAD_CONTINUE_PROMPT
 from ciao.config import CiaoConfig
 from ciao.models import (
@@ -137,6 +138,15 @@ def _unreported_usage(usage: dict[str, str]) -> bool:
         except (TypeError, ValueError):
             return False
     return True
+
+
+def _silent_update(event: ResultEvent, answer: str, chat: ChatInfo | None) -> bool:
+    """Silence only this reply. Requests for input and errors retain delivery."""
+    return (
+        event.silent and not event.is_error and not event.stopped and not event.warning
+        and not asks_the_person(answer)
+        and chat is not None and not chat.needs_person()
+    )
 
 
 def _final_answer_text(
@@ -351,6 +361,7 @@ class ChatStreamingHost(Protocol):
 
 
     def notify_loop_run_end(self, chat_id: str) -> None: ...
+    def loop_finished(self, loop_id: str) -> bool: ...
 
     def _flush_result_announce(self, chat_id: str) -> bool: ...
 
@@ -719,6 +730,7 @@ class ChatStreaming:
         # result push. Kept apart from ``last_assistant_text``, which stays the
         # complete reply for the transcript handover and the title (#2139).
         last_answer_text = ""
+        last_silent = False
         had_error = False
         permission_denied = False
         # One-line error text that ended the turn, persisted as chat.last_error.
@@ -820,6 +832,7 @@ class ChatStreaming:
                 # force-closed partial): the selected answer then replaces the
                 # carry-over even when it is empty (#2139 review).
                 turn_answer_ready = False
+                turn_silent = False
                 turn_succeeded = False
                 terminal_succeeded = False
                 # The turn index the answer is filed under.
@@ -864,10 +877,11 @@ class ChatStreaming:
                     run_origin: str = current_origin,
                 ) -> None:
                     nonlocal turn_assistant_text, turn_answer_text, turn_answer_ready
+                    nonlocal turn_silent
                     nonlocal turn_succeeded, terminal_succeeded, turn_verify_index
                     nonlocal question_paused, had_error, last_error_text, permission_denied
                     nonlocal had_provider_progress, turn_result_published
-                    nonlocal last_assistant_text, last_answer_text
+                    nonlocal last_assistant_text, last_answer_text, last_silent
                     nonlocal not_started, failed_request, conversation_ready
                     nonlocal provider_entered
                     failed_request = None
@@ -1057,6 +1071,7 @@ class ChatStreaming:
                                 # re-announce the previous turn's answer.
                                 last_assistant_text = ""
                                 last_answer_text = ""
+                                last_silent = False
                                 terminal_succeeded = False
                             elif event.is_error:
                                 had_error = True
@@ -1131,6 +1146,15 @@ class ChatStreaming:
                                 turn_answer_text = _final_answer_text(
                                     event.result or "", event.final_text, turn_segment
                                 )
+                                turn_silent = not permission_denied and _silent_update(
+                                    event, turn_answer_text, self._host._chats.get(chat_id)
+                                )
+                                if (turn_silent and run_origin == "loop" and stream.loop_dispatch
+                                        and self._host.loop_finished(stream.loop_dispatch[0])):
+                                    turn_silent = False
+                                    if not turn_answer_text.strip():
+                                        turn_answer_text = "The loop ended with no new update."
+                                        turn_assistant_text = turn_answer_text
                                 turn_answer_ready = True
                                 turn_succeeded = True
                                 terminal_succeeded = not event.recovered_with_pending
@@ -1147,6 +1171,7 @@ class ChatStreaming:
                     # re-announcing the previous turn's answer.
                     last_assistant_text = ""
                     last_answer_text = ""
+                    last_silent = False
                     if withdraw_pending or stream.followup_entry is not None:
                         # Stop landed while the drive waited on its
                         # predecessor: the prompt never reached the provider,
@@ -1191,6 +1216,7 @@ class ChatStreaming:
                         # the previous turn's text.
                         last_assistant_text = ""
                         last_answer_text = ""
+                        last_silent = False
                         if not turn_result_published:
                             _publish_stopped()
                     elif isinstance(exc, ValueError) and "archived chat" in str(exc):
@@ -1332,13 +1358,14 @@ class ChatStreaming:
                     current_turn_index = None
                     break
 
-                if turn_assistant_text:
+                if turn_assistant_text or turn_silent:
                     last_assistant_text = turn_assistant_text
                 if turn_answer_ready:
                     # A successful terminal always names this turn's answer,
                     # including an explicitly empty one: keeping the previous
                     # turn's text here would re-announce it (#2139 review).
-                    last_answer_text = turn_answer_text
+                    last_silent = turn_silent
+                    last_answer_text = "" if turn_silent else turn_answer_text
                 if question_paused:
                     self._host._defer_live_background_followups(chat_id, stream)
                     parked = stream.drain_pending()
@@ -1503,12 +1530,9 @@ class ChatStreaming:
                             chat_meta2.user_turn_images[str(turn_index2)] = list(
                                 merged_image_refs
                             )
-                        sent_at_iso2 = chat_service._activity_iso()
-                        chat_meta2.last_activity_at = sent_at_iso2
-                        chat_meta2.last_read_at = sent_at_iso2
-                        chat_meta2.user_turn_timings[str(turn_index2)] = {
-                            "sent_at": sent_at_iso2,
-                        }
+                        sent_at_iso2 = chat_meta2.record_send_time(
+                            turn_index2, unattended=turn_unattended, origin=turn_origin
+                        )
                         if turn_origin:
                             chat_meta2.user_turn_origin[str(turn_index2)] = turn_origin
                         if turn_unattended:
@@ -1619,7 +1643,7 @@ class ChatStreaming:
                     else "permission"
                     if chat_meta.pending_permission
                     else "success"
-                    if last_assistant_text.strip()
+                    if last_assistant_text.strip() or last_silent
                     else "empty"
                 )
                 chat_meta.last_error = (
@@ -1713,7 +1737,8 @@ class ChatStreaming:
             self._host._discard_result_announce(chat_id)
             # A loop run that failed, was denied or waits on the owner notifies
             # here; a clean one stays quiet (see ProjectChatManager._loop_run_quiet).
-            self._host.notify_loop_run_end(chat_id)
+            if not last_silent or had_error or permission_denied:
+                self._host.notify_loop_run_end(chat_id)
             owns_retry = self._host._owns_retry(chat_id, stream)
             if turn_succeeded and not had_error and is_retry and not stream.network_retry_armed and owns_retry:
                 chat_now = self._host._chats.get(chat_id)
@@ -1799,7 +1824,7 @@ class ChatStreaming:
                         self._host._clear_chat_retry(current_chat, status="stopped")
             archive_retry = False
             if (stream.network_retry_turn or is_retry) and not began_compact and owns_retry:
-                succeeded = not (had_error or permission_denied) and bool(last_assistant_text.strip())
+                succeeded = not (had_error or permission_denied) and (last_silent or bool(last_assistant_text.strip()))
                 settled = self._host._settle_schedule_retry(chat_id, succeeded=succeeded)
                 archive_retry = settled and succeeded and stream.completed_execution is not None and not (
                     retry_followed_by_input or stream.user_stopped or refresh_cancelled or stream.reload_continue
@@ -2813,6 +2838,7 @@ class ChatStreaming:
                     and event.origin
                     and stream is None
                     and not event.is_error
+                    and not event.silent
                     and not (event.result or "").strip()
                 ):
                     # The CLI's empty bookkeeping result (turns=0) for a
@@ -2923,8 +2949,10 @@ class ChatStreaming:
                         stream.completed_execution = execution
                     close_stream(is_error, last_error)
                     settled = not self._host._result_work_pending(chat_id)
+                    silent = _silent_update(event, answer_text, chat_now)
                     if (
                         not is_error
+                        and not silent
                         and answer_text
                         and self._host._is_worth_announcing_follow_up(answer_text)
                     ):
@@ -2973,7 +3001,7 @@ class ChatStreaming:
                                 "error"
                                 if is_error
                                 else "success"
-                                if text.strip()
+                                if text.strip() or silent
                                 else "empty"
                             )
                             chat_now.last_error = last_error
@@ -2981,7 +3009,9 @@ class ChatStreaming:
                             # This result belongs to background work, not to the saved request.
                             chat_now.failure_request = {}
                             self._host._save()
-                        if is_error and chat_now is not None and chat_now.failure_resend:
+                        if silent:
+                            self._host._discard_result_announce(chat_id)
+                        elif is_error and chat_now is not None and chat_now.failure_resend:
                             # The older retry owns the stored error. This failed
                             # wake cannot turn parked progress into a result.
                             self._host._discard_result_announce(chat_id)
