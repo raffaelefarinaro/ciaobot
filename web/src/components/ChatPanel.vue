@@ -2551,7 +2551,8 @@ const railOpen = ref(!props.filePinned && !chatDetailsClosed())
 const railShown = computed(() => isWidePane.value && railOpen.value)
 const drawerShown = computed(() => !isWidePane.value && inspectorOpen.value)
 const needsArtifactIndex = computed(() => railShown.value || drawerShown.value || view.activeMessages.some(m =>
-  m.tool_name === '_filecard' && !!managedArtifactId(m.file_path || m.content)))
+  (m.tool_name === '_filecard' && !!managedArtifactId(m.file_path || m.content))
+  || (m.role === 'assistant' && /\b[a-f0-9]{32}\b/.test(m.content))))
 watch([outputIndex, needsArtifactIndex], ([index, needed]) => {
   if (needed) void index?.load(true)
 }, { immediate: true })
@@ -3636,7 +3637,7 @@ const inputPlaceholder = computed(() => {
   if (comments) return comments === 1
     ? t('Reply — 1 comment will be sent with it')
     : t('Reply — {n} comments will be sent with it').replace('{n}', String(comments))
-  if (view.isStreaming) return t('Reply — it is queued until Ciaobot finishes')
+  if (view.isStreaming) return t('Reply and queue')
   return t('Reply to Ciaobot')
 })
 const keyboard = useKeyboardSettings()
@@ -4340,6 +4341,11 @@ function notifyChatFocused(chatId: string | undefined) {
 watch(() => chat.value?.chat_id, (id) => notifyChatFocused(id))
 
 const knownFilePaths = computed(() => touchedFiles.value.map(f => f.file_path))
+// Use the same managed entries as Files, including older chats without a
+// save card. Keep the cache key stable through unrelated transcript updates.
+const artifactPathsKey = computed(() => JSON.stringify(railFiles.value.flatMap(row =>
+  row.artifactId ? [[row.artifactId, row.file_path]] : [])))
+const artifactPaths = computed(() => new Map<string, string>(JSON.parse(artifactPathsKey.value)))
 
 // The conversations the @-mention picker offers are the conversations this
 // reader can open. Use that same set for message references so a reference
@@ -4378,6 +4384,7 @@ const userMdCache = new Map<string, string>()
 // rendering has its own cache, keyed by the identity of the target map.
 const assistantMdCache = new Map<string, string>()
 let assistantCacheTargets: FileMentionTargets | null = null
+let assistantCacheArtifacts: FileMentionTargets | null = null
 const MAX_MD_CACHE_SIZE = 500
 // Bumped on every cache clear and read by each renderer before its lookup: a
 // cache hit reads nothing else reactive, so without it a component that drew
@@ -4418,14 +4425,18 @@ function renderAssistantMarkdown(text: string): string {
   void mdCacheEpoch.value
   // Read before the cache lookup so a confirmed target re-renders the text.
   const targets = fileMentions.targets.value
-  if (targets !== assistantCacheTargets) {
+  const artifacts = artifactPaths.value
+  if (targets !== assistantCacheTargets || artifacts !== assistantCacheArtifacts) {
     assistantMdCache.clear()
     assistantCacheTargets = targets
+    assistantCacheArtifacts = artifacts
   }
   const cached = assistantMdCache.get(text)
   if (cached !== undefined) return cached
 
-  const rendered = renderSafeMarkdown(text, knownFilePaths.value, knownChatLinks.value, { openLocal: true, chatId: props.chatId, fileMentionTargets: targets })
+  const rendered = renderSafeMarkdown(text, knownFilePaths.value, knownChatLinks.value, {
+    openLocal: true, chatId: props.chatId, fileMentionTargets: targets, artifactPaths: artifacts,
+  })
   if (assistantMdCache.size >= MAX_MD_CACHE_SIZE) {
     const firstKey = assistantMdCache.keys().next().value
     if (firstKey !== undefined) assistantMdCache.delete(firstKey)
@@ -6443,6 +6454,14 @@ onMounted(() => {
 :global(::highlight(ciao-listen)) {
   background-color: color-mix(in srgb, var(--accent) 28%, transparent);
   color: var(--fg);
+}
+
+:global(::highlight(ciao-listen-preview)) {
+  background-color: color-mix(in srgb, var(--accent) 15%, transparent);
+}
+
+.message-content.listen-target {
+  cursor: pointer;
 }
 
 .background-activity {

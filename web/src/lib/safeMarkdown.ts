@@ -40,6 +40,7 @@ type RenderOptions = {
    * touched paths plus the mentions it names exactly.
    */
   fileMentionTargets?: FileMentionTargets
+  artifactPaths?: ReadonlyMap<string, string>
 }
 
 const MARKDOWN_OPTIONS = { breaks: true }
@@ -539,7 +540,7 @@ export function renderMarkdown(
     const html = lifted.restore(chatMarkdownParser.parse(lifted.text) as string)
     const linked = linkifyChatIds(html, knownChats)
     return neutralizeDeadAnchors(
-      linkifyHtml(sanitizeHtml(withExternalLinkAttrs(linked)), knownPaths, opts.fileMentionTargets),
+      linkifyHtml(sanitizeHtml(withExternalLinkAttrs(linked)), knownPaths, opts.fileMentionTargets, opts.artifactPaths),
       !!opts.chatId,
     )
   } catch {

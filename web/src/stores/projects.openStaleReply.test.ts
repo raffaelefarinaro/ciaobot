@@ -137,7 +137,7 @@ for (const [label, engineRow] of engineTurns) {
     toolCall('Read', '{}', undefined, { description: 'Read report guide and locate html-artifact skill' }).forEach(part => frame('/ws/chat/B', part))
 
     // Screenshot 1: "Working · Read report guide and locate html-artifact
-    // skill", composer "Reply — it is queued until Ciao finishes" ...
+    // skill", composer "Reply and queue" ...
     expect(store.isChatStreaming('B')).toBe(true)
     // ... and the reply to PROMPT, which the server holds, is gone.
     expect(hasReply(store)).toBe(true)

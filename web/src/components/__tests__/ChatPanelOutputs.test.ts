@@ -278,6 +278,45 @@ describe('ChatPanel Outputs section', () => {
     }
   })
 
+  it('links an artifact save before indexing without claiming existing links or paths', async () => {
+    const { wrapper, store } = await mountPanel()
+    const id = 'f'.repeat(32)
+    const file_path = `Artifacts/active/${id}/index.html`
+    const timestamp = '2026-09-20T09:00:00Z'
+    store.messages['chat-1'] = [
+      { role: 'system', tool_name: '_filecard', file_path, tool: 'artifact', content: 'Weekly', timestamp },
+      { role: 'assistant', content: `Artifact id: \`${id}\`. [${id}](https://example.org) \`dir/${id}\` \`${id}0\``, timestamp },
+    ]
+    await flushPromises()
+    const links = wrapper.findAll('.message-content a.file-link')
+    expect(links.map(link => link.attributes('data-file-path'))).toEqual([file_path])
+  })
+
+  it('opens a published ID and its data in the current chat and leaves unrelated IDs alone', async () => {
+    const { wrapper, store } = await mountPanel()
+    const id = 'a'.repeat(32)
+    const other = 'b'.repeat(32)
+    const folder = `Artifacts/archived/${id}`
+    vi.mocked(api.get).mockResolvedValue({ artifacts: [
+      { id, title: 'Weekly', archived: true, origin_chat_id: 'chat-1' },
+      { id: other, title: 'Other', origin_chat_id: 'chat-2' },
+    ] })
+    const timestamp = '2026-09-20T09:00:00Z'
+    store.messages['chat-1'] = [
+      { role: 'assistant', content: `Artifact id: \`${id}\` (published). See \`index.html\` and \`data.json\`.`, timestamp },
+      { role: 'user', content: 'Compare', timestamp },
+      { role: 'assistant', content: `${id} and ${other}: \`data.json\`.\n\n\`\`\`\n${id}\n\`\`\``, timestamp },
+    ]
+    await flushPromises()
+    const links = wrapper.findAll('.message-content a.file-link')
+    expect(links.map(link => link.text())).toEqual([id, 'index.html', 'data.json', id])
+    const open = vi.spyOn(useFileViewerStore(), 'openLink').mockResolvedValue(true)
+    await links[0].trigger('click')
+    expect(open).toHaveBeenCalledWith(`${folder}/index.html`, null, 'chat-1')
+    await links[2].trigger('click')
+    expect(open).toHaveBeenCalledWith(`${folder}/data.json`, null, 'chat-1')
+  })
+
   it('recovers older surfaced entries only for artifacts originating in this workspace chat', async () => {
     const { wrapper, store } = await mountPanel()
     vi.mocked(api.get).mockResolvedValue({ artifacts: [

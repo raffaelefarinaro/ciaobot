@@ -532,6 +532,13 @@ export function useChatVoice(
       }
       else if (session) reconcile()
     }, false, tracker)
+    tracker?.enableSeeking(() => {
+      voice.readingPaused = false
+      pendingMarker = undefined
+      chunks = tracker.chunks
+      // A new speak ID replaces the native queue and retires late markers.
+      nextChunk()
+    })
   }
   function narrate(stable = false) {
     clearTimeout(sentenceTimer)
