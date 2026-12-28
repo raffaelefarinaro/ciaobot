@@ -3694,16 +3694,17 @@ def _is_same_chat_target(requested: str, found: Path) -> bool:
     """Whether a fuzzy match is the file a chat link named.
 
     Fuzzy search may drop leading directories or the extension, which can pick
-    `scripts/report.py` for a missing `report.md`. A match is accepted only
-    when it has the requested basename, or when its trailing path parts equal
-    the requested ones. Case is ignored in both comparisons.
+    `scripts/report.py` for a missing `report.md`. A bare filename may match a
+    file in a subdirectory, but a requested path with directories must keep its
+    trailing path parts: otherwise a missing `Artifacts/active/A/index.html`
+    could silently open `Artifacts/active/B/index.html`. Case is ignored.
     """
     wanted = Path(requested)
-    if found.name.lower() == wanted.name.lower():
-        return True
     count = len(wanted.parts)
     if count > len(found.parts):
         return False
+    if count == 1:
+        return found.name.lower() == wanted.name.lower()
     return [p.lower() for p in found.parts[-count:]] == [p.lower() for p in wanted.parts]
 
 

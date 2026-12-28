@@ -17,9 +17,11 @@ import {
   normalizeOutputPath,
   outputActionTag,
   traceSummaryMetaParts,
+  artifactOutput,
 } from './chatActivity'
 import { newSubagentCard } from './subagentCard'
 import type { ChatMessage } from './types'
+import type { Artifact } from './artifacts'
 
 // Minimal ChatMessage factory for the grouping tests.
 const msg = (over: Partial<ChatMessage>): ChatMessage => ({
@@ -134,6 +136,26 @@ describe('collectTraceOutputs', () => {
       { tool_name: '_filecard', file_path: 'plan.md', content: '', action: 'edited' },
       { tool_name: '_filecard', file_path: 'plan.md', content: '', action: 'surfaced' },
     ])).toEqual([{ file_path: 'plan.md', action: 'edited' }])
+  })
+})
+
+describe('artifactOutput', () => {
+  it('builds a vault-relative path from the artifact id, not the library folder', () => {
+    const item = {
+      id: '76fbd09fa0583586bc7d8f6dbf3b465e',
+      title: 'SquadraSmart · Weekly analytics',
+      // The library API returns folder relative to the workspace root.
+      folder: 'personal/memory-vault/Artifacts/active/76fbd09fa0583586bc7d8f6dbf3b465e',
+      archived: false,
+    } as Artifact
+    expect(artifactOutput(item)).toEqual({
+      file_path: 'Artifacts/active/76fbd09fa0583586bc7d8f6dbf3b465e/index.html',
+      artifactId: item.id,
+      title: item.title,
+      action: 'created',
+    })
+    const archived = { ...item, archived: true, folder: 'personal/memory-vault/Artifacts/archived/' + item.id } as Artifact
+    expect(artifactOutput(archived).file_path).toBe(`Artifacts/archived/${item.id}/index.html`)
   })
 })
 

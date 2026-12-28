@@ -273,6 +273,24 @@ def test_chat_file_fuzzy_same_suffix_in_other_folder_resolves(tmp_path, monkeypa
     assert response.json() == {"path": (roots["work"] / "notes" / "report.md").as_posix()}
 
 
+def test_chat_file_fuzzy_directory_mismatch_is_404(tmp_path, monkeypatch):
+    """A prefixed/missing artifact path must not fuzzy-open another artifact's index.html."""
+    manager = _make_manager(tmp_path)
+    chat = _one_chat(manager)
+    roots = _route_workspaces(manager, monkeypatch, tmp_path)
+    for artifact_id in ("0760858bb75450265319288376c9f4ae", "76fbd09fa0583586bc7d8f6dbf3b465e"):
+        folder = roots["work"] / "vault" / "Artifacts" / "active" / artifact_id
+        folder.mkdir(parents=True)
+        (folder / "index.html").write_text(artifact_id)
+    client = _make_client(manager)
+    url = f"/api/chats/{chat.chat_id}/file-path"
+    ok = client.get(url, params={"path": "Artifacts/active/76fbd09fa0583586bc7d8f6dbf3b465e/index.html"})
+    assert ok.status_code == 200
+    assert ok.json() == {"path": (roots["work"] / "vault" / "Artifacts" / "active" / "76fbd09fa0583586bc7d8f6dbf3b465e" / "index.html").as_posix()}
+    bad = client.get(url, params={"path": "work/vault/Artifacts/active/missing/index.html"})
+    assert bad.status_code == 404
+
+
 def test_chat_file_fuzzy_walks_nested_vault_once(tmp_path, monkeypatch):
     """The vault sits under the agent root, so only the agent root is searched."""
     import ciao.web.routes_helpers as helpers

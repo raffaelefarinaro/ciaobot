@@ -7,7 +7,18 @@ import { managedArtifactId, type Artifact } from './artifacts'
 export type TraceOutput = { file_path: string; action?: string; artifactId?: string; title?: string }
 
 export function artifactOutput(item: Artifact, action = 'created'): TraceOutput {
-  return { file_path: `${item.folder}/index.html`, artifactId: item.id, title: item.title, action }
+  // The artifact library returns `folder` relative to the workspace root
+  // (e.g. `personal/memory-vault/Artifacts/active/<id>`), while chat file
+  // links resolve against the agent root and then the vault root. A prefixed
+  // library path missed both roots and fuzzy matching could land on another
+  // artifact's index.html. Build the canonical vault-relative path from the id.
+  const area = item.archived ? 'archived' : 'active'
+  return {
+    file_path: `Artifacts/${area}/${item.id}/index.html`,
+    artifactId: item.id,
+    title: item.title,
+    action,
+  }
 }
 
 /** Canonical spelling used to compare two file-card paths.
