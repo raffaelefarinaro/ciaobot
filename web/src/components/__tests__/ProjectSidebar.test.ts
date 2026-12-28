@@ -227,13 +227,13 @@ describe('ProjectSidebar chat actions', () => {
     wrapper.unmount()
   })
 
-  it('groups chat search, new project and archive as labelled icons beside Projects', async () => {
+  it('puts Quick actions above navigation and keeps project actions beside Projects', async () => {
     const wrapper = await mountSidebar()
     const heading = wrapper.get('.project-list-heading')
     expect(heading.text()).toBe('Projects')
     const buttons = heading.findAll('button')
     expect(buttons.map(button => button.attributes('aria-label'))).toEqual([
-      'Search chats', 'New project', 'Completed projects',
+      'New project', 'Completed projects',
     ])
     for (const button of buttons) {
       expect(button.attributes('title')).toBe(button.attributes('aria-label'))
@@ -241,7 +241,11 @@ describe('ProjectSidebar chat actions', () => {
     }
     expect(wrapper.findAll('button.sidebar-search-item')).toHaveLength(1)
     expect(wrapper.findComponent({ name: 'ChatSearchDialog' }).exists()).toBe(false)
-    await buttons[0]!.trigger('click')
+    const launch = wrapper.get('.sidebar-search-item')
+    expect(launch.attributes('aria-label')).toBe('Quick actions')
+    expect(launch.text()).toContain('Ctrl+K')
+    expect(launch.element.compareDocumentPosition(wrapper.get('.nav-links').element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    await launch.trigger('click')
     await vi.dynamicImportSettled()
     await flushPromises()
     await vi.waitFor(() => expect(wrapper.findComponent({ name: 'ChatSearchDialog' }).exists()).toBe(true))
@@ -253,8 +257,8 @@ describe('ProjectSidebar chat actions', () => {
     const wrapper = await mountSidebar()
     await wrapper.setProps({ collapsed: true })
     expect(wrapper.find('.project-list-heading').exists()).toBe(false)
-    expect(wrapper.findAll('button[aria-label="Search chats"]')).toHaveLength(1)
-    await wrapper.get('button[aria-label="Search chats"]').trigger('click')
+    expect(wrapper.findAll('button[aria-label="Quick actions"]')).toHaveLength(1)
+    await wrapper.get('button[aria-label="Quick actions"]').trigger('click')
     await vi.waitFor(() => expect(wrapper.getComponent({ name: 'ChatSearchDialog' }).props('open')).toBe(true))
     wrapper.unmount()
   })

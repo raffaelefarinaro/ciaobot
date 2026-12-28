@@ -783,6 +783,72 @@ describe('ChatLayout', () => {
     wrapper.unmount()
   })
 
+  it('toggles Quick actions from an input but yields to another dialog', async () => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1180 })
+
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/', component: EmptyStub }],
+    })
+    await router.push('/')
+    await router.isReady()
+
+    const store = useProjectStore()
+    store.projects = [{
+      project_id: 'project-1',
+      name: 'General',
+      workspace: 'personal',
+    }] as unknown as typeof store.projects
+    store.bootstrapped = true
+    vi.spyOn(store, 'fetchAll').mockResolvedValue()
+    vi.spyOn(store, 'newChatInProject').mockResolvedValue(undefined)
+
+    const taskStore = useTaskStore()
+    vi.spyOn(taskStore, 'fetchSchedules').mockResolvedValue()
+
+    const { default: ChatLayout } = await import('../ChatLayout.vue')
+    const wrapper = mount(ChatLayout, {
+      global: {
+        plugins: [router],
+        stubs: {
+          ChatPanel: ChatPanelStub,
+
+          ProjectView: EmptyStub,
+          SchedulePanel: EmptyStub,
+          SettingsView: EmptyStub,
+          FileViewerModal: EmptyStub,
+          PinnedFilePanel: EmptyStub,
+          PaneHeader: EmptyStub,
+          HomeRecentChats: EmptyStub,
+        },
+      },
+    })
+    await vi.dynamicImportSettled()
+
+    const input = document.createElement('input')
+    document.body.append(input)
+    const toggle = () => input.dispatchEvent(new KeyboardEvent('keydown', {
+      key: 'k', code: 'KeyK', ctrlKey: true, cancelable: true, bubbles: true,
+    }))
+    try {
+      input.setAttribute('data-dismissable-layer', '')
+      expect(toggle()).toBe(true)
+      input.removeAttribute('data-dismissable-layer')
+      expect(toggle()).toBe(false)
+      await vi.dynamicImportSettled()
+      await flushPromises()
+      const dialog = wrapper.getComponent({ name: 'ChatSearchDialog' })
+      expect(dialog.props('open')).toBe(true)
+      expect(dialog.props('rows').some((row: { id: string }) => row.id === 'newChat')).toBe(true)
+      expect(toggle()).toBe(false)
+      await flushPromises()
+      expect(dialog.props('open')).toBe(false)
+    } finally {
+      input.remove()
+      wrapper.unmount()
+    }
+  })
+
   it('Option+N starts in the project Home already names instead of asking again', async () => {
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1180 })
 

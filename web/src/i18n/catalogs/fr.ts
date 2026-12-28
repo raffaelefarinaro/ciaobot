@@ -1,4 +1,12 @@
 export default {
+  "Quick actions": "Actions rapides",
+  "Search chats or run an action": "Rechercher une discussion ou lancer une action",
+  "This project": "Ce projet",
+  "Show or hide sidebar": "Afficher ou masquer la barre latérale",
+  "New chat here": "Nouvelle discussion ici",
+  "Close side by side": "Fermer la vue côte à côte",
+  "Open side by side": "Ouvrir côte à côte",
+  "Go to": "Aller à",
   "a chat that no longer exists": "une discussion qui n’existe plus",
   "In “{chat}”": "Dans « {chat} »",
   "runs when you ask": "s’exécute à la demande",

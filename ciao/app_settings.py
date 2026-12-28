@@ -54,6 +54,7 @@ _KEYBOARD_SHORTCUT_IDS = {
     "newChat", "archiveChat", "toggleSidebar", "modelPicker",
     "fontIncrease", "fontDecrease", "closeChat", "previousChat", "nextChat",
     "recentChats",
+    "quickActions",
     "splitChat", "focusPaneLeft", "focusPaneRight",
     *(f"workspace{i}" for i in range(1, 10)),
 }

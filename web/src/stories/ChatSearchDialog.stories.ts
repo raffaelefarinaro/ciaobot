@@ -9,10 +9,15 @@ function renderSearchDialog() {
     setup() {
       const open = ref(false)
       return () => h('div', [
-        h('button', { type: 'button', onClick: () => { open.value = true } }, 'Search chats'),
+        h('button', { type: 'button', onClick: () => { open.value = true } }, 'Quick actions'),
         h(ChatSearchDialog, {
           open: open.value,
           workspace: 'storybook-alpha',
+          rows: [
+            { id: 'terminal', group: 'This chat', label: 'Open terminal' },
+            { id: 'newChat', group: 'Create', label: 'New chat', shortcut: '⌘N' },
+          ],
+          onRun: () => { open.value = false },
           onClose: () => { open.value = false },
           onSelect: () => { open.value = false },
         }),
@@ -23,7 +28,7 @@ function renderSearchDialog() {
 
 const meta = {
   id: 'chat-search-dialog',
-  title: 'Chat/Search chats dialog',
+  title: 'Chat/Quick actions dialog',
   tags: ['!autodocs'],
   parameters: { docs: { disable: true }, controls: { disable: true } },
 } satisfies Meta
@@ -33,9 +38,10 @@ type Story = StoryObj<typeof meta>
 export const KeyboardDismissal: Story = {
   render: () => renderSearchDialog(),
   play: async () => {
-    const opener = screen.getByRole('button', { name: 'Search chats' })
+    const opener = screen.getByRole('button', { name: 'Quick actions' })
     await userEvent.click(opener)
-    await waitFor(() => expect(screen.getByRole('dialog', { name: 'Search chats' })).toBeTruthy())
+    await waitFor(() => expect(screen.getByRole('dialog', { name: 'Quick actions' })).toBeTruthy())
+    expect(screen.getByRole('option', { name: 'Open terminal' }).getAttribute('aria-selected')).toBe('true')
     await userEvent.keyboard('{Escape}')
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     expect(document.activeElement).toBe(opener)
@@ -46,7 +52,7 @@ export const NoMatches: Story = {
   parameters: { fixture: { routes: [route('POST', '/api/chats/search', () => json({ items: [], next_cursor: null, skipped_large_transcripts: false }))] } },
   render: () => renderSearchDialog(),
   play: async () => {
-    await userEvent.click(screen.getByRole('button', { name: 'Search chats' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Quick actions' }))
     await userEvent.type(screen.getByRole('combobox'), 'storybook query')
     await waitFor(() => expect(screen.getByText(/^No literal matches\./)).toBeTruthy())
     expect(screen.getByRole('button', { name: 'Ask Ciaobot to look' })).toBeTruthy()
@@ -60,8 +66,8 @@ const LONG_SNIPPET = '**Decision:** we shipped the [rollout plan](https://exampl
 const searchRoute = (items: Array<Record<string, unknown>>) => route('POST', '/api/chats/search', () => json({ items, next_cursor: null, skipped_large_transcripts: false }))
 
 async function openAndSearch(query: string) {
-  await userEvent.click(screen.getByRole('button', { name: 'Search chats' }))
-  const field = await waitFor(() => screen.getByRole('combobox', { name: 'Title or conversation text' }))
+  await userEvent.click(screen.getByRole('button', { name: 'Quick actions' }))
+  const field = await waitFor(() => screen.getByRole('combobox', { name: 'Search chats or run an action' }))
   await userEvent.type(field, query)
   await waitFor(() => expect(screen.getAllByRole('option').length).toBeGreaterThan(0), { timeout: 3000 })
   return field

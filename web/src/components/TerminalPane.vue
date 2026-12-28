@@ -39,7 +39,9 @@ import { t } from '../i18n'
  * terminal's own listener, which is the whole point of letting the shell
  * have the keyboard.
  *
- * The one exception is the focus escape, Shift+Tab, which is intercepted in
+ * On Apple, offer Quick actions to the layout before xterm handles the
+ * chord. The shell still receives the key if the layout declines it.
+ * The focus escape, Shift+Tab, is intercepted in
  * the capture phase so it moves the keyboard to this pane's own controls
  * instead of reaching the shell. It has to exist: the shell keeps Tab, so
  * without it the keyboard could not leave the terminal at all, and a pane
@@ -54,6 +56,8 @@ import { t } from '../i18n'
  * shell: a tap that moved the focus would also dismiss the soft keyboard.
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { useKeyboardSettings } from '../composables/useKeyboardSettings'
+import { currentShortcutProfile, isAppleProfile, matchesConfiguredShortcut } from '../lib/keyboardShortcuts'
 import { useTerminalStore } from '../stores/terminal'
 import type { TerminalSessionInfo } from '../lib/terminalProtocol'
 import type { TerminalFolderChoice, TerminalLocation } from '../stores/terminal'
@@ -62,6 +66,8 @@ import { terminalKeyBytes, type TerminalKey } from '../lib/terminalKeys'
 import TerminalKeyRow from './TerminalKeyRow.vue'
 
 const store = useTerminalStore()
+const keyboard = useKeyboardSettings()
+const shortcutProfile = currentShortcutProfile()
 
 /**
  * Whether the pane is in the slot beside the chat.
@@ -78,7 +84,7 @@ const props = withDefaults(defineProps<{
   chatId?: string
   focusHandoff?: { save(session: string, token: number): void; take(session: string): number | undefined }
 }>(), { inTile: false, chatId: '' })
-const emit = defineEmits<{ open: [boolean] }>()
+const emit = defineEmits<{ open: [boolean]; quickActions: [event: KeyboardEvent] }>()
 
 /** The element the screen is mounted into. It exists for the pane's whole life. */
 const surfaceEl = ref<HTMLElement | null>(null)
@@ -385,6 +391,12 @@ function sessionState(session: TerminalSessionInfo): string {
  * Shift+Tab is the browser's ordinary "back" and is left alone.
  */
 function onPaneKeydownCapture(event: KeyboardEvent): void {
+  if (isAppleProfile(shortcutProfile)
+    && matchesConfiguredShortcut(event, keyboard.settings.value, 'quickActions', shortcutProfile)) {
+    emit('quickActions', event)
+    if (event.defaultPrevented) event.stopPropagation()
+    return
+  }
   if (event.key !== 'Tab' || !event.shiftKey) return
   if (!terminalHasFocus()) return
   // A composition in progress owns the keyboard: moving the focus now would
@@ -408,7 +420,7 @@ function terminalHasFocus(): boolean {
  * The handler sits on the pane root in the bubble phase, so the terminal's
  * own listener has already run and the key has already reached the shell.
  * Stopping it here keeps the workspace's 1-9 shortcuts, the chat's Escape
- * and every other app chord from firing while the pane is on screen.
+ * and other app chords from firing while someone types in the shell.
  */
 function onPaneKeydown(event: KeyboardEvent): void {
   event.stopPropagation()

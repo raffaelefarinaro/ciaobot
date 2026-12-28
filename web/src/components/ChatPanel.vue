@@ -2651,6 +2651,10 @@ watch(drawerShown, (open) => {
 // the drawer steps aside when the terminal opens, rather than leaving a
 // dead, inert pane on top of the screen.
 const terminal = useTerminalStore()
+function openTerminal() {
+  if (chat.value) return terminal.openChatTerminal(chat.value.chat_id)
+}
+
 watch(() => terminal.visible, (open) => {
   if (open && drawerShown.value) inspectorOpen.value = false
 })
@@ -6356,7 +6360,7 @@ function archiveActiveChat() {
 }
 
 // Expose app-level shortcuts to the layout, which owns the global keydown.
-defineExpose({ confirmDictationExit, toggleModelPicker, archiveActiveChat, handleQuestionShortcut, handlePermissionShortcut, handleSendShortcut, selectAdjacentChat, openRecentChats, focusComposer })
+defineExpose({ openTerminal, openWorkspaceFolder, showDetails, confirmDictationExit, toggleModelPicker, archiveActiveChat, handleQuestionShortcut, handlePermissionShortcut, handleSendShortcut, selectAdjacentChat, openRecentChats, focusComposer })
 
 // Keep the focused draft or question field visible after layout changes.
 let composerFrame = 0

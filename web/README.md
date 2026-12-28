@@ -20,7 +20,7 @@ recorded schedule, loop and webhook turns. Usage counts user-confirmed Queue
 notes from committed receipts in the selected period. The count does not include
 Care, skill edits, unresolved attempts, or pre-Queue history.
 
-The sidebar's **Search chats** dialog searches saved titles and visible transcript text in the selected workspace. It sends the query only in a bounded JSON body, shows literal plain-text excerpts (markdown flattened by `lib/searchText.ts`, query terms marked by splitting text, never as HTML), lists results as a combobox listbox (Up/Down select, Enter opens), shows the project and an *Archived* chip on each row, and opens archived results through the existing read-only chat flow. It follows each continuation cursor automatically, showing matches as they arrive and retrying from the failed request on demand. After a completed literal search with no matches, **Ask Ciaobot to look** creates a separate, editable unsent draft in the owning workspace. The draft asks the agent to use workspace-scoped chat list/read commands, try related words and cite candidates; it does not claim a semantic index or automatic exhaustive search. Creation failure keeps the query, and a navigation or workspace change during creation leaves the saved draft in its original workspace without navigating back. A populated Home composer or staged attachment also prevents automatic navigation, preserving that Home draft.
+The sidebar’s **Quick actions** dialog opens with Command+K on Apple or Ctrl+K elsewhere. It filters commands, projects and workspaces locally. From two characters it also searches saved titles and visible transcript text in the selected workspace. It sends the query only in a bounded JSON body, shows literal plain-text excerpts (markdown flattened by `lib/searchText.ts`, query terms marked by splitting text, never as HTML), lists results as a combobox listbox (Up/Down select, Enter opens), shows the project and an *Archived* chip on each row, and opens archived results through the existing read-only chat flow. It follows each continuation cursor automatically, showing matches as they arrive and retrying from the failed request on demand. After a completed literal search with no matches, **Ask Ciaobot to look** creates a separate, editable unsent draft in the owning workspace. The draft asks the agent to use workspace-scoped chat list/read commands, try related words and cite candidates; it does not claim a semantic index or automatic exhaustive search. Creation failure keeps the query, and a navigation or workspace change during creation leaves the saved draft in its original workspace without navigating back. A populated Home composer or staged attachment also prevents automatic navigation, preserving that Home draft.
 The dialog is loaded on first open and then kept mounted so its normal focus restoration still applies; Home does not fetch its code on startup.
 An attended search creation never shares its result with a Home creation: a Home request waits and creates its own chat. If saving the local search draft fails, a retry in the same browser session checks the unfinished chat and its server history before reusing it; it refuses a changed or mounted chat, or a draft, staged attachments or messages added in the meantime. This is a fresh read, not an atomic cross-device lock.
 
@@ -888,8 +888,10 @@ engine's computer: provider sign-in, skill updates, the engine's own update.
   own Escape — and it does not remap Ctrl+C or Ctrl+D. Instead the pane
   *isolates* the app's shortcuts: a keydown that bubbles out of the terminal
   is stopped at the pane root, in the **bubble** phase, so the terminal's own
-  listener has already run. `Shift`+`Tab` is the one key intercepted in the
-  capture phase: it moves the keyboard to the panel's controls, because the
+  listener has already run. On Apple, the pane offers the configured Quick
+  actions shortcut to the layout in capture, before xterm can consume it.
+  By default Command+K opens Quick actions and Ctrl+K stays with the shell.
+  `Shift`+`Tab` moves the keyboard to the panel's controls, because the
   shell keeps Tab and a pane that cannot be left is a keyboard trap.
 - **A soft keyboard gets a key row.** Under `(pointer: coarse)` the pane shows
   `components/TerminalKeyRow.vue` under the screen while a session has one:

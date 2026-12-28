@@ -1,4 +1,12 @@
 export default {
+  "Quick actions": "Acciones rápidas",
+  "Search chats or run an action": "Busca chats o ejecuta una acción",
+  "This project": "Este proyecto",
+  "Show or hide sidebar": "Mostrar u ocultar la barra lateral",
+  "New chat here": "Nuevo chat aquí",
+  "Close side by side": "Cerrar vista en paralelo",
+  "Open side by side": "Abrir en paralelo",
+  "Go to": "Ir a",
   "a chat that no longer exists": "un chat que ya no existe",
   "In “{chat}”": "En «{chat}»",
   "runs when you ask": "se ejecuta a petición",

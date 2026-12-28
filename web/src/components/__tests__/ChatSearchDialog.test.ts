@@ -400,8 +400,8 @@ describe('ChatSearchDialog', () => {
     await settle()
     const label = document.querySelector<HTMLLabelElement>('label[for="chat-search-input"]')!
     expect(label.className).toBe('sr-only')
-    expect(label.textContent).toBe('Title or conversation text')
-    expect(document.querySelector<HTMLInputElement>('#chat-search-input')!.placeholder).toBe('Title or conversation text')
+    expect(label.textContent).toBe('Search chats or run an action')
+    expect(document.querySelector<HTMLInputElement>('#chat-search-input')!.placeholder).toBe('Search chats or run an action')
     wrapper.unmount()
   })
 
@@ -415,6 +415,62 @@ describe('ChatSearchDialog', () => {
     await nextTick()
     return event
   }
+
+  const rows = [
+    { id: 'terminal', label: 'Open terminal', group: 'This chat', keywords: 'shell' },
+    { id: 'new', label: 'New chat', group: 'Create', shortcut: '⌘N' },
+    { id: 'project', label: 'Shell tools', group: 'Projects', queryOnly: true },
+  ]
+
+  it('opens on the first action, shows shortcuts and navigates across groups', async () => {
+    const wrapper = mount(ChatSearchDialog, { attachTo: document.body, props: { open: true, workspace: 'work', rows } })
+    await settle()
+    const input = document.querySelector<HTMLInputElement>('#chat-search-input')!
+    expect(document.querySelector('.chat-search-title')?.textContent).toBe('Quick actions')
+    expect([...document.querySelectorAll('[role="group"]')].map(group => group.getAttribute('aria-label'))).toEqual(['This chat', 'Create'])
+    expect(document.querySelector('[aria-selected="true"]')?.textContent).toBe('Open terminal')
+    expect(document.querySelector('kbd')?.textContent).toBe('⌘N')
+    await press(input, { key: 'Enter', isComposing: true })
+    await press(input, { key: 'ArrowDown' })
+    await press(input, { key: 'Enter' })
+    expect(wrapper.emitted('run')).toEqual([['new']])
+    expect(post).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('filters keywords and projects locally, then appends chats without moving the selection', async () => {
+    vi.useFakeTimers()
+    post.mockResolvedValue(two)
+    const wrapper = mount(ChatSearchDialog, { attachTo: document.body, props: { open: true, workspace: 'work', rows } })
+    await settle()
+    const input = await searchFor('s')
+    expect(post).not.toHaveBeenCalled()
+    expect(document.querySelectorAll('[role="option"]')).toHaveLength(2)
+    input.value = 'SHELL'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+    await press(input, { key: 'ArrowDown' })
+    await vi.advanceTimersByTimeAsync(250)
+    expect(wrapper.emitted('query')?.at(-1)).toEqual(['SHELL'])
+    expect(document.querySelector('[aria-selected="true"]')?.textContent).toBe('Shell tools')
+    expect(document.querySelectorAll('[role="group"][aria-label="Chats"] [role="option"]')).toHaveLength(2)
+    await press(input, { key: 'ArrowDown' })
+    await press(input, { key: 'Enter' })
+    expect(wrapper.emitted('select')).toEqual([['one']])
+    wrapper.unmount()
+  })
+
+  it('does not offer a draft when local results match and runs the clicked action', async () => {
+    vi.useFakeTimers()
+    post.mockResolvedValue({ items: [], next_cursor: null, skipped_large_transcripts: false })
+    const wrapper = mount(ChatSearchDialog, { attachTo: document.body, props: { open: true, workspace: 'work', rows } })
+    await settle()
+    await searchFor('new')
+    expect(document.body.textContent).not.toContain('Ask Ciaobot')
+    document.querySelector<HTMLElement>('[role="option"]')!.click()
+    expect(wrapper.emitted('run')).toEqual([['new']])
+    wrapper.unmount()
+  })
 
   it('ignores Enter and arrows during IME composition', async () => {
     vi.useFakeTimers()

@@ -2,6 +2,9 @@
   <div class="chat-layout" data-ios-home-switcher :class="{ 'sidebar-open': !sidebarCollapsed }">
     <ProjectSidebar
       ref="projectSidebarRef"
+      v-model:quick-open="quickOpen"
+      :commands="commands"
+      @run="runCommand"
       :collapsed="sidebarCollapsed && !sidebarClosing"
       :class="{ 'sidebar--closing': sidebarClosing }"
       :mode="viewMode"
@@ -193,10 +196,10 @@
         />
         <!-- Preserve the pin and any unsaved edits while the shell borrows the tile. -->
         <PinnedFilePanel v-if="fileInTile" v-show="!terminalDocked" ref="pinnedFilePanelRef" :key="activePinKey" :file-path="panelPath" :close-disabled="pinWritePending" @close="unpinCurrent" />
-        <TerminalPane v-if="terminalMounted && terminalInTile" in-tile :chat-id="activePinKey" :focus-handoff="terminalFocusHandoff" @open="terminalOpen = $event" />
+        <TerminalPane @quick-actions="onQuickKeydown" v-if="terminalMounted && terminalInTile" in-tile :chat-id="activePinKey" :focus-handoff="terminalFocusHandoff" @open="terminalOpen = $event" />
       </div>
       <!-- The drawer is for narrow panes and phones. -->
-      <TerminalPane v-if="terminalMounted && !terminalInTile" :chat-id="activePinKey" :focus-handoff="terminalFocusHandoff" @open="terminalOpen = $event" />
+      <TerminalPane @quick-actions="onQuickKeydown" v-if="terminalMounted && !terminalInTile" :chat-id="activePinKey" :focus-handoff="terminalFocusHandoff" @open="terminalOpen = $event" />
     </div>
     <FileViewerModal v-if="fileViewerMounted" :opener="fileViewerOpener" />
     <ItemPeekHost v-if="itemPeekMounted" />
@@ -317,7 +320,7 @@ import { useReleaseNotes } from '../composables/useReleaseNotes'
 import { FONT_SCALE_STEP, useFontScale } from '../composables/useFontScale'
 import { useKeyboardSettings } from '../composables/useKeyboardSettings'
 import { useAppearanceSettings } from '../composables/useAppearanceSettings'
-import { currentShortcutProfile, isMacAppProfile, matchesConfiguredShortcut, type ShortcutId } from '../lib/keyboardShortcuts'
+import { displayBinding, effectiveBinding, isAppleProfile, currentShortcutProfile, isMacAppProfile, matchesConfiguredShortcut, type ShortcutId } from '../lib/keyboardShortcuts'
 
 const store = useProjectStore()
 useReleaseNotes(() => store.serverRestarting ? null : store.packageStatus)
@@ -353,7 +356,7 @@ const homeRef = ref<InstanceType<typeof HomeSurface> | null>(null)
 const projectSidebarRef = ref<InstanceType<typeof ProjectSidebar> | null>(null)
 const schedulePanelRef = ref<any>(null)
 // ProjectView is loaded on first visit, so the ref is typed by what is called on it.
-const projectViewRef = ref<{ selectAdjacent?: (direction: -1 | 1) => boolean } | null>(null)
+const projectViewRef = ref<{ canComplete: boolean; doComplete: () => void; selectAdjacent?: (direction: -1 | 1) => boolean } | null>(null)
 // The task board is loaded on first visit too.
 const taskBoardRef = ref<{
   selectAdjacent?: (direction: -1 | 1) => boolean
@@ -1622,6 +1625,78 @@ function onUnreservedKeydown(e: KeyboardEvent) {
 
 }
 
+const quickOpen = ref(false)
+const actionPanel = shallowRef<typeof focusedPanel.value>(null)
+watch(quickOpen, open => {
+  actionPanel.value = open ? focusedPanel.value : null
+}, { flush: 'sync' })
+watch(() => [route.fullPath, store.activeWorkspace], () => { quickOpen.value = false })
+
+function onQuickKeydown(event: KeyboardEvent) {
+  if (event.defaultPrevented || event.isComposing || event.keyCode === 229
+    || event.getModifierState('AltGraph') || !matchesShortcut(event, 'quickActions')) return
+  if (!quickOpen.value && (overlayOpen.value || pendingNewChat.value
+    || document.querySelector('[data-dismissable-layer], [aria-modal="true"], dialog[open]'))) return
+  event.preventDefault()
+  if (!event.repeat) quickOpen.value = !quickOpen.value
+}
+
+const commands = computed(() => {
+  const rows: Array<{ id: string; label: string; group: string; run: () => unknown; shortcut?: string; keywords?: string; queryOnly?: boolean }> = []
+  if (!quickOpen.value) return rows
+  function add(id: string, label: string, group: string, run: () => unknown, key?: ShortcutId, keywords?: string) {
+    const binding = key && effectiveBinding(keyboard.settings.value, key, shortcutProfile)
+    const shortcut = binding && binding !== 'disabled' ? displayBinding(binding, isAppleProfile(shortcutProfile)) : undefined
+    rows.push({ id, label: t(label), group: t(group), run, shortcut, keywords })
+  }
+  const panel = actionPanel.value
+  if (panel && store.activeChat) {
+    add('terminal', 'Open terminal', 'This chat', () => panel.openTerminal(), undefined, 'shell')
+    add('files', 'Browse files', 'This chat', () => panel.openWorkspaceFolder())
+    add('details', 'Chat details', 'This chat', () => panel.showDetails())
+    const next = store.recentChats.find(c => c.chat_id !== activePinKey.value)
+    if (besideInTile.value) add('splitChat', 'Close side by side', 'This chat', closeBeside, 'splitChat')
+    else if (splitFits.value && next) add('splitChat', 'Open side by side', 'This chat', () => openBeside(next.chat_id), 'splitChat')
+    add('previousChat', 'Previous chat', 'This chat', () => panel.selectAdjacentChat(-1), 'previousChat')
+    add('nextChat', 'Next chat', 'This chat', () => panel.selectAdjacentChat(1), 'nextChat')
+    add('archiveChat', 'Archive', 'This chat', () => panel.archiveActiveChat(), 'archiveChat')
+  }
+  const project = projectIdParam.value
+  if (project) {
+    add('newHere', 'New chat here', 'This project', () => chooseNewChat(store.activeWorkspace, project))
+    if (projectViewRef.value?.canComplete) add('complete', 'Complete project', 'This project', () => projectViewRef.value?.doComplete())
+  }
+  add('newChat', 'New chat', 'Create', handleNewChatShortcut, 'newChat')
+  add('newAutomation', 'New automation', 'Create', async () => {
+    await router.push('/schedules')
+    if (viewMode.value === 'schedules') showNewSchedule.value = true
+  }, undefined, 'schedule')
+  add('toggleSidebar', 'Show or hide sidebar', 'View', () => { sidebarCollapsed.value = !sidebarCollapsed.value }, 'toggleSidebar')
+  add('fontIncrease', 'Increase font size', 'View', () => fontScale.adjust(FONT_SCALE_STEP), 'fontIncrease')
+  add('fontDecrease', 'Decrease font size', 'View', () => fontScale.adjust(-FONT_SCALE_STEP), 'fontDecrease')
+  for (const [label, path] of Object.entries({ Home: '/', Tasks: '/tasks', Automations: '/schedules', Memory: '/memory', Usage: '/stats', Settings: '/settings' })) {
+    add(path, label, 'Go to', () => router.push(path))
+  }
+  for (const p of store.workspaceProjects) {
+    rows.push({ id: 'project:' + p.project_id, label: p.name, group: t('Projects'), queryOnly: true,
+      run: () => projectSidebarRef.value?.openProject(p.project_id) })
+  }
+  for (const ws of store.workspaceOptions) {
+    rows.push({ id: 'workspace:' + ws.name, label: ws.name, group: t('Workspaces'), queryOnly: true,
+      run: () => projectSidebarRef.value?.selectWorkspaceScope(ws.name) })
+  }
+  return rows
+})
+
+async function runCommand(id: string) {
+  const command = commands.value.find(row => row.id === id)
+  if (!command) return
+  quickOpen.value = false
+  if (id !== 'toggleSidebar') onChatSelected()
+  await nextTick()
+  await command.run()
+}
+
 function onShortcutKeydown(e: KeyboardEvent) {
   if (!shortcutsActive.value) return
   // See onUnreservedKeydown: the new-chat dialog owns the keyboard while open.
@@ -1844,6 +1919,7 @@ onMounted(() => {
   window.addEventListener('touchcancel', onTouchEnd, { passive: true })
   // Arrow keys and Esc are not browser-reserved, so they bind in the PWA too.
   window.addEventListener('keydown', onUnreservedKeydown)
+  window.addEventListener('keydown', onQuickKeydown)
   window.addEventListener('keydown', onShortcutKeydown)
   window.addEventListener('ciaobot-widget-new-chat', handleWidgetNewChat)
   if (macNavigation) void import('../lib/macAppSettings')
@@ -1861,6 +1937,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('touchend', onTouchEnd)
   window.removeEventListener('touchcancel', onTouchEnd)
   window.removeEventListener('keydown', onUnreservedKeydown)
+  window.removeEventListener('keydown', onQuickKeydown)
   window.removeEventListener('keydown', onShortcutKeydown)
   window.removeEventListener('ciaobot-widget-new-chat', handleWidgetNewChat)
   macNavigation?.abort()

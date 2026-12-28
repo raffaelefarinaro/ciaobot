@@ -54,6 +54,11 @@
       </button>
       </div>
       <template v-if="!collapsed">
+      <button type="button" class="nav-item sidebar-search-item touch-hit" :aria-label="t('Quick actions')" :title="quickTitle" @click="chatSearchOpen = true">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 5 5" /></svg>
+        <span>{{ t('Quick actions') }}</span>
+        <kbd v-if="quickHint">{{ quickHint }}</kbd>
+      </button>
         <!-- Every row here leaves for a page, so any click closes the phone drawer,
              including on the page already open behind it. -->
         <nav class="nav-links" :aria-label="t('Primary navigation')" @click="closeDrawerOnLink">
@@ -212,6 +217,9 @@
       </template>
     </div>
     <div v-if="collapsed" class="sidebar-history-rail">
+      <button type="button" class="sidebar-search-rail touch-hit" :aria-label="t('Quick actions')" :title="quickTitle" @click="chatSearchOpen = true">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 5 5" /></svg>
+      </button>
       <div class="sidebar-history sidebar-history--rail" role="group" :aria-label="t('History')">
         <button
           type="button"
@@ -237,11 +245,9 @@
       <!-- 'chat-selected' is a misnomer here: it is the event ChatLayout already
            maps to collapsing the mobile drawer. -->
       <NotificationBell class="sidebar-rail-bell" @navigate="emit('chat-selected')" />
-      <button type="button" class="sidebar-search-rail touch-hit" :aria-label="t('Search chats')" :title="t('Search chats')" @click="chatSearchOpen = true">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 5 5" /></svg>
-      </button>
+
     </div>
-    <ChatSearchDialog v-if="chatSearchMounted" :open="chatSearchOpen" :workspace="store.activeWorkspace" :ask-busy="chatSearchAsking" :ask-error="chatSearchError" @close="chatSearchOpen = false" @select="openSearchedChat" @ask="askAboutSearch" />
+    <ChatSearchDialog :rows="commands" @run="emit('run', $event)" v-if="chatSearchMounted" :open="chatSearchOpen" :workspace="store.activeWorkspace" :ask-busy="chatSearchAsking" :ask-error="chatSearchError" @close="chatSearchOpen = false" @select="openSearchedChat" @ask="askAboutSearch" />
 
     <div v-if="!collapsed" ref="contextListEl" class="sidebar-context">
     <!-- Automations: the create action on the group label (as New sits on
@@ -451,15 +457,6 @@
         <!-- Project list -->
         <div class="sidebar-label-row project-list-heading">
           <h2 class="sidebar-list-label">{{ t('Projects') }}</h2>
-          <button
-            type="button"
-            class="sidebar-label-icon sidebar-search-item"
-            :aria-label="t('Search chats')"
-            :title="t('Search chats')"
-            @click="chatSearchOpen = true"
-          >
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 5 5" /></svg>
-          </button>
           <button
             type="button"
             class="sidebar-label-icon"
@@ -987,6 +984,7 @@ import { homeNewChatProjectId, openNewChatPicker } from '../lib/newChat'
 
 const ChatSearchDialog = defineAsyncComponent(() => import('./ChatSearchDialog.vue'))
 const props = defineProps<{
+  commands?: Array<{ id: string; label: string; group: string; shortcut?: string; queryOnly?: boolean; keywords?: string }>
   collapsed: boolean
   taskBoardUnavailable?: boolean
   mode?: 'chat' | 'project' | 'schedules' | 'tasks' | 'settings' | 'memory' | 'stats' | 'artifacts'
@@ -996,7 +994,7 @@ const props = defineProps<{
    *  and the sidebar marks it as the selected chat. Empty while the main pane is focused. */
   focusedBesideChatId?: string
 }>()
-const emit = defineEmits<{ toggle: []; 'chat-selected': []; 'new-schedule': []; 'new-task': []; 'open-beside': [chatId: string]; 'select-beside': [chatId: string] }>()
+const emit = defineEmits<{ run: [id: string]; toggle: []; 'chat-selected': []; 'new-schedule': []; 'new-task': []; 'open-beside': [chatId: string]; 'select-beside': [chatId: string] }>()
 // 'chat-selected' is the event ChatLayout maps to closing the phone drawer. The
 // gaps between rows and links that open a new tab leave it open.
 function closeDrawerOnLink(event: MouseEvent) {
@@ -1015,7 +1013,12 @@ function canOpenChatBeside(chat: { chat_id: string; local?: boolean }): boolean 
 
 const store = useProjectStore()
 const chatActions = useChatActions()
-const chatSearchOpen = ref(false)
+const chatSearchOpen = defineModel<boolean>('quickOpen', { default: false })
+const quickHint = computed(() => {
+  const binding = effectiveBinding(keyboardSettings.value, 'quickActions', shortcutProfile)
+  return binding === 'disabled' ? '' : displayBinding(binding, appleKeyboard)
+})
+const quickTitle = computed(() => [t('Quick actions'), quickHint.value].filter(Boolean).join(' · '))
 const chatSearchMounted = ref(false)
 watch(chatSearchOpen, open => { if (open) chatSearchMounted.value = true }, { flush: 'sync' })
 const chatSearchAsking = ref(false)
@@ -1480,7 +1483,7 @@ function onArrow(key: string): boolean {
   return roamFocus([rows], key, 'list', () => listAnchor(rows, current))
 }
 
-defineExpose({ onArrow })
+defineExpose({ onArrow, openProject, selectWorkspaceScope })
 
 async function selectAutomationWorkspace(workspace: string) {
   if (store.activeWorkspace !== workspace) {
@@ -2373,6 +2376,8 @@ async function confirmDeleteChat(chatId: string) {
   min-width: 0;
 }
 
+.sidebar-search-item { width: 100%; margin-top: 10px; background: transparent; cursor: pointer; }
+.sidebar-search-item kbd { margin-left: auto; font-size: var(--text-xs); }
 .sidebar-search-rail:hover { color: var(--fg); }
 .sidebar-search-rail { display: flex; align-items: center; justify-content: center; color: var(--fg2); background: transparent; border: 0; cursor: pointer; }
 

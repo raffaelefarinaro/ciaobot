@@ -1,4 +1,12 @@
 export default {
+  "Quick actions": "Hızlı işlemler",
+  "Search chats or run an action": "Sohbet ara veya bir işlem çalıştır",
+  "This project": "Bu proje",
+  "Show or hide sidebar": "Kenar çubuğunu göster veya gizle",
+  "New chat here": "Burada yeni sohbet",
+  "Close side by side": "Yan yana görünümü kapat",
+  "Open side by side": "Yan yana aç",
+  "Go to": "Git",
   "a chat that no longer exists": "artık var olmayan bir sohbet",
   "In “{chat}”": "Sohbet: “{chat}”",
   "runs when you ask": "istediğinizde çalışır",

@@ -4,17 +4,17 @@
       <DialogOverlay class="chat-search-backdrop" />
       <DialogContent class="chat-search" @open-auto-focus="focusSearch" @close-auto-focus="preventDialogRestore">
         <div class="chat-search-header">
-          <DialogTitle class="chat-search-title">{{ t('Search chats') }}</DialogTitle>
+          <DialogTitle class="chat-search-title">{{ t('Quick actions') }}</DialogTitle>
           <button type="button" class="btn-icon chat-search-close" :aria-label="t('Close')" @click="close"><AppIcon name="close" :size="18" /></button>
         </div>
-        <DialogDescription class="chat-search-help">{{ t('Search saved conversations in {workspace}.').replace('{workspace}', () => workspace) }}</DialogDescription>
-        <label class="sr-only" for="chat-search-input">{{ t('Title or conversation text') }}</label>
+        <DialogDescription class="sr-only">{{ t('Search saved conversations in {workspace}.').replace('{workspace}', () => workspace) }}</DialogDescription>
+        <label class="sr-only" for="chat-search-input">{{ t('Search chats or run an action') }}</label>
         <div class="chat-search-field">
           <svg class="chat-search-glyph" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 5 5" /></svg>
           <input
             id="chat-search-input" ref="input" v-model="query" type="search" autocomplete="off" class="chat-search-input"
-            :placeholder="t('Title or conversation text')" role="combobox" aria-autocomplete="list" aria-haspopup="listbox" :disabled="askBusy"
-            :aria-expanded="items.length > 0" :aria-controls="items.length ? 'chat-search-results' : undefined"
+            :placeholder="t('Search chats or run an action')" role="combobox" aria-autocomplete="list" aria-haspopup="listbox" :disabled="askBusy"
+            :aria-expanded="optionCount > 0" :aria-controls="optionCount ? 'chat-search-results' : undefined"
             :aria-activedescendant="activeIndex >= 0 ? optionId(activeIndex) : undefined"
             @keydown.down="onArrow($event, 1)" @keydown.up="onArrow($event, -1)" @keydown.enter="onEnter"
           />
@@ -24,21 +24,35 @@
         <p v-if="status" class="chat-search-status" role="status" aria-live="polite">{{ t(status).replace('{n}', String(items.length)) }}</p>
         <p v-if="askError" class="chat-search-status" role="alert">{{ askError }}</p>
         <button v-if="retryAction" type="button" class="chat-search-more chat-search-retry" @click="retry">{{ t('Try again') }}</button>
-        <ul v-if="items.length" id="chat-search-results" class="chat-search-results" role="listbox" :aria-label="t('Matching chats')">
-          <li
-            v-for="(item, index) in items" :id="optionId(index)" :key="item.chat_id" role="option" class="chat-search-result"
-            :class="{ 'chat-search-result--active': index === activeIndex }" :aria-selected="index === activeIndex"
-            @click="select(item.chat_id)" @mousemove="activeIndex = index"
-          >
-            <span class="chat-search-result-title"><template v-for="(part, i) in highlight(item.title)" :key="i"><mark v-if="part.match" class="chat-search-mark">{{ part.text }}</mark><template v-else>{{ part.text }}</template></template></span>
-            <span v-if="item.project_title || item.archived" class="chat-search-meta">
-              <span v-if="item.project_title" class="chat-search-project">{{ item.project_title }}</span>
-              <span v-if="item.archived" class="chat-search-chip">{{ t('Archived') }}</span>
-            </span>
-            <span v-if="item.snippet" class="chat-search-snippet"><template v-for="(part, i) in highlight(plainText(item.snippet))" :key="i"><mark v-if="part.match" class="chat-search-mark">{{ part.text }}</mark><template v-else>{{ part.text }}</template></template></span>
-          </li>
-        </ul>
-        <button v-if="shownQuery && !items.length && !loading && !retryAction" class="chat-search-more chat-search-ask" type="button" :disabled="askBusy" @click="ask">{{ askBusy ? t('Opening draft…') : t('Ask Ciaobot to look') }}</button>
+        <div v-if="optionCount" id="chat-search-results" class="chat-search-results" role="listbox" :aria-label="t('Quick actions')">
+          <div v-for="group in groups" :key="group.label" role="group" :aria-label="group.label">
+            <div class="chat-search-group" aria-hidden="true">{{ group.label }}</div>
+            <div
+              v-for="(row, i) in group.rows" :id="optionId(group.start + i)" :key="row.id" role="option" class="chat-search-action"
+              :class="{ 'chat-search-result--active': group.start + i === activeIndex }" :aria-selected="group.start + i === activeIndex"
+              @click="emit('run', row.id)" @mousemove="activeIndex = group.start + i"
+            >
+              <span>{{ row.label }}</span>
+              <kbd v-if="row.shortcut" class="chat-search-chip">{{ row.shortcut }}</kbd>
+            </div>
+          </div>
+          <ul v-if="items.length" class="chat-search-chats" role="group" :aria-label="t('Chats')">
+            <li class="chat-search-group" aria-hidden="true">{{ t('Chats') }}</li>
+            <li
+              v-for="(item, index) in items" :id="optionId(actions.length + index)" :key="item.chat_id" role="option" class="chat-search-result"
+              :class="{ 'chat-search-result--active': actions.length + index === activeIndex }" :aria-selected="actions.length + index === activeIndex"
+              @click="select(item.chat_id)" @mousemove="activeIndex = actions.length + index"
+            >
+              <span class="chat-search-result-title"><template v-for="(part, i) in highlight(item.title)" :key="i"><mark v-if="part.match" class="chat-search-mark">{{ part.text }}</mark><template v-else>{{ part.text }}</template></template></span>
+              <span v-if="item.project_title || item.archived" class="chat-search-meta">
+                <span v-if="item.project_title" class="chat-search-project">{{ item.project_title }}</span>
+                <span v-if="item.archived" class="chat-search-chip">{{ t('Archived') }}</span>
+              </span>
+              <span v-if="item.snippet" class="chat-search-snippet"><template v-for="(part, i) in highlight(plainText(item.snippet))" :key="i"><mark v-if="part.match" class="chat-search-mark">{{ part.text }}</mark><template v-else>{{ part.text }}</template></template></span>
+            </li>
+          </ul>
+        </div>
+        <button v-if="shownQuery && !optionCount && !loading && !retryAction" class="chat-search-more chat-search-ask" type="button" :disabled="askBusy" @click="ask">{{ askBusy ? t('Opening draft…') : t('Ask Ciaobot to look') }}</button>
         <p v-if="skippedLarge" class="chat-search-help">{{ t('Some large transcripts were skipped. A title match may still appear.') }}</p>
         </div>
       </DialogContent>
@@ -49,18 +63,35 @@
 <script setup lang="ts">
 import { t } from '../i18n'
 import { DialogContent, DialogDescription, DialogOverlay, DialogPortal, DialogRoot, DialogTitle } from 'reka-ui'
-import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { api } from '../lib/api'
 import { highlightSegments, plainText } from '../lib/searchText'
 import AppIcon from './AppIcon.vue'
 
 type SearchItem = { chat_id: string; title: string; project_title: string; archived: boolean; snippet: string }
 type SearchPage = { items: SearchItem[]; next_cursor: string | null; skipped_large_transcripts: boolean }
-const props = defineProps<{ open: boolean; workspace: string; askBusy?: boolean; askError?: string }>()
-const emit = defineEmits<{ close: []; select: [chatId: string]; ask: [query: string, workspace: string] }>()
+type ActionRow = { id: string; label: string; group: string; shortcut?: string; keywords?: string; queryOnly?: boolean }
+const props = defineProps<{ rows?: ActionRow[]; open: boolean; workspace: string; askBusy?: boolean; askError?: string }>()
+const emit = defineEmits<{ run: [id: string]; query: [value: string]; close: []; select: [chatId: string]; ask: [query: string, workspace: string] }>()
 const input = ref<HTMLInputElement | null>(null)
 const query = ref('')
 const items = ref<SearchItem[]>([])
+const actions = computed(() => {
+  const term = query.value.trim().toLocaleLowerCase()
+  return (props.rows ?? []).filter(row => term
+    ? [row.label, row.keywords].some(value => value?.toLocaleLowerCase().includes(term))
+    : !row.queryOnly)
+})
+const groups = computed(() => {
+  const result: { label: string; start: number; rows: ActionRow[] }[] = []
+  actions.value.forEach((row, index) => {
+    const last = result.at(-1)
+    if (last?.label === row.group) last.rows.push(row)
+    else result.push({ label: row.group, start: index, rows: [row] })
+  })
+  return result
+})
+const optionCount = computed(() => actions.value.length + items.value.length)
 const skippedLarge = ref(false)
 const loading = ref(false)
 const status = ref('')
@@ -97,8 +128,8 @@ function onEnter(event: KeyboardEvent) {
   submit()
 }
 function moveActive(step: 1 | -1) {
-  if (!items.value.length) return
-  activeIndex.value = Math.max(-1, Math.min(items.value.length - 1, activeIndex.value + step))
+  if (!optionCount.value) return
+  activeIndex.value = Math.max(-1, Math.min(optionCount.value - 1, activeIndex.value + step))
   if (activeIndex.value >= 0) void nextTick(() => document.getElementById(optionId(activeIndex.value))?.scrollIntoView({ block: 'nearest' }))
 }
 function focusSearch(event: Event) {
@@ -122,7 +153,6 @@ async function run(cursor: string | null = null) {
   if (!cursor) {
     items.value = []
     shownQuery.value = ''
-    activeIndex.value = -1
     skippedLarge.value = false
   }
   retryAction.value = null
@@ -142,6 +172,8 @@ async function run(cursor: string | null = null) {
     } while (cursor)
     if (items.value.length) {
       status.value = items.value.length === 1 ? '1 result' : '{n} results'
+    } else if (actions.value.length) {
+      status.value = ''
     } else {
       status.value = skippedLarge.value
         ? 'No literal matches in the chats searched. Ask Ciaobot to look for related conversations using your workspace’s model.'
@@ -157,7 +189,9 @@ async function run(cursor: string | null = null) {
   }
 }
 function submit() {
-  const chosen = items.value[activeIndex.value]
+  const action = actions.value[activeIndex.value]
+  if (action) { emit('run', action.id); return }
+  const chosen = items.value[activeIndex.value - actions.value.length]
   if (chosen) { select(chosen.chat_id); return }
   clearTimeout(timer)
   if (retryAction.value) retry()
@@ -167,6 +201,7 @@ function retry() {
   if (retryAction.value) void run(retryAction.value.cursor)
 }
 function select(chatId: string) { reset(); emit('select', chatId) }
+watch(query, value => emit('query', value))
 watch(() => [props.open, props.workspace, query.value] as const, ([open], previous) => {
   generation += 1
   clearTimeout(timer)
@@ -178,11 +213,10 @@ watch(() => [props.open, props.workspace, query.value] as const, ([open], previo
     loading.value = false
     retryAction.value = null
     status.value = ''
-    activeIndex.value = -1
   }
+  activeIndex.value = actions.value.length ? 0 : -1
   if (query.value.trim().length >= 2) timer = setTimeout(() => void run(), 250)
-  else { items.value = []; status.value = ''; activeIndex.value = -1 }
-})
+}, { immediate: true })
 onBeforeUnmount(() => {
   generation += 1
   clearTimeout(timer)
@@ -223,6 +257,9 @@ watch(() => props.open, (open) => {
 .chat-search-input::placeholder { color: var(--fg3); }
 .chat-search-status { margin: var(--space-4) 0 var(--space-2); color: var(--fg2); font-size: var(--text-base); }
 .chat-search-results { list-style: none; margin: var(--space-2) 0 var(--space-3); padding: 0; border-top: 1px solid var(--border); }
+.chat-search-chats { list-style: none; margin: 0; padding: 0; }
+.chat-search-group { padding: var(--space-3) var(--space-3) var(--space-1); font-size: var(--text-sm); color: var(--fg2); font-weight: 600; }
+.chat-search-action { display: flex; justify-content: space-between; align-items: center; min-height: var(--touch); gap: var(--space-2); padding: var(--space-1) var(--space-3); overflow-wrap: anywhere; cursor: pointer; border-radius: var(--radius); }
 .chat-search-result { display: grid; gap: var(--space-1); min-height: 64px; padding: var(--space-4) var(--space-3); border-bottom: 1px solid var(--border); text-align: left; cursor: pointer; }
 .chat-search-result--active { background: var(--bg3); outline: 1px solid var(--accent); outline-offset: -1px; }
 @media (forced-colors: active) { .chat-search-result--active { outline: 2px solid Highlight; outline-offset: -2px; } }
@@ -234,5 +271,5 @@ watch(() => props.open, (open) => {
 .chat-search-more { min-height: 44px; padding: 0 var(--space-3); color: inherit; background: var(--bg2); border: 1px solid var(--border); border-radius: var(--radius); }
 .chat-search-ask { margin: var(--space-2) var(--space-2) 0 0; }
 .chat-search :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-@media (max-width: 600px) { .chat-search { inset: auto 0 0; transform: none; width: auto; max-height: 90dvh; border-radius: var(--radius) var(--radius) 0 0; padding: var(--space-4) max(var(--space-4), var(--safe-left)) max(var(--space-4), env(safe-area-inset-bottom)) max(var(--space-4), var(--safe-right)); } }
+@media (max-width: 600px) { .chat-search { inset: auto 0 0; transform: none; width: auto; max-height: calc(var(--app-h, 100dvh) * .9); border-radius: var(--radius) var(--radius) 0 0; padding: var(--space-4) max(var(--space-4), var(--safe-left)) max(var(--space-4), env(safe-area-inset-bottom)) max(var(--space-4), var(--safe-right)); } }
 </style>
