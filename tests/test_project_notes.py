@@ -645,15 +645,23 @@ def test_only_what_the_first_note_lacks_is_added() -> None:
 
 
 def test_front_matter_survives_marks_comments_and_a_missing_newline() -> None:
-    joined, _ = pn.join_notes("\ufeff---\na: 1\n---\n\nx\n", "---\n# ask Bob\nb: 2\n---", "README.md")
-    assert joined == "---\na: 1\nb: 2\n# ask Bob\n---\n\nx\n"
+    joined, _ = pn.join_notes("\ufeff---\na: 1\n---\n\nx\n", "---\n# ask Bob\nb: 2\na: 1 # for now\n---", "README.md")
+    assert joined == "---\na: 1\nb: 2\n# ask Bob\n# a: 1 # for now\n---\n\nx\n"
     assert pn.join_notes("x\n", "---\nb: 2\n---", "README.md")[0] == "---\nb: 2\n---\nx\n"
+
+
+def test_text_that_only_looks_like_a_link_definition_is_no_clash() -> None:
+    lead, second = "[Anna]: will book.\n\n```\n[a]: /x\n```\n", "[Anna]: will pay.\n\n```\n[a]: /y\n```\n"
+    assert pn.join_notes(lead, second, "README.md")[0] == f"{lead}\n## From README.md\n\n{second}"
 
 
 def test_answers_from_care_and_a_chat_do_not_undo_each_other(vault: Path) -> None:
     _pair(vault)
-    care, chat = _notes(vault), _notes(vault)
+    _write(vault, "projects/active/three/three.md", "# Three\n")
+    _write(vault, "projects/active/three/README.md", "# Three\n\nOther.\n")
+    care, chat, second_chat = _notes(vault), _notes(vault), _notes(vault)
     chat.keep_both("atlas")
+    second_chat.keep_both("three")
     care.fix()
     assert "atlas" in _notes(vault).state["both"]
     _notes(vault).fix()
@@ -694,7 +702,7 @@ def test_a_joined_note_keeps_its_line_endings_and_heading_scope() -> None:
         "# T\n\nx\n\n## From README.md\n\n### A\n\nfirst\n\n#### B\n\ninner\n\n### U\n\nlast\n"
     )
     assert "\n" not in joined.replace("\r\n", "")
-    joined, _ = pn.join_notes("# T\n\nx\n", "# T\n\n## A\n\nfirst\n\n# T\n\nlast\n", "README.md")
+    joined, _ = pn.join_notes("# T\n\nx\n", "## A\n\nfirst\n\n# T\n\nlast\n", "README.md")
     assert joined.endswith("### A\n\nfirst\n\n### T\n\nlast\n")
 
 

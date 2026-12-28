@@ -749,6 +749,7 @@ class ProjectNotes:
                 if readme.is_file() and _read(stem) == joined:
                     write_queue_atomically(stem, text, mtime_ns=dates[0])
                 raise
+        self.state = self._load_state()
         if self.state["both"].pop(name, None) is not None:
             self._save_state("both")
         return {
@@ -759,6 +760,7 @@ class ProjectNotes:
     def keep_both(self, name: str) -> dict[str, Any]:
         """Leave both files as they are, and ask again only when the second one changes."""
         folder = self._two_notes(name)
+        self.state = self._load_state()  # another chat may have answered for another project
         self.state["both"][name] = self._second_note(folder)
         self._save_state("both")
         return {"folder": name, "main": self.state["both"][name]["main"], "kept_both": True}
@@ -1001,7 +1003,9 @@ def _join_front(lead: str, other: str) -> tuple[str, dict[str, str]]:
         )
     raw.update({str(k): other_raw.get(str(k), "") for k in added})
     lines = "\n".join(part for part in raw.values() if part).split("\n")
-    lines += [line for line in other.splitlines() if line.lstrip().startswith("#") and line not in lines]
+    for line in other.splitlines():
+        if re.search(r"(^|\s)#", line) and line not in lines:  # a comment, alone or after a value
+            lines.append(line if line.lstrip().startswith("#") else f"# {line}")
     joined = "\n".join(["---", *lines, "---", ""])
     if _front_fields(joined)[0] != {**values, **added}:
         raise ProjectNotesError("the front matter of the two notes cannot be joined without losing some of it")
@@ -1011,8 +1015,13 @@ def _join_front(lead: str, other: str) -> tuple[str, dict[str, str]]:
 def _definitions(text: str) -> dict[str, str]:
     """Link and footnote definitions. The first of two with one label would answer for both."""
     found: dict[str, str] = {}
-    for label, target in _DEFINITION.findall(text):
-        found.setdefault(" ".join(label.casefold().split()), target.strip())
+    for node in _parse(text).nodes:
+        if any(_opened_fence(line, in_item=bool(_ITEM.match(line))) for line in node.lines):
+            continue
+        for label, target in _DEFINITION.findall(node.text):
+            # "[Anna]: will pay" is text: a link's first word looks like an address.
+            if label.startswith("^") or re.match(r"<|\S*[/.#:]", target):
+                found.setdefault(" ".join(label.casefold().split()), target.strip())
     return found
 
 
@@ -1058,7 +1067,8 @@ def join_notes(lead: str, other: str, other_name: str) -> tuple[str, dict[str, s
         has_subheading = bool(chain) and any(chain[-1] in n.parents for n in nodes if n.heading)
         if (titles, blocks) in present or (not blocks and (has_subheading or not chain)):
             continue
-        chain = [i for i in chain if i not in silent]
+        # Once something is written, a title left out would put its text under the last heading.
+        chain = [i for i in chain if i not in silent] or (chain if shown else [])
         common = 0
         while common < min(len(chain), len(shown)) and chain[common] == shown[common]:
             common += 1
