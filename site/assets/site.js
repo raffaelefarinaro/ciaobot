@@ -220,8 +220,8 @@ function followTarget(draw, reduce) {
   });
 })();
 
-// GitHub stars and total release downloads, read from the public API. Hidden
-// until both numbers load, so a rate limit or offline visit shows nothing.
+// GitHub release counters include update checks and repeated downloads.
+// Show stars only, and leave them hidden on rate limits or offline visits.
 (function () {
   var box = document.querySelector('[data-gh-stats]');
   if (!box || !window.fetch) return;
@@ -229,20 +229,11 @@ function followTarget(draw, reduce) {
   function short(n) {
     return n >= 10000 ? Math.round(n / 1000) + 'k' : n >= 1000 ? (n / 1000).toFixed(1).replace(/\.0$/, '') + 'k' : String(n);
   }
-  function json(url) {
-    return fetch(url).then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); });
-  }
-  Promise.all([json(api), json(api + '/releases?per_page=100')])
+  fetch(api)
+    .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
     .then(function (data) {
-      var downloads = 0;
-      data[1].forEach(function (release) {
-        (release.assets || []).forEach(function (asset) {
-          // The engine's update check fetches the manifest and its signature; those are not downloads.
-          if (!/\.(json|sig)$/.test(asset.name)) downloads += asset.download_count || 0;
-        });
-      });
-      box.querySelector('[data-gh-stars]').textContent = short(data[0].stargazers_count);
-      box.querySelector('[data-gh-downloads]').textContent = short(downloads);
+      if (!Number.isInteger(data.stargazers_count)) return;
+      box.querySelector('[data-gh-stars]').textContent = short(data.stargazers_count);
       box.hidden = false;
     })
     .catch(function () {});

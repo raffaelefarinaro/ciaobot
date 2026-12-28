@@ -1,11 +1,11 @@
 #!/bin/sh
 # Build and notarize in a fresh directory; never install or modify an app.
 #
-# One artifact ships: the notarized, stapled Ciaobot-<version>.dmg. Its volume
+# People download the notarized, stapled Ciaobot-<version>.dmg. Its volume
 # holds the app next to an `Applications` symlink so the app is installed before
 # it is launched; a copy run from the download folder is translocated by macOS
-# and Sparkle then refuses to update it. The image is also Sparkle's update
-# enclosure, so there is one file to download and one file to verify.
+# and Sparkle then refuses to update it. Sparkle gets a byte-identical copy
+# under its own name so GitHub counts update downloads separately.
 #
 # CIAOBOT_ALSO_ZIP=1 additionally produces Ciaobot-<version>-notarized.zip for
 # anyone who still needs an enclosure archive; the release flow never sets it.
@@ -186,12 +186,16 @@ xcrun stapler staple "$dmg"
 xcrun stapler validate "$dmg"
 spctl --assess --type open --context context:primary-signature --verbose=4 "$dmg"
 
+sparkle=$output/Sparkle-$version.dmg
+cp "$dmg" "$sparkle"
+cmp -s "$dmg" "$sparkle" || die "Sparkle copy differs from the stapled disk image"
+
 printf 'Verified notarized disk image: %s\n' "$dmg"
 if [ -f "$archive" ]; then
     printf 'Verified optional update archive: %s\n' "$archive"
 fi
-printf 'Artifacts (publish exactly one asset, the DMG):\n'
-printf '  %s\n' "$dmg"
+printf 'Publish both disk images (shared SHA-256):\n'
+printf '  Manual: %s\n  Sparkle: %s\n' "$dmg" "$sparkle"
 printf '  SHA-256 %s\n' "$(shasum -a 256 "$dmg" | awk '{print $1}')"
 if [ -f "$archive" ]; then
     printf '  %s\n' "$archive"

@@ -4,7 +4,7 @@
 # usage: scripts/make-appcast.sh --archive PATH --download-url PREFIX --output PATH
 #
 # The archive is the notarized, Developer ID signed, arm64-only
-# Ciaobot-<version>.dmg that release publishes. A notarized ZIP is still
+# Sparkle-<version>.dmg that release publishes. A notarized ZIP is still
 # accepted for the older feed. The app inside either archive must be signed by
 # this project's Developer ID team. This script only reads the archive: it
 # hashes it (and hashes the staged copy again later, so the enclosure can only
@@ -38,7 +38,7 @@ usage: scripts/make-appcast.sh --archive PATH --download-url PREFIX --output PAT
 Generate the Sparkle appcast for one packaged Ciaobot archive.
 
   --archive PATH        the published, notarized, Developer ID signed,
-                        arm64-only Ciaobot-<version>.dmg; a
+                        arm64-only Sparkle-<version>.dmg; a
                         Ciaobot-<version>-<flavour>.zip from an older release
                         is still accepted
   --download-url PREFIX the https URL the archives are published under; must
@@ -121,15 +121,13 @@ case $archive_name in
         ;;
     *.dmg)
         archive_kind=dmg
-        # Release publishes exactly one image, so its name is fully determined:
-        # an enclosure named any other way would advertise a download that does
-        # not exist.
-        archive_version=$(printf '%s' "$archive_name" | sed -n 's/^Ciaobot-\([0-9][0-9.]*\)\.dmg$/\1/p')
+        # Keep updater requests off the manual download's GitHub counter.
+        archive_version=$(printf '%s' "$archive_name" | sed -n 's/^Sparkle-\([0-9][0-9.]*\)\.dmg$/\1/p')
         [ -n "$archive_version" ] \
-            || die "archive name must be Ciaobot-<version>.dmg, got: $archive_name"
+            || die "archive name must be Sparkle-<version>.dmg, got: $archive_name"
         ;;
     *)
-        die "archive must be the published Ciaobot-<version>.dmg (or an older Ciaobot-<version>-<flavour>.zip), got: $archive_name"
+        die "archive must be the published Sparkle-<version>.dmg (or an older Ciaobot-<version>-<flavour>.zip), got: $archive_name"
         ;;
 esac
 
