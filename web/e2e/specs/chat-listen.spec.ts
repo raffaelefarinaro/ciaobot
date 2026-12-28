@@ -238,6 +238,15 @@ for (const phone of [true, false]) {
       expect(await page.evaluate(() => [...CSS.highlights.get('ciao-listen')!][0].toString())).toBe('Turn left')
       await controls.getByRole('button', { name: 'Play', exact: true }).click()
       await expect(pause).toBeVisible()
+      if (!phone) {
+        const target = body.locator('strong')
+        await target.hover()
+        await expect.poll(() => page.evaluate(() => CSS.highlights.has('ciao-listen-preview'))).toBe(true)
+        await row.screenshot({ path: test.info().outputPath('reading-preview.png') })
+        await target.click()
+        await expect.poll(() => page.evaluate(() => [...CSS.highlights.get('ciao-listen')!][0].toString()))
+          .toContain('Follow the river')
+      }
       await controls.getByRole('button', { name: 'Stop reading' }).click()
       await expect(controls).toHaveCount(0)
       expect(await page.evaluate(() => CSS.highlights.has('ciao-listen'))).toBe(false)

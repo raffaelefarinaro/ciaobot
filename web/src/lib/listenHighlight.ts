@@ -1,6 +1,7 @@
 import { MAX_PLAIN_TEXT } from './searchText'
 
 const name = 'ciao-listen'
+const previewName = 'ciao-listen-preview'
 // Phonon's prompt limit is in UTF-8 bytes. The bridge request limit is UTF-16.
 const promptBytes = 320
 const blocks = 'p,div,li,blockquote,h1,h2,h3,h4,h5,h6,pre,th,td,dt,dd'
@@ -8,6 +9,7 @@ type Position = { node: Text; offset: number }
 type Batch = { phrases: string[]; ranges: Range[] }
 type Tracker = {
   clear: () => void
+  enableSeeking: (restart: () => void) => void
   chunks: string[]
   phrases: string[][]
   /** Paint what was already playing. True when the reader can see it. */
@@ -156,9 +158,41 @@ export function listenHighlight(body: Element, unread?: Unread): Tracker | undef
   }
   let batches = readBatches(body, heard)
   const phrases = batches.map(batch => batch.phrases)
+  let queue = phrases
+  let firstBatch = 0, firstPhrase = 0
   let index = -1
   let current = -1
   let active: Highlight | undefined
+  let preview: Highlight | undefined
+  let hovered: Range | undefined
+  const events = new AbortController()
+  function previewRange(range?: Range) {
+    if (hovered === range) return
+    if (preview && CSS.highlights.get(previewName) === preview) CSS.highlights.delete(previewName)
+    hovered = range
+    preview = range && new Highlight(range)
+    if (preview) CSS.highlights.set(previewName, preview)
+    body.classList.toggle('listen-target', !!range)
+  }
+  function target(event: MouseEvent) {
+    if (event.defaultPrevented || event.button !== 0 || event.altKey || event.metaKey ||
+        event.ctrlKey || event.shiftKey || !(event.target instanceof Element) ||
+        event.target.closest('a,button,input,select,textarea,summary,[role="button"],.comment-highlight') ||
+        document.getSelection()?.isCollapsed === false) return
+    const { clientX: x, clientY: y } = event
+    // WebKit can return the nearest caret even in the gutter. Check the
+    // actual line rectangles before treating a point as a passage.
+    const caret = document.caretRangeFromPoint?.(x, y)
+    for (const [i, batch] of batches.entries()) {
+      for (const [j, range] of batch.ranges.entries()) {
+        if (caret && !range.isPointInRange(caret.startContainer, caret.startOffset)) continue
+        for (const rect of range.getClientRects()) {
+          if (x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom)
+            return { i, j, range }
+        }
+      }
+    }
+  }
   /** Paint a phrase. True when the reader can see it. */
   function show(i: number): boolean {
     current = i
@@ -175,6 +209,7 @@ export function listenHighlight(body: Element, unread?: Unread): Tracker | undef
     active = undefined
     const range = i === PASSAGE ? passageRange(body, from, heard) : batches[index]?.ranges[i]
     if (!range) return false
+    if (range === hovered) previewRange()
     active = new Highlight(range)
     CSS.highlights.set(name, active)
     return inView(range)
@@ -188,6 +223,7 @@ export function listenHighlight(body: Element, unread?: Unread): Tracker | undef
   // ranges. Rebind only if the new text still matches the queued audio.
   const options = { childList: true, characterData: true, subtree: true }
   function rebind() {
+    previewRange()
     const updated = readBatches(body, heard)
     batches = updated.length === phrases.length && updated.every((b, i) =>
       b.phrases.length === phrases[i].length && b.phrases.every((part, j) => part === phrases[i][j]))
@@ -199,11 +235,34 @@ export function listenHighlight(body: Element, unread?: Unread): Tracker | undef
   })
   return {
     clear() {
+      events.abort()
+      previewRange()
       observer.disconnect()
       show(-1)
     },
-    chunks: phrases.map(parts => parts.join(' ')),
-    phrases,
+    enableSeeking(restart) {
+      const options = { signal: events.signal }
+      body.addEventListener('mousemove', event => {
+        const hit = target(event as MouseEvent)
+        previewRange(hit && (hit.i !== index || hit.j !== current) ? hit.range : undefined)
+      }, options)
+      body.addEventListener('mouseleave', () => previewRange(), options)
+      body.addEventListener('click', event => {
+        const hit = target(event as MouseEvent)
+        previewRange()
+        if (!hit || (hit.i === index && hit.j === current)) return
+        // Keep all original ranges for backwards jumps. Native marker zero
+        // now corresponds to the chosen passage in the first request only.
+        firstBatch = hit.i
+        firstPhrase = hit.j
+        index = firstBatch - 1
+        queue = phrases.slice(firstBatch)
+        queue[0] = queue[0].slice(firstPhrase)
+        restart()
+      }, options)
+    },
+    get chunks() { return queue.map(parts => parts.join(' ')) },
+    get phrases() { return queue },
     passage() {
       if (from === heard) return false
       if (index === -1) observer.observe(body, options)
@@ -213,8 +272,9 @@ export function listenHighlight(body: Element, unread?: Unread): Tracker | undef
     prepare() {
       show(-1)
       if (index === -1) observer.observe(body, options)
-      const range = batches[++index]?.ranges[0]
-      return { phrases: phrases[index], show, visible: !!range && inView(range) }
+      const offset = ++index === firstBatch ? firstPhrase : 0
+      const range = batches[index]?.ranges[offset]
+      return { phrases: queue[index - firstBatch], show: i => show(i + offset), visible: !!range && inView(range) }
     },
   }
 }

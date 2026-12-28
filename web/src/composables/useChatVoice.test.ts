@@ -2218,6 +2218,63 @@ test('standalone Listen uses the saved output and can stop while loading', async
   q.close()
 })
 
+test('Listen previews and seeks between passages of one paragraph, including backwards', async ({ onTestFinished }) => {
+  const highlights = new Map<string, Set<Range>>()
+  vi.stubGlobal('CSS', { highlights })
+  vi.stubGlobal('Highlight', class extends Set<Range> {
+    constructor(...ranges: Range[]) { super(ranges) }
+  })
+  vi.stubGlobal('ciaoVoicePhrases', true)
+  vi.stubGlobal('ciaoVoicePause', true)
+  const p = pane('seek')
+  const body = document.createElement('div')
+  const first = 'First ' + 'word '.repeat(58) + 'ends.'
+  body.innerHTML = `<p>${first} <strong>Another</strong> sentence here.</p><p><a>Last.</a></p>`
+  document.body.append(body)
+  onTestFinished(() => { p.close(); body.remove() })
+  const paragraph = body.querySelector('p')!
+  const second = body.querySelector('strong')!
+  const mark = (name = 'ciao-listen') => [...(highlights.get(name) ?? [])][0]
+  const pointer = (el: Element, type: string, x: number) =>
+    el.dispatchEvent(new MouseEvent(type, { bubbles: true, clientX: x, clientY: 5 }))
+  await p.voice.read('reply', body.textContent!, body)
+  const original = last().id
+  event('phrase', '0')
+  const firstRange = mark()!
+  event('phrase', '1')
+  const secondRange = mark()!
+  for (const [i, range] of [firstRange, secondRange].entries())
+    range.getClientRects = () => [new DOMRect(i * 100, 0, 100, 10)] as unknown as DOMRectList
+  event('phrase', '0')
+  pointer(second, 'mousemove', 120)
+  expect(mark('ciao-listen-preview')).toBe(secondRange)
+  expect(mark()).toBe(firstRange)
+  pointer(body, 'mouseleave', 120)
+  expect(mark('ciao-listen-preview')).toBeUndefined()
+  pointer(body.querySelector('a')!, 'click', 120)
+  const selection = document.getSelection()!
+  selection.selectAllChildren(second)
+  pointer(second, 'click', 120)
+  selection.removeAllRanges()
+  expect(last().id).toBe(original)
+  p.voice.toggleReading()
+  pointer(second, 'click', 120)
+  expect(last()).toMatchObject({ op: 'speak', phrases: ['Another sentence here.', 'Last.'] })
+  expect(p.voice.readingPaused).toBe(false)
+  event('phrase', '0')
+  event('end', '', original)
+  expect(mark()).toBe(secondRange)
+  pointer(paragraph, 'click', 20)
+  expect(last().phrases).toEqual([first, 'Another sentence here.', 'Last.'])
+  event('phrase', '0')
+  expect(mark()).toBe(firstRange)
+  pointer(second, 'mousemove', 120)
+  event('end')
+  pointer(second, 'mousemove', 120)
+  expect(highlights.size).toBe(0)
+  expect(body.classList.contains('listen-target')).toBe(false)
+})
+
 test('Listen keeps prose together and marks the correct repeated table cell', async ({ onTestFinished }) => {
   const highlights = new Map<string, Set<Range>>()
   vi.stubGlobal('CSS', { highlights })

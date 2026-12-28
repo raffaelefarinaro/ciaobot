@@ -2507,7 +2507,7 @@ export default {
   "Replace the secret {name} uses. Senders must update theirs.": "Reemplazar el secreto de {name}. Los emisores tendrán que actualizarlo.",
   "Reply to Ciaobot": "Responder a Ciaobot",
   "Reply — 1 comment will be sent with it": "Responder — se enviará 1 comentario",
-  "Reply — it is queued until Ciaobot finishes": "Responder — el mensaje quedará en cola hasta que Ciaobot termine",
+  "Reply and queue": "Poner respuesta en cola",
   "Reply — {n} comments will be sent with it": "Responder — se enviarán {n} comentarios",
   "Report unreadable": "Informe ilegible",
   "Repository": "Repositorio",

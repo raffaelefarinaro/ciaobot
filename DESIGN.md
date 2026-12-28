@@ -226,6 +226,7 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
 ## Layout
 
 - During **Listen**, highlight a continuous passage in the rendered answer. Keep short sentences together and advance through a table one cell at a time, including headers. Playback must leave formatting and layout intact.
+- Hovering another passage in that answer previews it with a lighter tint. Click or tap to continue from there, even within a long paragraph or while paused. Preserve links, comments and text selection.
 - Keep **Reading**, **Pause** and **Stop** above the reply field throughout standalone playback. While paused, show **Paused** and **Play** in the same positions and keep the highlighted passage visible. Play resumes the same audio. Stop clears the highlight and the playback row. The reply field remains editable.
 - With a mouse, the **Comment** button sits beside the end of the selection. On touch screens it is centred at the bottom of the reading area, or at the top when the selection is near the bottom, so the system's Copy menu never covers it.
 - While composing a comment on selected text, keep the box beside the selection as it scrolls. Clamp the box to the visible viewport and preserve the draft, focus and caret.
@@ -270,6 +271,9 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
   Lead managed previews with the artifact title, hide the storage directory,
   and group **Preview** and **Code** beside **Manage**. Ordinary files retain
   their names and paths. Use the full-screen viewer on narrow screens.
+- In a final assistant reply, keep a managed artifact ID copyable and link it
+  to the same preview as its Files row. When the reply names one such ID,
+  link `index.html` and `data.json` to that artifact’s files.
 - Workspace images can be pinned beside a chat. Opening one from a pinned
   folder keeps Back available. Images with only a temporary preview URL
   have no file path to pin.

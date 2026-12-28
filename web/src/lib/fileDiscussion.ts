@@ -113,7 +113,7 @@ export async function startFileDiscussion(
       // A duplicate POST is refused by the engine. Never send a draft, viewer
       // comments or attachments as part of this one-click request.
       const chat = await store.createChat(general.project_id, chatTitle, undefined, undefined, {
-        careKey, manualApproval: true, deferOpen: true, shouldOpen: stillCurrent,
+        careKey, deferOpen: true, shouldOpen: stillCurrent,
       })
       const id = chat.chat_id
       let accepted = false
