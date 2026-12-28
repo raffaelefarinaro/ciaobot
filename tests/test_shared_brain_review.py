@@ -111,10 +111,10 @@ def test_care_rejects_aliases_before_loading_yaml(registered_brains, monkeypatch
 
 
 def test_care_recognizes_starter_without_queueing_templates(registered_brains):
-    from ciao.brain_templates import starter_files
+    from ciao.brain_templates import PublicSetup, starter_files
 
     roots, openers, runtime = registered_brains
-    for name, text in starter_files("Team plans", ["decision"]).items():
+    for name, text in starter_files(PublicSetup("Team plans"), ["decision"]).items():
         path = roots["team"] / name
         path.parent.mkdir(exist_ok=True)
         path.write_text(text)

@@ -45,6 +45,23 @@ test.describe('Workspace care', () => {
     await page.setViewportSize(DROPPED)
   })
 
+  for (const width of [1440, 390]) {
+    test(`shared brain suggestions lead to Settings at ${width}px`, async ({ page }, info) => {
+      await page.setViewportSize({ width, height: 900 })
+      await answerCare(page, { ...careReports.complete, shared_suggestions: [
+        { text: 'Confirm which owner, decision or status is current before updating either note.', count: 1 },
+        { text: 'Verify notes aged 30+ days with their owner before updating them.', count: 3 },
+      ] })
+      await boot(page, '/memory/care', '#mc-shared-title')
+      expect((await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
+      const open = page.getByRole('link', { name: 'Open Shared brains' })
+      expect((await open.boundingBox())!.height).toBeGreaterThanOrEqual(TOUCH_FLOOR)
+      await page.locator('.mc-card').screenshot({ path: info.outputPath(`care-suggestions-${width}.png`), animations: 'disabled' })
+      await open.click()
+      await expect(page).toHaveURL(/\/settings\/workspace#settings-shared-brains$/)
+    })
+  }
+
   test('a run that needs you is one At a glance row when the rail stacks', async ({ page }) => {
     await answerCare(page, careReports.needsYou)
     await boot(page)

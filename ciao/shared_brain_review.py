@@ -474,7 +474,7 @@ def inspect_page(page: ReviewPage, today: date) -> PageFindings:
         except (RecursionError, ValueError, TypeError, OverflowError):
             result.flag("limited")
             continue
-        if path.casefold() == "readme.md" and heading == "Shared brain" and "INDEX.md" in destinations:
+        if path.casefold() == "readme.md" and graph.is_starter_overview(note.text):
             # The overview alone does not count as a substantive team note.
             if page.from_start and not page.limited and len(page.notes) == 1:
                 result.flag("starter")

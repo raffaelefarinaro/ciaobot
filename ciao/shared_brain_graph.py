@@ -306,6 +306,13 @@ def _markdown_details(body: str, scan: Scan) -> tuple[str, list[str], list[str]]
     return heading, destinations, citations
 
 
+def is_starter_overview(text: str) -> bool:
+    """Recognize the README a setup writes first, whatever its purpose says."""
+    front = vault_index.FRONTMATTER_RE.match(text)
+    heading, destinations, _ = _markdown_details(text[front.end():] if front else text, Scan())
+    return heading == "Shared brain" and "INDEX.md" in destinations
+
+
 def _source_citation(parts: list[Token], citations: list[str]) -> None:
     if len(parts) == 3 and parts[-1].type == "text" and not parts[-1].content.strip():
         parts = parts[:-1]

@@ -547,11 +547,12 @@ function sharedBrainStates(state, name) {
         ...routing, name: brain, kind, enabled: enabled !== false, identity, path,
         origin_changed: false, missing: false,
         problem: path === '/synthetic/unavailable-folder' ? 'inaccessible' : '',
+        setup: path === '/synthetic/unavailable-folder' ? '' : path === '/synthetic/Reading Notes' ? 'empty' : 'existing',
         branch: '', head: '', head_date: '', dirty: false, upstream: false,
         fetched_at: null, last_update: null,
       }
     }
-    const base = { ...routing, push_origin: sharedBrainOrigin(identity), name: brain, kind: 'git', enabled: enabled !== false, identity, path, origin_changed: false, missing: false, problem: '', branch: 'main', head: 'abc1234', head_date: '2026-11-20', dirty: false, upstream: true, fetched_at: '2026-11-22T10:00:00Z' }
+    const base = { ...routing, push_origin: sharedBrainOrigin(identity), name: brain, kind: 'git', enabled: enabled !== false, identity, path, origin_changed: false, missing: false, problem: '', setup: 'existing', branch: 'main', head: 'abc1234', head_date: '2026-11-20', dirty: false, upstream: true, fetched_at: '2026-11-22T10:00:00Z' }
     const at = '2026-11-22T10:00:00Z'
     if (path === '/synthetic/team-notes-dirty') return { ...base, dirty: true, last_update: { outcome: 'skipped', reason: 'local_changes', detail: '', at } }
     return { ...base, last_update: { outcome: 'up_to_date', reason: '', detail: '', at } }

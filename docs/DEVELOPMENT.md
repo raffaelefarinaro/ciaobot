@@ -1155,6 +1155,11 @@ aliases and returns neighbours; `brain_template` renders without saving;
 requires explicit Git publishing opt-in. Check `aliases` and `related` paths
 in both `tests/test_note_create.py` and `tests/test_brain_templates.py`.
 
+`tests/test_shared_brain_onboarding.py` covers the whole path with two isolated
+installations and one shared folder: reviewed creation, cancellation, repeated
+and interrupted setup, recall, private backlinks, Care suggestions, project
+isolation and disclosure.
+
 For interrupted starter writes, run the `brain_create` cases in `tests/test_workspace_settings_routes.py` and `brain_setup` cases in `tests/test_mcp_agent_transport.py`. Check staging failures, template and index publication, registry failure after publication, fresh confirmation, cross-day recovery and preservation of existing inodes. Edited or unrelated content must prevent a retry from writing anything.
 
 Use `tests/test_brain_git.py` for publication with disposable repositories.

@@ -62,6 +62,8 @@ export interface CareReport {
   needs_you: CareNeed[]
   /** The run's informational bullets (`## Notes`): nothing to act on. */
   notes: string[]
+  /** Fixed follow-ups for linked shared brains, as totals: nothing was changed. */
+  shared_suggestions?: { text: string; count: number }[]
   counts: { total: number; done: number; blocked: number; open: number }
   workspace: string
   report_path: string

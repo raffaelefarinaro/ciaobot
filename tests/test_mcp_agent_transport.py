@@ -1081,6 +1081,7 @@ def managed_question_turn(managed_memory_turn):
 
 @pytest.mark.asyncio
 async def test_brain_review_sdk_disposable_chat(managed_question_turn, monkeypatch) -> None:
+    from ciao.brain_management import SETUP_NEXT
     from ciao.web.auth import SESSION_COOKIE
 
     service, chat, project, stream = managed_question_turn
@@ -1126,11 +1127,13 @@ async def test_brain_review_sdk_disposable_chat(managed_question_turn, monkeypat
             assert (await http.patch(endpoint, json=body)).status_code == 401
             assert (await browser.patch(endpoint, json=body)).status_code == 200
         result = await session.call_tool("vault", {"action": "brain_list"})
-        assert result.structuredContent["data"]["brains"] == [{"name": "example", "scope": "selected"}]
+        assert result.structuredContent["data"]["brains"] == [
+            {"name": "example", "scope": "selected", "setup": "empty", "next_step": SETUP_NEXT["empty"]}]
 
 
 @pytest.mark.asyncio
 async def test_brain_registration_reviews_never_grant_access(managed_question_turn) -> None:
+    from ciao.brain_management import SETUP_NEXT
     from ciao.config import SharedBrainLink
 
     service, chat, project, stream = managed_question_turn
@@ -1154,7 +1157,8 @@ async def test_brain_registration_reviews_never_grant_access(managed_question_tu
     async def call(action, **kwargs):
         return (await dispatcher.dispatch(token, action, kwargs))[1]
 
-    visible = [{"name": "team", "scope": "selected"}, {"name": "all", "scope": "workspace"}]
+    unavailable = {"setup": "unavailable", "next_step": SETUP_NEXT["unavailable"]}
+    visible = [{"name": "team", "scope": "selected", **unavailable}, {"name": "all", "scope": "workspace", **unavailable}]
     assert (await call("brain_list"))["data"] == {"brains": visible}
     for action in ("brain_create", "brain_link"):
         draft = (await call(action, brain="example", path="/synthetic"))["data"]
@@ -1266,7 +1270,7 @@ async def test_brain_setup_and_find_are_scoped_to_the_project(managed_question_t
 
     args = dict(brain="team", public_purpose="Delivery decisions", categories=["decision"])
     chat.mode = "plan"
-    assert (await call("brain_find"))["data"]["enabled"] == ["team"]
+    assert [row["name"] for row in (await call("brain_find"))["data"]["brains"]] == ["team"]
     assert (await call("brain_setup", **args))["error"]["code"] == "plan_mode_read_only"
     chat.mode = "auto"
     chat.user_turn_unattended["0"] = True
@@ -1302,7 +1306,7 @@ async def test_brain_setup_and_find_are_scoped_to_the_project(managed_question_t
     assert not (await call("brain_sync", brain="team", path="Delivery.md", expected_sha256="a"*64))["ok"]
     workspace.shared_brains = [replace(link, project_ids=("different-project",))]
     config.persist_workspace_registry()
-    assert (await call("brain_find"))["data"]["enabled"] == []
+    assert (await call("brain_find"))["data"]["brains"] == []
     assert not (await call("brain_find", brain="team", query="rollout"))["ok"]
     assert not (await call("brain_setup", **args))["ok"]
 

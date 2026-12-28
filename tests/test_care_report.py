@@ -767,7 +767,8 @@ def test_health_projection_fails_closed_without_mutating_report(tmp_path: Path, 
         record.write_text(json.dumps(payload))
     else:
         record.write_text("{" if case == "corrupt" else "x" * 4097)
-    assert care_report.read_care_report(vault, config=config, workspace_name="personal")["notes"] == ["Preserve this."]
+    body = care_report.read_care_report(vault, config=config, workspace_name="personal")
+    assert body["notes"] == ["Preserve this."] and body["shared_suggestions"] == []
     assert report.read_bytes() == original
 
 

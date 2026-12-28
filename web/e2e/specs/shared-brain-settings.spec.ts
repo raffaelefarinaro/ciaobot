@@ -100,6 +100,52 @@ for (const phone of [false, true]) {
   })
 }
 
+for (const phone of [false, true]) {
+  const device = phone ? 'phone' : 'desktop'
+  test.describe(`Setup guidance on ${device}`, () => {
+    test.use({
+      viewport: phone ? { width: 390, height: 844 } : { width: 1440, height: 900 },
+      isMobile: phone, hasTouch: phone,
+    })
+
+    test('an empty link names the missing setup and its next step', async ({ page }, info) => {
+      await isolate(page, `setup-${info.testId}`)
+      const panel = await openCard(page)
+      await link(panel, 'Reading Notes')
+      await link(panel, 'team-notes')
+      await expect(panel.getByText('Setup needed: this folder is empty')).toBeVisible()
+      await expect(panel.getByText('Folder has existing content')).toBeVisible()
+      await expect(panel.getByRole('button', { name: 'Open setup draft · reading-notes' })).toBeVisible()
+      await expect(panel.getByRole('button', { name: 'Open review draft · team-notes' })).toBeVisible()
+      expect((await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
+      await panel.screenshot({ path: info.outputPath(`${device}-setup-status.png`), animations: 'disabled' })
+    })
+
+    test('a creation review shows what is shared and what stays private', async ({ page }, info) => {
+      await isolate(page, `review-${info.testId}`)
+      const id = 'a'.repeat(32)
+      const saves: unknown[] = []
+      page.on('request', request => { if (request.method() === 'PATCH' && request.url().includes('/api/workspaces/')) saves.push(request.url()) })
+      await page.route(`**/api/workspaces/alpha/shared-brains?review=${id}`, route => route.fulfill({ json: {
+        workspace: 'alpha', action: 'brain_create', brain: 'release-team', path: '/synthetic/cloud/release-team',
+        enabled: true, project_ids: ['alpha-general'], confirmation: 'fixture', audience: 'Product and release leads',
+        purpose: 'Release decisions for the product team', conventions: ['One decision per note', 'Leave customer names out'],
+        examples: ['Release cadence: every two weeks'],
+      } }))
+      await boot(page, `/settings/workspace?brainReview=${id}#settings-shared-brains`, '.brain-review dl')
+      const review = page.locator('.brain-review')
+      for (const text of ['Product and release leads', 'Release decisions for the product team', 'Leave customer names out',
+        'Release cadence: every two weeks', 'The audience stays private.']) await expect(review).toContainText(text)
+      expect((await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
+      await quiesce(page)
+      await review.screenshot({ path: info.outputPath(`${device}-create-review.png`), animations: 'disabled' })
+      await review.getByRole('button', { name: 'Cancel' }).click()
+      await expect(page.getByText('No shared brains are linked to this workspace yet.')).toBeVisible()
+      expect(saves).toEqual([])
+    })
+  })
+}
+
 test.describe('shared brains card', () => {
   // One fixture session per test: the linked folders are per session.
   test.beforeEach(async ({ page }, testInfo) => {
@@ -184,7 +230,7 @@ test.describe('shared brains card', () => {
       await page.addInitScript(value => localStorage.setItem('ciao-theme', value), theme)
       const panel = await openCard(page)
       await link(panel, 'team-notes', true)
-      const setup = panel.getByRole('button', { name: 'Open setup draft · team-notes' })
+      const setup = panel.getByRole('button', { name: 'Open review draft · team-notes' })
       await expect(setup).toBeVisible()
       const project = panel.getByRole('combobox', { name: 'Project · team-notes' })
       const id = await project.locator('option').last().getAttribute('value')

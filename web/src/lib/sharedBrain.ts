@@ -106,3 +106,24 @@ export function sharedBrainStatus(state: SharedBrainState): SharedBrainStatus {
   }
   return { text: 'Not updated', tone: 'warn', detail: last.detail || last.reason }
 }
+
+/** Setup is separate from availability: a readable folder can still be empty. */
+const SETUP_TEXT: Record<string, SharedBrainStatus> = {
+  empty: {
+    text: 'Setup needed: this folder is empty', tone: 'warn',
+    detail: 'Next: open a setup draft to agree on a public purpose and add the index and templates.',
+  },
+  unfinished: {
+    text: 'Setup unfinished: the index is missing', tone: 'warn',
+    detail: 'Next: open a setup draft to add the missing files. Existing files stay as they are.',
+  },
+  existing: {
+    text: 'Folder has existing content', tone: 'ok',
+    detail: 'Next: open a review draft to check its structure and get suggestions.',
+  },
+  unavailable: { text: 'Setup status unavailable. Check the folder and reload this page.', tone: 'warn', detail: '' },
+}
+
+export function sharedBrainSetup(state: SharedBrainState): SharedBrainStatus | undefined {
+  return SETUP_TEXT[state.setup ?? '']
+}

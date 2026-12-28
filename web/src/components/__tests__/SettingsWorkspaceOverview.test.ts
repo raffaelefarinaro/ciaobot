@@ -118,6 +118,7 @@ describe('Settings > Workspace Overview', () => {
     state.review.mockResolvedValueOnce({
       workspace: 'work', action: 'brain_create', brain: 'decisions', path: '/synthetic/decisions',
       enabled: true, project_ids: ['project-one'], confirmation: 'browser-only',
+      audience: 'Release leads', purpose: 'Release decisions', conventions: ['One decision per note'], examples: ['Cadence'],
     })
     vi.mocked(api.patch).mockRejectedValueOnce({ status: 409, payload: { error: message } })
     const { wrapper } = await mountOverview('work', `/settings/workspace?brainReview=${'d'.repeat(32)}#settings-shared-brains`)
@@ -161,6 +162,7 @@ describe('Settings > Workspace Overview', () => {
     const draft = {
       workspace: 'work', action: 'brain_create', brain: 'decisions', path: '/synthetic/decisions',
       enabled: true, project_ids: ['project-one'], confirmation: 'browser-only',
+      audience: 'Release leads', purpose: 'Release decisions', conventions: ['One decision per note'], examples: ['Cadence'],
     }
     let release!: (result: typeof draft) => void
     state.review.mockImplementationOnce(() => new Promise(resolve => { release = resolve }))
@@ -175,6 +177,10 @@ describe('Settings > Workspace Overview', () => {
       const card = wrapper.get('.brain-review')
       expect(card.text()).toContain(draft.path)
       expect(card.text()).toContain('project-one')
+      for (const reviewed of ['Audience', draft.audience, 'Public purpose', draft.purpose, ...draft.conventions, ...draft.examples]) {
+        expect(card.text()).toContain(reviewed)
+      }
+      expect(card.text()).toContain('The audience stays private.')
       expect(card.text()).not.toContain('browser-only')
       expect(api.patch).not.toHaveBeenCalled()
       await card.get('.btn-primary').trigger('click')
@@ -189,6 +195,23 @@ describe('Settings > Workspace Overview', () => {
     } finally {
       wrapper.unmount()
       window.innerWidth = oldWidth
+    }
+  })
+
+  it('says that linking adds no files and names a missing audience', async () => {
+    state.review.mockResolvedValueOnce({
+      workspace: 'work', action: 'brain_link', brain: 'decisions', path: '/synthetic/decisions', enabled: true,
+      project_ids: ['project-one'], confirmation: 'browser-only', audience: '',
+      purpose: 'Shared notes and templates.', conventions: [], examples: [],
+    })
+    const { wrapper } = await mountOverview('work', `/settings/workspace?brainReview=${'e'.repeat(32)}#settings-shared-brains`)
+    try {
+      const text = wrapper.get('.brain-review').text()
+      expect(text).toContain('Linking adds no files.')
+      expect(text).toContain('Not set')
+      expect(text).not.toContain('Public purpose')
+    } finally {
+      wrapper.unmount()
     }
   })
 
