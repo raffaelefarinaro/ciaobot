@@ -259,6 +259,8 @@ class ChatStreamingHost(Protocol):
 
     def _permission_is_waiting(self, chat_id: str, event: PermissionRequestEvent) -> bool: ...
 
+    def _drop_cancelled_permission(self, chat_id: str) -> None: ...
+
     def _clear_permission_state(
         self, chat_id: str, request_id: str, session_id: str = ""
     ) -> bool: ...
@@ -1671,6 +1673,11 @@ class ChatStreaming:
                 stream.completed_execution = completed_execution
             stream.finish()
             self._host._broker.clear(chat_id, stream)
+            # A session that closed or paused mid-turn cancelled its requests; the slot must not outlive them.
+            try:
+                self._host._drop_cancelled_permission(chat_id)
+            except OSError:
+                logger.exception("chat registry save failed at turn end for %s", chat_id)
             if (suggestion_project is not None and chat_meta is not None
                     and self._host._projects.get(chat_meta.project_id) is suggestion_project
                     and snippet_saved_on is chat_meta and not stream.user_stopped

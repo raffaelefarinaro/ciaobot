@@ -7371,7 +7371,8 @@ export const useProjectStore = defineStore('projects', () => {
             const announcement = responseKey(chatId, event.request_id, event.session_id || '')
             if (existing && announcedPermissions.has(announcement)) break
             announcedPermissions.add(announcement)
-            livePermissionIds.set(chatId, new Set(livePermissionIds.get(chatId)).add(event.request_id))
+            // Once the list has arrived it alone says what is live: a delayed event can be for a settled request.
+            if (!livePermissionIds.has(chatId)) livePermissionIds.set(chatId, new Set([event.request_id]))
             // Auto mode classifier escalated: model wants to run a tool, pop the
             // Approve/Deny bubble. Keep a visible timeline line too so the user
             // sees the context even if they dismiss the buttons by scrolling.

@@ -300,6 +300,9 @@ class _DriveHost:
         del reason
         self.saves += 1
 
+    def _drop_cancelled_permission(self, chat_id: str) -> None:
+        del chat_id
+
     def _notify_permission(self, chat_id: str, event: PermissionRequestEvent) -> None:
         del chat_id
         self.chat.pending_permission = json.dumps({

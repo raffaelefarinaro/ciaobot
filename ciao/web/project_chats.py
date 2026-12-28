@@ -12381,7 +12381,7 @@ class ProjectChatManager:
         return self._provider_holds_permission(provider, event.request_id, event.session_id)
 
     def _drop_cancelled_permission(self, chat_id: str) -> None:
-        """Clear the persisted slot when a Stop cancelled the request it names."""
+        """Clear the persisted slot when the live provider no longer waits on the request it names."""
         chat, service = self._chats.get(chat_id), self._providers.get(chat_id)
         if chat is None or not chat.pending_permission or service is None:
             return

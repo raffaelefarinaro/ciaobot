@@ -12061,4 +12061,31 @@ describe('approval cards follow the engine list', () => {
     send('permission_request', request('A'))
     expect(cards()).toEqual(['A'])
   })
+
+  test('a list inside the replay of a finished run still draws its card', () => {
+    const { store, cards, send } = openChat('live-7')
+    const run = (type: string, runId: string) => fakeSockets[fakeSockets.length - 1].onmessage?.({
+      data: JSON.stringify({ type, threadId: 'live-7', runId, result: { text: 'done', is_error: false, session_id: 's1' } }),
+    })
+    send('permission_state', nothing)
+    run('RUN_STARTED', 'r1')
+    run('RUN_FINISHED', 'r1')
+    run('RUN_STARTED', 'r2')
+    store.disconnectWs('live-7')
+    store.connectWs('live-7')
+    run('RUN_STARTED', 'r1')
+    fakeSockets[fakeSockets.length - 1].onmessage?.({ data: JSON.stringify({
+      type: 'CUSTOM', name: 'ciao.permission_state', value: { requests: [request('A')], pending_permission: marker('A') },
+    }) })
+    run('RUN_FINISHED', 'r1')
+    expect(cards()).toEqual(['A'])
+  })
+
+  test('a delayed event for a settled request does not outlive a history load', async () => {
+    const { store, cards, send } = openChat('live-8')
+    send('permission_state', nothing)
+    send('permission_request', request('A'))
+    await store.loadMessages('live-8', { background: true })
+    expect(cards()).toEqual([])
+  })
 })

@@ -21,7 +21,7 @@ from types import SimpleNamespace
 import pytest
 
 from ciao.config import CiaoConfig
-from ciao.models import PermissionRequestEvent
+from ciao.models import PermissionRequestEvent, ResultEvent
 from ciao.sessions import StateStore
 from ciao.transcripts import TranscriptStore
 from ciao.providers.acp.agents import OpencodeAcpProvider
@@ -1290,6 +1290,29 @@ async def test_answering_one_request_hands_the_slot_to_the_next(tmp_path: Path) 
     await pcm.respond_permission(chat_id, request_id=first_id, approved=False, session_id="s1")
     assert await first == _REJECT
     assert pcm._chats[chat_id].pending_permission == ""
+
+
+@pytest.mark.asyncio
+async def test_a_turn_that_ends_without_its_request_clears_the_slot(tmp_path: Path, monkeypatch) -> None:
+    """A closed or paused session cancels its requests without a Stop."""
+    pcm, chat_id, provider, stream = _acp_chat(tmp_path)
+    stream.finish()
+    pcm._broker.clear(chat_id, stream)
+    agents: list[asyncio.Task] = []
+
+    async def run(_chat_id: str, _prompt: str, **_kwargs):
+        agents.append(_agent(provider, "t1"))
+        await _settle()
+        yield provider.events[0]
+        assert pcm._chats[chat_id].pending_permission
+        provider.broker.cancel_all()
+        yield ResultEvent(type="result", result="done", is_error=False)
+
+    monkeypatch.setattr(pcm, "stream_chat", run)
+    pcm.start_stream(chat_id, "go")
+    await asyncio.wait_for(pcm._streaming.drive_task(chat_id), 10)
+    assert pcm._chats[chat_id].pending_permission == ""
+    assert await agents[0] == {"outcome": "cancelled"}
 
 
 @pytest.mark.asyncio
