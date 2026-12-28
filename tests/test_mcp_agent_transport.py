@@ -1596,6 +1596,75 @@ async def test_managed_memory_refuses_ineligible_turns(managed_memory_turn, stat
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("tool", ["execute", "ciaobot_artifact"])
+async def test_managed_artifact_cards_live_and_replayed(managed_memory_turn, tmp_path, tool):
+    from ciao.providers.acp.agents import OPENCODE
+    from ciao.providers.acp.permissions import PermissionBroker
+    from ciao.providers.acp.session import AcpSession, SessionJournal
+    from ciao.web.chat_broker import event_to_json
+    from ciao.web.conversation_events import Conversation
+    from ciao.web.conversation_log import _display_events
+    from ciao.web.routes_api import _collapsed_run
+    from ciao.web.transcript_service import _render_acp_journal
+
+    service, chat, project, stream, _ = managed_memory_turn
+    chat.provider = "opencode"
+    stream.managed_mcp = service.attachment_for_chat(chat, project)
+    token = stream.managed_mcp.bearer
+    assert service.registry.mark_discovered(token)
+    assert service.registry.begin_execution(token, unattended=False)
+    journal = SessionJournal(tmp_path / "session.jsonl")
+    session = AcpSession(SimpleNamespace(alive=True, agent_capabilities={}), OPENCODE,
+                         session_id="s", config_options=[], journal=journal,
+                         broker=PermissionBroker(lambda _: None), managed=True)
+    session._begin_prompt("go")
+    service.registry.watch_artifacts(token, session.artifact_saved)
+    dispatcher = AgentDispatcher(service)
+
+    # One opaque execute can perform several writes before returning any result.
+    if tool == "execute":
+        session.on_update({"sessionUpdate": "tool_call", "toolCallId": "wrapper", "name": tool})
+
+    async def save(action, **args):
+        if tool != "execute":
+            session.on_update({"sessionUpdate": "tool_call", "toolCallId": action, "name": tool,
+                               "rawInput": {"action": action}})
+        _, result = await dispatcher.dispatch(token, "artifact_" + action, args)
+        assert result["ok"], result
+        if tool != "execute":
+            session.on_update({"sessionUpdate": "tool_call_update", "toolCallId": action,
+                               "status": "completed", "rawOutput": {"output": json.dumps(result)}})
+        return result["data"]
+
+    item = await save("create", title="Sales", html="<p>private</p>")
+    target = {"artifact_id": item["id"], "expected_revision": item["revision"], "html": "new"}
+    await save("publish", **target)
+    assert not (await dispatcher.dispatch(token, "artifact_publish", target))[1]["ok"]
+    if tool == "execute":
+        session.on_update({"sessionUpdate": "tool_call_update", "toolCallId": "wrapper",
+                           "status": "completed", "rawOutput": {"output": "done"}})
+    service.registry.end_execution(token)
+    service.registry.artifact_saved(token, "stale", "Wrong turn", "created")
+    conversation = Conversation(chat.chat_id, "run")
+    events = []
+    while not session._queue.empty():
+        events.extend(conversation.publish(event_to_json(session._queue.get_nowait())))
+    events.extend(conversation.publish({"type": "result", "text": "Done"}))
+    compact = _collapsed_run(_display_events(chat.chat_id, events, tmp_path / "log"), chat.chat_id, 0)
+    for stream_events in (events, compact):
+        saves = [e for e in stream_events if e["type"] == "TOOL_CALL_RESULT" and e.get("ciao", {}).get("artifact")]
+        assert len({e["toolCallId"] for e in saves}) == 2
+        assert [e["ciao"]["artifact"] for e in saves] == [
+            {"id": item["id"], "action": verb, "title": "Sales"} for verb in ("created", "edited")]
+    records = [json.loads(line) for line in journal.path.read_text().splitlines()]
+    history = SimpleNamespace(turn_index_base=0, user_turn_images={}, user_turn_timings={},
+                              user_turn_unattended={}, user_turn_origin={})
+    rows = _render_acp_journal(records, history, start_user_idx=0, workspace_root=None, agent_root=None)
+    assert [(r["action"], r["file_path"]) for r in rows if r.get("tool_name") == "_filecard"] == [
+        (verb, f"{item['folder']}/index.html") for verb in ("created", "edited")]
+
+
+@pytest.mark.asyncio
 async def test_artifact_sdk_workspace_revision_and_mode(managed_memory_turn, monkeypatch) -> None:
     from ciao.artifacts import ArtifactStore
 

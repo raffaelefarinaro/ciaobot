@@ -1054,6 +1054,7 @@ class AcpProvider(BaseProvider):
                 try:
                     phase = "prompt"
                     write()
+                    registry.watch_artifacts(attachment.bearer, session.artifact_saved)
                     self._managed_unattended = bool(request.unattended)
                 except BaseException:
                     # A write error need not prove the peer received no bytes.
@@ -1491,6 +1492,8 @@ class AcpProvider(BaseProvider):
             attachment_registry.revoke(attachment.bearer)
             return
         self._late_managed_attachment = attachment
+        if self._session is not None:
+            registry.watch_artifacts(attachment.bearer, self._session.artifact_saved)
 
     def _close_late_managed_turn(self) -> None:
         attachment, self._late_managed_attachment = self._late_managed_attachment, None

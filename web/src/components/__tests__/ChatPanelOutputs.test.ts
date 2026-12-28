@@ -11,6 +11,7 @@ import { defineComponent, h } from 'vue'
 import { routerKey } from 'vue-router'
 import { flushPromises, shallowMount, type VueWrapper } from '@vue/test-utils'
 import { api } from '../../lib/api'
+import { historyRows, type ChatEvent } from '../../lib/agUi'
 import type { ChatInfo, ProjectInfo } from '../../lib/types'
 import { useFileViewerStore } from '../../stores/fileViewer'
 import { useProjectStore } from '../../stores/projects'
@@ -210,6 +211,38 @@ describe('ChatPanel Outputs section', () => {
     const viewer = vi.spyOn(useFileViewerStore(), 'openImage').mockResolvedValue(true)
     await wrapper.get('.chat-rail-file').trigger('click')
     expect(viewer).toHaveBeenCalledWith('Workspace/wide.png', 'chat-1')
+  })
+
+  it('shows a confirmed save in an already-open Files list and only on its own answer', async () => {
+    const { wrapper, store } = await mountPanel()
+    vi.mocked(api.get).mockResolvedValue({ artifacts: [] })
+    const timestamp = '2026-09-20T09:00:00Z'
+    store.messages['chat-1'] = [
+      { role: 'user', content: 'Plan a demo', timestamp },
+      { role: 'assistant', content: 'Here is the plan', timestamp },
+      { role: 'user', content: 'Build it', timestamp },
+    ]
+    await wrapper.get('.work-inspector-trigger').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.chat-rail-file')).toHaveLength(0)
+    // The workspace index predates the save. Neither the wrapper's name nor
+    // the final text identifies a file; only the managed receipt does.
+    const artifact = { id: 'voice', title: 'Voice controls', action: 'created' }
+    store.messages['chat-1'].push(...historyRows([
+      { type: 'RUN_STARTED', threadId: 'chat-1', runId: 'r' },
+      { type: 'TOOL_CALL_START', toolCallId: 'outer', toolCallName: 'execute' },
+      { type: 'TOOL_CALL_END', toolCallId: 'outer' },
+      { type: 'TOOL_CALL_RESULT', toolCallId: 'save', messageId: 'm', content: '', ciao: { artifact } },
+      { type: 'RUN_FINISHED', threadId: 'chat-1', runId: 'r', result: { text: 'Ready' } },
+    ] as ChatEvent[]))
+    await flushPromises()
+    expect(wrapper.findAll('.outputs-summary')).toHaveLength(1)
+    expect(wrapper.get('.outputs-summary').element.closest('.message-wrap')?.textContent).toContain('Ready')
+    await wrapper.get('.outputs-summary').trigger('click')
+    for (const selector of ['.chat-rail-file', '.outputs-list .outputs-link']) {
+      expect(wrapper.findAll(selector)).toHaveLength(1)
+      expect(wrapper.get(selector).text()).toContain('Voice controls')
+    }
   })
 
   it('opens the named artifact in this chat, badges it and keeps one latest revision in Files', async () => {

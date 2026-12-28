@@ -19,6 +19,7 @@ from collections.abc import AsyncGenerator, Callable, Iterator, Mapping, Sequenc
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from acp.exceptions import RequestError
 from acp.schema import (
@@ -55,7 +56,7 @@ from ciao.models import (
 from ciao.os_support.processes import process_table
 from ciao.providers.acp import workflows
 from ciao.providers.acp.connection import SUBAGENT_SESSION_UPDATE, SUBAGENT_UPDATE_KINDS, AcpConnection, PromptWrite
-from ciao.providers.acp.normalize import TurnText, UpdateNormalizer, canonical, chunk_text, result_event
+from ciao.providers.acp.normalize import TurnText, UpdateNormalizer, bounded_text, canonical, chunk_text, result_event
 from ciao.providers.acp.permissions import PermissionBroker, mode_choices, pick_value
 from ciao.providers.acp.shell_liveness import CHECK_INTERVAL_S, ShellLiveness, TrackedShell
 from ciao.providers.acp.shell_output import claude_shell_end, read_tail
@@ -595,6 +596,12 @@ class AcpSession:
                     self._workflows.pop(call_id)
                     self._workflow_progress(self._interrupt_workflow(call_id))
         events = self._normalizer.feed(body)
+        if self._managed:
+            # Direct calls echo the same save. Only the grant reports live
+            # cards; _rebuild still understands historical direct results.
+            for event in events:
+                if isinstance(event, ToolUseEvent):
+                    event.artifact = None
         if self._normalizer.compacted:
             self._normalizer.compacted = False
             events.append(ContextCompactedEvent(type="context_compacted"))
@@ -728,6 +735,16 @@ class AcpSession:
             yield
         finally:
             self._in_setup_rpc = False
+
+    def artifact_saved(self, key: str, title: str, action: str) -> None:
+        """One result per committed save, even when one execute wraps several calls."""
+        if not (self._prompt_active or self._late_open):
+            return
+        event = ToolUseEvent(
+            type="tool_result", tool_name="ciaobot_artifact", tool_use_id=f"artifact:{uuid4().hex}",
+            artifact={"id": key, "title": bounded_text(title, 200).strip(), "action": action},
+        )
+        self._note_update([event], kind="tool_call_update")
 
     def _note_update(self, events: list[StreamEvent], *, kind: str) -> None:
         for event in events:
