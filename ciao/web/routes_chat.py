@@ -203,11 +203,37 @@ def _admit_message(pcm: ProjectChatManager, chat_id: str, msg: dict, send_id: st
 
 async def _attach_streams(websocket: WebSocket, pcm, chat_id: str) -> None:
     broker = getattr(pcm, "_broker", None)
-    if isinstance(broker, ChatStreamBroker):
-        with broker.watch_activity(chat_id) as activity:
-            await _forward_chat(websocket, pcm, chat_id, activity)
-    else:
-        await _forward_chat(websocket, pcm, chat_id, asyncio.Queue())
+    # A sibling task: a request must show while a long turn is being forwarded too.
+    permissions = asyncio.create_task(_forward_permission_state(websocket, pcm, chat_id))
+    try:
+        if isinstance(broker, ChatStreamBroker):
+            with broker.watch_activity(chat_id) as activity:
+                await _forward_chat(websocket, pcm, chat_id, activity)
+        else:
+            await _forward_chat(websocket, pcm, chat_id, asyncio.Queue())
+    finally:
+        permissions.cancel()
+        await asyncio.gather(permissions, return_exceptions=True)
+
+
+async def _forward_permission_state(websocket: WebSocket, pcm, chat_id: str) -> None:
+    """Send the chat's unanswered approvals on connect and whenever they change.
+
+    A request can outlive the stream that announced it, or be settled while no
+    stream runs. Each frame is the complete list, so the client replaces its
+    cards instead of pairing separate shown and resolved events.
+    """
+    sent: tuple[object, ...] | None = None
+    while True:
+        state = pcm.permission_state(chat_id)
+        current = (state["pending_permission"], *(request["request_id"] for request in state["requests"]))
+        if current != sent:
+            sent = current
+            try:
+                await websocket.send_json(control({"type": "permission_state", **state}))
+            except (WebSocketDisconnect, RuntimeError):
+                return
+        await asyncio.sleep(_ATTACH_POLL_SECONDS)
 
 
 async def _forward_chat(websocket: WebSocket, pcm, chat_id: str, activity: asyncio.Queue[ChatStream]) -> None:

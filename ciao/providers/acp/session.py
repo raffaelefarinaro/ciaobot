@@ -1435,8 +1435,21 @@ class AcpSession:
                 # task-notification result lands inside the person's turn.
                 self._late_substantive = False
             self._close_late()
+        self._carry_permission_requests()
         self._journal.user(display)
         self._text = TurnText()
+
+    def _carry_permission_requests(self) -> None:
+        """Hand this turn the approvals queued while it started: nothing else reads the late queue until it ends."""
+        kept: list[StreamEvent | _IdleCheckpoint | None] = []
+        while not self._late_queue.empty():
+            event = self._late_queue.get_nowait()
+            if isinstance(event, PermissionRequestEvent) and self._broker.has(event.request_id):
+                self._queue.put_nowait(event)
+            else:
+                kept.append(event)
+        for event in kept:
+            self._late_queue.put_nowait(event)
 
     async def _requeue(self, incoming: asyncio.Task[StreamEvent]) -> None:
         if not incoming.done():

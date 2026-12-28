@@ -52,6 +52,7 @@ import type {
   InAppToast,
   PackageStatus,
   PendingPermission,
+  PermissionRequestPayload,
   RuntimeProvider,
   ClaudeTrimOption,
   WorkspaceInfo,
@@ -646,6 +647,11 @@ export const useProjectStore = defineStore('projects', () => {
   // renders Approve/Deny buttons for each entry; clicking sends a
   // `permission_response` on the per-chat WS and waits for the provider ack.
   const pendingPermissions = ref<Record<string, PendingPermission[]>>({})
+  // Requests this chat's open socket says are still waiting. A chat read can be
+  // older than the request, so it must not remove these cards.
+  const livePermissionIds = new Map<string, Set<string>>()
+  // Requests a turn's stream already announced with an activity line.
+  const announcedPermissions = new Set<string>()
   type PermissionResponse = {
     requestId: string
     sessionId: string
@@ -910,14 +916,14 @@ export const useProjectStore = defineStore('projects', () => {
       && Boolean(permission.session_id)
       && permission.session_id !== sessionId
     ))
+    // One submission is tracked per chat; it may belong to another card.
+    const ownsSubmission = submission?.requestId === requestId
     if (
       conflicting
-      || (submission && (
-        submission.requestId !== requestId
-        || (sessionId && submission.sessionId && submission.sessionId !== sessionId)
-      ))
+      || (ownsSubmission && sessionId && submission.sessionId && submission.sessionId !== sessionId)
     ) return
 
+    livePermissionIds.get(chatId)?.delete(requestId)
     if (list) {
       const next = list.filter(permission => !(
         permission.request_id === requestId
@@ -926,12 +932,10 @@ export const useProjectStore = defineStore('projects', () => {
       if (next.length) pendingPermissions.value[chatId] = next
       else delete pendingPermissions.value[chatId]
     }
-    if (!submission || submission.requestId === requestId) {
-      delete permissionSubmissions.value[chatId]
-    }
+    if (ownsSubmission) delete permissionSubmissions.value[chatId]
     const effectiveSession = sessionId
       || matching?.session_id
-      || submission?.sessionId
+      || (ownsSubmission ? submission.sessionId : '')
       || ''
     clearResponseTimer(
       permissionSubmissionTimers,
@@ -1091,7 +1095,9 @@ export const useProjectStore = defineStore('projects', () => {
         && Object.prototype.hasOwnProperty.call(chat, 'pending_permission')
         && pendingPermissions.value[chatId]?.length
       ) {
-        delete pendingPermissions.value[chatId]
+        const live = pendingPermissions.value[chatId].filter(p => livePermissionIds.get(chatId)?.has(p.request_id))
+        if (live.length) pendingPermissions.value[chatId] = live
+        else delete pendingPermissions.value[chatId]
       }
       return
     }
@@ -1116,6 +1122,50 @@ export const useProjectStore = defineStore('projects', () => {
         received_at: Date.now(),
       },
     ]
+  }
+
+  function pendingPermissionCard(request: PermissionRequestPayload): PendingPermission {
+    return {
+      request_id: request.request_id,
+      session_id: request.session_id,
+      tool_name: request.tool_name,
+      tool_input: request.tool_input || '',
+      shell_command: request.shell_command === true,
+      shell_cwd: request.shell_cwd,
+      message: request.message,
+      received_at: Date.now(),
+    }
+  }
+
+  function storedPermissionId(stored: string): string {
+    try {
+      return String((JSON.parse(stored || '{}') as { request_id?: string }).request_id || '')
+    } catch {
+      return ''
+    }
+  }
+
+  // The socket's complete list wins over anything drawn from streams or chat
+  // reads: missing cards appear, settled ones go, and a dead request that only
+  // the persisted slot remembers is rebuilt from it.
+  function applyPermissionState(chatId: string, requests: PermissionRequestPayload[], stored: string) {
+    const waiting = new Set(requests.map(request => request.request_id))
+    const chat = chats.value.find(c => c.chat_id === chatId)
+    if (chat) chat.pending_permission = stored
+    const storedId = storedPermissionId(stored)
+    const submission = permissionSubmissions.value[chatId]
+    for (const card of [...(pendingPermissions.value[chatId] || [])]) {
+      // An answer in flight is settled by its own result, which may carry a warning.
+      const answering = submission?.pending && submission.requestId === card.request_id
+      if (!waiting.has(card.request_id) && card.request_id !== storedId && !answering) {
+        clearPermission(chatId, card.request_id, card.session_id)
+      }
+    }
+    livePermissionIds.set(chatId, waiting)
+    const shown = pendingPermissions.value[chatId] || []
+    const added = requests.filter(request => !shown.some(card => card.request_id === request.request_id))
+    if (added.length) pendingPermissions.value[chatId] = [...shown, ...added.map(pendingPermissionCard)]
+    if (stored) rebuildPendingPermission(chatId)
   }
   const eventsSocket = ref<WebSocket | null>(null)
   const awaitingActivitySnapshot = ref(false)
@@ -4967,6 +5017,7 @@ export const useProjectStore = defineStore('projects', () => {
         openChats.value.delete(chatId)
         releaseFrames(chatId)
         delete sockets.value[chatId]
+        livePermissionIds.delete(chatId)
         delete lastChatFrameAt[chatId]
         // The answer may have reached the server just before the socket died.
         // Keep the complete frame so onopen can retry it instead of silently
@@ -5262,6 +5313,7 @@ export const useProjectStore = defineStore('projects', () => {
       intentionalCloses.add(ws)
       ws.close()
       delete sockets.value[chatId]
+      livePermissionIds.delete(chatId)
     }
   }
 
@@ -7250,7 +7302,11 @@ export const useProjectStore = defineStore('projects', () => {
             const submission = permissionSubmissions.value[chatId]
             const matches = submission?.requestId === event.request_id
               && (!event.session_id || !submission.sessionId || submission.sessionId === event.session_id)
-            if (!matches || !submission) break
+            if (!matches || !submission) {
+              // Two cards answered in a row: the tracked submission is the other one's.
+              if (event.ok) clearPermission(chatId, event.request_id, event.session_id)
+              break
+            }
             const responseSession = event.session_id || submission.sessionId
             queuedPermissionResponses.delete(
               responseKey(chatId, event.request_id, responseSession),
@@ -7299,6 +7355,11 @@ export const useProjectStore = defineStore('projects', () => {
             break
           }
 
+          case 'ciao.permission_state': {
+            applyPermissionState(chatId, frame.value.requests, frame.value.pending_permission)
+            break
+          }
+
           case 'ciao.permission_request': {
             const event = frame.value
             const list = pendingPermissions.value[chatId] || []
@@ -7306,25 +7367,18 @@ export const useProjectStore = defineStore('projects', () => {
               permission.request_id === event.request_id
               && (!event.session_id || !permission.session_id || permission.session_id === event.session_id),
             )
-            if (existing) break
+            // The state frame can draw the card first; the line and the nudge still belong to this one.
+            const announcement = responseKey(chatId, event.request_id, event.session_id || '')
+            if (existing && announcedPermissions.has(announcement)) break
+            announcedPermissions.add(announcement)
+            // Once the list has arrived it alone says what is live: a delayed event can be for a settled request.
+            if (!livePermissionIds.has(chatId)) livePermissionIds.set(chatId, new Set([event.request_id]))
             // Auto mode classifier escalated: model wants to run a tool, pop the
             // Approve/Deny bubble. Keep a visible timeline line too so the user
             // sees the context even if they dismiss the buttons by scrolling.
             _commitStreamingTextToTimeline(chatId)
             _pushToolLine(chatId, permissionActivityLine(event.tool_name, event.message))
-            pendingPermissions.value[chatId] = [
-              ...list,
-              {
-                request_id: event.request_id,
-                session_id: event.session_id,
-                tool_name: event.tool_name,
-                tool_input: event.tool_input || '',
-                shell_command: event.shell_command === true,
-                shell_cwd: event.shell_cwd,
-                message: event.message,
-                received_at: Date.now(),
-              },
-            ]
+            if (!existing) pendingPermissions.value[chatId] = [...list, pendingPermissionCard(event)]
             // If the window is backgrounded, nudge the user via an in-app toast.
             // The server ships a push notification too (routed separately through
             // the service-worker); this toast covers the tab-visible case. A memory

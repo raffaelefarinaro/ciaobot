@@ -33,6 +33,7 @@ from ciao.models import (
     COMPACT_COMMAND,
     AgentRequest,
     ManagedMcpAttachment,
+    PermissionRequestEvent,
     PromptNotStartedEvent,
     ResultEvent,
     StreamEvent,
@@ -1575,6 +1576,10 @@ class AcpProvider(BaseProvider):
     def has_permission_request(self, request_id: str, session_id: str = "") -> bool:
         broker = self._broker
         return broker is not None and broker.has(request_id, session_id)
+
+    def pending_permission_requests(self) -> list[PermissionRequestEvent]:
+        broker = self._broker
+        return broker.pending_events() if broker is not None else []
 
     def permission_request_session(self, request_id: str) -> str:
         broker = self._broker

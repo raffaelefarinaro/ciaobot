@@ -305,7 +305,8 @@ async def test_start_stream_keeps_a_permission_held_by_a_live_provider(
     tmp_path: Path,
 ) -> None:
     manager, chat = _chat_with_permission(tmp_path)
-    manager._providers[chat.chat_id] = SimpleNamespace(provider=object())  # type: ignore[assignment]
+    manager._providers[chat.chat_id] = SimpleNamespace(
+        provider=SimpleNamespace(has_permission_request=lambda *_a: True))  # type: ignore[assignment]
     _install_fake_drive(manager, chat)
     stream = manager.start_stream(chat.chat_id, "hello")
     assert stream is not None

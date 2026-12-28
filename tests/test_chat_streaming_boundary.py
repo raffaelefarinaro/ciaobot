@@ -300,6 +300,9 @@ class _DriveHost:
         del reason
         self.saves += 1
 
+    def _drop_cancelled_permission(self, chat_id: str) -> None:
+        del chat_id
+
     def _notify_permission(self, chat_id: str, event: PermissionRequestEvent) -> None:
         del chat_id
         self.chat.pending_permission = json.dumps({
@@ -2049,6 +2052,35 @@ async def test_a_drain_under_a_foreground_owner_has_no_side_effects_unless_cance
         await asyncio.wait_for(drain_task, 5)
         _assert_drain_left_no_trace(manager, chat, seen)
         assert manager._broker.get(chat.chat_id) is foreground
+    finally:
+        manager._broker.clear(chat.chat_id, foreground)
+        await _join(drain_task)
+
+
+async def test_a_superseded_drain_hands_an_approval_to_the_foreground_turn(admission_case, monkeypatch):
+    manager, chat, _ = admission_case
+
+    async def script(release):
+        await release.wait()
+        yield PermissionRequestEvent(
+            type="permission_request", message="Bash", tool_name="Bash", tool_input="make",
+            shell_command=True, request_id="req-1", session_id="sess-drain",
+        )
+
+    service, release, seen = _drain_case(manager, chat, monkeypatch, script)
+    service.provider = SimpleNamespace(  # The agent still waits.
+        has_permission_request=lambda *_a: True, pending_permission_requests=lambda: [], current_session_id="sess-drain")
+    manager._streaming.start_between_turns_drain(chat.chat_id, chat.project_id)
+    drain_task = manager._between_turn_drains[chat.chat_id]
+    await _ticks()
+    foreground = ChatStream(prompt_text="live")
+    manager._broker.register(chat.chat_id, foreground)
+    try:
+        release.set()
+        await asyncio.wait_for(drain_task, 5)
+        assert manager._broker.get(chat.chat_id) is foreground
+        assert "req-1" in chat.pending_permission
+        assert [e["request_id"] for e in foreground.buffered_events() if e.get("type") == "permission_request"] == ["req-1"]
     finally:
         manager._broker.clear(chat.chat_id, foreground)
         await _join(drain_task)

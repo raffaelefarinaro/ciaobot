@@ -386,6 +386,7 @@ from ciao.web.chat_broker import (
     EventsHub,
     TurnReference,
     edit_pending_list,
+    event_to_json,
     excludes_queue_evidence,
     public_queue,
     queued_prompt_parts,
@@ -12175,23 +12176,8 @@ class ProjectChatManager:
     async def _drain_between_turns(self, chat_id: str, project_id: str) -> None:
         await self._streaming.drain_between_turns(chat_id, project_id)
 
-    def _notify_permission(
-        self, chat_id: str, event: PermissionRequestEvent
-    ) -> None:
-        """Persist the pending approval and fire the push callback, if any.
-
-        Persisting onto the chat (mirroring `pending_question`) is what lets
-        the PWA's attention state — home banner, sidebar dot, menu bar — see a
-        chat blocked on Approve/Deny even when it isn't the foreground chat
-        receiving the live WS stream; before this the prompt only reached the
-        OS push and the open ChatPanel's ephemeral `pendingPermissions`. A
-        shell request stores only an attention marker; the full prompt stays
-        in the current stream's in-memory replay buffer.
-
-        Callback errors are swallowed: a broken push subscription or a transient
-        send failure must never kill the turn (the user can still answer via
-        the in-app bubble on their current device).
-        """
+    def _store_pending_permission(self, chat_id: str, event: PermissionRequestEvent) -> None:
+        """Persist the unanswered request on the chat. A shell request stores only a marker."""
         chat = self._chats.get(chat_id)
         if chat is not None:
             provider_service = self._providers.get(chat_id)
@@ -12224,6 +12210,26 @@ class ProjectChatManager:
                 chat.pending_permission = payload
                 self._save()
                 self._publish_result_pending(chat_id)
+
+    def _notify_permission(
+        self, chat_id: str, event: PermissionRequestEvent
+    ) -> None:
+        """Persist the pending approval and fire the push callback, if any.
+
+        Persisting onto the chat (mirroring `pending_question`) is what lets
+        the PWA's attention state — home banner, sidebar dot, menu bar — see a
+        chat blocked on Approve/Deny even when it isn't the foreground chat
+        receiving the live WS stream; before this the prompt only reached the
+        OS push and the open ChatPanel's ephemeral `pendingPermissions`. A
+        shell request stores only an attention marker; the provider keeps the
+        full prompt in memory, and each chat socket reads it from there.
+
+        Callback errors are swallowed: a broken push subscription or a transient
+        send failure must never kill the turn (the user can still answer via
+        the in-app bubble on their current device).
+        """
+        chat = self._chats.get(chat_id)
+        self._store_pending_permission(chat_id, event)
         if chat is not None and self._is_memory_pass(chat):
             # Keep the persisted card and the turn's lifecycle state; only the
             # external notification is silent. The owner reaches the pass from
@@ -12380,8 +12386,13 @@ class ProjectChatManager:
             session_matches = not session_id or not stored_session or stored_session == session_id
             if request_matches and session_matches:
                 chat.pending_permission = ""
-                self._save()
-                self._publish_result_pending(chat_id)
+                # One slot, several requests: the next unanswered one takes it over.
+                waiting = self.pending_permission_requests(chat_id)
+                if waiting:
+                    self._store_pending_permission(chat_id, waiting[0])
+                else:
+                    self._save()
+                    self._publish_result_pending(chat_id)
                 cleared = True
         self._release_shell_finished_waiting(chat_id)
         stream = self._broker.get(chat_id)
@@ -12390,6 +12401,39 @@ class ProjectChatManager:
         if cleared and _has_running_loop():
             asyncio.get_running_loop().call_soon(self._resume_background_followups, chat_id)
         return cleared
+
+    def pending_permission_requests(self, chat_id: str) -> list[PermissionRequestEvent]:
+        """The approvals this chat's live provider still waits for, whichever stream announced them."""
+        service = self._providers.get(chat_id)
+        provider = service.provider if service is not None else None
+        return provider.pending_permission_requests() if provider is not None else []
+
+    def permission_state(self, chat_id: str) -> dict[str, Any]:
+        """Every live approval in full, plus the persisted slot, as one snapshot for a chat socket."""
+        chat = self._chats.get(chat_id)
+        payloads = (event_to_json(request) for request in self.pending_permission_requests(chat_id))
+        return {
+            "requests": [
+                {key: value for key, value in payload.items() if key != "type"} for payload in payloads if payload
+            ],
+            "pending_permission": chat.pending_permission if chat is not None else "",
+        }
+
+    def _permission_is_waiting(self, chat_id: str, event: PermissionRequestEvent) -> bool:
+        """False once a queued request was answered or cancelled before a drain read it."""
+        service = self._providers.get(chat_id)
+        provider = service.provider if service is not None else None
+        return self._provider_holds_permission(provider, event.request_id, event.session_id)
+
+    def _drop_cancelled_permission(self, chat_id: str) -> None:
+        """Clear the persisted slot when the live provider no longer waits on the request it names."""
+        chat, service = self._chats.get(chat_id), self._providers.get(chat_id)
+        if chat is None or not chat.pending_permission or service is None:
+            return
+        stored = self._pending_response_record(chat.pending_permission)
+        request_id, session_id = str(stored.get("request_id") or ""), str(stored.get("session_id") or "")
+        if request_id and not self._provider_holds_permission(service.provider, request_id, session_id):
+            self._clear_permission_state(chat_id, request_id, session_id)
 
     @staticmethod
     def _provider_holds_permission(
@@ -12778,6 +12822,13 @@ class ProjectChatManager:
         self._publish_result_pending(chat_id)
 
     async def stop_chat(self, chat_id: str) -> bool:
+        """Stop the chat's in-flight turn and drop the approval it cancelled."""
+        try:
+            return await self._stop_chat(chat_id)
+        finally:
+            self._drop_cancelled_permission(chat_id)
+
+    async def _stop_chat(self, chat_id: str) -> bool:
         """Stop the chat's in-flight turn.
 
         Stop holds the whole queue: the drive loop parks every queued follow-up

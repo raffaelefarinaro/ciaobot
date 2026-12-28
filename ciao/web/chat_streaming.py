@@ -257,6 +257,10 @@ class ChatStreamingHost(Protocol):
         self, chat_id: str, event: PermissionRequestEvent
     ) -> None: ...
 
+    def _permission_is_waiting(self, chat_id: str, event: PermissionRequestEvent) -> bool: ...
+
+    def _drop_cancelled_permission(self, chat_id: str) -> None: ...
+
     def _clear_permission_state(
         self, chat_id: str, request_id: str, session_id: str = ""
     ) -> bool: ...
@@ -1672,6 +1676,11 @@ class ChatStreaming:
                 stream.completed_execution = completed_execution
             stream.finish()
             self._host._broker.clear(chat_id, stream)
+            # A session that closed or paused mid-turn cancelled its requests; the slot must not outlive them.
+            try:
+                self._host._drop_cancelled_permission(chat_id)
+            except OSError:
+                logger.exception("chat registry save failed at turn end for %s", chat_id)
             if (suggestion_project is not None and chat_meta is not None
                     and self._host._projects.get(chat_meta.project_id) is suggestion_project
                     and snippet_saved_on is chat_meta and not stream.user_stopped
@@ -2757,6 +2766,9 @@ class ChatStreaming:
                         chat_id, event.request_id, event.session_id
                     )
                     continue
+                if isinstance(event, PermissionRequestEvent) and not self._host._permission_is_waiting(chat_id, event):
+                    # Answered on its card, or cancelled, while the event was queued.
+                    continue
                 if isinstance(event, WakeNoticeEvent):
                     # A claimed notice: its card goes out right before the continuation's reply.
                     pending_echo = event.text
@@ -2769,6 +2781,12 @@ class ChatStreaming:
                     drain_task is not None and drain_task.cancelling() > 0
                 ) or (owner is not None and not owner.background):
                     superseded = True
+                    if isinstance(event, PermissionRequestEvent):
+                        # The queue gave the request up already and its agent still waits.
+                        self._host._notify_permission(chat_id, event)
+                        request = event_to_json(event)
+                        if owner is not None and request is not None:
+                            owner.publish(request)
                     # The claim stays with the chat; its card waits for the next drain (not lost).
                     if pending_echo is not None:
                         self._host._keep_unsent_echo(chat_id, pending_echo)

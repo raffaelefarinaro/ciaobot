@@ -796,6 +796,13 @@ export function conversationReducer({
   let activityRevision: string | undefined
   let previousWasCompaction = false
   function reduce(chatId: string, frame: ChatEvent) {
+    // The approval list belongs to the socket, not to a run. The engine sends
+    // it once per change, so a completed run's replay must not drop it, and it
+    // must not reset the text kept across a reconnect.
+    if (frame.type === 'CUSTOM' && frame.name === 'ciao.permission_state') {
+      effects?.control(chatId, frame)
+      return
+    }
     if (frame.type === 'RUN_STARTED') currentRun = frame.runId
     // RUN_ERROR has no runId on the wire. Pair it with RUN_STARTED, except
     // for out-of-band send rejections, which never end the foreground turn.
