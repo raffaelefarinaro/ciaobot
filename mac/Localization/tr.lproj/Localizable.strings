@@ -6,6 +6,7 @@
 "1 more file" = "1 dosya daha";
 "1 more item" = "1 öğe daha";
 "1 needs you" = "1 seni bekliyor";
+"30-day avg." = "30 gün ort.";
 "A Ciaobot 1.10 update is not finished" = "Bir Ciaobot 1.10 güncellemesi tamamlanmadı";
 "Action" = "İşlem";
 "Activity unavailable" = "Etkinlik bilgisi yok";
@@ -49,6 +50,8 @@
 "Chat status unavailable" = "Sohbet durumu bilinmiyor";
 "Chat" = "Sohbet";
 "Chats and schedules on this Mac stop until you start it again." = "Yeniden başlatana kadar bu Mac’teki sohbetler ve zamanlamalar durur.";
+"Chats archived" = "Arşivlenen sohbetler";
+"Chats opened" = "Açılan sohbetler";
 "Chats or background work are still running and will be interrupted." = "Hâlâ süren sohbetler veya arka plan işleri var; bunlar kesilecek.";
 "Chats show here when it's back." = "Sunucu geri gelince sohbetler burada görünür.";
 "Chats that need you, are working, or have new results." = "Seni bekleyen, çalışan veya yeni sonucu olan sohbetler.";
@@ -71,6 +74,7 @@
 "Ciaobot Quick Action" = "Ciaobot hızlı işlemi";
 "Ciaobot Server" = "Ciaobot sunucusu";
 "Ciaobot Tasks" = "Ciaobot görevleri";
+"Ciaobot Usage" = "Ciaobot kullanımı";
 "Ciaobot can't read this kind of item." = "Ciaobot bu tür öğeleri okuyamıyor.";
 "Ciaobot can’t upgrade this installation yet" = "Ciaobot bu kurulumu henüz yükseltemiyor";
 "Ciaobot could not be moved in just now" = "Ciaobot şu anda taşınamadı";
@@ -233,6 +237,7 @@
 "Manage server order" = "Sunucu sırasını yönet";
 "Manage servers" = "Sunucuları yönet";
 "Message" = "Mesaj";
+"Messages sent" = "Gönderilen mesajlar";
 "Mobile app" = "Mobil uygulama";
 "Move Ciaobot into the app now?" = "Ciaobot şimdi uygulamaya taşınsın mı?";
 "Move Now" = "Şimdi taşı";
@@ -331,6 +336,7 @@
 "Prevent idle sleep while Ciaobot runs, even on battery. The display can still turn off." = "Ciaobot çalışırken, pil gücünde bile, boştayken uykuya geçmeyi önler. Ekran yine de kapanabilir.";
 "Project {name}" = "Proje: {name}";
 "Project" = "Proje";
+"Projects worked on" = "Üzerinde çalışılan projeler";
 "Quick Action" = "Hızlı işlem";
 "Quick Actions" = "Hızlı işlemler";
 "Quit Ciaobot" = "Ciaobot’tan çık";
@@ -392,6 +398,7 @@
 "Sign in to see activity" = "Etkinliği görmek için oturum aç";
 "Sign in to see chats" = "Sohbetleri görmek için oturum aç";
 "Sign in to see tasks" = "Görevleri görmek için oturum aç";
+"Sign in to see usage" = "Kullanımı görmek için giriş yapın";
 "Sign in to this server in the Ciaobot app first." = "Önce Ciaobot uygulamasında bu sunucuda oturum aç.";
 "Sign in to {server} in Ciaobot." = "Ciaobot’ta oturum aç: {server}.";
 "Sign in to {server} in the Ciaobot app first." = "Önce Ciaobot uygulamasında oturum aç: {server}.";
@@ -434,6 +441,7 @@
 "Taking a while? Check that this phone is on the same network as the computer." = "Uzun mu sürüyor? Telefonun bilgisayarla aynı ağda olduğunu kontrol et.";
 "Task board unavailable" = "Görev panosu kullanılamıyor";
 "Task board, {n} in progress" = "Görev panosu, {n} devam ediyor";
+"Tasks completed" = "Tamamlanan görevler";
 "Tasks" = "Görevler";
 "That QR code isn't a Ciaobot address. Use the QR code in Settings → Devices." = "Bu QR kodu bir Ciaobot adresi değil. Ayarlar → Cihazlar bölümündeki QR kodunu kullan.";
 "That server has no projects yet." = "O sunucuda henüz proje yok.";
@@ -506,6 +514,8 @@
 "This will interrupt {n} active chats." = "{n} etkin sohbet kesilecek.";
 "To do" = "Yapılacak";
 "To start fresh instead, uninstall the old Ciaobot first, then use Ciaobot on This Mac." = "Sıfırdan başlamak için önce eski Ciaobot’u kaldır, ardından “Ciaobot’u bu Mac’te kullan” seçeneğini kullan.";
+"Today" = "Bugün";
+"Today's activity in a workspace." = "Bir çalışma alanındaki bugünkü etkinlik.";
 "Travel" = "Seyahat";
 "Tries the engine again." = "Motoru yeniden dener.";
 "Try Again" = "Tekrar dene";
@@ -531,6 +541,8 @@
 "Upgrade Ciaobot on this Mac?" = "Bu Mac’teki Ciaobot yükseltilsin mi?";
 "Upgrade Ciaobot {version}?" = "Ciaobot {version} yükseltilsin mi?";
 "Upgrade now" = "Şimdi yükselt";
+"Usage unavailable" = "Kullanım bilgisi alınamıyor";
+"Usage" = "Kullanım";
 "Use Ciaobot on This Mac to retry after resolving the issue. If it persists, contact support." = "Sorunu çözdükten sonra yeniden denemek için “Ciaobot’u bu Mac’te kullan” seçeneğini kullan. Sorun sürerse destekle iletişime geç.";
 "Use Ciaobot on This Mac to try again." = "Yeniden denemek için “Ciaobot’u bu Mac’te kullan” seçeneğini kullan.";
 "Use Ciaobot on This Mac" = "Ciaobot’u bu Mac’te kullan";
@@ -552,7 +564,6 @@
 "What should Ciaobot do?" = "Ciaobot ne yapsın?";
 "Widget Workspace" = "Araç takımı çalışma alanı";
 "Widget server" = "Araç takımı sunucusu";
-"Widget task board" = "Araç takımı görev panosu";
 "Work" = "İş";
 "Working status connecting…" = "Çalışma durumuna bağlanılıyor…";
 "Working status unavailable — sign in" = "Çalışma durumu bilinmiyor — oturum aç";

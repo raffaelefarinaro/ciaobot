@@ -45,6 +45,6 @@ enum BackgroundRefresh {
         }
         seen = current
         defaults.set(Array(seen), forKey: seenKey)
-        await MainActor.run { WidgetReloads.reloadNow(WidgetSnapshot.kind, TaskGlance.kind) }
+        await MainActor.run { WidgetReloads.reloadNow(WidgetSnapshot.kind, TaskGlance.kind, UsageGlance.kind) }
     }
 }

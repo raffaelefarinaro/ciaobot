@@ -6,6 +6,7 @@
 "1 more file" = "1 altro file";
 "1 more item" = "1 altro elemento";
 "1 needs you" = "1 da vedere";
+"30-day avg." = "Media 30 gg";
 "A Ciaobot 1.10 update is not finished" = "Un aggiornamento di Ciaobot 1.10 non è terminato";
 "Action" = "Azione";
 "Activity unavailable" = "Attività recente non disponibile";
@@ -49,6 +50,8 @@
 "Chat status unavailable" = "Stato delle chat non disponibile";
 "Chat" = "Chat";
 "Chats and schedules on this Mac stop until you start it again." = "Le chat e le pianificazioni su questo Mac si fermano finché non lo riavvii.";
+"Chats archived" = "Chat archiviate";
+"Chats opened" = "Chat aperte";
 "Chats or background work are still running and will be interrupted." = "Alcune chat o attività in background sono ancora in corso e verranno interrotte.";
 "Chats show here when it's back." = "Le chat torneranno qui appena sarà disponibile.";
 "Chats that need you, are working, or have new results." = "Chat che richiedono la tua attenzione, sono in corso o hanno nuovi risultati.";
@@ -71,6 +74,7 @@
 "Ciaobot Quick Action" = "Azione rapida di Ciaobot";
 "Ciaobot Server" = "Server Ciaobot";
 "Ciaobot Tasks" = "Attività di Ciaobot";
+"Ciaobot Usage" = "Utilizzo di Ciaobot";
 "Ciaobot can't read this kind of item." = "Ciaobot non può leggere questo tipo di elemento.";
 "Ciaobot can’t upgrade this installation yet" = "Ciaobot non può ancora aggiornare questa installazione";
 "Ciaobot could not be moved in just now" = "Non è stato possibile spostare Ciaobot nell’app";
@@ -233,6 +237,7 @@
 "Manage server order" = "Gestisci l’ordine dei server";
 "Manage servers" = "Gestisci server";
 "Message" = "Messaggio";
+"Messages sent" = "Messaggi inviati";
 "Mobile app" = "App mobile";
 "Move Ciaobot into the app now?" = "Spostare ora Ciaobot nell’app?";
 "Move Now" = "Sposta ora";
@@ -331,6 +336,7 @@
 "Prevent idle sleep while Ciaobot runs, even on battery. The display can still turn off." = "Impedisce lo stop per inattività mentre Ciaobot è in funzione, anche a batteria. Il monitor può comunque spegnersi.";
 "Project {name}" = "Progetto {name}";
 "Project" = "Progetto";
+"Projects worked on" = "Progetti attivi";
 "Quick Action" = "Azione rapida";
 "Quick Actions" = "Azioni rapide";
 "Quit Ciaobot" = "Esci da Ciaobot";
@@ -392,6 +398,7 @@
 "Sign in to see activity" = "Accedi per vedere l’attività recente";
 "Sign in to see chats" = "Accedi per vedere le chat";
 "Sign in to see tasks" = "Accedi per vedere le attività";
+"Sign in to see usage" = "Accedi per vedere l’utilizzo";
 "Sign in to this server in the Ciaobot app first." = "Prima accedi a questo server nell’app Ciaobot.";
 "Sign in to {server} in Ciaobot." = "Accedi a {server} in Ciaobot.";
 "Sign in to {server} in the Ciaobot app first." = "Prima accedi a {server} nell’app Ciaobot.";
@@ -434,6 +441,7 @@
 "Taking a while? Check that this phone is on the same network as the computer." = "Ci mette troppo? Verifica che il telefono sia sulla stessa rete del computer.";
 "Task board unavailable" = "Bacheca attività non disponibile";
 "Task board, {n} in progress" = "Bacheca attività, {n} in corso";
+"Tasks completed" = "Attività completate";
 "Tasks" = "Attività";
 "That QR code isn't a Ciaobot address. Use the QR code in Settings → Devices." = "Questo codice QR non è un indirizzo Ciaobot. Usa quello in Impostazioni → Dispositivi.";
 "That server has no projects yet." = "Quel server non ha ancora progetti.";
@@ -506,6 +514,8 @@
 "This will interrupt {n} active chats." = "Verranno interrotte {n} chat attive.";
 "To do" = "Da fare";
 "To start fresh instead, uninstall the old Ciaobot first, then use Ciaobot on This Mac." = "Per ricominciare da zero, disinstalla prima il vecchio Ciaobot, poi scegli “Usa Ciaobot su questo Mac”.";
+"Today" = "Oggi";
+"Today's activity in a workspace." = "L’attività di oggi in uno spazio di lavoro.";
 "Travel" = "Viaggi";
 "Tries the engine again." = "Riprova ad avviare il motore.";
 "Try Again" = "Riprova";
@@ -531,6 +541,8 @@
 "Upgrade Ciaobot on this Mac?" = "Aggiornare Ciaobot su questo Mac?";
 "Upgrade Ciaobot {version}?" = "Aggiornare Ciaobot {version}?";
 "Upgrade now" = "Aggiorna ora";
+"Usage unavailable" = "Dati di utilizzo non disponibili";
+"Usage" = "Utilizzo";
 "Use Ciaobot on This Mac to retry after resolving the issue. If it persists, contact support." = "Dopo aver risolto il problema, scegli “Usa Ciaobot su questo Mac” per riprovare. Se persiste, contatta l’assistenza.";
 "Use Ciaobot on This Mac to try again." = "Scegli “Usa Ciaobot su questo Mac” per riprovare.";
 "Use Ciaobot on This Mac" = "Usa Ciaobot su questo Mac";
@@ -552,7 +564,6 @@
 "What should Ciaobot do?" = "Cosa deve fare Ciaobot?";
 "Widget Workspace" = "Area di lavoro del widget";
 "Widget server" = "Server del widget";
-"Widget task board" = "Bacheca attività del widget";
 "Work" = "Lavoro";
 "Working status connecting…" = "Connessione allo stato di lavoro…";
 "Working status unavailable — sign in" = "Stato di lavoro non disponibile — accedi";

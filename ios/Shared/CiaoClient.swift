@@ -34,6 +34,16 @@ struct CiaoClient {
         try await get("/api/menubar-chats", query: [URLQueryItem(name: "limit", value: String(limit)), URLQueryItem(name: "widget", value: "1")])
     }
 
+    func usageGlance(workspace: String?) async throws -> (UsageGlance, String?) {
+        let choices = try await workspaces()
+        guard let choice = choices.first(where: { workspace == nil || $0.name == workspace }) else {
+            throw CiaoClientError.invalidResponse
+        }
+        let usage: UsageGlance = try await get("/api/stats", query: UsageGlance.query(choice.name))
+        guard usage.workspace == choice.name else { throw CiaoClientError.invalidResponse }
+        return (usage, choice.color)
+    }
+
     func taskGlance(workspace: String?) async throws -> TaskGlance {
         let projects = try await projects()
         guard let name = workspace ?? projects.first(where: { $0.isAuto && !$0.isSystem })?.workspace ?? projects.first?.workspace else { throw CiaoClientError.invalidResponse }

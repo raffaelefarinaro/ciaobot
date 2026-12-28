@@ -10,6 +10,14 @@ struct WidgetPreviewView: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 18) {
+                if UserDefaults.standard.bool(forKey: "CiaobotDebugUsage") {
+                    HStack(spacing: 18) {
+                        usage(.systemSmall, scheme: .light)
+                        usage(.systemSmall, scheme: .dark)
+                    }
+                    usage(.systemMedium, scheme: .dark)
+                    usage(.systemLarge, scheme: .light)
+                }
                 HStack(spacing: 18) {
                     quickActions(.light)
                     quickActions(.dark)
@@ -29,6 +37,14 @@ struct WidgetPreviewView: View {
             .frame(maxWidth: .infinity)
         }
         .background(LinearGradient(colors: [Color(hex: "#3B3524"), Color(hex: "#1D2433")], startPoint: .top, endPoint: .bottom).ignoresSafeArea())
+    }
+
+    private func usage(_ family: WidgetFamily, scheme: ColorScheme) -> some View {
+        UsageGlanceView(.example, source: "Mac mini", color: "blue", message: "", familyOverride: family)
+            .padding(16)
+            .frame(width: family == .systemSmall ? 170 : 364, height: family == .systemLarge ? 382 : 170)
+            .background(Color("CanvasColor"), in: RoundedRectangle(cornerRadius: 22))
+            .environment(\.colorScheme, scheme)
     }
 
     private func quickActions(_ scheme: ColorScheme) -> some View {

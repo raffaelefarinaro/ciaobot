@@ -267,7 +267,7 @@ private struct ChatWidgetView: View {
 
 @main
 struct CiaobotWidgets: WidgetBundle {
-    var body: some Widget { CiaobotChatWidget(); CiaobotTaskWidget(); QuickActionsWidget() }
+    var body: some Widget { CiaobotChatWidget(); CiaobotTaskWidget(); CiaobotUsageWidget(); QuickActionsWidget() }
 }
 
 private struct ActionEntry: TimelineEntry {

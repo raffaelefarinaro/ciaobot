@@ -61,6 +61,12 @@ final class WidgetFeed {
         var glance: TaskGlance?
     }
     private var taskReads: [String: TaskRead] = [:]
+    private struct UsageRead {
+        let id = UUID()
+        let started = Date()
+        var glance: UsageGlance?
+    }
+    private var usageReads: [String: UsageRead] = [:]
     private var routedSnapshots: [String: WidgetSnapshot] = [:]
     private var pinnedReads = Set<String>()
     private var deferredTaskReads = Set<String>()
@@ -79,13 +85,13 @@ final class WidgetFeed {
         self.reload = reload ?? Self.coalescedReload()
     }
 
-    /// Both widget kinds, reloaded at most once a second however many tray
+    /// All widget kinds, reloaded at most once a second however many tray
     /// changes land meanwhile. The snapshot is written before each request.
     static func coalescedReload() -> () -> Void {
         let coalescer = WidgetReloadCoalescer { kinds in
             kinds.forEach { WidgetCenter.shared.reloadTimelines(ofKind: $0) }
         }
-        return { coalescer.request(WidgetSnapshot.kind, TaskGlance.kind, QuickActionsView.kind) }
+        return { coalescer.request(WidgetSnapshot.kind, TaskGlance.kind, UsageGlance.kind, QuickActionsView.kind) }
     }
 
     /// The shortest gap between two reads of one board that a `tasks_changed`
@@ -96,7 +102,10 @@ final class WidgetFeed {
         guard subscriptions.isEmpty else { return }
         self.session = session
         activity.tasksChangedPublisher.sink { [weak self] workspace in self?.tasksChanged(workspace) }.store(in: &subscriptions)
-        Timer.publish(every: 60, on: .main, in: .common).autoconnect().sink { [weak self] _ in self?.refreshPinned() }.store(in: &subscriptions)
+        Timer.publish(every: 60, on: .main, in: .common).autoconnect().sink { [weak self] _ in
+            self?.refreshPinned()
+            self?.refreshUsage()
+        }.store(in: &subscriptions)
         NotificationCenter.default.publisher(for: UserDefaultsHostListStore.changed)
             .sink { [weak self] _ in self?.publishCurrent() }.store(in: &subscriptions)
         NotificationCenter.default.publisher(for: NativeLanguage.changed)
@@ -122,6 +131,7 @@ final class WidgetFeed {
         routedSnapshots.removeAll()
         session = nil
         taskReads.removeAll()
+        usageReads.removeAll()
         deferredTaskReads.removeAll()
         currentOrigin = nil
         currentList = nil
@@ -164,6 +174,7 @@ final class WidgetFeed {
         let changedServer = origin != currentOrigin
         if origin != currentOrigin {
             taskReads.removeAll()
+            usageReads.removeAll()
             currentOrigin = origin
             routeKey = nil
             appWorkspace = nil
@@ -171,7 +182,10 @@ final class WidgetFeed {
         currentList = list
         currentActivity = activity
         publishCurrent()
-        if changedServer || previousChoices != workspaceChoices { workspaceChanges.send() }
+        if changedServer || previousChoices != workspaceChoices {
+            refreshUsage()
+            workspaceChanges.send()
+        }
     }
 
     private func publishCurrent() {
@@ -190,12 +204,14 @@ final class WidgetFeed {
             let serverID = WidgetServerChoice(origin: list.origin, label: "").id
             content.workspaceBoards = list.widgetWorkspaces.map { item in
                 var board = WidgetWorkspaceBoard(serverID: serverID, name: item.name, color: item.color)
+                board.usage = usageReads[item.name]?.glance
                 if item.name == workspace?.name || WidgetServerShelf.isRequested(board.id) {
                     requested.append(item.name)
                     board.tasks = taskReads[item.name]?.glance
                 }
                 return board
             }
+            content.defaultUsageBoardID = content.workspaceBoards?.first { $0.name == workspace?.name }?.id
         case .unavailable(.notSignedIn):
             content = .init(status: .signedOut)
         case .unavailable:
@@ -204,12 +220,34 @@ final class WidgetFeed {
             content = .init(status: .connecting)
         }
         taskReads = taskReads.filter { requested.contains($0.key) }
+        if content.workspaceBoards == nil { usageReads.removeAll() }
         if displayedWorkspace != workspace?.name { routeKey = nil }
         displayedWorkspace = workspace?.name
         routeKey = content.status == .ready ? routeKey ?? UUID() : nil
         content.tasks = workspace.flatMap { taskReads[$0.name]?.glance }
         publish(content)
         requested.forEach { refreshTasks($0) }
+    }
+
+    /// Usage scans today's activity. Read only workspaces a Usage widget
+    /// actually requested, independently of task changes and tray events.
+    private func refreshUsage() {
+        guard let session, let boards = published?.content.workspaceBoards else { return }
+        let requested = boards.filter { WidgetServerShelf.isRequested($0.usageRequestID) }
+        let previousCount = usageReads.count
+        usageReads = usageReads.filter { name, _ in requested.contains { $0.name == name } }
+        if previousCount != usageReads.count { publishCurrent() }
+        for board in requested {
+            let name = board.name
+            if let read = usageReads[name], Date().timeIntervalSince(read.started) < 60 { continue }
+            let request = UsageRead(glance: usageReads[name]?.glance)
+            usageReads[name] = request
+            session.readWidgetUsage(workspace: name) { [weak self] glance in
+                guard let self, usageReads[name]?.id == request.id else { return }
+                usageReads[name]?.glance = glance
+                publishCurrent()
+            }
+        }
     }
 
     /// A board the widgets show changed: read it now rather than at the next

@@ -30,7 +30,7 @@ struct WidgetServerIntent: WidgetTargetIntent {
 }
 
 struct WidgetTaskIntent: WidgetTargetIntent {
-    static let title: LocalizedStringResource = "Widget task board"
+    static let title: LocalizedStringResource = "Widget Workspace"
     @Parameter(title: "Server") var server: SavedWidgetServer?
     @Parameter(title: "Workspace") var workspace: SavedWidgetWorkspace?
     var workspaceID: String? { workspace?.id }
