@@ -880,6 +880,60 @@ describe('ChatLayout', () => {
     }
   })
 
+  it('offers Close terminal in Quick actions while the terminal is open', async () => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1280 })
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/chat/:chatId?', component: EmptyStub }],
+    })
+    await router.push('/chat/chat-1')
+    await router.isReady()
+
+    const store = useProjectStore()
+    store.projects = [{ project_id: 'project-1', name: 'General', workspace: 'personal' }] as unknown as typeof store.projects
+    store.chats = [{ chat_id: 'chat-1', project_id: 'project-1', title: 'Chat one' }] as unknown as typeof store.chats
+    store.activeChatId = 'chat-1'
+    store.bootstrapped = true
+    vi.spyOn(store, 'fetchAll').mockResolvedValue()
+    vi.spyOn(useTaskStore(), 'fetchSchedules').mockResolvedValue()
+
+    terminalPanelWanted.value = true
+    const terminal = useTerminalStore()
+    terminal.visible = true
+    terminal.target = { chatId: 'chat-1' }
+    const hide = vi.spyOn(terminal, 'hide')
+
+    const { default: ChatLayout } = await import('../ChatLayout.vue')
+    const wrapper = mount(ChatLayout, {
+      global: {
+        plugins: [router],
+        stubs: {
+          ChatPanel: ChatPanelStub, ProjectView: EmptyStub,
+          SchedulePanel: EmptyStub, SettingsView: EmptyStub, FileViewerModal: EmptyStub,
+          PinnedFilePanel: EmptyStub, PaneHeader: EmptyStub, HomeRecentChats: EmptyStub,
+        },
+      },
+    })
+    try {
+      await vi.waitFor(() => {
+        expect(wrapper.find('.terminal-pane').exists()).toBe(true)
+      }, { timeout: 10_000 })
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', code: 'KeyK', ctrlKey: true, cancelable: true, bubbles: true }))
+      await vi.dynamicImportSettled()
+      await flushPromises()
+      const dialog = wrapper.getComponent({ name: 'ChatSearchDialog' })
+      const rows = () => dialog.props('rows') as { id: string; label: string }[]
+      expect(rows().find(row => row.id === 'terminal')?.label).toBe('Close terminal')
+      expect(rows().some(row => row.label === 'Open terminal')).toBe(false)
+      dialog.vm.$emit('run', 'terminal')
+      await flushPromises()
+      expect(hide).toHaveBeenCalledTimes(1)
+    } finally {
+      terminalPanelWanted.value = false
+      wrapper.unmount()
+    }
+  })
+
   it('Option+N starts in the project Home already names instead of asking again', async () => {
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1180 })
 

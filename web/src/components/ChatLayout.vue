@@ -1712,8 +1712,12 @@ const commands = computed(() => {
   }
   const chat = actionChat.value
   const panel = actionPanel.value
+  // Closing detaches, as the pane's own ×: the shell keeps running on the engine.
+  const closeTerminal = async () => (await import('../stores/terminal')).useTerminalStore().hide()
+  if (terminalOpen.value && !(panel && chat)) add('terminal', 'Close terminal', 'View', closeTerminal, undefined, 'shell')
   if (panel && chat) {
-    add('terminal', 'Open terminal', 'This chat', () => panel.openTerminal(), undefined, 'shell')
+    if (terminalOpen.value) add('terminal', 'Close terminal', 'This chat', closeTerminal, undefined, 'shell')
+    else add('terminal', 'Open terminal', 'This chat', () => panel.openTerminal(), undefined, 'shell')
     add('files', 'Browse files', 'This chat', () => panel.openWorkspaceFolder())
     add('details', 'Chat details', 'This chat', () => panel.showDetails())
     const next = store.recentChats.find(c => c.chat_id !== activePinKey.value)
