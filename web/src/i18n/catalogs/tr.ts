@@ -1,4 +1,10 @@
 export default {
+  "Change model": "Modeli değiştir",
+  "Change permission mode": "İzin modunu değiştir",
+  "Move to project": "Projeye taşı",
+  "Switch workspace": "Çalışma alanını değiştir",
+  "Recent actions": "Son işlemler",
+  "No matches": "Eşleşme yok",
   "Quick actions": "Hızlı işlemler",
   "Search chats or run an action": "Sohbet ara veya bir işlem çalıştır",
   "This project": "Bu proje",

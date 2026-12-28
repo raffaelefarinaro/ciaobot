@@ -1,4 +1,10 @@
 export default {
+  "Change model": "Cambia modello",
+  "Change permission mode": "Cambia modalità autorizzazioni",
+  "Move to project": "Sposta nel progetto",
+  "Switch workspace": "Cambia area di lavoro",
+  "Recent actions": "Azioni recenti",
+  "No matches": "Nessun risultato",
   "Quick actions": "Azioni rapide",
   "Search chats or run an action": "Cerca chat o esegui un’azione",
   "This project": "Questo progetto",

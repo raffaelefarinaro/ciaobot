@@ -247,7 +247,7 @@
       <NotificationBell class="sidebar-rail-bell" @navigate="emit('chat-selected')" />
 
     </div>
-    <ChatSearchDialog :rows="commands" @run="emit('run', $event)" v-if="chatSearchMounted" :open="chatSearchOpen" :workspace="store.activeWorkspace" :ask-busy="chatSearchAsking" :ask-error="chatSearchError" @close="chatSearchOpen = false" @select="openSearchedChat" @ask="askAboutSearch" />
+    <ChatSearchDialog :step="step" @back="emit('back')" @submit="emit('submit', $event)" :rows="commands" @run="emit('run', $event)" v-if="chatSearchMounted" :open="chatSearchOpen" :workspace="store.activeWorkspace" :ask-busy="chatSearchAsking" :ask-error="chatSearchError" @close="chatSearchOpen = false" @select="openSearchedChat" @ask="askAboutSearch" />
 
     <div v-if="!collapsed" ref="contextListEl" class="sidebar-context">
     <!-- Automations: the create action on the group label (as New sits on
@@ -984,6 +984,7 @@ import { homeNewChatProjectId, openNewChatPicker } from '../lib/newChat'
 
 const ChatSearchDialog = defineAsyncComponent(() => import('./ChatSearchDialog.vue'))
 const props = defineProps<{
+  step?: { label: string; text?: boolean; initial?: string; error?: string; busy?: boolean }
   commands?: Array<{ id: string; label: string; group: string; shortcut?: string; queryOnly?: boolean; keywords?: string }>
   collapsed: boolean
   taskBoardUnavailable?: boolean
@@ -994,7 +995,7 @@ const props = defineProps<{
    *  and the sidebar marks it as the selected chat. Empty while the main pane is focused. */
   focusedBesideChatId?: string
 }>()
-const emit = defineEmits<{ run: [id: string]; toggle: []; 'chat-selected': []; 'new-schedule': []; 'new-task': []; 'open-beside': [chatId: string]; 'select-beside': [chatId: string] }>()
+const emit = defineEmits<{ back: []; submit: [value: string]; run: [id: string]; toggle: []; 'chat-selected': []; 'new-schedule': []; 'new-task': []; 'open-beside': [chatId: string]; 'select-beside': [chatId: string] }>()
 // 'chat-selected' is the event ChatLayout maps to closing the phone drawer. The
 // gaps between rows and links that open a new tab leave it open.
 function closeDrawerOnLink(event: MouseEvent) {
@@ -1483,7 +1484,7 @@ function onArrow(key: string): boolean {
   return roamFocus([rows], key, 'list', () => listAnchor(rows, current))
 }
 
-defineExpose({ onArrow, openProject, selectWorkspaceScope })
+defineExpose({ createNamedProject, onArrow, openProject, selectWorkspaceScope })
 
 async function selectAutomationWorkspace(workspace: string) {
   if (store.activeWorkspace !== workspace) {
@@ -1842,13 +1843,19 @@ function toggleProject(id: string) {
 // `window.prompt` cannot be used here: wry's WKUIDelegate never shows it, so in
 // the desktop app it returned null and this button did nothing at all. See
 // lib/prompt.
+async function createNamedProject(name: string) {
+  const workspace = store.activeWorkspace
+  const p = await store.createProject(name)
+  if (workspace !== store.activeWorkspace) return
+  expandedProjects.add(p.project_id)
+  openProject(p.project_id)
+}
+
 async function addProject() {
   const name = await askPrompt(t('Project name'), { title: t('New project') })
   if (!name) return
   try {
-    const p = await store.createProject(name)
-    expandedProjects.add(p.project_id)
-    openProject(p.project_id)
+    await createNamedProject(name)
   } catch (e) {
     // A failed create used to reject silently, leaving the same "nothing
     // happened" symptom the missing dialog caused. `alert` is also a no-op in

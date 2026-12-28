@@ -4,6 +4,9 @@
       ref="projectSidebarRef"
       v-model:quick-open="quickOpen"
       :commands="commands"
+      :step="quickStep"
+      @back="quickStep = undefined"
+      @submit="submitQuick"
       @run="runCommand"
       :collapsed="sidebarCollapsed && !sidebarClosing"
       :class="{ 'sidebar--closing': sidebarClosing }"
@@ -221,6 +224,12 @@ import { isFolderPin, useFileViewerStore } from '../stores/fileViewer'
 import { api } from '../lib/api'
 import { artifactUrl, managedArtifactId, type Artifact } from '../lib/artifacts'
 import { useItemPeekStore } from '../stores/itemPeek'
+import { useTaskSignalsStore } from '../stores/taskSignals'
+import { useWorkspaceSchedules } from '../composables/useWorkspaceSchedules'
+import { useChatActions } from '../composables/useChatActions'
+import { scheduleTitle } from '../lib/scheduleList'
+import { modeLabel } from '../lib/permissionModes'
+import { errorMessage } from '../lib/errorMessage'
 import { useTaskStore } from '../stores/tasks'
 import { useNotificationInboxStore } from '../stores/notificationInbox'
 import { useMemoryMapStore } from '../stores/memoryMap'
@@ -1625,9 +1634,54 @@ function onUnreservedKeydown(e: KeyboardEvent) {
 
 }
 
+type Command = {
+  id: string
+  label: string
+  group: string
+  run: () => unknown
+  shortcut?: string
+  keywords?: string
+  queryOnly?: boolean
+  more?: boolean
+}
+type Step = {
+  label: string
+  initial?: string
+  text?: boolean
+  submit?: (value: string) => Promise<unknown>
+  choices?: Command[]
+  busy?: boolean
+  error?: string
+}
+const quickStep = ref<Step>()
+const actionChat = shallowRef<typeof store.activeChat>(null)
+const schedules = useWorkspaceSchedules()
+const chatActions = useChatActions()
+const signals = useTaskSignalsStore()
+
+async function submitQuick(value: string) {
+  const step = quickStep.value
+  if (!step?.submit || step.busy || !value.trim()) return
+  step.busy = true
+  step.error = ''
+  try {
+    await step.submit(value.trim())
+    if (quickStep.value === step) {
+      quickOpen.value = false
+      onChatSelected()
+    }
+  } catch (error) {
+    step.error = errorMessage(error)
+  } finally {
+    step.busy = false
+  }
+}
+
 const quickOpen = ref(false)
 const actionPanel = shallowRef<typeof focusedPanel.value>(null)
 watch(quickOpen, open => {
+  quickStep.value = undefined
+  actionChat.value = open ? (besideInTile.value && focusedPane.value === 'beside' ? besideChat.value : store.activeChat) : null
   actionPanel.value = open ? focusedPanel.value : null
 }, { flush: 'sync' })
 watch(() => [route.fullPath, store.activeWorkspace], () => { quickOpen.value = false })
@@ -1642,31 +1696,64 @@ function onQuickKeydown(event: KeyboardEvent) {
 }
 
 const commands = computed(() => {
-  const rows: Array<{ id: string; label: string; group: string; run: () => unknown; shortcut?: string; keywords?: string; queryOnly?: boolean }> = []
+  const rows: Command[] = []
+  if (quickStep.value) return quickStep.value.choices ?? []
   if (!quickOpen.value) return rows
   function add(id: string, label: string, group: string, run: () => unknown, key?: ShortcutId, keywords?: string) {
     const binding = key && effectiveBinding(keyboard.settings.value, key, shortcutProfile)
     const shortcut = binding && binding !== 'disabled' ? displayBinding(binding, isAppleProfile(shortcutProfile)) : undefined
     rows.push({ id, label: t(label), group: t(group), run, shortcut, keywords })
   }
+  function more(id: string, label: string, group: string, step: Omit<Step, 'label'>, key?: ShortcutId) {
+    add(id, label, group, () => { quickStep.value = { ...step, label: t(label) } }, key)
+    const row = rows[rows.length - 1]!
+    row.label += '…'
+    row.more = true
+  }
+  const chat = actionChat.value
   const panel = actionPanel.value
-  if (panel && store.activeChat) {
+  if (panel && chat) {
     add('terminal', 'Open terminal', 'This chat', () => panel.openTerminal(), undefined, 'shell')
     add('files', 'Browse files', 'This chat', () => panel.openWorkspaceFolder())
     add('details', 'Chat details', 'This chat', () => panel.showDetails())
     const next = store.recentChats.find(c => c.chat_id !== activePinKey.value)
     if (besideInTile.value) add('splitChat', 'Close side by side', 'This chat', closeBeside, 'splitChat')
     else if (splitFits.value && next) add('splitChat', 'Open side by side', 'This chat', () => openBeside(next.chat_id), 'splitChat')
+    const models = panel.pickerModelSections?.filter(section => !section.disabled).flatMap(section =>
+      section.models.map(value => ({
+        id: 'model:' + section.key + ':' + value, label: section.modelLabels?.[value] ?? value,
+        group: section.label, run: () => panel.selectModel(value, section.key),
+      })))
+    if (models?.length) more('modelPicker', 'Change model', 'This chat', { choices: models }, 'modelPicker')
+    if (panel.permissionModes?.length) more('permission', 'Change permission mode', 'This chat', {
+      choices: panel.permissionModes.map(mode => ({
+        id: 'permission:' + mode, label: modeLabel(mode), group: t('Permission mode'),
+        run: () => panel.selectPermissionMode(mode),
+      })),
+    })
+    more('rename', 'Rename', 'This chat', { text: true, initial: chat.title, submit: value => panel.renameChat(value) })
+    const targets = chatActions.moveTargets(chat)
+    if (targets.length) more('move', 'Move to project', 'This chat', {
+      choices: targets.map(p => ({ id: 'move:' + p.project_id, label: p.name, group: t('Projects'),
+        run: () => chatActions.moveChat(chat.chat_id, p.project_id) })),
+    })
     add('previousChat', 'Previous chat', 'This chat', () => panel.selectAdjacentChat(-1), 'previousChat')
     add('nextChat', 'Next chat', 'This chat', () => panel.selectAdjacentChat(1), 'nextChat')
-    add('archiveChat', 'Archive', 'This chat', () => panel.archiveActiveChat(), 'archiveChat')
+    if (!chat.archived) add('archiveChat', 'Archive', 'This chat', () => panel.archiveActiveChat(), 'archiveChat')
   }
   const project = projectIdParam.value
   if (project) {
     add('newHere', 'New chat here', 'This project', () => chooseNewChat(store.activeWorkspace, project))
+    const current = store.workspaceProjects.find(p => p.project_id === project)
+    if (current && !current.is_auto) more('renameProject', 'Rename project', 'This project', {
+      text: true, initial: current.name, submit: name => store.updateProject(project, { name }),
+    })
     if (projectViewRef.value?.canComplete) add('complete', 'Complete project', 'This project', () => projectViewRef.value?.doComplete())
   }
   add('newChat', 'New chat', 'Create', handleNewChatShortcut, 'newChat')
+  more('newProject', 'New project', 'Create', {
+    text: true, submit: async name => projectSidebarRef.value?.createNamedProject(name),
+  })
   add('newAutomation', 'New automation', 'Create', async () => {
     await router.push('/schedules')
     if (viewMode.value === 'schedules') showNewSchedule.value = true
@@ -1677,13 +1764,25 @@ const commands = computed(() => {
   for (const [label, path] of Object.entries({ Home: '/', Tasks: '/tasks', Automations: '/schedules', Memory: '/memory', Usage: '/stats', Settings: '/settings' })) {
     add(path, label, 'Go to', () => router.push(path))
   }
+  const workspaces = store.workspaceOptions.map(ws => ({
+    id: 'workspace:' + ws.name, label: ws.name, group: t('Workspaces'),
+    run: () => projectSidebarRef.value?.selectWorkspaceScope(ws.name),
+  }))
+  if (workspaces.length) more('switchWorkspace', 'Switch workspace', 'Go to', { choices: workspaces })
   for (const p of store.workspaceProjects) {
     rows.push({ id: 'project:' + p.project_id, label: p.name, group: t('Projects'), queryOnly: true,
       run: () => projectSidebarRef.value?.openProject(p.project_id) })
   }
-  for (const ws of store.workspaceOptions) {
-    rows.push({ id: 'workspace:' + ws.name, label: ws.name, group: t('Workspaces'), queryOnly: true,
-      run: () => projectSidebarRef.value?.selectWorkspaceScope(ws.name) })
+  rows.push(...workspaces.map(row => ({ ...row, queryOnly: true })))
+  if (signals.loadedWorkspace === store.activeWorkspace) {
+    for (const task of signals.tasks) {
+      rows.push({ id: 'task:' + task.id, label: task.title, group: t('Tasks'), queryOnly: true,
+        run: () => router.push({ name: 'task-detail', params: { taskId: task.id } }) })
+    }
+  }
+  for (const schedule of schedules.value) {
+    rows.push({ id: 'automation:' + schedule.schedule_id, label: scheduleTitle(schedule),
+      group: t('Automations'), queryOnly: true, run: () => router.push('/schedules/' + encodeURIComponent(schedule.schedule_id)) })
   }
   return rows
 })
@@ -1691,6 +1790,7 @@ const commands = computed(() => {
 async function runCommand(id: string) {
   const command = commands.value.find(row => row.id === id)
   if (!command) return
+  if (command.more) { command.run(); return }
   quickOpen.value = false
   if (id !== 'toggleSidebar') onChatSelected()
   await nextTick()

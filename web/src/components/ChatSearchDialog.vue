@@ -4,23 +4,27 @@
       <DialogOverlay class="chat-search-backdrop" />
       <DialogContent class="chat-search" @open-auto-focus="focusSearch" @close-auto-focus="preventDialogRestore">
         <div class="chat-search-header">
-          <DialogTitle class="chat-search-title">{{ t('Quick actions') }}</DialogTitle>
+          <button v-if="step" type="button" class="btn-icon" :aria-label="t('Back')" :disabled="step.busy" @click="emit('back')"><AppIcon class="chat-search-back" name="arrow" /></button>
+          <DialogTitle class="chat-search-title">{{ step?.label ?? t('Quick actions') }}</DialogTitle>
           <button type="button" class="btn-icon chat-search-close" :aria-label="t('Close')" @click="close"><AppIcon name="close" :size="18" /></button>
         </div>
         <DialogDescription class="sr-only">{{ t('Search saved conversations in {workspace}.').replace('{workspace}', () => workspace) }}</DialogDescription>
-        <label class="sr-only" for="chat-search-input">{{ t('Search chats or run an action') }}</label>
+        <label class="sr-only" for="chat-search-input">{{ fieldLabel }}</label>
         <div class="chat-search-field">
           <svg class="chat-search-glyph" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 5 5" /></svg>
           <input
-            id="chat-search-input" ref="input" v-model="query" type="search" autocomplete="off" class="chat-search-input"
-            :placeholder="t('Search chats or run an action')" role="combobox" aria-autocomplete="list" aria-haspopup="listbox" :disabled="askBusy"
-            :aria-expanded="optionCount > 0" :aria-controls="optionCount ? 'chat-search-results' : undefined"
+            id="chat-search-input" ref="input" v-model="query" :type="step?.text ? 'text' : 'search'" autocomplete="off" class="chat-search-input"
+            :placeholder="fieldLabel" :role="step?.text ? undefined : 'combobox'" :aria-autocomplete="step?.text ? undefined : 'list'" :aria-haspopup="step?.text ? undefined : 'listbox'" :disabled="askBusy || step?.busy"
+            :aria-expanded="step?.text ? undefined : optionCount > 0" :aria-controls="optionCount ? 'chat-search-results' : undefined"
             :aria-activedescendant="activeIndex >= 0 ? optionId(activeIndex) : undefined"
-            @keydown.down="onArrow($event, 1)" @keydown.up="onArrow($event, -1)" @keydown.enter="onEnter"
+            @keydown.backspace="onBackspace" @keydown.down="onArrow($event, 1)" @keydown.up="onArrow($event, -1)" @keydown.enter="onEnter"
           />
-          <button v-if="query" type="button" class="btn-icon chat-search-clear" :aria-label="t('Clear search')" :disabled="askBusy" @click="clearSearch"><AppIcon name="close" /></button>
+          <button v-if="query" type="button" class="btn-icon chat-search-clear" :aria-label="t('Clear search')" :disabled="askBusy || step?.busy" @click="clearSearch"><AppIcon name="close" /></button>
         </div>
         <div class="chat-search-body">
+        <p v-if="step?.error" class="chat-search-status" role="alert">{{ step.error }}</p>
+        <button v-if="step?.text" class="chat-search-more chat-search-submit" type="button" :disabled="step.busy || !query.trim()" @click="submit">{{ step.label }}</button>
+        <p v-else-if="step && !optionCount" class="chat-search-status" role="status">{{ t('No matches') }}</p>
         <p v-if="status" class="chat-search-status" role="status" aria-live="polite">{{ t(status).replace('{n}', String(items.length)) }}</p>
         <p v-if="askError" class="chat-search-status" role="alert">{{ askError }}</p>
         <button v-if="retryAction" type="button" class="chat-search-more chat-search-retry" @click="retry">{{ t('Try again') }}</button>
@@ -30,7 +34,7 @@
             <div
               v-for="(row, i) in group.rows" :id="optionId(group.start + i)" :key="row.id" role="option" class="chat-search-action"
               :class="{ 'chat-search-result--active': group.start + i === activeIndex }" :aria-selected="group.start + i === activeIndex"
-              @click="emit('run', row.id)" @mousemove="activeIndex = group.start + i"
+              @click="choose(row)" @mousemove="activeIndex = group.start + i"
             >
               <span>{{ row.label }}</span>
               <kbd v-if="row.shortcut" class="chat-search-chip">{{ row.shortcut }}</kbd>
@@ -71,16 +75,41 @@ import AppIcon from './AppIcon.vue'
 type SearchItem = { chat_id: string; title: string; project_title: string; archived: boolean; snippet: string }
 type SearchPage = { items: SearchItem[]; next_cursor: string | null; skipped_large_transcripts: boolean }
 type ActionRow = { id: string; label: string; group: string; shortcut?: string; keywords?: string; queryOnly?: boolean }
-const props = defineProps<{ rows?: ActionRow[]; open: boolean; workspace: string; askBusy?: boolean; askError?: string }>()
-const emit = defineEmits<{ run: [id: string]; query: [value: string]; close: []; select: [chatId: string]; ask: [query: string, workspace: string] }>()
+type ActionStep = { label: string; text?: boolean; initial?: string; error?: string; busy?: boolean }
+const props = defineProps<{ step?: ActionStep; rows?: ActionRow[]; open: boolean; workspace: string; askBusy?: boolean; askError?: string }>()
+const emit = defineEmits<{ back: []; submit: [value: string]; run: [id: string]; query: [value: string]; close: []; select: [chatId: string]; ask: [query: string, workspace: string] }>()
 const input = ref<HTMLInputElement | null>(null)
-const query = ref('')
+const fieldLabel = computed(() => props.step?.label ?? t('Search chats or run an action'))
+const query = ref(props.step?.initial ?? '')
+let rootQuery = ''
+const RECENT_KEY = 'ciao:quick-actions'
+const RECENT_LIMIT = 10
+function recentIds(): string[] {
+  try {
+    const ids: unknown = JSON.parse(localStorage.getItem(RECENT_KEY) ?? '[]')
+    if (Array.isArray(ids)) return ids.filter((id): id is string => typeof id === 'string').slice(0, RECENT_LIMIT)
+  } catch { /* The palette works without browser storage. */ }
+  return []
+}
+const recent = ref(recentIds())
+function choose(row: ActionRow) {
+  if (props.step?.busy) return
+  if (!props.step && !row.queryOnly) {
+    recent.value = [row.id, ...recent.value.filter(id => id !== row.id)].slice(0, RECENT_LIMIT)
+    try { localStorage.setItem(RECENT_KEY, JSON.stringify(recent.value)) } catch { /* Session only. */ }
+  }
+  emit('run', row.id)
+}
 const items = ref<SearchItem[]>([])
 const actions = computed(() => {
+  if (props.step?.text) return []
   const term = query.value.trim().toLocaleLowerCase()
-  return (props.rows ?? []).filter(row => term
+  const matches = (props.rows ?? []).filter(row => term
     ? [row.label, row.keywords].some(value => value?.toLocaleLowerCase().includes(term))
     : !row.queryOnly)
+  if (props.step || !term) return matches
+  const ranked = recent.value.flatMap(id => matches.filter(row => !row.queryOnly && row.id === id))
+  return [...ranked.map(row => ({ ...row, group: t('Recent actions') })), ...matches.filter(row => !ranked.includes(row))]
 })
 const groups = computed(() => {
   const result: { label: string; start: number; rows: ActionRow[] }[] = []
@@ -117,8 +146,13 @@ function reset() {
 function optionId(index: number) { return `chat-search-option-${index}` }
 function highlight(text: string) { return highlightSegments(text, shownQuery.value) }
 function composing(event: KeyboardEvent) { return event.isComposing || event.keyCode === 229 }
+function onBackspace(event: KeyboardEvent) {
+  if (!props.step || props.step.busy || query.value || composing(event)) return
+  event.preventDefault()
+  emit('back')
+}
 function onArrow(event: KeyboardEvent, step: 1 | -1) {
-  if (composing(event)) return
+  if (props.step?.text || composing(event)) return
   event.preventDefault()
   moveActive(step)
 }
@@ -147,7 +181,7 @@ function ask() {
 }
 async function run(cursor: string | null = null) {
   const q = query.value.trim()
-  if (q.length < 2 || loading.value) return
+  if (props.step || q.length < 2 || loading.value) return
   const workspace = props.workspace
   const token = ++generation
   if (!cursor) {
@@ -189,8 +223,13 @@ async function run(cursor: string | null = null) {
   }
 }
 function submit() {
+  if (props.step?.busy) return
+  if (props.step?.text) {
+    if (query.value.trim()) emit('submit', query.value.trim())
+    return
+  }
   const action = actions.value[activeIndex.value]
-  if (action) { emit('run', action.id); return }
+  if (action) { choose(action); return }
   const chosen = items.value[activeIndex.value - actions.value.length]
   if (chosen) { select(chosen.chat_id); return }
   clearTimeout(timer)
@@ -201,12 +240,30 @@ function retry() {
   if (retryAction.value) void run(retryAction.value.cursor)
 }
 function select(chatId: string) { reset(); emit('select', chatId) }
-watch(query, value => emit('query', value))
-watch(() => [props.open, props.workspace, query.value] as const, ([open], previous) => {
+watch(() => props.step?.label, (label, previous) => {
+  if (!props.open) return
+  if (!previous) rootQuery = query.value
+  query.value = label ? props.step?.initial ?? '' : rootQuery
+  void nextTick(() => {
+    input.value?.focus()
+    if (props.step?.text) input.value?.select()
+  })
+})
+// A late task list must not move the highlight from a selected chat to a task.
+watch(actions, (rows, old) => {
+  if (!props.open || !rows.length) return
+  const index = activeIndex.value
+  if (index < 0 && !old.length) activeIndex.value = 0
+  else if (index >= old.length && items.value.length) activeIndex.value += rows.length - old.length
+  else if (old[index]) activeIndex.value = Math.max(0, rows.findIndex(row => row.id === old[index]?.id))
+  if (shownQuery.value && !items.value.length && !retryAction.value) status.value = ''
+}, { flush: 'post' })
+watch(query, value => { if (!props.step) emit('query', value) })
+watch(() => [props.open, props.workspace, query.value, props.step?.label] as const, ([open], previous) => {
   generation += 1
   clearTimeout(timer)
   if (!open) return
-  if (previous && (previous[1] !== props.workspace || previous[2] !== query.value)) {
+  if (previous && (previous[1] !== props.workspace || previous[2] !== query.value || previous[3] !== props.step?.label)) {
     items.value = []
     shownQuery.value = ''
     skippedLarge.value = false
@@ -215,7 +272,7 @@ watch(() => [props.open, props.workspace, query.value] as const, ([open], previo
     status.value = ''
   }
   activeIndex.value = actions.value.length ? 0 : -1
-  if (query.value.trim().length >= 2) timer = setTimeout(() => void run(), 250)
+  if (!props.step && query.value.trim().length >= 2) timer = setTimeout(() => void run(), 250)
 }, { immediate: true })
 onBeforeUnmount(() => {
   generation += 1
@@ -242,7 +299,9 @@ watch(() => props.open, (open) => {
 <style scoped>
 .chat-search-backdrop { position: fixed; inset: 0; z-index: 1000; background: rgb(0 0 0 / 55%); }
 .chat-search { display: flex; flex-direction: column; position: fixed; z-index: 1001; inset: 50% auto auto 50%; transform: translate(-50%, -50%); width: min(560px, calc(100vw - 32px)); max-height: min(80vh, 720px); overflow: hidden; padding: var(--space-5); background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius); color: var(--fg); }
-.chat-search-title { margin: 0; font-size: 1.1rem; }
+.chat-search-back { transform: rotate(180deg); }
+.chat-search-submit { margin-top: var(--space-3); }
+.chat-search-title { flex: 1; overflow-wrap: anywhere; margin: 0; font-size: 1.1rem; }
 .chat-search-header { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
 .chat-search-close, .chat-search-clear { flex: none; color: var(--fg3); }
 .chat-search-close:hover, .chat-search-clear:hover { color: var(--fg); }

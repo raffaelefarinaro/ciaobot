@@ -840,6 +840,37 @@ describe('ChatLayout', () => {
       const dialog = wrapper.getComponent({ name: 'ChatSearchDialog' })
       expect(dialog.props('open')).toBe(true)
       expect(dialog.props('rows').some((row: { id: string }) => row.id === 'newChat')).toBe(true)
+      const signals = useTaskSignalsStore()
+      signals.loadedWorkspace = 'another-workspace'
+      signals.tasks = [{ id: 'invoice', title: 'Pay invoice' }] as typeof signals.tasks
+      taskStore.schedules = [
+        { schedule_id: 'weekly', title: 'Weekly digest', workspace: store.activeWorkspace },
+        { schedule_id: 'private', title: 'Other digest', workspace: 'another-workspace' },
+      ] as typeof taskStore.schedules
+      await nextTick()
+      const ids = () => dialog.props('rows').map((row: { id: string }) => row.id)
+      expect(ids()).not.toContain('task:invoice')
+      expect(ids()).toContain('automation:weekly')
+      expect(ids()).not.toContain('automation:private')
+      signals.loadedWorkspace = store.activeWorkspace
+      await nextTick()
+      expect(ids()).toContain('task:invoice')
+      const create = vi.spyOn(store, 'createProject').mockResolvedValue(store.projects[0]!)
+      dialog.vm.$emit('run', 'newProject')
+      await flushPromises()
+      expect(dialog.props('step')).toMatchObject({ text: true })
+      dialog.vm.$emit('back')
+      await flushPromises()
+      expect(dialog.props('step')).toBeUndefined()
+      expect(create).not.toHaveBeenCalled()
+      dialog.vm.$emit('run', 'newProject')
+      await flushPromises()
+      dialog.vm.$emit('submit', 'Launch')
+      await flushPromises()
+      expect(create).toHaveBeenCalledWith('Launch')
+      expect(dialog.props('open')).toBe(false)
+      expect(toggle()).toBe(false)
+      await flushPromises()
       expect(toggle()).toBe(false)
       await flushPromises()
       expect(dialog.props('open')).toBe(false)
