@@ -6,25 +6,25 @@ from pathlib import Path
 import pytest
 import yaml
 
-from ciao.brain_templates import SUPPORTED_CATEGORIES, render_shared_note, starter_files
+from ciao.brain_templates import SUPPORTED_CATEGORIES, PublicSetup, render_shared_note, starter_files
 from ciao.frontmatter import split_frontmatter
 from ciao.note_create import create_note, render_note
 
 
 def test_starters_are_deterministic_and_scoped_to_selected_templates() -> None:
-    files = starter_files("Launch team", ["decision", "person", "decision"])
-    assert files == starter_files("Launch team", ["decision", "person"])
+    files = starter_files(PublicSetup("Launch team"), ["decision", "person", "decision"])
+    assert files == starter_files(PublicSetup("Launch team"), ["decision", "person"])
     assert set(files) == {"README.md", "INDEX.md", "Templates/decision.md", "Templates/person.md"}
     assert "Launch team" in files["README.md"]
     assert files["INDEX.md"].count("(Templates/decision.md)") == 1
     assert "## Consequences" in files["Templates/decision.md"]
     assert "## Relationships" in files["Templates/person.md"]
     with pytest.raises(ValueError):
-        starter_files("", ["../private"])
+        starter_files(PublicSetup(""), ["../private"])
 
 
 def test_default_templates_have_typed_sections_and_no_real_dates() -> None:
-    files = starter_files("", [])
+    files = starter_files(PublicSetup(""), [])
     for path in ("README.md", "INDEX.md"):
         header, _ = split_frontmatter(files[path]) or ("", "")
         meta = yaml.safe_load(header)

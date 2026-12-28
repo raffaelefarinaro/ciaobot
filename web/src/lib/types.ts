@@ -159,6 +159,8 @@ export interface SharedBrainState extends SharedBrainRouting {
   // outside_install, unsafe_config, origin_changed, inaccessible, or
   // registry_unavailable (a Git link the engine could not inspect).
   problem: string
+  /** Read-only setup status. '' when the link is off or the folder cannot be used. */
+  setup?: '' | 'empty' | 'unfinished' | 'existing' | 'unavailable'
   branch: string
   head: string
   head_date: string

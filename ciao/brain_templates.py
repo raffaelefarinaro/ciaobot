@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from datetime import date
+from typing import NamedTuple
 
 from ciao.frontmatter import yaml_scalar
 
@@ -30,6 +31,14 @@ MAX_NOTE_REFERENCES = 32
 MAX_ALIAS_CHARS = 200
 MAX_RELATED_CHARS = 512
 CONTROL_RE = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+
+
+class PublicSetup(NamedTuple):
+    """Everything an approved setup may say in the shared README. Private routing has no field here."""
+
+    purpose: str
+    conventions: tuple[str, ...] = ()
+    examples: tuple[str, ...] = ()
 
 
 class NoteCreateError(ValueError):
@@ -111,9 +120,14 @@ def render_shared_note(
     )
 
 
-def starter_files(purpose: str, categories: list[str], *, today: str | None = None) -> dict[str, str]:
+def starter_files(public: PublicSetup, categories: list[str], *, today: str | None = None) -> dict[str, str]:
     """Return relative paths and reproducible file contents for a new brain."""
     stamp = today or date.today().isoformat()
+    purpose = public.purpose
+    guidance = "".join(
+        f"\n## {heading}\n\n" + "".join(f"- {line}\n" for line in lines)
+        for heading, lines in (("Conventions", public.conventions), ("Examples", public.examples)) if lines
+    )
     files = {
         "README.md": render_note(
             "document", "Shared brain", purpose.strip(), ["overview"],
@@ -123,7 +137,7 @@ def starter_files(purpose: str, categories: list[str], *, today: str | None = No
             "to the creation date (YYYY-MM-DD), and add the note to the index.\n\n"
             "Use aliases for alternate names and related for paths to other notes "
             "in this brain. Change updated only after reviewing the note. "
-            "Keep private notes and credentials out of this folder.\n",
+            "Keep private notes and credentials out of this folder.\n" + guidance,
             today=stamp, related=["INDEX.md"],
         ),
         "INDEX.md": "",

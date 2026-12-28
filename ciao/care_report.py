@@ -162,24 +162,30 @@ def publish_shared_health(
             _atomic_replace(directory, name, payload)
 
 
-def _health_notes(config: CiaoConfig, workspace_name: str, stamp: str) -> list[str]:
+def _health_follow_up(config: CiaoConfig, workspace_name: str, stamp: str) -> tuple[list[str], list[dict[str, Any]]]:
+    """The coverage note and the fixed suggestions, as counts only."""
     workspace = config.workspace(workspace_name)
     if not workspace or not workspace._lifetime_persisted or not any(link.enabled for link in workspace.shared_brains):
-        return []
+        return [], []
     try:
         with _health_storage(config, workspace, create=False) as (directory, name):
             record = json.loads(_health_bytes(directory, name))
         if not isinstance(record, dict) or record.get("scope") != _health_scope(workspace, stamp):
-            return []
+            return [], []
         counts = _health_counts(record.get("counts"))
     except (OSError, ValueError, TypeError, RuntimeError):
-        return []
+        return [], []
     if not counts:
-        return []
+        return [], []
     summary = f"Shared brains checked: {counts.get('checked', 0)}. Notes sampled: {counts.get('sampled', 0)}."
     if counts.get("ready"):
         summary += f" Available for review in Memory → Queue: {counts['ready']}."
-    return [summary, *shared_care_report({"external_care_counts": counts})]
+    if counts.get("limited"):
+        summary += f" {_BRAIN_ACTIONS['limited']}"
+    return [summary], [
+        {"text": action, "count": counts[reason]}
+        for reason, action in _BRAIN_ACTIONS.items() if reason != "limited" and counts.get(reason)
+    ]
 
 # The step files dispatched by the current Care prompt (stock/schedules.json).
 STEP_FILES: dict[str, str] = {
@@ -511,6 +517,7 @@ def parse_care_report(text: str) -> dict[str, Any]:
         "steps": steps,
         "needs_you": needs,
         "notes": notes,
+        "shared_suggestions": [],
         "counts": counts,
         "malformed": not recognised,
     }
@@ -762,7 +769,8 @@ def read_care_report(
     modified = datetime.fromtimestamp(mtime, UTC).isoformat().replace("+00:00", "Z")
     body = parse_care_report(text)
     if config is not None and workspace_name:
-        body["notes"].extend(_health_notes(config, workspace_name, _report_stamp(raw, mtime)))
+        notes, body["shared_suggestions"] = _health_follow_up(config, workspace_name, _report_stamp(raw, mtime))
+        body["notes"].extend(notes)
     for item in body["needs_you"]:
         item["proposal_status"] = read_proposal_status(vault_root, item["path"]) if is_proposal_path(item["path"]) else ""
     return {"status": "ok", "modified_at": modified, **body}

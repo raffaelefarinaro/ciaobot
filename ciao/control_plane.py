@@ -1588,10 +1588,15 @@ class CiaoControlPlane:
     def brain_review(
         self, principal: AgentPrincipal, action: str, brain: str,
         scope: str = "selected", project_ids: list[str] | None = None, path: str = "",
+        *, audience: str = "", public_purpose: str = "", conventions: list[str] | None = None,
+        examples: list[str] | None = None,
     ) -> dict[str, Any]:
         """Describe a proposed change; only signed-in Settings can apply it."""
+        from ciao.brain_management import public_setup
+        from ciao.brain_review import STARTER
         from ciao.config import SHARED_BRAIN_NAME_PATTERN, brain_settings_changes
 
+        public = STARTER
         if action in {"brain_scope", "brain_unlink"}:
             workspace, link = self.attended_brain(principal, brain)
             path = link.path
@@ -1603,6 +1608,11 @@ class CiaoControlPlane:
             if (not path.startswith("/") or path.startswith("//") or path == "/" or len(path) > 4096
                     or path != str(Path(path)) or ".." in Path(path).parts or not path.isprintable()):
                 raise ControlPlaneError("invalid_request", "Provide an exact absolute path.")
+            try:
+                audience = brain_settings_changes({"audience": audience})["audience"]
+                public = public_setup(self.config, public_purpose or STARTER.purpose, conventions or [], examples or [])
+            except ValueError as exc:
+                raise ControlPlaneError("brain_metadata_invalid", "Invalid metadata.") from exc
         review: dict[str, Any] = {
             "state": "review_required", "action": action, "workspace": principal.workspace,
             "brain": brain,
@@ -1625,7 +1635,9 @@ class CiaoControlPlane:
             ids = [] if scope == "workspace" else [principal.project_id]
         else:
             raise ControlPlaneError("invalid_request", "Inconsistent brain scope.")
-        review["href"] = self.brain_reviews.add(workspace, action, brain, path, scope != "disabled", tuple(ids))
+        review["href"] = self.brain_reviews.add(
+            workspace, action, brain, path, scope != "disabled", tuple(ids), public=public, audience=audience,
+        )
         return _ok({**review, "scope": scope, "project_ids": ids, "enabled": scope != "disabled"})
 
     async def note_create(

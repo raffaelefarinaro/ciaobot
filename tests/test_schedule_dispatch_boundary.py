@@ -1579,7 +1579,7 @@ async def test_project_health_on_care_page_preserves_report(tmp_path, monkeypatc
         return
     assert result["status"] == "ok"
     assert "Shared brains checked: 1. Notes sampled: 1." in body["notes"]
-    assert any("Stale (1)" in line for line in body["notes"])
+    assert {"text": "Verify notes aged 30+ days with their owner before updating them.", "count": 1} in body["shared_suggestions"]
     assert not any("Queue" in line for line in body["notes"])
     record, = directory.glob("*.json")
     for secret in ("secret-root", "restricted-brain", "secret-project", "Restricted.md", "Secret title", "Confidential"):
@@ -1591,7 +1591,8 @@ async def test_project_health_on_care_page_preserves_report(tmp_path, monkeypatc
     publish_shared_health(config, workspace, started, stamp, rows[0].extra)
     assert record.stat().st_ino == before and client.get(url).json()["notes"] == body["notes"]
     report.write_text("Nothing due\n")
-    assert client.get(url).json()["notes"] == []
+    replaced = client.get(url).json()
+    assert replaced["notes"] == [] and replaced["shared_suggestions"] == []
 
 
 @pytest.mark.asyncio

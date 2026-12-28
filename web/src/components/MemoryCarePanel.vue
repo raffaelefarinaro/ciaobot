@@ -128,6 +128,15 @@
       </section>
       <p v-else-if="calmWords" class="mc-calm">{{ calmWords }}</p>
 
+      <section v-if="suggestions.length" class="mc-section" aria-labelledby="mc-shared-title">
+        <h3 id="mc-shared-title" class="rail-title">{{ t('Shared brain suggestions') }}</h3>
+        <p class="mc-note">{{ t('Care only read these folders. Open a draft in Shared brains to review a suggestion with the agent before anything changes.') }}</p>
+        <ul class="mc-notes">
+          <li v-for="item in suggestions" :key="item.text">{{ t(item.text) }} ({{ item.count }})</li>
+        </ul>
+        <RouterLink class="mc-link" to="/settings/workspace#settings-shared-brains">{{ t('Open Shared brains') }}</RouterLink>
+      </section>
+
       <details
         v-if="report.steps.length && !stale"
         class="mc-disclosure"
@@ -243,6 +252,7 @@ const summaryMeta = computed(() => (report.value ? careSummaryMeta(report.value)
 const stale = computed(() => (report.value ? careReportIsStale(report.value) : false))
 const lastRun = computed(() => (report.value ? careLastRunWords(report.value) : ''))
 const needs = computed(() => (report.value && !stale.value ? openNeeds(report.value) : []))
+const suggestions = computed(() => (report.value && !stale.value ? report.value.shared_suggestions ?? [] : []))
 /** Unsure lines waiting for the person now: the live count the sidebar badge shows, 0 until read. */
 const unsureWaiting = computed(() => (unsure.list && unsure.list.workspace === store.activeWorkspace ? unsure.list.counts.waiting : 0))
 /** An item's destination button: the report's sentence is a snapshot, so the Unsure button carries the live count. */

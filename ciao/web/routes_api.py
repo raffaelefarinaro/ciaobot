@@ -52,7 +52,7 @@ from ciao.git_proc import EXACT_BYTES
 from ciao.os_support.media_types import guess_type as guess_media_type
 from ciao import host_terminal
 from ciao import shared_brain
-from ciao.brain_management import StarterConflict
+from ciao.brain_management import StarterConflict, setup_state
 from ciao.brain_review import Proposal, Reviews, revision as _shared_brains_revision
 from ciao import service_backend
 from ciao import backup_service
@@ -77,7 +77,7 @@ from ciao.web.auth import (
     is_loopback_client,
 )
 from ciao.web.heif_images import HEIF_EXTENSIONS, HEIF_TOO_LARGE, HeifNotConverted
-from ciao.config import CLAUDE_MODELS, MAX_IMAGE_SIZE_BYTES, CiaoConfig, image_too_large_message, RESTART_EXIT_CODE, WorkspaceConfig, registered_workspace_name, shared_brain_row
+from ciao.config import CLAUDE_MODELS, MAX_IMAGE_SIZE_BYTES, CiaoConfig, SharedBrainLink, image_too_large_message, RESTART_EXIT_CODE, WorkspaceConfig, registered_workspace_name, shared_brain_row
 from ciao.model_tiers import MAX_MODEL_ID_CHARS
 from ciao.models import THINKING_LEVELS, ChatContext
 from ciao.workspaces import (
@@ -377,6 +377,7 @@ async def workspace_shared_brains(request: Request) -> JSONResponse:
             return JSONResponse({
                 "workspace": workspace.name, "action": proposal.action, "brain": proposal.brain,
                 "path": proposal.path, "enabled": proposal.enabled, "project_ids": proposal.project_ids,
+                "audience": proposal.audience, **proposal.public._asdict(),
                 "confirmation": confirmation,
             }, headers={"Cache-Control": "no-store"})
         except StarterConflict:
@@ -385,10 +386,13 @@ async def workspace_shared_brains(request: Request) -> JSONResponse:
             return JSONResponse({"error": "Review expired or folder unavailable. Check the path and request a new review."},
                                 status_code=409)
     revision = _shared_brains_revision(workspace)
-    states = [
-        await asyncio.to_thread(shared_brain.brain_state, link, config, workspace.name)
-        for link in list(workspace.shared_brains)
-    ]
+
+    def inspect(link: SharedBrainLink) -> dict[str, Any]:
+        state = shared_brain.brain_state(link, config, workspace.name)
+        usable = link.enabled and not state["problem"]
+        return {**state, "setup": setup_state(config, workspace, link) if usable else ""}
+
+    states = [await asyncio.to_thread(inspect, link) for link in list(workspace.shared_brains)]
     return JSONResponse({"shared_brains": states, "revision": revision}, headers={"Cache-Control": "no-store"})
 
 

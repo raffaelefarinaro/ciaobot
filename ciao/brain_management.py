@@ -11,14 +11,52 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-from ciao.brain_templates import COLLECTIONS, SUPPORTED_CATEGORIES, render_shared_note, starter_files
+from ciao.brain_templates import COLLECTIONS, SUPPORTED_CATEGORIES, PublicSetup, render_shared_note, starter_files
 from ciao.config import CiaoConfig, SharedBrainLink, WorkspaceConfig
-from ciao.fts_search import ConnectedRegistration
+from ciao.fts_search import ConnectedRegistration, ConnectedWorkspaceChanged
 from ciao.note_create import MAX_TITLE_CHARS, normalize_description, parse_tags
 from ciao.os_support.files import publish_new_from_fd, write_all
-from ciao.os_support.folder_io import fsync_directory
+from ciao.os_support.folder_io import fsync_directory, stat_entry
 from ciao.redact import redact_text
-from ciao.shared_brain_graph import Directory, open_registered_brain
+from ciao.shared_brain_graph import MAX_FILE_BYTES, Directory, is_starter_overview, open_registered_brain
+
+
+# Fixed text for agents. Nothing read from the shared folder is repeated here.
+SETUP_NEXT = {
+    "empty": "Nothing is set up yet. Confirm the public purpose, audience, project scope and categories, then offer brain_setup.",
+    "unfinished": "Setup stopped before the index was written. Read README.md, then offer brain_setup with the same purpose, "
+                  "categories, conventions and examples. Existing files stay as they are.",
+    "existing": "Follow the existing index and conventions. Add only missing pieces the user asks for.",
+    "unavailable": "Ask the user to check the folder in Settings > Shared brains.",
+}
+
+
+def _ignored(link: SharedBrainLink) -> tuple[str, ...]:
+    return (".DS_Store", ".git") if link.kind == "git" else (".DS_Store",)
+
+
+def _setup_state(root: Directory, link: SharedBrainLink) -> str:
+    """Tell an empty folder and an interrupted starter from a collection to adopt."""
+    root.verify()
+    with os.scandir(root.fd) as entries:
+        if all(entry.name in _ignored(link) for entry in entries):
+            return "empty"
+    if stat_entry(root.fd, "INDEX.md") is None and (info := stat_entry(root.fd, "README.md")) is not None:
+        if stat.S_ISREG(info.st_mode) and info.st_size <= MAX_FILE_BYTES:
+            text = root.read("README.md", info, MAX_FILE_BYTES).decode("utf-8", "replace")
+            if is_starter_overview(text):
+                return "unfinished"
+    return "existing"
+
+
+def setup_state(config: CiaoConfig, workspace: WorkspaceConfig, link: SharedBrainLink) -> str:
+    """Read-only setup status of one enabled registration, through the protected folder boundary."""
+    try:
+        registration = ConnectedRegistration.capture(Path(config.state_path).parent)
+        with open_registered_brain(config, workspace, registration, link) as root:
+            return _setup_state(root, link)
+    except (OSError, ValueError, ConnectedWorkspaceChanged):
+        return "unavailable"
 
 
 def project_links(workspace: WorkspaceConfig, project_id: str) -> list[SharedBrainLink]:
@@ -37,6 +75,22 @@ def _text(value: str, limit: int) -> str:
     if (len(value) > limit or not value.isprintable() or redact_text(value) != value):
         raise ValueError("Use short, single-line public metadata without credentials.")
     return value.strip()
+
+
+def public_setup(config: CiaoConfig, purpose: str, conventions: list[str], examples: list[str]) -> PublicSetup:
+    """Validate the only text a setup may share. Install, vault and home paths are private."""
+    public = PublicSetup(
+        _text(purpose, 300), tuple(_text(line, 200) for line in conventions), tuple(_text(line, 200) for line in examples),
+    )
+    lines = (public.purpose, *public.conventions, *public.examples)
+    if not all(lines) or max(len(conventions), len(examples)) > 12:
+        raise ValueError("Use a short public purpose and at most twelve conventions and examples.")
+    private = {str(path) for path in (
+        config.workspace_root, config.vault_root, Path(config.state_path).parent, Path.home(),
+    ) if len(path.parts) > 1}
+    if any(path in line for path in private for line in lines):
+        raise ValueError("Leave private paths out of shared text.")
+    return public
 
 
 def template(
@@ -92,7 +146,9 @@ def find_notes(
             rows.append({"path": path, "title": note.title, "exact": not indirect, "related": neighbours[:8]})
         settings = link.settings()
         settings.pop("project_ids")
-        return {"brain": link.name, "private_routing": settings, "matches": rows,
+        setup = _setup_state(root, link)
+        return {"brain": link.name, "setup": setup, "next_step": SETUP_NEXT[setup],
+                "private_routing": settings, "matches": rows,
                 "truncated": scan.truncated or len(matches) > limit}
 
 
@@ -123,10 +179,10 @@ class StarterConflict(ValueError):
 
 
 def starter_subset(
-    root: Directory, purpose: str, kinds: list[str], *, ignored: tuple[str, ...] = (),
+    root: Directory, public: PublicSetup, kinds: list[str], *, ignored: tuple[str, ...] = (),
 ) -> tuple[dict[str, str], set[str]]:
     """Verify every entry before retrying, including all empty collection directories."""
-    files = starter_files(purpose, kinds)
+    files = starter_files(public, kinds)
     directories = {COLLECTIONS[kind] for kind in kinds} | {"Templates"}
     present: set[str] = set()
     contents: dict[str, bytes] = {}
@@ -167,7 +223,7 @@ def starter_subset(
             stamp = date.fromisoformat(match[1].decode()).isoformat()
         except ValueError as exc:
             raise StarterConflict("Invalid starter date.") from exc
-        files = starter_files(purpose, kinds, today=stamp)
+        files = starter_files(public, kinds, today=stamp)
     if any(data != files[path].encode() for path, data in contents.items()):
         raise StarterConflict("Starter content changed.")
     return files, present
@@ -175,34 +231,33 @@ def starter_subset(
 
 def initialize(
     config: CiaoConfig, workspace: WorkspaceConfig, link: SharedBrainLink,
-    public_purpose: str, categories: list[str], check: Callable[[], None],
+    public: PublicSetup, categories: list[str], check: Callable[[], None],
 ) -> dict[str, Any]:
     """The caller holds the live workspace claim. Existing collections are adopted in place."""
-    purpose = _text(public_purpose, 300)
-    if not purpose or len(categories) > 12:
-        raise ValueError("A short public purpose and at most twelve categories are required.")
+    if len(categories) > 12:
+        raise ValueError("Use at most twelve categories.")
     kinds = list(dict.fromkeys(_text(kind, 48) for kind in (categories or SUPPORTED_CATEGORIES)))
     if any(kind not in SUPPORTED_CATEGORIES for kind in kinds):
         raise ValueError("Unknown category.")
     registration = ConnectedRegistration.capture(Path(config.state_path).parent)
     with open_registered_brain(config, workspace, registration, link) as root:
-        ignored = (".DS_Store", ".git") if link.kind == "git" else (".DS_Store",)
-        existing = {"status": "existing", "created": [], "guidance": "Read the existing index and adopt its conventions."}
+        ignored = _ignored(link)
+        existing = {"status": "existing", "created": [], "next_step": SETUP_NEXT["existing"]}
         try:
-            files, present = starter_subset(root, purpose, kinds, ignored=ignored)
+            files, present = starter_subset(root, public, kinds, ignored=ignored)
         except StarterConflict:
             return existing
         # An unrelated linked collection can have the same folder names.
         # Only the exact purpose-bearing README identifies a resumable setup.
         if present and ("README.md" not in present or "INDEX.md" in present):
             return existing
-        created = _write_starters(root, purpose, kinds, files, present, check, ignored=ignored)
+        created = _write_starters(root, public, kinds, files, present, check, ignored=ignored)
         registration.verify()
         return {"status": "initialized", "created": created, "collections": [COLLECTIONS[kind] for kind in kinds]}
 
 
 def _write_starters(
-    root: Directory, purpose: str, kinds: list[str], files: dict[str, str], present: set[str],
+    root: Directory, public: PublicSetup, kinds: list[str], files: dict[str, str], present: set[str],
     check: Callable[[], None], *, ignored: tuple[str, ...] = (),
 ) -> list[str]:
     """Write the stock manifest exclusively under the verified root, index last."""
@@ -215,7 +270,7 @@ def _write_starters(
 
     def verify_complete(*, before_index: bool = False) -> None:
         check()
-        actual, found = starter_subset(root, purpose, kinds, ignored=ignored)
+        actual, found = starter_subset(root, public, kinds, ignored=ignored)
         if actual != files or found != (expected - {"INDEX.md"} if before_index else expected):
             raise StarterConflict("Starter files changed during setup.")
 
