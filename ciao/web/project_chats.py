@@ -4997,6 +4997,21 @@ class ProjectChatManager:
             return False
         return True
 
+    def set_task_owner(self, chat_id: str, helper: dict[str, Any], *, expected: dict[str, Any]) -> None:
+        """Change only a board-owned stamp, without altering the conversation."""
+        chat = self._chats.get(chat_id)
+        normalized = chat_service._normalize_chat_helper(helper)
+        if (chat is None or chat.helper != expected or (helper and chat.archived)
+                or (helper and (normalized != helper or normalized.get("kind") != "task_delegation"))
+                or (expected and expected.get("existing_chat") is not True)):
+            raise ValueError("Chat is unavailable or already belongs to another helper.")
+        chat.helper = normalized
+        try:
+            self._save()
+        except Exception:
+            chat.helper = expected
+            raise
+
     def update_chat(
         self,
         chat_id: str,
@@ -6485,6 +6500,8 @@ class ProjectChatManager:
             # continue_archived_chat()'s job — it spawns a fresh chat and
             # leaves the archived one untouched.
             raise ValueError("Cannot start a new session in an archived chat")
+        if chat.helper.get("existing_chat"):
+            raise ValueError("Release the task before starting a fresh session.")
         self._stop_persisted_session_recovery(chat_id)
         self._revoke_mcp_chat(chat_id)
         # Archive existing transcript

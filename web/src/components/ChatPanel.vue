@@ -2147,7 +2147,7 @@ const memoryPassOrigin = computed<{ chatId: string; title: string } | null>(() =
  * description `build_prompt` writes; anything else renders as typed.
  */
 const taskHandover = computed<{ msg: ChatMessage; handover: TaskHandover } | null>(() => {
-  if (chat.value.helper?.kind !== 'task_delegation') return null
+  if (chat.value.helper?.kind !== 'task_delegation' || chat.value.helper.existing_chat) return null
   const msg = view.activeMessages.find(m => m.role === 'user')
   if (!msg) return null
   const handover = parseTaskHandover(msg.content)
@@ -6296,11 +6296,7 @@ async function doArchive() {
 const taskSignals = useTaskSignalsStore()
 
 // Other origins can open this section without needing the task completion form.
-const taskOriginShown = computed(() => {
-  const current = chat.value
-  const delegated = current.helper?.kind === 'task_delegation' && !!current.helper.task_id
-  return delegated || !!taskSignals.taskForChat(current) || taskSignals.linkedTasksForChat(current).length > 0
-})
+const taskOriginShown = computed(() => taskSignals.isTaskChat(chat.value))
 const originShown = computed(() =>
   chatSchedules.value.length > 0 || !!memoryPassOrigin.value || !!chat.value.unsure_discussion || taskOriginShown.value,
 )

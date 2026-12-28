@@ -57,6 +57,8 @@ _STATUS_BY_CODE = {
     "project_ambiguous": 400,
     "invalid_action": 400,
     "task_not_found": 404,
+    "chat_not_found": 404,
+    "task_owner_conflict": 409,
     # A well-formed request asking for something the record cannot do — editing a
     # value the store does not hold, delegating a task that is already in Done.
     # A 400: the request was understood and refused on its own terms.
@@ -715,8 +717,8 @@ async def task_add_update(request: Request) -> JSONResponse:
 async def task_link_chat(request: Request) -> JSONResponse:
     """Link one chat to a task, or unlink it: ``{"workspace", "expected_revision", "chat_id", "remove"}``.
 
-    A linked chat is a record that the chat worked on the task, not a
-    delegation: it never completes, moves or assigns the task.
+    Assignment observes the active stream on the engine loop. It sends nothing.
+    ``remove`` only removes a legacy reference; release owners through detach.
     """
     plane = _control_plane(request)
     if plane is None:
@@ -727,6 +729,8 @@ async def task_link_chat(request: Request) -> JSONResponse:
     revision = _revision(body)
     if isinstance(revision, JSONResponse):
         return revision
+    if not isinstance(body.get("remove", False), bool):
+        return _refusal("invalid_task", "remove must be a boolean", 400)
     chat_id = body.get("chat_id")
     if not isinstance(chat_id, str) or not chat_id.strip():
         return _refusal("invalid_task", "chat_id must be a string", 400)
@@ -734,8 +738,7 @@ async def task_link_chat(request: Request) -> JSONResponse:
     if workspace is None:
         return _workspace_required()
     try:
-        task = await asyncio.to_thread(
-            plane.workspace_task_link_chat,
+        task = plane.workspace_task_link_chat(
             workspace,
             str(request.path_params.get("task_id") or ""),
             expected_revision=revision,

@@ -1902,6 +1902,7 @@ export default {
   "Markdown. What done looks like, links, notes.": "Markdown. Beklenen sonuç, bağlantılar, notlar.",
   "Marking \"{title}\" done completes the task and archives this chat.": "“{title}” tamamlandı olarak işaretlendiğinde görev kapanır ve bu sohbet arşivlenir.",
   "Marks the task done and archives this chat.": "Görevi tamamlar ve sohbeti arşivler.",
+  "Marks the task done and keeps this chat open.": "Görevi tamamlar ve bu sohbeti açık tutar.",
   "Matching chats": "Eşleşen sohbetler",
   "Max": "En yüksek",
   "May be out of date": "Güncel olmayabilir",

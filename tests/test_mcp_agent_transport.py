@@ -700,12 +700,11 @@ async def test_progress_write_serializes_with_attempt_settlement(tmp_path, monke
         plane.task_add_update(principal, task["id"], expected_revision=current["revision"],
                               text="After settlement")
     assert denied.value.code == "task_report_not_holder"
-    linked = plane.workspace_task_link_chat(
-        "personal", task["id"], expected_revision=current["revision"],
-        chat_id=delegated["chat_id"],
+    linked = plane._task_store("personal").set_linked_chats(
+        task["id"], expected_revision=current["revision"], add=delegated["chat_id"],
     )
     result = plane.task_add_update(
-        principal, task["id"], expected_revision=linked["revision"], text="Linked note",
+        principal, task["id"], expected_revision=linked.revision, text="Linked note",
     )
     assert result["ok"]
     await _end_turns(pcm)
@@ -834,12 +833,11 @@ async def test_mcp_progress_respects_revision_and_ownership(tmp_path) -> None:
     _register_agent_chat(pcm)
     pcm.chats["chat-agent"].provider = "claude"
     linked_task = _create(plane, title="Linked chat progress")
-    linked = plane.workspace_task_link_chat(
-        "personal", linked_task["id"], expected_revision=linked_task["revision"],
-        chat_id="chat-agent",
+    linked = plane._task_store("personal").set_linked_chats(
+        linked_task["id"], expected_revision=linked_task["revision"], add="chat-agent",
     )
     moved = plane.workspace_task_update(
-        "personal", linked_task["id"], expected_revision=linked["revision"],
+        "personal", linked_task["id"], expected_revision=linked.revision,
         changes={"status": "in_progress"}, actor="user",
     )
     linked_args = {"task_id": linked_task["id"], "expected_revision": moved["revision"],

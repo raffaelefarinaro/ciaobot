@@ -792,6 +792,7 @@ def _normalize_task_delegation_helper(value: dict[str, Any]) -> dict[str, Any]:
         "task_id": task_id,
         "task_revision": task_revision,
         "attempt_id": attempt_id,
+        **({"existing_chat": True} if value.get("existing_chat") is True else {}),
         **({"require_selected_model": True} if value.get("require_selected_model") is True else {}),
     }
 

@@ -81,6 +81,17 @@ describe('useArchiveChat', () => {
     expect(switchChat).toHaveBeenCalledWith('chat-2')
   })
 
+  it('honours explicit Archive after approval in a pre-existing chat', async () => {
+    useTaskSignalsStore().tasks = [task({ status: 'in_review', attempt_state: 'ready_for_review' })]
+    const chat: ChatInfo = {
+      ...HOLDER,
+      helper: { kind: 'task_delegation', task_id: 'ship', task_revision: '', attempt_id: 'att-1', existing_chat: true },
+    }
+    askArchiveTask.mockResolvedValue('approved')
+    await expect(useArchiveChat().archiveChatWithTaskCheck(chat, { next: 'chat-2' })).resolves.toBe(true)
+    expect(archiveChat).toHaveBeenCalledExactlyOnceWith('chat-1', { next: 'chat-2' })
+  })
+
   it('a cancelled plain confirm archives nothing', async () => {
     askConfirm.mockResolvedValue(false)
     await expect(useArchiveChat().archiveChatWithTaskCheck({ chat_id: 'other' } as ChatInfo)).resolves.toBe(false)

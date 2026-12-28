@@ -136,17 +136,8 @@ export const useTaskSignalsStore = defineStore('taskSignals', () => {
   }
 
   /**
-   * The tasks a chat is linked to outside delegation (`task link-chat`).
-   *
-   * A link is a relation, not a lifecycle: the task was not delegated to this
-   * chat, the chat does not hold its attempt, and nothing about the task's
-   * state is this chat's to act on. It is the read path for a chat that
-   * worked on a task without running it — the delegation path
-   * (`taskForChat`) stays the one that answers "which task does this chat
-   * work on", because that answer feeds the completion and closure actions.
-   *
-   * The rows are the loaded workspace's, so a link in another workspace
-   * resolves nothing.
+   * Historical references in the loaded workspace. New links use taskForChat
+   * and the same attempt and approval checks as a newly delegated chat.
    */
   function linkedTasksForChat(chat: Pick<ChatInfo, 'chat_id'> | null | undefined): Task[] {
     if (!chat?.chat_id) return []

@@ -362,6 +362,7 @@ export interface ChatInfo {
     // A delegated board task's chat (ciao/task_attempts.py::task_delegation_helper):
     // the only record of which task and attempt the chat belongs to.
     kind: 'task_delegation'
+    existing_chat?: boolean
     task_id: string
     task_revision: string
     attempt_id: string

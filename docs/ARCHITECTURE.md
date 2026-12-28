@@ -693,6 +693,20 @@ When a supported Claude or Codex ACP adapter rejects a foreground prompt with it
 
 Conversation forks let a user start a new chat in the same project starting from any completed agent answer in an active or archived chat. When a fork is created via `/api/chats/{chat_id}/fork`, the system performs a provider-neutral history copy, copying the visible chat history up to the selected assistant response, normalizing the messages (with system notes for truncated older messages if bounds are exceeded), duplicating referenced images to ensure source independence, and initializing a new chat with `handover_context_pending=True`.
 
+### Assigning an existing chat to a task
+
+`POST /api/tasks/{task_id}/chats` and `task {action:'link'}` run on the engine
+loop. They persist a delegation attempt and a `task_delegation` helper on the
+selected chat, then link the task at the caller's revision. Both the helper
+and the attempt record `existing_chat: true`. The attempt watches an active
+stream or waits in `needs_you` for the next turn. Linking sends no prompt.
+The normal report, review and user approval rules apply. Approval, detach,
+replacement and task deletion clear only the matching existing-chat stamp.
+Starting a fresh session requires releasing that ownership first. Approval
+archives only a chat created for the attempt that still carries its stamp.
+`linked_chats` retains historical references; promoting one removes that
+reference in the same task write.
+
 ## Memory, insights, and self-improvement
 
 Legacy Unsure ticks through the browser API require a complete supported

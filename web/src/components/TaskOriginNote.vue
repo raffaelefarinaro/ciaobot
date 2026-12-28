@@ -16,12 +16,10 @@ import './chatDetails.css'
  * The completion asks for a note in the field, and the note is optional: one
  * action completes the task, and a blank note completes it without a
  * resolution — the same contract as the board's completion sheet. The form
- * states its consequence and is the confirmation: **Mark done and archive**
- * needs no second modal.
+ * states its consequence: only a chat created for the task is archived.
  *
- * A task the chat is only *linked* to (`task link-chat`) is named in its own
- * read-only row (the title, the detail Linked task), with no state and no completion: the chat did not run
- * that task, so it has nothing to report and nothing to close.
+ * Linking an existing chat delegates the task to it. Only historical references
+ * in linked_chats have no attempt and remain read-only.
  *
  * Read from `taskSignals`, the app-wide view of the active workspace's tasks. A
  * task that store does not hold (not loaded yet, or deleted) still gets the
@@ -48,14 +46,12 @@ const delegation = computed(() =>
 )
 const task = computed<Task | null>(() => taskSignals.taskForChat(props.chat))
 const taskId = computed(() => task.value?.id || delegation.value?.task_id || '')
+// Board updates can arrive before the chat stamp. Never infer archive consent
+// from a board row alone.
+const archiveOnDone = computed(() => !!delegation.value && !delegation.value.existing_chat)
 
 /**
- * The tasks this chat is linked to outside delegation (`task link-chat`).
- *
- * A link is a relation, not a lifecycle: the row below is read-only. The
- * linked task is deliberately not the `task` above, so the state, the
- * Approve Done and the Mark done that follow it stay the delegated chat's.
- * A task the chat is both delegated to and linked to is said once.
+ * Suppress a historical reference once this chat owns the task.
  */
 const linkedTasks = computed<Task[]>(() =>
   taskSignals.linkedTasksForChat(props.chat).filter(t => t.id !== taskId.value),
@@ -153,6 +149,7 @@ async function markDone(resolution: string): Promise<void> {
   const t = task.value
   const workspace = taskSignals.loadedWorkspace
   if (!t || !workspace || approving.value) return
+  const archiveAttempt = archiveOnDone.value ? delegation.value?.attempt_id : undefined
   approving.value = true
   approveError.value = ''
   let done = false
@@ -169,7 +166,7 @@ async function markDone(resolution: string): Promise<void> {
     approving.value = false
   }
   await taskSignals.reload(workspace)
-  if (done) emit('marked-done')
+  if (done && archiveAttempt && archiveAttempt === delegation.value?.attempt_id) emit('marked-done')
 }
 
 async function approve(resolution: string): Promise<void> {
@@ -229,14 +226,15 @@ function submitNote(): void {
             ></textarea>
           </DictationField>
           <p v-if="recording" class="task-origin-conseq" role="status">{{ t('Stop dictation to complete the task.') }}</p>
-          <p class="task-origin-conseq">{{ canApprove ? t('Marks the task done and archives this chat.') : t('Closes the task and archives this chat. The transcript stays in your vault.') }}</p>
+          <p v-if="!archiveOnDone" class="task-origin-conseq">{{ t('Marks the task done and keeps this chat open.') }}</p>
+          <p v-else class="task-origin-conseq">{{ canApprove ? t('Marks the task done and archives this chat.') : t('Closes the task and archives this chat. The transcript stays in your vault.') }}</p>
           <div class="task-origin-actions">
             <button
               type="button"
               class="btn-small btn-primary"
               :disabled="approving || recording"
               @click="submitNote()"
-            >{{ approving ? t('Saving…') : (canApprove ? t('Approve Done') : t('Mark done and archive')) }}</button>
+            >{{ approving ? t('Saving…') : canApprove ? t('Approve Done') : archiveOnDone ? t('Mark done and archive') : t('Mark done') }}</button>
             <button type="button" class="btn-small task-origin-cancel" :disabled="approving" @click="cancelClosure">{{ t('Cancel') }}</button>
           </div>
         </template>
@@ -255,7 +253,7 @@ function submitNote(): void {
           type="button"
           class="btn-small task-origin-approve"
           :disabled="approving"
-          :aria-label="t('Mark {title} done and archive this chat').replace('{title}', () => task!.title)"
+          :aria-label="(archiveOnDone ? t('Mark {title} done and archive this chat') : t('Mark {title} done')).replace('{title}', () => task!.title)"
           @click="beginClosure"
         >{{ t('Mark done…') }}</button>
         <p v-if="approveError" class="task-origin-error" role="alert">{{ approveError }}</p>
