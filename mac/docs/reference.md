@@ -877,7 +877,8 @@ completed tasks and daily averages over the preceding 30 days. Large adds
 archived chats and projects worked on. Edit the widget to pin a server and
 workspace, or leave them unset to follow the app's widget preferences.
 While running, the app checks for requested workspaces on its minute timer
-and reads `/api/stats?range=today` with the server's sign-in. The server's
+and reads `/api/stats?range=today` at most once every five minutes per
+requested workspace. Chats and Tasks can refresh independently. The server's
 local day determines the counts. Only the summary enters the expiring widget
 snapshot. A newly added widget may need a refresh before it shows figures.
 
@@ -901,7 +902,9 @@ activity, a read, a finished turn, a `tasks_changed` on a board — with
 requests coalesced to at most one per second per widget, so a burst of events
 costs one reload. The Tasks widget re-reads the board it shows on that event
 instead of waiting for its minute timer. macOS still controls when a widget
-redraws. Closing the main window leaves the feed running.
+redraws. The app also requests a refresh halfway through the ten-minute
+snapshot lifetime when successful polls keep returning the same content.
+Closing the main window leaves the feed running.
 Quitting clears the snapshot and requests a redraw with **Ciaobot is closed**
 and **Open Ciaobot**. After an unexpected exit the snapshot expires after ten
 minutes; WidgetKit then shows **Chat status unavailable** without chat titles.

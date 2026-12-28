@@ -34,13 +34,35 @@ struct CiaoClient {
         try await get("/api/menubar-chats", query: [URLQueryItem(name: "limit", value: String(limit)), URLQueryItem(name: "widget", value: "1")])
     }
 
-    func usageGlance(workspace: String?) async throws -> (UsageGlance, String?) {
+    struct UsageResponse: Decodable {
+        let glance: UsageGlance
+        let generated: Date
+
+        private enum Keys: String, CodingKey { case generated_at }
+        init(from decoder: Decoder) throws {
+            glance = try UsageGlance(from: decoder)
+            let values = try decoder.container(keyedBy: Keys.self)
+            let timestamp = try values.decode(String.self, forKey: .generated_at)
+            guard let date = ISO8601DateFormatter().date(from: timestamp) else { throw CiaoClientError.invalidResponse }
+            generated = date
+        }
+
+        // WidgetKit can defer reloads. Bound the display even when the
+        // engine and the device observe midnight at different times.
+        func expiration(now: Date, calendar: Calendar = .current) -> Date {
+            let start = min(generated, now)
+            let limit = start.addingTimeInterval(30 * 60)
+            return min(limit, calendar.dateInterval(of: .day, for: start)?.end ?? limit)
+        }
+    }
+
+    func usageGlance(workspace: String?) async throws -> (UsageResponse, String?) {
         let choices = try await workspaces()
         guard let choice = choices.first(where: { workspace == nil || $0.name == workspace }) else {
             throw CiaoClientError.invalidResponse
         }
-        let usage: UsageGlance = try await get("/api/stats", query: UsageGlance.query(choice.name))
-        guard usage.workspace == choice.name else { throw CiaoClientError.invalidResponse }
+        let usage: UsageResponse = try await get("/api/stats", query: UsageGlance.query(choice.name))
+        guard usage.glance.workspace == choice.name else { throw CiaoClientError.invalidResponse }
         return (usage, choice.color)
     }
 

@@ -18,11 +18,12 @@ private struct UsageWorkspaceOptions: DynamicOptionsProvider {
 }
 
 private struct UsageEntry: TimelineEntry {
-    let date = Date()
+    var date = Date()
     let source: String
     var usage: UsageGlance?
     var color: String?
     var message = ""
+    var expires: Date?
 }
 
 private struct UsageProvider: AppIntentTimelineProvider {
@@ -35,7 +36,14 @@ private struct UsageProvider: AppIntentTimelineProvider {
     }
 
     func timeline(for configuration: UsageIntent, in context: Context) async -> Timeline<UsageEntry> {
-        Timeline(entries: [await load(configuration)], policy: .after(.now.addingTimeInterval(900)))
+        let entry = await load(configuration)
+        var entries = [entry]
+        var refresh = entry.date.addingTimeInterval(900)
+        if let expires = entry.expires {
+            entries.append(UsageEntry(date: expires, source: entry.source, message: tr("Usage unavailable")))
+            refresh = min(refresh, expires)
+        }
+        return Timeline(entries: entries, policy: .after(refresh))
     }
 
     private func load(_ configuration: UsageIntent) async -> UsageEntry {
@@ -44,7 +52,10 @@ private struct UsageProvider: AppIntentTimelineProvider {
         }
         do {
             let (usage, color) = try await CiaoClient(server: server).usageGlance(workspace: configuration.workspace)
-            return UsageEntry(source: server.label, usage: usage, color: color)
+            let now = Date()
+            let expires = usage.expiration(now: now)
+            guard expires > now else { throw CiaoClientError.invalidResponse }
+            return UsageEntry(date: now, source: server.label, usage: usage.glance, color: color, expires: expires)
         } catch CiaoClientError.signedOut {
             return UsageEntry(source: server.label, message: tr("Sign in to see usage"))
         } catch {

@@ -203,7 +203,8 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
   chats opened today. Medium adds completed tasks and daily averages over
   the preceding 30 days. Large also shows archived chats and projects worked
   on. The signed-in `/api/stats` request uses the server's local day. WidgetKit
-  decides when to honour the 15-minute refresh request. Preview all sizes
+  decides when to honour the 15-minute refresh request. Figures expire
+  after 30 minutes or at device midnight, whichever comes first. Preview all sizes
   with `-CiaobotDebugWidgets YES -CiaobotDebugUsage YES` in Debug.
 - **Mac gallery.** The iPhone widgets mark Mac placement as disfavored so
   macOS can list them under Other. Choose the native Mac widgets for the

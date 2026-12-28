@@ -29,20 +29,51 @@ final class UsageGlanceTests: XCTestCase {
         ])
         let server = WidgetServerChoice(origin: origin.canonicalKey, label: "Second")
         let work = WidgetWorkspaceBoard(serverID: server.id, name: "Work", color: "blue")
-        var reads = [String]()
         let content = try await PinnedWidgetReader.content(origin: origin, feed: feed, preference: nil,
-            requested: { $0 == work.usageRequestID }, usage: { name in
-                reads.append(name)
-                return self.response
-            }) { name in
+            requested: { $0 == work.usageRequestID }) { name in
                 XCTAssertEqual(name, "Other")
-                throw PinnedWidgetReader.Failure.unavailable
+                return Data(#"{"workspace":"Other","tasks":[]}"#.utf8)
             }
-        XCTAssertEqual(reads, ["Work"])
-        XCTAssertNil(content.usageBoard(workspaceID: nil)?.usage)
-        XCTAssertNil(content.usageBoard(workspaceID: "deleted"))
-        XCTAssertEqual(content.usageBoard(workspaceID: work.id)?.usage?.workspace, "Work")
-        let snapshot = WidgetSnapshot(content: content, routeKey: nil, updatedAt: .now)
-        XCTAssertNil(snapshot.visibleContent(at: snapshot.expiresAt).usageBoard(workspaceID: work.id))
+        XCTAssertEqual(content.tasks?.workspace, "Other")
+        XCTAssertNil(content.usageBoard(workspaceID: work.id)?.usage)
+        let snapshot = WidgetFeed.pinnedSnapshot(content, previous: nil)
+        let usage = try XCTUnwrap(UsageGlance.decode(response, workspace: "Work"))
+        let updated = try XCTUnwrap(WidgetFeed.applyingUsage(usage, signedOut: false, board: work, to: snapshot))
+        XCTAssertNil(updated.content.usageBoard(workspaceID: nil)?.usage)
+        XCTAssertNil(updated.content.usageBoard(workspaceID: "deleted"))
+        XCTAssertEqual(updated.content.usageBoard(workspaceID: work.id)?.usage, usage)
+        XCTAssertEqual(updated.expiresAt, snapshot.expiresAt)
+        XCTAssertEqual(updated.routeKey, snapshot.routeKey)
+        XCTAssertEqual(updated.content.tasks, snapshot.content.tasks)
+        XCTAssertEqual(updated.content.workspaceBoards?.first?.routeKey, try XCTUnwrap(snapshot.content.workspaceBoards?.first?.routeKey))
+        XCTAssertNil(WidgetFeed.applyingUsage(usage, signedOut: false, board: work, to: snapshot, now: snapshot.expiresAt))
+        let other = WidgetWorkspaceBoard(serverID: "another", name: "Work", color: nil)
+        XCTAssertNil(WidgetFeed.applyingUsage(usage, signedOut: false, board: other, to: snapshot))
+        let signedOut = try XCTUnwrap(WidgetFeed.applyingUsage(nil, signedOut: true, board: work, to: updated))
+        XCTAssertEqual(signedOut.content.status, .signedOut)
+        XCTAssertNil(signedOut.routeKey)
+        XCTAssertNil(WidgetFeed.applyingUsage(usage, signedOut: false, board: work, to: signedOut))
+    }
+
+    @MainActor
+    func testUsagePollsOnlyRequestedBoardsEveryFiveMinutes() {
+        let work = WidgetWorkspaceBoard(serverID: "first", name: "Work", color: nil)
+        let other = WidgetWorkspaceBoard(serverID: "second", name: "Work", color: nil)
+        let now = Date()
+        var reads = [String: WidgetFeed.UsageRead]()
+        var demand = Set([work.usageRequestID])
+        func poll(_ board: WidgetWorkspaceBoard, _ seconds: TimeInterval) -> Date? {
+            WidgetFeed.UsageRead.begin(board, reads: &reads, now: now.addingTimeInterval(seconds), requested: demand.contains)
+        }
+        XCTAssertNotNil(poll(work, 0))
+        XCTAssertNil(poll(other, 0))
+        demand.insert(other.usageRequestID)
+        XCTAssertNotNil(poll(other, 60))
+        XCTAssertNil(poll(work, 299))
+        XCTAssertNotNil(poll(work, 300))
+        XCTAssertNil(poll(other, 300))
+        demand.remove(work.usageRequestID)
+        XCTAssertNil(poll(work, 600))
+        XCTAssertNil(reads[work.id])
     }
 }
