@@ -201,36 +201,14 @@
       >
         <h2 :id="domId('chat-empty-title')">{{ t('Automation run failed') }}</h2>
         <p class="chat-empty-context">{{ chat.last_error }}</p>
-        <router-link :to="`/schedules/${chat.schedule_id}`" class="chat-empty-knowledge">
+        <router-link :to="`/schedules/${chat.schedule_id}`" class="chat-empty-automation">
           {{ t('Open automation') }}
         </router-link>
       </section>
-      <section
+      <p
         v-else-if="!blockingHistoryLoad && transcriptEmpty && !inputText.trim()"
-        class="chat-empty-state"
-        :aria-labelledby="domId('chat-empty-title')"
-      >
-        <h2 :id="domId('chat-empty-title')">{{ t('Start with a request') }}</h2>
-        <p class="chat-empty-context">
-          {{ project?.name
-            ? t("This chat gets {project}'s context.").replace('{project}', () => project!.name)
-            : t("This chat gets the project's context.") }}
-          <button
-            type="button"
-            class="chat-empty-knowledge"
-            @click="openProjectKnowledge"
-          >{{ t('See what Ciao knows') }}</button>
-        </p>
-        <div class="chat-empty-starters" :aria-label="t('Suggested first requests')">
-          <button
-            v-for="starter in starterPrompts"
-            :key="starter"
-            type="button"
-            class="chat-empty-starter"
-            @click="useStarterPrompt(starter)"
-          >{{ starter }}</button>
-        </div>
-      </section>
+        class="chat-empty-state chat-empty-hint"
+      >{{ t('Start with a request') }}</p>
       <!-- Settled turns render inside ChatTranscriptTurns so a streamed chunk or
            the live turn's clock tick, which re-render ChatPanel, skip them. -->
       <ChatTranscriptTurns v-if="!blockingHistoryLoad" :items="renderItems">
@@ -1589,7 +1567,7 @@
       </div>
       <!-- What the agent is given. The project also lives here on wide panes;
            the header only names it when this rail is hidden. -->
-      <div ref="railContextEl" class="chat-rail-agent-context cd-block" tabindex="-1">
+      <div class="chat-rail-agent-context cd-block">
         <AgentContextSection
           :project="project"
           :context-pct="contextPct"
@@ -1600,7 +1578,6 @@
           :context-size="contextUsage.size"
           :compacting="compacting"
           :compact-disabled="compactDisabled"
-          :reveal-key="contextRevealKey"
           @open-file="openInspectorFile"
           @compact="compactContext"
         />
@@ -1976,18 +1953,6 @@ function onPanelDragLeave(): void {
 }
 function onPanelDrop(e: DragEvent): void {
   void handleDrop(e, dropZoneUnder(e))
-}
-const starterPrompts = [
-  'Review the latest project notes and flag what needs a decision',
-  'Turn the current research into a concise briefing',
-]
-
-async function useStarterPrompt(prompt: string) {
-  if (inputText.value.trim()) return
-  inputText.value = prompt
-  await nextTick()
-  autoResize()
-  inputEl.value?.focus()
 }
 const {
   autoResize,
@@ -2541,7 +2506,6 @@ const panelEl = ref<HTMLElement | null>(null)
 const chatColumnEl = ref<HTMLElement | null>(null)
 const questionCardEl = ref<HTMLElement | null>(null)
 const railEl = ref<HTMLElement | null>(null)
-const railContextEl = ref<HTMLElement | null>(null)
 const railRepoEl = ref<HTMLElement | null>(null)
 const isWidePane = ref(false)
 // Chat details steps aside while a file is pinned: the tile is the window on
@@ -2586,33 +2550,24 @@ const railHideButton = ref<HTMLButtonElement | null>(null)
  * drops on a trigger that just unmounted. The drawer's focus trap places it,
  * so the named section has to be its initial focus rather than a later move.
  */
-type DetailsTarget = 'close' | 'context' | 'repo'
+type DetailsTarget = 'close' | 'repo'
 const detailsTarget = ref<DetailsTarget>('close')
 const detailsFocusEl = computed<HTMLElement | null>(() => {
-  if (detailsTarget.value === 'context') return railContextEl.value ?? railHideButton.value
   if (detailsTarget.value === 'repo') return railRepoEl.value ?? railHideButton.value
   return railHideButton.value
 })
-// Bumped when a caller points at the agent context, so its Always loaded
-// disclosure opens instead of focusing a closed summary.
-const contextRevealKey = ref(0)
 function showDetails(target: DetailsTarget = 'close') {
   detailsTarget.value = target
-  // The rail may not be mounted yet (narrow drawer, or a wide rail that
-  // starts closed), and its watch is lazy: bump the key once it exists.
-  const reveal = () => { if (target === 'context') contextRevealKey.value += 1 }
   if (!isWidePane.value) {
     // The trap hands focus back to whatever held it on open: make that the
     // trigger, so Escape returns there and not to wherever the click came from.
     inspectorTrigger.value?.focus()
     inspectorOpen.value = true
-    void nextTick(reveal)
     return
   }
   railOpen.value = true
   rememberChatDetails(true)
   void nextTick(() => {
-    reveal()
     const el = detailsFocusEl.value
     el?.focus()
     if (el && target !== 'close') el.scrollIntoView({ block: 'nearest' })
@@ -2626,9 +2581,6 @@ function closeDetails() {
 }
 function toggleWorkDetails() {
   showDetails('close')
-}
-function openProjectKnowledge() {
-  showDetails('context')
 }
 useModalFocus(railEl, drawerShown, {
   initialFocus: detailsFocusEl,
@@ -6748,11 +6700,6 @@ onMounted(() => {
   outline-offset: 4px;
   border-radius: var(--radius-xs);
 }
-.chat-rail-agent-context:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 4px;
-  border-radius: var(--radius-xs);
-}
 
 /* Scroll-to-bottom float button — centered inside .chat-with-sidebar
    (which ends at the top of the composer) so bottom:12px stays 12px
@@ -6900,7 +6847,7 @@ onMounted(() => {
   line-height: 1.5;
 }
 
-.chat-empty-knowledge {
+.chat-empty-automation {
   padding: 0;
   border: 0;
   background: none;
@@ -6910,49 +6857,23 @@ onMounted(() => {
 }
 
 @media (pointer: coarse) {
-  .chat-empty-knowledge {
+  .chat-empty-automation {
     display: inline-flex;
     align-items: center;
     min-height: var(--touch);
   }
 }
 
-.chat-empty-knowledge:hover {
+.chat-empty-automation:hover {
   text-decoration: underline;
   text-underline-offset: 3px;
 }
 
-/* Suggestions as hairline rows, not a cloud of pills. */
-.chat-empty-starters {
-  display: flex;
-  flex-direction: column;
-  margin-top: var(--space-4);
-  border-top: 1px solid var(--border);
-}
-
-.chat-empty-starter {
-  display: block;
-  width: 100%;
-  min-height: var(--touch);
-  padding: 12px 2px;
-  border: 0;
-  border-bottom: 1px solid var(--border);
-  background: none;
-  color: var(--fg);
-  font: inherit;
+.chat-empty-hint {
+  max-width: none;
+  text-align: center;
+  color: var(--fg2);
   font-size: var(--text-base);
-  text-align: left;
-  cursor: pointer;
-}
-
-.chat-empty-starter:hover {
-  color: var(--accent);
-}
-
-.chat-empty-starter:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-  border-radius: var(--radius-xs);
 }
 
 /* Geometry copied from .message.user / .message.assistant deliberately: the
