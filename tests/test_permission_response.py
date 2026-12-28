@@ -1041,6 +1041,9 @@ class _AcpPermissionProvider(_MinimalProvider):
     def has_permission_request(self, request_id: str, session_id: str = "") -> bool:
         return self.broker.has(request_id, session_id)
 
+    def pending_permission_requests(self) -> list[PermissionRequestEvent]:
+        return self.broker.pending_events()
+
     def permission_request_session(self, request_id: str) -> str:
         return self.broker.session_of(request_id)
 
@@ -1132,6 +1135,73 @@ async def test_two_parallel_permissions_are_each_answered_by_their_id(tmp_path: 
         event.get("type") == "tool_denied" and event.get("tool_use_id") == "t1"
         for event in stream.buffered_events()
     )
+
+
+@pytest.mark.asyncio
+async def test_a_background_shell_approval_outlives_the_stream_that_announced_it(tmp_path: Path) -> None:
+    """A subagent waits on; the wake that showed its card ends; a reopened chat still shows it once."""
+    from ciao.web.chat_broker import event_to_json
+    from ciao.web.routes_chat import _attach_streams
+
+    pcm, chat_id, provider, stream = _acp_chat(tmp_path)
+    command = "nl=$(ls tests); pytest ${(f)nl}"
+    agent = asyncio.create_task(provider.broker.request(
+        "s1", {"toolCallId": "t1", "title": "Bash", "kind": "execute", "rawInput": {"command": command}}, _OPTIONS))
+    await _settle()
+    event, = provider.events
+    stream.publish(event_to_json(event))
+    pcm._notify_permission(chat_id, event)
+    stream.finish()
+    pcm._broker.clear(chat_id, stream)
+    assert command not in pcm._chats[chat_id].pending_permission
+
+    async def cards(expected: int) -> list[dict]:
+        """What a newly opened socket shows, over an idle spell and one unrelated turn."""
+        frames: list[dict] = []
+
+        async def send_json(payload: dict) -> None:
+            frames.append(payload)
+
+        socket = asyncio.create_task(_attach_streams(SimpleNamespace(send_json=send_json), pcm, chat_id))
+        try:
+            await _settle()
+            turn = ChatStream("next turn")
+            pcm._broker.register(chat_id, turn)
+            await _settle()
+            turn.finish()
+            pcm._broker.clear(chat_id, turn)
+            await _settle()
+        finally:
+            socket.cancel()
+            await asyncio.gather(socket, return_exceptions=True)
+        shown = [frame["value"] for frame in frames if frame.get("name") == "ciao.permission_request"]
+        assert len(shown) == expected
+        return shown
+
+    card, = await cards(1)
+    assert (card["request_id"], card["tool_input"], card["shell_command"]) == (event.request_id, command, True)
+    answer = await pcm.respond_permission(chat_id, request_id=event.request_id, approved=True, session_id="s1")
+    assert answer.ok and await agent == _ALLOW
+    assert pcm._chats[chat_id].pending_permission == ""
+    await cards(0)
+
+
+@pytest.mark.asyncio
+async def test_answering_one_request_hands_the_slot_to_the_next(tmp_path: Path) -> None:
+    pcm, chat_id, provider, _stream = _acp_chat(tmp_path)
+    first, second = _agent(provider, "t1"), _agent(provider, "t2")
+    await _settle()
+    for event in provider.events:
+        pcm._notify_permission(chat_id, event)
+    first_id, second_id = _host_request_id(provider, "t1"), _host_request_id(provider, "t2")
+
+    await pcm.respond_permission(chat_id, request_id=second_id, approved=True, session_id="s1")
+    assert await second == _ALLOW
+    assert json.loads(pcm._chats[chat_id].pending_permission)["request_id"] == first_id
+
+    await pcm.respond_permission(chat_id, request_id=first_id, approved=False, session_id="s1")
+    assert await first == _REJECT
+    assert pcm._chats[chat_id].pending_permission == ""
 
 
 @pytest.mark.asyncio

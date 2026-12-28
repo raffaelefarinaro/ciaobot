@@ -154,6 +154,7 @@ class PendingPermission:
     options: list[dict[str, Any]]
     future: asyncio.Future[dict[str, Any]]  # resolves to the ACP outcome dict
     tool_call_id: str
+    event: PermissionRequestEvent
 
 
 @dataclass(frozen=True, slots=True)
@@ -221,10 +222,7 @@ class PermissionBroker:
         # A second in-flight prompt with the same toolCallId replaces the
         # pending entry. Cancel the one it replaces so that future cannot
         # stay unanswered, including for cancel_all().
-        self._pending[request_id] = PendingPermission(request_id, session_id, stored, future, tool_call_id)
-        if tool_call_id:
-            self._tool_call_pending[tool_call_key] = request_id
-        self.emit(PermissionRequestEvent(
+        event = PermissionRequestEvent(
             type="permission_request",
             message=details.title,
             tool_name=details.title,
@@ -233,8 +231,16 @@ class PermissionBroker:
             shell_cwd=details.shell_cwd,
             request_id=request_id,
             session_id=session_id,
-        ))
+        )
+        self._pending[request_id] = PendingPermission(request_id, session_id, stored, future, tool_call_id, event)
+        if tool_call_id:
+            self._tool_call_pending[tool_call_key] = request_id
+        self.emit(event)
         return await future
+
+    def pending_events(self) -> list[PermissionRequestEvent]:
+        """Every unanswered request, oldest first, with the full prompt a card shows."""
+        return [item.event for item in self._pending.values()]
 
     def has(self, request_id: str, session_id: str = "") -> bool:
         item = self._pending.get(request_id)

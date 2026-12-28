@@ -12130,23 +12130,8 @@ class ProjectChatManager:
     async def _drain_between_turns(self, chat_id: str, project_id: str) -> None:
         await self._streaming.drain_between_turns(chat_id, project_id)
 
-    def _notify_permission(
-        self, chat_id: str, event: PermissionRequestEvent
-    ) -> None:
-        """Persist the pending approval and fire the push callback, if any.
-
-        Persisting onto the chat (mirroring `pending_question`) is what lets
-        the PWA's attention state — home banner, sidebar dot, menu bar — see a
-        chat blocked on Approve/Deny even when it isn't the foreground chat
-        receiving the live WS stream; before this the prompt only reached the
-        OS push and the open ChatPanel's ephemeral `pendingPermissions`. A
-        shell request stores only an attention marker; the full prompt stays
-        in the current stream's in-memory replay buffer.
-
-        Callback errors are swallowed: a broken push subscription or a transient
-        send failure must never kill the turn (the user can still answer via
-        the in-app bubble on their current device).
-        """
+    def _store_pending_permission(self, chat_id: str, event: PermissionRequestEvent) -> None:
+        """Persist the unanswered request on the chat. A shell request stores only a marker."""
         chat = self._chats.get(chat_id)
         if chat is not None:
             provider_service = self._providers.get(chat_id)
@@ -12179,6 +12164,26 @@ class ProjectChatManager:
                 chat.pending_permission = payload
                 self._save()
                 self._publish_result_pending(chat_id)
+
+    def _notify_permission(
+        self, chat_id: str, event: PermissionRequestEvent
+    ) -> None:
+        """Persist the pending approval and fire the push callback, if any.
+
+        Persisting onto the chat (mirroring `pending_question`) is what lets
+        the PWA's attention state — home banner, sidebar dot, menu bar — see a
+        chat blocked on Approve/Deny even when it isn't the foreground chat
+        receiving the live WS stream; before this the prompt only reached the
+        OS push and the open ChatPanel's ephemeral `pendingPermissions`. A
+        shell request stores only an attention marker; the provider keeps the
+        full prompt in memory, and each chat socket reads it from there.
+
+        Callback errors are swallowed: a broken push subscription or a transient
+        send failure must never kill the turn (the user can still answer via
+        the in-app bubble on their current device).
+        """
+        chat = self._chats.get(chat_id)
+        self._store_pending_permission(chat_id, event)
         if chat is not None and self._is_memory_pass(chat):
             # Keep the persisted card and the turn's lifecycle state; only the
             # external notification is silent. The owner reaches the pass from
@@ -12335,8 +12340,13 @@ class ProjectChatManager:
             session_matches = not session_id or not stored_session or stored_session == session_id
             if request_matches and session_matches:
                 chat.pending_permission = ""
-                self._save()
-                self._publish_result_pending(chat_id)
+                # One slot, several requests: the next unanswered one takes it over.
+                waiting = self.pending_permission_requests(chat_id)
+                if waiting:
+                    self._store_pending_permission(chat_id, waiting[0])
+                else:
+                    self._save()
+                    self._publish_result_pending(chat_id)
                 cleared = True
         self._release_shell_finished_waiting(chat_id)
         stream = self._broker.get(chat_id)
@@ -12345,6 +12355,12 @@ class ProjectChatManager:
         if cleared and _has_running_loop():
             asyncio.get_running_loop().call_soon(self._resume_background_followups, chat_id)
         return cleared
+
+    def pending_permission_requests(self, chat_id: str) -> list[PermissionRequestEvent]:
+        """The approvals this chat's live provider still waits for, whichever stream announced them."""
+        service = self._providers.get(chat_id)
+        provider = service.provider if service is not None else None
+        return provider.pending_permission_requests() if provider is not None else []
 
     @staticmethod
     def _provider_holds_permission(

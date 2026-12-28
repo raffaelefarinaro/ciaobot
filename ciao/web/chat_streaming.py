@@ -2760,6 +2760,12 @@ class ChatStreaming:
                     drain_task is not None and drain_task.cancelling() > 0
                 ) or (owner is not None and not owner.background):
                     superseded = True
+                    if isinstance(event, PermissionRequestEvent):
+                        # The queue gave the request up already and its agent still waits.
+                        self._host._notify_permission(chat_id, event)
+                        request = event_to_json(event)
+                        if owner is not None and request is not None:
+                            owner.publish(request)
                     # The claim stays with the chat; its card waits for the next drain (not lost).
                     if pending_echo is not None:
                         self._host._keep_unsent_echo(chat_id, pending_echo)

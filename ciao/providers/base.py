@@ -14,6 +14,7 @@ from typing import Any
 from ciao.models import (
     AgentRequest,
     ManagedMcpAttachment,
+    PermissionRequestEvent,
     ResultEvent,
     StreamEvent,
 )
@@ -162,6 +163,10 @@ class BaseProvider(ABC):
 
     def has_permission_request(self, request_id: str, session_id: str = "") -> bool:
         return False
+
+    def pending_permission_requests(self) -> list[PermissionRequestEvent]:
+        """Unanswered requests this process still holds, oldest first."""
+        return []
 
     def permission_request_session(self, request_id: str) -> str:
         return ""

@@ -29,7 +29,7 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 from ciao.jsonio import loads_untrusted
 from ciao.voice_vocabulary import record_voice_edits
 from ciao.web.auth import authorize_websocket
-from ciao.web.chat_broker import STREAM_KEEPALIVE_SECONDS, ChatStream, ChatStreamBroker
+from ciao.web.chat_broker import STREAM_KEEPALIVE_SECONDS, ChatStream, ChatStreamBroker, event_to_json
 from ciao.web.conversation_events import control, run_message
 from ciao.models import ImageAttachment
 from ciao.web.project_chats import ChatInfo, ChatTurnClosingError, NativeQueueHold, ProjectChatManager, RestartDrainingError
@@ -219,7 +219,21 @@ async def _forward_chat(websocket: WebSocket, pcm, chat_id: str, activity: async
     last: ChatStream | None = None
     loop = asyncio.get_running_loop()
     last_sent = loop.time()
+    shown_requests: set[str] = set()
     while True:
+        # A background agent's approval outlives the stream that announced it.
+        # The provider holds the full prompt; the client ignores a repeat.
+        for request in pcm.pending_permission_requests(chat_id):
+            if request.request_id in shown_requests:
+                continue
+            shown_requests.add(request.request_id)
+            payload = event_to_json(request)
+            if payload is None:
+                continue
+            try:
+                await websocket.send_json(control(payload))
+            except (WebSocketDisconnect, RuntimeError):
+                return
         stream = activity.get_nowait() if not activity.empty() else pcm.get_active_stream(chat_id)
         if stream is not None and stream is not last:
             last = stream
