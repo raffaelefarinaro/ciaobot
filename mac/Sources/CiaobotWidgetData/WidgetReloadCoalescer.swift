@@ -1,5 +1,6 @@
 import Foundation
 
+#if os(macOS)
 /// Rewriting the App Group file does not move the expiry entry in a
 /// timeline WidgetKit has already loaded. One reload covers every server.
 public struct WidgetTimelineRenewal {
@@ -16,6 +17,8 @@ public struct WidgetTimelineRenewal {
         return true
     }
 }
+
+#endif
 
 /// Collects widget reload requests and passes them to WidgetKit at most once
 /// per `window`, naming every kind asked for meanwhile. A burst of events (a
