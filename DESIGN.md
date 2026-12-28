@@ -234,7 +234,7 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
   user's new text with one thin rule. Omit it when comments stand alone.
 - Quick actions comes first in the sidebar and collapsed rail. Match the Home row size. Show the configured shortcut on the left inside the expanded search input and in the rail tooltip. Open the same dialog on mobile. Put focused chat or project commands first, then creation, view and navigation. Keep the dialog top fixed while results change. Preserve the invoking focus on dismissal. The Projects heading keeps New project (+) and Completed projects.
 - Start a query with `>` to filter commands only. A bare `>` lists all available commands. Skip chat search in this mode. Treat the prefix literally in second-step inputs.
-- An ellipsis opens a second step in Quick actions. Backspace from an empty field returns to the previous query. Rank recent commands among matches only. Store only command IDs locally. Keep tasks and automations scoped to the active workspace.
+- An ellipsis opens a second step in Quick actions. A text step (Rename, New project) has no submit button: Enter saves, and the field asks phone keyboards for a Done key. Backspace from an empty field returns to the previous query. Rank recent commands among matches only. Store only command IDs locally. Keep tasks and automations scoped to the active workspace.
 
 - Show assistant images only in the file viewer. Use the image description
   or filename as a compact link in chat, even after the viewer closes.

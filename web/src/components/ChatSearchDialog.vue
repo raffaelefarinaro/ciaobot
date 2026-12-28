@@ -13,7 +13,7 @@
         <div class="chat-search-field">
           <svg class="chat-search-glyph" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 5 5" /></svg>
           <input
-            id="chat-search-input" ref="input" v-model="query" :type="step?.text ? 'text' : 'search'" autocomplete="off" class="chat-search-input"
+            id="chat-search-input" ref="input" v-model="query" :type="step?.text ? 'text' : 'search'" autocomplete="off" class="chat-search-input" :enterkeyhint="step?.text ? 'done' : undefined"
             :placeholder="fieldLabel" :role="step?.text ? undefined : 'combobox'" :aria-autocomplete="step?.text ? undefined : 'list'" :aria-haspopup="step?.text ? undefined : 'listbox'" :disabled="askBusy || step?.busy"
             :aria-expanded="step?.text ? undefined : optionCount > 0" :aria-controls="optionCount ? 'chat-search-results' : undefined"
             :aria-activedescendant="activeIndex >= 0 ? optionId(activeIndex) : undefined"
@@ -23,8 +23,7 @@
         </div>
         <div class="chat-search-body">
         <p v-if="step?.error" class="chat-search-status" role="alert">{{ step.error }}</p>
-        <button v-if="step?.text" class="chat-search-more chat-search-submit" type="button" :disabled="step.busy || !query.trim()" @click="submit">{{ step.label }}</button>
-        <p v-else-if="(step || commandsOnly) && !optionCount" class="chat-search-status" role="status">{{ t('No matches') }}</p>
+        <p v-if="!step?.text && (step || commandsOnly) && !optionCount" class="chat-search-status" role="status">{{ t('No matches') }}</p>
         <p v-if="askError" class="chat-search-status" role="alert">{{ askError }}</p>
         <div v-if="optionCount" id="chat-search-results" class="chat-search-results" role="listbox" :aria-label="t('Quick actions')">
           <div v-for="group in groups" :key="group.label" role="group" :aria-label="group.label">
@@ -307,7 +306,6 @@ watch(() => props.open, (open) => {
 .chat-search-backdrop { position: fixed; inset: 0; z-index: 1000; background: rgb(0 0 0 / 55%); }
 .chat-search { display: flex; flex-direction: column; position: fixed; z-index: 1001; inset: 10svh auto auto 50%; transform: translateX(-50%); width: min(560px, calc(100vw - 32px)); max-height: min(80vh, 720px); overflow: hidden; padding: var(--space-5); background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius); color: var(--fg); }
 .chat-search-back { transform: rotate(180deg); }
-.chat-search-submit { margin-top: var(--space-3); }
 .chat-search-title { flex: 1; overflow-wrap: anywhere; margin: 0; font-size: 1.1rem; }
 .chat-search-header { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
 .chat-search-close, .chat-search-clear { flex: none; color: var(--fg3); }

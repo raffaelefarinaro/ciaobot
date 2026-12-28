@@ -515,6 +515,8 @@ describe('ChatSearchDialog', () => {
     const field = document.querySelector<HTMLInputElement>('#chat-search-input')!
     expect(field.value).toBe('First title')
     expect(document.querySelector('[role="listbox"]')).toBeNull()
+    expect([...document.querySelectorAll('[role="dialog"] button')].map(b => b.getAttribute('aria-label'))).toEqual(['Back', 'Close', 'Clear search'])
+    expect(field.getAttribute('enterkeyhint')).toBe('done')
     await searchFor(' New title ')
     await press(field, { key: 'Backspace' })
     expect(wrapper.emitted('back')).toBeUndefined()
