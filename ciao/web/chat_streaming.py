@@ -257,6 +257,8 @@ class ChatStreamingHost(Protocol):
         self, chat_id: str, event: PermissionRequestEvent
     ) -> None: ...
 
+    def _permission_is_waiting(self, chat_id: str, event: PermissionRequestEvent) -> bool: ...
+
     def _clear_permission_state(
         self, chat_id: str, request_id: str, session_id: str = ""
     ) -> bool: ...
@@ -2747,6 +2749,9 @@ class ChatStreaming:
                     self._host._clear_permission_state(
                         chat_id, event.request_id, event.session_id
                     )
+                    continue
+                if isinstance(event, PermissionRequestEvent) and not self._host._permission_is_waiting(chat_id, event):
+                    # Answered on its card, or cancelled, while the event was queued.
                     continue
                 if isinstance(event, WakeNoticeEvent):
                     # A claimed notice: its card goes out right before the continuation's reply.

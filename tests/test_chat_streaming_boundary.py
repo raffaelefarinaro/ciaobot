@@ -2064,7 +2064,9 @@ async def test_a_superseded_drain_hands_an_approval_to_the_foreground_turn(admis
             shell_command=True, request_id="req-1", session_id="sess-drain",
         )
 
-    _service, release, seen = _drain_case(manager, chat, monkeypatch, script)
+    service, release, seen = _drain_case(manager, chat, monkeypatch, script)
+    service.provider = SimpleNamespace(  # The agent still waits.
+        has_permission_request=lambda *_a: True, pending_permission_requests=lambda: [], current_session_id="sess-drain")
     manager._streaming.start_between_turns_drain(chat.chat_id, chat.project_id)
     drain_task = manager._between_turn_drains[chat.chat_id]
     await _ticks()

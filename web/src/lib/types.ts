@@ -541,6 +541,16 @@ export interface ChatMessage {
   full_length?: number
 }
 
+export interface PermissionRequestPayload {
+  tool_name: string
+  tool_input?: string
+  shell_command?: boolean
+  shell_cwd?: string
+  message: string
+  request_id: string
+  session_id?: string
+}
+
 // Application-specific AG-UI CUSTOM payloads on the chat socket.
 export type ChatControl =
   | { name: 'ciao.status'; value: { message: string } }
@@ -549,7 +559,10 @@ export type ChatControl =
   // Emitted from partial stream events so the live trace can show a token
   // count as the model works; the authoritative totals still land on `result`.
   | { name: 'ciao.token_usage'; value: { input_tokens: number; output_tokens: number } }
-  | { name: 'ciao.permission_request'; value: { tool_name: string; tool_input?: string; shell_command?: boolean; shell_cwd?: string; message: string; request_id: string; session_id?: string } }
+  | { name: 'ciao.permission_request'; value: PermissionRequestPayload }
+  // Every approval the engine still waits for, sent on connect and on each
+  // change. It replaces the chat's cards and its persisted slot.
+  | { name: 'ciao.permission_state'; value: { requests: PermissionRequestPayload[]; pending_permission: string } }
   | { name: 'ciao.permission_response_result'; value: {
       request_id: string;
       session_id?: string;

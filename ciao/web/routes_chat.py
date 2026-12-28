@@ -29,7 +29,7 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 from ciao.jsonio import loads_untrusted
 from ciao.voice_vocabulary import record_voice_edits
 from ciao.web.auth import authorize_websocket
-from ciao.web.chat_broker import STREAM_KEEPALIVE_SECONDS, ChatStream, ChatStreamBroker, event_to_json
+from ciao.web.chat_broker import STREAM_KEEPALIVE_SECONDS, ChatStream, ChatStreamBroker
 from ciao.web.conversation_events import control, run_message
 from ciao.models import ImageAttachment
 from ciao.web.project_chats import ChatInfo, ChatTurnClosingError, NativeQueueHold, ProjectChatManager, RestartDrainingError
@@ -203,11 +203,37 @@ def _admit_message(pcm: ProjectChatManager, chat_id: str, msg: dict, send_id: st
 
 async def _attach_streams(websocket: WebSocket, pcm, chat_id: str) -> None:
     broker = getattr(pcm, "_broker", None)
-    if isinstance(broker, ChatStreamBroker):
-        with broker.watch_activity(chat_id) as activity:
-            await _forward_chat(websocket, pcm, chat_id, activity)
-    else:
-        await _forward_chat(websocket, pcm, chat_id, asyncio.Queue())
+    # A sibling task: a request must show while a long turn is being forwarded too.
+    permissions = asyncio.create_task(_forward_permission_state(websocket, pcm, chat_id))
+    try:
+        if isinstance(broker, ChatStreamBroker):
+            with broker.watch_activity(chat_id) as activity:
+                await _forward_chat(websocket, pcm, chat_id, activity)
+        else:
+            await _forward_chat(websocket, pcm, chat_id, asyncio.Queue())
+    finally:
+        permissions.cancel()
+        await asyncio.gather(permissions, return_exceptions=True)
+
+
+async def _forward_permission_state(websocket: WebSocket, pcm, chat_id: str) -> None:
+    """Send the chat's unanswered approvals on connect and whenever they change.
+
+    A request can outlive the stream that announced it, or be settled while no
+    stream runs. Each frame is the complete list, so the client replaces its
+    cards instead of pairing separate shown and resolved events.
+    """
+    sent: tuple[object, ...] | None = None
+    while True:
+        state = pcm.permission_state(chat_id)
+        current = (state["pending_permission"], *(request["request_id"] for request in state["requests"]))
+        if current != sent:
+            sent = current
+            try:
+                await websocket.send_json(control({"type": "permission_state", **state}))
+            except (WebSocketDisconnect, RuntimeError):
+                return
+        await asyncio.sleep(_ATTACH_POLL_SECONDS)
 
 
 async def _forward_chat(websocket: WebSocket, pcm, chat_id: str, activity: asyncio.Queue[ChatStream]) -> None:
@@ -219,21 +245,7 @@ async def _forward_chat(websocket: WebSocket, pcm, chat_id: str, activity: async
     last: ChatStream | None = None
     loop = asyncio.get_running_loop()
     last_sent = loop.time()
-    shown_requests: set[str] = set()
     while True:
-        # A background agent's approval outlives the stream that announced it.
-        # The provider holds the full prompt; the client ignores a repeat.
-        for request in pcm.pending_permission_requests(chat_id):
-            if request.request_id in shown_requests:
-                continue
-            shown_requests.add(request.request_id)
-            payload = event_to_json(request)
-            if payload is None:
-                continue
-            try:
-                await websocket.send_json(control(payload))
-            except (WebSocketDisconnect, RuntimeError):
-                return
         stream = activity.get_nowait() if not activity.empty() else pcm.get_active_stream(chat_id)
         if stream is not None and stream is not last:
             last = stream

@@ -386,6 +386,7 @@ from ciao.web.chat_broker import (
     EventsHub,
     TurnReference,
     edit_pending_list,
+    event_to_json,
     excludes_queue_evidence,
     public_queue,
     queued_prompt_parts,
@@ -12362,6 +12363,33 @@ class ProjectChatManager:
         provider = service.provider if service is not None else None
         return provider.pending_permission_requests() if provider is not None else []
 
+    def permission_state(self, chat_id: str) -> dict[str, Any]:
+        """Every live approval in full, plus the persisted slot, as one snapshot for a chat socket."""
+        chat = self._chats.get(chat_id)
+        payloads = (event_to_json(request) for request in self.pending_permission_requests(chat_id))
+        return {
+            "requests": [
+                {key: value for key, value in payload.items() if key != "type"} for payload in payloads if payload
+            ],
+            "pending_permission": chat.pending_permission if chat is not None else "",
+        }
+
+    def _permission_is_waiting(self, chat_id: str, event: PermissionRequestEvent) -> bool:
+        """False once a queued request was answered or cancelled before a drain read it."""
+        service = self._providers.get(chat_id)
+        provider = service.provider if service is not None else None
+        return self._provider_holds_permission(provider, event.request_id, event.session_id)
+
+    def _drop_cancelled_permission(self, chat_id: str) -> None:
+        """Clear the persisted slot when a Stop cancelled the request it names."""
+        chat, service = self._chats.get(chat_id), self._providers.get(chat_id)
+        if chat is None or not chat.pending_permission or service is None:
+            return
+        stored = self._pending_response_record(chat.pending_permission)
+        request_id, session_id = str(stored.get("request_id") or ""), str(stored.get("session_id") or "")
+        if request_id and not self._provider_holds_permission(service.provider, request_id, session_id):
+            self._clear_permission_state(chat_id, request_id, session_id)
+
     @staticmethod
     def _provider_holds_permission(
         provider: BaseProvider | None, request_id: str, session_id: str
@@ -12749,6 +12777,13 @@ class ProjectChatManager:
         self._publish_result_pending(chat_id)
 
     async def stop_chat(self, chat_id: str) -> bool:
+        """Stop the chat's in-flight turn and drop the approval it cancelled."""
+        try:
+            return await self._stop_chat(chat_id)
+        finally:
+            self._drop_cancelled_permission(chat_id)
+
+    async def _stop_chat(self, chat_id: str) -> bool:
         """Stop the chat's in-flight turn.
 
         Stop holds the whole queue: the drive loop parks every queued follow-up

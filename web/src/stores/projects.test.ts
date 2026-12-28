@@ -11973,3 +11973,92 @@ describe('running background shells from /ws/events', () => {
     expect(store.chatIsRunning('a')).toBe(false)
   })
 })
+
+describe('approval cards follow the engine list', () => {
+  const nothing = { requests: [], pending_permission: '' }
+  const marker = (id: string) => JSON.stringify({ request_id: id, session_id: 's1', shell_command: true })
+  const request = (id: string) => ({
+    request_id: id, session_id: 's1', tool_name: 'Shell', tool_input: `make ${id}`, shell_command: true, message: 'x',
+  })
+
+  function openChat(id: string, pending = '') {
+    const store = useProjectStore()
+    store.chats = [{
+      chat_id: id, project_id: 'p1', title: 'A', model: 'm', provider: 'claude', mode: 'auto',
+      session_id: 's1', created_at: '', archived: false, pending_permission: pending,
+    } as unknown as ChatInfo]
+    store.activeChatId = id
+    store.connectWs(id)
+    const socket = fakeSockets[fakeSockets.length - 1]
+    return {
+      store,
+      cards: () => (store.pendingPermissions[id] || []).map(card => card.request_id),
+      send: (name: string, value: unknown) => socket.onmessage?.({
+        data: JSON.stringify({ type: 'CUSTOM', name: `ciao.${name}`, value }),
+      }),
+    }
+  }
+
+  test('a history load older than the request keeps its card', async () => {
+    const { store, cards, send } = openChat('live-1')
+    send('permission_request', request('A'))
+    await store.loadMessages('live-1', { background: true })
+    expect(cards()).toEqual(['A'])
+
+    send('permission_state', { requests: [request('A')], pending_permission: marker('A') })
+    store.chats[0].pending_permission = ''
+    await store.loadMessages('live-1', { background: true })
+    expect(cards()).toEqual(['A'])
+  })
+
+  test('answering one card keeps the other through a history load', async () => {
+    const { store, cards, send } = openChat('live-2', marker('B'))
+    send('permission_state', { requests: [request('A'), request('B')], pending_permission: marker('B') })
+    store.respondPermission('live-2', 'B', true, '', 's1')
+    send('permission_response_result', { request_id: 'B', session_id: 's1', ok: true })
+    await store.loadMessages('live-2', { background: true })
+    expect(cards()).toEqual(['A'])
+  })
+
+  test('two answers in a row clear both cards', () => {
+    const { store, cards, send } = openChat('live-3')
+    send('permission_state', { requests: [request('A'), request('B')], pending_permission: marker('B') })
+    store.respondPermission('live-3', 'A', true, '', 's1')
+    store.respondPermission('live-3', 'B', true, '', 's1')
+    send('permission_response_result', { request_id: 'A', session_id: 's1', ok: true })
+    send('permission_response_result', { request_id: 'B', session_id: 's1', ok: true })
+    expect(cards()).toEqual([])
+    expect(store.permissionSubmissions['live-3']).toBeUndefined()
+  })
+
+  test('a request settled elsewhere leaves this tab', () => {
+    const { store, cards, send } = openChat('live-4', marker('A'))
+    send('permission_state', { requests: [request('A')], pending_permission: marker('A') })
+    expect(store.pendingPermissions['live-4'][0]).toMatchObject({ tool_input: 'make A', shell_command: true })
+    send('permission_state', nothing)
+    expect(cards()).toEqual([])
+    expect(store.chats[0].pending_permission).toBe('')
+    expect(store.chatNeedsInput('live-4')).toBe(false)
+  })
+
+  test('a dead request the engine only has on record stays answerable', () => {
+    const { store, cards, send } = openChat('live-5')
+    const stored = JSON.stringify({ request_id: 'old', session_id: 's1', tool_name: 'Edit', message: 'x', tool_input: 'a.md' })
+    send('permission_state', { requests: [], pending_permission: stored })
+    expect(cards()).toEqual(['old'])
+    store.respondPermission('live-5', 'old', true, '', 's1')
+    send('permission_state', nothing)
+    const before = store.toasts.length
+    send('permission_response_result', { request_id: 'old', session_id: 's1', ok: true, expired: true })
+    expect(cards()).toEqual([])
+    expect(store.toasts.length).toBe(before + 1)
+  })
+
+  test('a list that arrives before the turn event does not repeat the card', () => {
+    const { cards, send } = openChat('live-6')
+    send('permission_state', { requests: [request('A')], pending_permission: marker('A') })
+    send('permission_request', request('A'))
+    send('permission_request', request('A'))
+    expect(cards()).toEqual(['A'])
+  })
+})

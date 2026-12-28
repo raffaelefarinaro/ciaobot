@@ -2051,3 +2051,22 @@ async def test_a_prompt_still_closes_the_agents_own_late_reply_with_its_result(t
     while not session._late_queue.empty():
         queued.append(session._late_queue.get_nowait())
     assert any(isinstance(event, ResultEvent) and event.origin == "task-notification" for event in queued)
+
+
+@pytest.mark.asyncio
+async def test_a_request_queued_while_a_turn_starts_joins_that_turn(tmp_path: Path) -> None:
+    """Nothing reads the late queue during a prompt, so a background agent's request would wait it out."""
+    options = [{"optionId": "once", "kind": "allow_once", "name": "Once"}]
+    async with _started(tmp_path) as harness:
+        def ask(call_id: str) -> asyncio.Task[dict[str, Any]]:
+            return asyncio.create_task(harness.broker.request(
+                harness.session.session_id, {"toolCallId": call_id, "title": "Tool"}, options))
+
+        answered, waiting = ask("answered"), ask("waiting")
+        await asyncio.sleep(0)
+        first, second = harness.broker.pending_events()
+        harness.broker.respond(first.request_id, True)
+        events = await _collect(harness, approve=True)
+        shown = [event.request_id for event in events if isinstance(event, PermissionRequestEvent)]
+        assert shown == [second.request_id]
+        assert await answered == await waiting == {"outcome": "selected", "optionId": "once"}
