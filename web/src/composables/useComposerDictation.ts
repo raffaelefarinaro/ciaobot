@@ -222,7 +222,7 @@ export function useComposerDictation(
     /** Valid after connect(). */
     get voice() { return voice },
     inputText,
-    liveInk: computed(() => voice.inline && voice.recordingSince !== undefined && composition.value === undefined
+    liveInk: computed(() => voice.inlineRecording && voice.recordingSince !== undefined && composition.value === undefined
       ? { typedRanges: voice.typedRanges, speechCaret: voice.speechCaret,
           since: voice.recordingSince, levels: voice.levels.mic }
       : undefined),

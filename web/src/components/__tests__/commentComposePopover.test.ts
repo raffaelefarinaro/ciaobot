@@ -143,6 +143,7 @@ describe('CommentComposePopover', () => {
   })
 
   it('dictates into the selected text and waits for final speech before adding a comment', async () => {
+    vi.stubGlobal('ciaoBackgroundVoice', true)
     vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} unobserve() {} })
     const postMessage = vi.fn()
     vi.stubGlobal('webkit', { messageHandlers: { ciaoVoice: { postMessage } } })
@@ -173,6 +174,14 @@ describe('CommentComposePopover', () => {
     window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id, type: 'level', mic: 1 } }))
     await nextTick()
     expect(wave()).not.toBe(quiet)
+    speech('paused', '')
+    await nextTick()
+    expect(composeEl()!.querySelector('.waves, .speech-caret, .recording')).toBeNull()
+    expect(composeEl()!.querySelector('[aria-label="Resume"]')).toBeTruthy()
+    expect(composeEl()!.querySelector('[aria-label="Stop dictation"]')).toBeTruthy()
+    speech('resumed', '')
+    await nextTick()
+    expect(composeEl()!.querySelector('.speech-caret')).toBeTruthy()
     expect(composeEl()!.querySelector('.voice-start')).toBeNull()
     composeEl()!.querySelector<HTMLButtonElement>('.primary')!.click()
     expect(wrapper.emitted('save')).toBeUndefined()

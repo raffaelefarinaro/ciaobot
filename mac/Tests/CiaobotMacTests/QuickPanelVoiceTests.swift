@@ -176,6 +176,72 @@ final class QuickPanelVoiceTests: XCTestCase {
         return (ownership, Side(ownership: ownership, origin: origin), Side(ownership: ownership, origin: origin))
     }
 
+    func testFloatingPanelLeavesKeyboardInTheCurrentApp() {
+        let controls = BackgroundVoiceControls(dictating: true, paused: false, canPause: true,
+                                              showSource: {}, toggle: {}, stop: {})
+        let panel = BackgroundVoicePanel(controls: controls)
+        XCTAssertFalse(panel.canBecomeKey)
+        XCTAssertFalse(panel.canBecomeMain)
+        XCTAssertFalse(panel.canHide)
+        XCTAssertFalse(panel.hidesOnDeactivate)
+        XCTAssertTrue(panel.styleMask.contains(.nonactivatingPanel))
+        XCTAssertTrue(panel.collectionBehavior.contains([.canJoinAllSpaces, .fullScreenAuxiliary]))
+        XCTAssertEqual(panel.contentView?.acceptsFirstMouse(for: nil), true)
+        XCTAssertEqual(panel.frame.size, NSSize(width: 328, height: 62))
+    }
+
+    func testCoveredDictationKeepsOnlyTheActiveCapture() {
+        let (ownership, main, panel) = sides()
+        main.listen("draft", extra: ["continuous": true, "background": true])
+        main.bridge.activate()
+        main.bridge.covered()
+        XCTAssertFalse(main.recordings[0].cancelled)
+        main.send(["op": "listen", "id": "draft", "language": "auto"])
+        XCTAssertFalse(main.events.contains { $0["type"] == "error" })
+        XCTAssertTrue(ownership.current === main.bridge)
+        main.send(["op": "listen", "id": "untrusted", "language": "auto"])
+        XCTAssertEqual(main.recordings.count, 1)
+        XCTAssertEqual(main.events.last?["reason"], "activation")
+        panel.listen("other")
+        XCTAssertTrue(main.recordings[0].cancelled)
+        panel.bridge.covered()
+        XCTAssertTrue(panel.recordings[0].cancelled)
+        XCTAssertNil(ownership.current)
+    }
+
+    func testLegacyDictationStillStopsWhenHidden() {
+        let (_, main, _) = sides()
+        main.listen("draft", extra: ["continuous": true])
+        main.bridge.covered()
+        XCTAssertTrue(main.recordings[0].cancelled)
+    }
+
+    func testCoveredReadingRequiresTheJustFinishedChunk() {
+        let (_, main, _) = sides()
+        let speech: [String: Any] = ["op": "speak", "id": "first", "language": "auto",
+                                     "text": "First", "background": true]
+        main.send(speech)
+        main.bridge.covered()
+        XCTAssertFalse(main.playback.stopped)
+        var next = speech
+        next["id"] = "next"
+        next["previousId"] = "first"
+        var rejected: [String: String]?
+        main.bridge.handle(next, visible: false) { rejected = $0 }
+        XCTAssertEqual(rejected, ["id": "next", "type": "stopped"])
+        XCTAssertEqual(main.playback.started, 1)
+        main.playback.event?(.end)
+        main.bridge.covered()
+        main.bridge.handle(speech, visible: false) { _ in }
+        XCTAssertEqual(main.playback.started, 1)
+        main.bridge.handle(next, visible: false) { _ in }
+        XCTAssertEqual(main.playback.started, 2)
+        main.bridge.handle(next, visible: false) { _ in }
+        XCTAssertEqual(main.playback.started, 2)
+        main.bridge.reset()
+        XCTAssertTrue(main.playback.stopped)
+    }
+
     func testPausedReadingCannotResumeWhileHiddenOrAfterHandoff() {
         let (ownership, main, panel) = sides()
         main.send(["op": "speak", "id": "r", "language": "auto", "text": "Hello"])

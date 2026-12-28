@@ -79,7 +79,7 @@
         />
       </div>
       <div v-if="voiceControls?.preparing" class="dictation-preparing" role="status">{{ t('Preparing dictation…') }}</div>
-      <DictationWave v-else-if="voiceControls?.inline" :levels="voiceControls.levels" />
+      <DictationWave v-else-if="voiceControls?.inlineRecording" :levels="voiceControls.levels" />
       <label class="sr-only" for="home-intake-prompt">{{ t('Ask Ciao to do something') }}</label>
       <textarea
         id="home-intake-prompt"
@@ -88,7 +88,7 @@
         class="chat-input"
         rows="1"
         autocomplete="off"
-        :placeholder="voiceControls?.inline && !voiceControls.preparing ? t('Dictating…') : t('Describe a task or ask a question')"
+        :placeholder="voiceControls?.inlineRecording ? t('Dictating…') : t('Describe a task or ask a question')"
         :disabled="starting"
         @compositionstart="voiceControls?.startComposition()"
         @compositionend.capture="voiceControls?.finishComposition()"

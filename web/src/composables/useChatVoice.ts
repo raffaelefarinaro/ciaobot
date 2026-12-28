@@ -118,6 +118,8 @@ export function useChatVoice(
   const bridge = (window as Window & { webkit?: { messageHandlers?: { ciaoVoice?: NativeVoice } } })
     .webkit?.messageHandlers?.ciaoVoice
   const visible = ref(!document.hidden)
+  const macBackground = !!bridge && !isIosClient() &&
+    (window as Window & { ciaoBackgroundVoice?: boolean }).ciaoBackgroundVoice === true
   const nativeQueue = !!bridge && isIosClient() &&
     (window as Window & { ciaoBackgroundPlayback?: boolean }).ciaoBackgroundPlayback === true
   let backgroundReading = false
@@ -143,7 +145,8 @@ export function useChatVoice(
     available: !!bridge, canRead: !!bridge,
     supportsManual, turns: supportsTurns, holding: false, hold, handsFree, manual: false, finishing: false, idle: false,
     canPauseReading: !!(window as Window & { ciaoVoicePause?: boolean }).ciaoVoicePause,
-    readingPaused: false, toggleReading,
+    readingPaused: false, toggleReading, dictationPaused: false,
+    get inlineRecording(): boolean { return this.inline && !this.preparing && !this.dictationPaused },
     editing: false, reviewing: false, followUp: false, edit, updateTranscript, resumeDictation, dictateFollowUp,
     inline: false, inlineFinal: false, preparing: false, recordingSince: undefined as number | undefined, setComposing,
     selectionEnd: 0, speechCaret: 0, typedRanges: [] as LiveDictation['typedRanges'],
@@ -201,9 +204,10 @@ export function useChatVoice(
   let edited = false
   const hasTranscript = () => voice.open && (voice.phase === 'dictating' || voice.reviewing)
   let finishAction: 'draft' | 'send' | undefined
+  let overlayStop = false
   let exitPrompt: typeof pendingConfirm.value = null
   let finishExit: ((saved: boolean) => void) | undefined
-  // Only iOS Fluid inference can finish a recording in the background. The model bridge
+  // On iOS only Fluid inference can finish a recording in the background. The model bridge
   // alone doesn't identify the engine chosen for this recording.
   let iosFluid = false
   const pendingIosFinal = () => iosFluid && (!!inline || (voice.manual && capture)) && !!finishAction &&
@@ -219,6 +223,9 @@ export function useChatVoice(
   // Only explicit Listen owns the message-row Stop button.
   let replyKey = ''
   let chunks: string[] = []
+  let previousId = ''
+  // Keep only an existing standalone request alive. Starting one still needs a visible pane.
+  const standaloneMac = () => macBackground && !session && (!!inline || !!voice.playing)
   type Tracker = NonNullable<ReturnType<typeof listenHighlight>>
   let highlight: Tracker | undefined
   let readGeneration = 0
@@ -284,6 +291,8 @@ export function useChatVoice(
     readGeneration++
     backgroundReading = false
     voice.readingPaused = false
+    voice.dictationPaused = overlayStop = false
+    previousId = ''
     pendingMarker = undefined
     clearHighlight()
     exitPrompt?.resolve(false)
@@ -437,12 +446,14 @@ export function useChatVoice(
     bridge.postMessage({ op: 'listen', id: current,
       // A manual turn uses the dictation model, so it needs the same language choice.
       language: session && !voice.manual ? voice.language : dictationLanguage(voice.language, locale.value),
-      ...(!session ? { continuous: true } : voice.manual ? { manual: true } : {}) })
+      ...(!session ? { continuous: true, ...(macBackground ? { background: true } : {}) }
+        : voice.manual ? { manual: true } : {}) })
   }
   function nextChunk() {
     voice.progress = ''
     const text = chunks[0]
     if (!text) {
+      previousId = ''
       voice.readingPaused = false
       pendingMarker = undefined
       clearHighlight()
@@ -463,6 +474,7 @@ export function useChatVoice(
     }
     nextMarkers()
     bridge?.postMessage({ op: 'speak', id, text, language: voice.language, rate: voice.rate, output: voice.output,
+      ...(standaloneMac() ? { background: true, ...(previousId ? { previousId } : {}) } : {}),
       ...(nativeQueue && chunks.length > 1 ? { remaining: chunks.slice(1),
         ...(highlight ? { remainingPhrases: highlight.phrases.slice(1) } : {}) } : {}),
       ...(markers ? { phrases: markers.phrases } : {}),
@@ -495,18 +507,21 @@ export function useChatVoice(
   let pendingMarker: number | undefined
   function toggleReading() {
     if (!voice.canPauseReading || !voice.playing || capture || !active()) return
-    voice.readingPaused = !voice.readingPaused
+    setReadingPaused(!voice.readingPaused)
     // The end of a native request can race Pause. Hold the next request
     // until Play instead of restarting the completed audio.
     if (!current) {
       if (!voice.readingPaused) nextChunk()
       return
     }
-    if (!voice.readingPaused && pendingMarker != null) {
+    bridge?.postMessage({ op: voice.readingPaused ? 'pause' : 'resume', id: current })
+  }
+  function setReadingPaused(paused: boolean) {
+    voice.readingPaused = paused
+    if (!paused && pendingMarker != null) {
       showPhrase(pendingMarker)
       pendingMarker = undefined
     }
-    bridge?.postMessage({ op: voice.readingPaused ? 'pause' : 'resume', id: current })
   }
   async function read(id: string, text: string, body?: Element | null) {
     if (!active() || !voice.canRead || voice.micBusy) return
@@ -823,7 +838,29 @@ export function useChatVoice(
       return
     }
     const backgroundFinal = !visible.value && pendingIosFinal() && (type === 'final' || type === 'error')
-    if (!active() && !backgroundFinal) return
+    const macRequest = standaloneMac() && state.active && !state.blocked
+    if (!active() && !backgroundFinal && !macRequest) return
+    if (macRequest) {
+      if (type === 'paused' || type === 'resumed') {
+        if (inline) {
+          voice.dictationPaused = type === 'paused'
+          voice.levels.mic.length = 0
+        } else setReadingPaused(type === 'paused')
+        return
+      }
+      if (inline && type === 'finishDraft') {
+        overlayStop = true
+        voice.preparing = false
+        if (finishAction) finishAction = 'draft'
+        finishCapture('draft')
+        return
+      }
+      if (!capture && type === 'stopped') {
+        current = ''
+        cancel()
+        return
+      }
+    }
     // Older bridges begin capture immediately and never send these events.
     if ((inline || (voice.manual && capture)) && (type === 'preparing' || type === 'recording')) {
       voice.preparing = type === 'preparing'
@@ -884,13 +921,14 @@ export function useChatVoice(
     }
     if (type === 'error') { fail(text || t('Audio unavailable. Check device permissions.')); return }
     if (!capture && type === 'end') {
+      if (macRequest) previousId = id
       current = ''
       pendingMarker = undefined
       chunks.shift()
       if (!voice.readingPaused || !chunks.length) nextChunk()
       return
     }
-    if (!capture || (!ready(!session) && !backgroundFinal) || voice.muted) return
+    if (!capture || (!ready(!session) && !backgroundFinal && !macRequest) || voice.muted) return
     if (voice.manual && (type !== 'final' || finishAction !== 'send')) return
     if (type === 'silence') { if (session) silence(Number(text)); return }
     if (type === 'partial') {
@@ -1030,6 +1068,10 @@ export function useChatVoice(
     voice.caption = text
   }
   function resumeDictation() {
+    if (voice.dictationPaused && current && inline && active() && !finishAction) {
+      bridge?.postMessage({ op: 'resume', id: current })
+      return
+    }
     if (!voice.editing || !ready(!session) || (session && !voice.followUp && state.streaming && !live?.skipped)) return
     prefix = voice.caption
     voice.editing = false
@@ -1055,7 +1097,7 @@ export function useChatVoice(
     if (voice.open && voice.phase === 'dictating') finishCapture('send')
   }
   function finishCapture(action: 'draft' | 'send') {
-    if (voice.preparing || (inline && action === 'send' && (finishExit || exitPrompt || !visible.value))) return
+    if (voice.preparing || (inline && action === 'send' && (overlayStop || finishExit || exitPrompt || !visible.value))) return
     if (inline && !composing && finishAction === 'draft' && action === 'send') {
       finishAction = 'send'
       return
@@ -1156,6 +1198,7 @@ export function useChatVoice(
     if (detail) receive(detail)
   }
   function visibility() {
+    if (document.hidden && standaloneMac() && finishAction === 'send') finishAction = 'draft'
     // WebKit revokes capture when the native window is fully covered.
     // Returning to the window isn't itself a trusted microphone gesture.
     // A manual turn already sent with a tap keeps its place: native returns the
@@ -1176,6 +1219,11 @@ export function useChatVoice(
     if (document.hidden && sent) conversationActive = false
     if (document.hidden && !sent && pendingIosFinal()) finishAction = 'draft'
     visible.value = !document.hidden
+  }
+  function pageHide() {
+    if (!standaloneMac()) return
+    if (inline) saveDictation()
+    else leave()
   }
   function shortcut(e: KeyboardEvent) {
     // A held Space repeats. It must not scroll the page.
@@ -1221,6 +1269,7 @@ export function useChatVoice(
   }
   // Pane deactivation must still trigger cleanup while the document is hidden.
   watch([() => state.active, visible, () => state.blocked, () => state.loading, () => state.hasDraft, () => state.streaming, () => state.queued, latest, armedVoice], () => {
+    if (standaloneMac() && state.active && !state.blocked) return
     // A same-chat history refresh can temporarily remove the final message.
     // Don't retire a sent turn or its playback while the store refills.
     if (state.loading && active() && !state.blocked && !state.hasDraft && isIosClient() &&
@@ -1255,6 +1304,7 @@ export function useChatVoice(
   })
   onMounted(() => {
     window.addEventListener('ciao-voice', onEvent)
+    if (macBackground) window.addEventListener('pagehide', pageHide)
     document.addEventListener('visibilitychange', visibility)
     if (!state.dictationOnly) {
       window.addEventListener('keydown', shortcut)
@@ -1270,6 +1320,7 @@ export function useChatVoice(
   })
   onBeforeUnmount(() => {
     window.removeEventListener('ciao-voice', onEvent)
+    window.removeEventListener('pagehide', pageHide)
     document.removeEventListener('visibilitychange', visibility)
     window.removeEventListener('keydown', shortcut)
     window.removeEventListener('keyup', released)

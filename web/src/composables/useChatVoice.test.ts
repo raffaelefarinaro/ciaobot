@@ -1072,9 +1072,9 @@ test('typing beats pending Send, partials and late finals, including during navi
   p.close()
 })
 
-function backgroundPane(key: string) {
-  vi.stubGlobal('ciaobotNative', { platform: 'ios' })
-  vi.stubGlobal('ciaoBackgroundPlayback', true)
+function backgroundPane(key: string, platform = 'ios') {
+  vi.stubGlobal('ciaobotNative', { platform })
+  vi.stubGlobal(platform === 'ios' ? 'ciaoBackgroundPlayback' : 'ciaoBackgroundVoice', true)
   vi.stubGlobal('ciaoManualVoice', true)
   vi.stubGlobal('ciaoVoiceTurns', true)
   const p = pane(key)
@@ -1085,6 +1085,90 @@ function backgroundPane(key: string) {
     await nextTick()
   }, close() { hidden.mockRestore(); p.close() } }
 }
+
+test.for(['final first', 'stop first', 'pending send'])('Mac overlay Stop keeps an edited draft: %s', async (order, { onTestFinished }) => {
+  const p = backgroundPane(order, 'mac')
+  onTestFinished(p.close)
+  p.voice.start(true, { text: 'Call Sam', start: 5, end: 8 })
+  const { id } = last()
+  expect(last()).toMatchObject({ op: 'listen', continuous: true, background: true })
+  p.voice.updateTranscript('Please Call Sam')
+  if (order === 'pending send') p.voice.sendDictation()
+  await p.hide()
+  p.state.loading = true
+  await nextTick()
+  expect(p.voice.inline).toBe(true)
+  if (order === 'final first') event('final', 'Alex', id)
+  event('finishDraft', '', id)
+  if (order !== 'final first') expect(last()).toEqual({ op: 'finish', id })
+  event('final', 'Alex', id)
+  event('finishDraft', '', id)
+  expect(draft.mock.calls).toEqual([['Please Call Alex']])
+  expect(send).not.toHaveBeenCalled()
+  expect(p.voice.inline).toBe(false)
+})
+
+test('Mac Listen chains each hidden request and native Stop discards the tail', async ({ onTestFinished }) => {
+  const p = backgroundPane('mac-read', 'mac')
+  onTestFinished(p.close)
+  await p.voice.read('long', 'a'.repeat(6100))
+  expect(last().background).toBe(true)
+  expect(last()).not.toHaveProperty('previousId')
+  await p.hide()
+  for (let i = 0; i < 2; i++) {
+    const previousId = last().id
+    event('end')
+    expect(last()).toMatchObject({ op: 'speak', background: true, previousId })
+    expect(last()).not.toHaveProperty('monitor')
+    expect(last().id).not.toBe(previousId)
+    event('stopped', '', previousId)
+    expect(p.voice.playing).toBe('long')
+  }
+  event('paused')
+  expect(p.voice.readingPaused).toBe(true)
+  event('resumed')
+  expect(p.voice.readingPaused).toBe(false)
+  event('stopped')
+  event('end')
+  expect(p.voice.playing).toBe('')
+  expect(post).toHaveBeenCalledTimes(3)
+  await p.hide(false)
+  await p.voice.read('fresh', 'New message')
+  expect(last()).not.toHaveProperty('previousId')
+  window.dispatchEvent(new Event('pagehide'))
+  expect(last().op).toBe('stop')
+})
+
+test.for(['pagehide', 'navigation'])('Mac hidden capture cancels on %s', async (mode, { onTestFinished }) => {
+  const p = backgroundPane(mode, 'mac')
+  onTestFinished(p.close)
+  p.voice.start(true)
+  const { id } = last()
+  await p.hide()
+  if (mode === 'pagehide') window.dispatchEvent(new Event('pagehide'))
+  else p.state.active = false
+  await nextTick()
+  expect(post).toHaveBeenCalledWith({ op: 'cancel', id })
+  event('finishDraft', '', id)
+  event('final', 'Late', id)
+  expect(draft).not.toHaveBeenCalled()
+})
+
+test('Mac conversation capture and narration stay foreground only', async ({ onTestFinished }) => {
+  const p = backgroundPane('mac-turn', 'mac')
+  onTestFinished(p.close)
+  p.voice.start()
+  expect(last()).not.toHaveProperty('background')
+  event('recording')
+  p.voice.submit()
+  event('final', 'Question')
+  p.state.reply = { key: 'answer', text: 'Answer' }
+  await nextTick()
+  expect(last().op).toBe('speak')
+  expect(last()).not.toHaveProperty('background')
+  await p.hide()
+  expect(last().op).toBe('stop')
+})
 
 test.for(['before', 'after', 'during speech'])('iOS reads the final answer once across a refresh: %s', async (when, { onTestFinished }) => {
   const p = backgroundPane('return-' + when)

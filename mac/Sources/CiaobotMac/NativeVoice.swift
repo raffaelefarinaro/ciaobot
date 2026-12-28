@@ -23,6 +23,9 @@ final class NativeVoice {
     private let fluid: FluidListen
     private var recording: VoiceRecording?
     private var continuous = false
+    private var dictationLanguage: String?
+    private var backgroundReading = false
+    private var paused = false
     // Retained across playback and request resets, until the page leaves
     // voice mode or the bridge discards this NativeVoice.
     private(set) var manualConversation = false
@@ -74,6 +77,9 @@ final class NativeVoice {
         recording?.cancel()
         recording = nil
         continuous = false
+        dictationLanguage = nil
+        backgroundReading = false
+        paused = false
         preparing = false
         finishing = false
         promoted = false
@@ -81,8 +87,31 @@ final class NativeVoice {
         stopPlayback()
     }
 
-    /// Capturing or playing right now.
-    var isLive: Bool { recording != nil || playback != nil || promoted }
+    /// A paused draft still belongs to this view even with the mic released.
+    var isLive: Bool { recording != nil || playback != nil || promoted || backgroundDictating }
+
+    var backgroundID: String? { backgroundDictating || backgroundReading ? id : nil }
+    var backgroundDictating: Bool { dictationLanguage != nil }
+    var backgroundPaused: Bool { backgroundID != nil && paused }
+    var backgroundCanPause: Bool { backgroundID != nil && !preparing && !finishing }
+
+    func backgroundToggle() {
+        guard let id = backgroundID, backgroundCanPause else { return }
+        setPaused(!paused, id: id, activated: true, notify: true)
+    }
+
+    func backgroundStop() {
+        guard let id = backgroundID else { return }
+        if backgroundDictating {
+            guard !finishing || paused else { return }
+            let request = generation
+            emit(["id": id, "type": "finishDraft"])
+            if generation == request { finish() }
+        } else {
+            reset()
+            emit(["id": id, "type": "stopped"])
+        }
+    }
 
     /// Ends a live capture or playback for a native reason (another web view
     /// took the microphone, the New Chat panel closed) and tells the page with
@@ -118,8 +147,8 @@ final class NativeVoice {
               let id = payload["id"] as? String, !id.isEmpty, id.utf8.count <= 128 else { return }
         switch op {
         case "pause", "resume":
-            guard payload.count == 2, self.id == id, standaloneReading else { return }
-            playback?.setPaused(op == "pause")
+            guard payload.count == 2, self.id == id else { return }
+            setPaused(op == "pause", id: id, activated: activated, notify: false)
         case "extend":
             guard payload.count == 2, self.id == id, recording != nil, playback == nil,
                   !finishing, silenceDeadline != nil else { return }
@@ -137,7 +166,9 @@ final class NativeVoice {
             guard self.id == id, Set(payload.keys).isSubset(of: ["op", "id", "language"]) else { return }
             if op == "finish" {
                 if playback == nil { finish() }
-            } else if op == "cancel" ? recording != nil : (playback != nil || promoted) { reset() }
+            } else if op == "cancel" ? (recording != nil || backgroundDictating) : (playback != nil || promoted) {
+                reset()
+            }
         case "listen", "speak":
             guard let language = payload["language"] as? String,
                   language.range(of: #"^(auto|[a-z]{2,3}(-[A-Za-z]{2,4}){0,2})$"#, options: .regularExpression) != nil else {
@@ -161,25 +192,19 @@ final class NativeVoice {
                 reset()
                 self.id = id
                 self.continuous = continuous
+                dictationLanguage = dictation ? language : nil
                 manualConversation = manual
-                let callback: RecognitionCallback = { [weak self, generation] result in
-                    guard let self, self.generation == generation else { return }
-                    self.receive(result)
-                }
-                // Select before opening input: only Apple asks for Speech Recognition.
-                if continuous { recording = fluid(language, callback) }
-                if recording == nil { recording = listen(language, callback) }
-                recording?.mayStart = mayStart
-                if continuous {
-                    preparing = true
-                    emit(["id": id, "type": "preparing"])
-                }
+                startRecording(language, id: id, mayStart: mayStart)
             } else {
                 let monitored = Self.boolean(payload["monitor"])
                 let output = payload["output"] as? String ?? "phonon"
                 guard ["apple", "phonon"].contains(output),
-                      Set(payload.keys).isSubset(of: ["op", "id", "language", "text", "rate", "monitor", "output", "phrases"]),
+                      Set(payload.keys).isSubset(of: ["op", "id", "language", "text", "rate", "monitor",
+                                                      "output", "phrases", "background", "previousId"]),
                       payload["monitor"] == nil || monitored != nil,
+                      let background = Self.boolean(payload["background"] ?? false),
+                      monitored == nil || payload["background"] == nil,
+                      payload["previousId"] == nil || (background && payload["previousId"] is String),
                       let text = payload["text"] as? String, !text.isEmpty, text.utf8.count <= 32_768,
                       monitored == nil || payload["phrases"] == nil,
                       let speech = SpeechPlan(text: text, phrases: payload["phrases"]),
@@ -195,6 +220,7 @@ final class NativeVoice {
                 reset()
                 self.id = id
                 standaloneReading = monitored == nil
+                backgroundReading = background
                 if monitored != nil && activated { conversation = (language, text) }
                 speak(speech, language: language, rate: rate.floatValue, monitor: monitored == true, output: output)
             }
@@ -202,7 +228,56 @@ final class NativeVoice {
         }
     }
 
+    private func startRecording(_ language: String, id: String, mayStart: (() -> Bool)? = nil) {
+        let callback: RecognitionCallback = { [weak self, generation] result in
+            guard let self, self.generation == generation else { return }
+            self.receive(result)
+        }
+        // Select before opening input: only Apple asks for Speech Recognition.
+        if continuous { recording = fluid(language, callback) }
+        if recording == nil { recording = listen(language, callback) }
+        recording?.mayStart = mayStart
+        if continuous {
+            preparing = true
+            emit(["id": id, "type": "preparing"])
+        }
+    }
+
+    private func setPaused(_ value: Bool, id: String, activated: Bool, notify: Bool) {
+        guard value != paused else { return }
+        if standaloneReading {
+            paused = value
+            playback?.setPaused(value)
+            if notify, self.id == id { emit(["id": id, "type": value ? "paused" : "resumed"]) }
+        } else if let language = dictationLanguage {
+            if value {
+                guard backgroundCanPause, let recording else { return }
+                // finish() releases the tap immediately. Wait for the decoder
+                // before allowing a fresh recording with its own timebase.
+                paused = true
+                finishing = true
+                recording.finish()
+            } else {
+                // The paused request still owns the voice. Resume requires a
+                // new gesture but must not admit a replacement request.
+                guard backgroundCanPause, activated else { return }
+                paused = false
+                startRecording(language, id: id)
+                emit(["id": id, "type": "resumed"])
+            }
+        }
+    }
+
     private func finish() {
+        if backgroundDictating && paused {
+            // A pending segment final now completes the entire draft.
+            paused = false
+            if !finishing {
+                finishing = true
+                receive(.final(""))
+            }
+            return
+        }
         guard let recording, !finishing else { return }
         guard !preparing else {
             receive(.error(Self.notReadyText))
@@ -286,12 +361,21 @@ final class NativeVoice {
             let text = accumulate(raw, phrase)
             // Apple ended its task, not our turn. A new task's timestamps
             // start at zero and must never revise the preceding task.
-            if !finishing, continuous || !text.isEmpty, let recording {
+            if paused || (!finishing && (continuous || !text.isEmpty)), let recording {
                 let changed = currentText != previous
                 completedText = text
                 currentText = ""
                 transcript = VoiceTranscript()
                 promotedEcho = nil
+                if paused {
+                    generation += 1
+                    self.recording = nil
+                    recording.cancel()
+                    finishing = false
+                    // The page and overlay can now offer Resume.
+                    emit(["id": id, "type": "paused"])
+                    return
+                }
                 recording.rearm(after: phrase?.end)
                 if changed && !continuous {
                     emit(["id": id, "type": "partial", "text": text])
@@ -309,7 +393,11 @@ final class NativeVoice {
         case .error(let text):
             // Ending a replacement request in silence can yield no speech
             // instead of a final. Keep the last usable transcription.
-            if finishing, !completedText.isEmpty {
+            let keepDraft = backgroundDictating && (paused || !completedText.isEmpty || (finishing && !currentText.isEmpty))
+            if keepDraft || (finishing && !completedText.isEmpty) {
+                let needsStop = backgroundDictating && !finishing
+                finishing = true
+                if needsStop { emit(["id": id, "type": "finishDraft"]) }
                 receive(.final(""))
                 return
             }

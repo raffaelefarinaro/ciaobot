@@ -134,6 +134,12 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler, VoiceSessionOwner {
     private weak var coordinator: WebWindow.Coordinator?
     private var observations = Set<AnyCancellable>()
     private var voice: NativeVoice?
+    private var panel: BackgroundVoicePanel?
+    private var backgroundID: String?
+    private var readingID: String?
+    private var continuationID: String?
+    private var continuationExpiry: Task<Void, Never>?
+    private var restoreScheduling: (() -> Void)?
     private var activation = VoiceActivation()
     private let manualKey = DocumentClickGesture()
     private var widgetActivation: ((Bool) -> (() -> Bool)?)?
@@ -150,7 +156,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler, VoiceSessionOwner {
         self.makeVoice = makeVoice ?? { NativeVoice(emit: $0) }
         super.init()
         controller.add(self, name: "ciaoVoice")
-        controller.addUserScript(WKUserScript(source: "window.ciaoVoicePhrases = true; window.ciaoManualVoice = true; window.ciaoVoiceTurns = true; window.ciaoVoicePause = true",
+        controller.addUserScript(WKUserScript(source: "window.ciaoVoicePhrases = true; window.ciaoManualVoice = true; window.ciaoVoiceTurns = true; window.ciaoVoicePause = true; window.ciaoBackgroundVoice = true",
                                               injectionTime: .atDocumentStart, forMainFrameOnly: true))
         // Page scripts cannot manufacture activation by posting to the intent
         // handler. Record only actual clicks and the PWA's voice shortcut.
@@ -174,24 +180,127 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler, VoiceSessionOwner {
                     document.querySelector('[data-manual-voice-ready]') &&
                     !document.querySelector('[aria-modal="true"], dialog[open]')) send('manual');
               }, true);
-              addEventListener('pagehide', () => send('hide'), true);
-              document.addEventListener('visibilitychange', () => { if (document.hidden) send('hide'); });
+              addEventListener('pagehide', () => send('unload'), true);
+              document.addEventListener('visibilitychange', () => send(document.hidden ? 'hide' : 'show'));
             })();
             """, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: world))
-        for name in [NSApplication.didHideNotification, NSWindow.didMiniaturizeNotification,
+        for name in [NSApplication.didHideNotification, NSApplication.didUnhideNotification,
+                     NSApplication.didResignActiveNotification, NSApplication.didBecomeActiveNotification,
+                     NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification,
+                     NSWindow.didResignKeyNotification, NSWindow.didBecomeKeyNotification,
                      NSWindow.willCloseNotification, NSWindow.didChangeOcclusionStateNotification] {
             NotificationCenter.default.publisher(for: name).sink { [weak self] notification in
-                guard let self else { return }
+                guard let self, let source = self.coordinator?.webView?.window else { return }
                 if let window = notification.object as? NSWindow {
-                    guard window === self.coordinator?.webView?.window else { return }
-                    if name == NSWindow.didChangeOcclusionStateNotification && window.occlusionState.contains(.visible) { return }
+                    guard window === source else { return }
                 }
-                self.reset()
+                if name == NSWindow.willCloseNotification {
+                    self.reset()
+                } else if name == NSApplication.didHideNotification || name == NSWindow.didMiniaturizeNotification ||
+                            (name == NSWindow.didChangeOcclusionStateNotification && !source.occlusionState.contains(.visible)) {
+                    self.covered()
+                } else {
+                    self.refreshPanel()
+                }
             }.store(in: &observations)
         }
     }
 
+    /// Losing visibility revokes gestures and conversational follow-up. Only
+    /// an already admitted standalone request can keep running.
+    func covered() {
+        activation.clear()
+        manualKey.clear()
+        widgetActivation = nil
+        if backgroundID != nil || continuationID != nil { refreshPanel() }
+        else { reset() }
+    }
+
+    private func clearBackground() {
+        continuationExpiry?.cancel()
+        continuationExpiry = nil
+        continuationID = nil
+        backgroundID = nil
+        readingID = nil
+        panel?.orderOut(nil)
+        panel = nil
+        restoreScheduling?()
+        restoreScheduling = nil
+    }
+
+    private func admitted(id: String?, reading: Bool) {
+        clearBackground()
+        guard let id else { return }
+        backgroundID = id
+        if reading { readingID = id }
+        // A covered WebKit document must still handle Stop and advance the
+        // next speech chunk. Restore the site's normal policy when done.
+        if let prefs = coordinator?.webView?.configuration.preferences {
+            let previous = prefs.inactiveSchedulingPolicy
+            prefs.inactiveSchedulingPolicy = .none
+            restoreScheduling = { prefs.inactiveSchedulingPolicy = previous }
+        }
+    }
+
+    private func backgroundEvent(_ detail: [String: String]) {
+        guard let id = backgroundID, detail["id"] == id else { return }
+        switch detail["type"] {
+        case "end" where readingID == id:
+            // Mac speech is chunked by the page. Only the immediate successor
+            // of a completed chunk may start in a hidden window.
+            backgroundID = nil
+            readingID = nil
+            continuationID = id
+            panel?.orderOut(nil)
+            panel = nil
+            continuationExpiry = Task { [weak self] in
+                do { try await Task.sleep(for: .seconds(5)) } catch { return }
+                self?.clearBackground()
+            }
+        case "error", "end", "final", "stopped": clearBackground()
+        case "paused", "resumed", "recording", "ready", "finishDraft": refreshPanel()
+        default: break
+        }
+    }
+
+    private func refreshPanel() {
+        guard let voice, let id = backgroundID, voice.backgroundID == id,
+              let window = coordinator?.webView?.window,
+              !window.isKeyWindow || (!NSApp.isActive && !(window is QuickEntryPanel)) ||
+                !window.isVisible || window.isMiniaturized ||
+                NSApp.isHidden || !window.occlusionState.contains(.visible) else {
+            panel?.orderOut(nil)
+            panel = nil
+            return
+        }
+        let controls = BackgroundVoiceControls(
+            dictating: voice.backgroundDictating, paused: voice.backgroundPaused, canPause: voice.backgroundCanPause,
+            showSource: { [weak self, weak window] in
+                guard let self, self.backgroundID == id, let window else { return }
+                NSApp.unhide(nil)
+                if let quick = self.coordinator?.quickPanel { quick.showSource(); return }
+                NSApp.activate(ignoringOtherApps: true)
+                if window.isMiniaturized { window.deminiaturize(nil) }
+                window.makeKeyAndOrderFront(nil)
+            }, toggle: { [weak self] in
+                guard let self, self.backgroundID == id else { return }
+                self.voice?.backgroundToggle()
+                self.refreshPanel()
+            }, stop: { [weak self] in
+                guard let self, self.backgroundID == id else { return }
+                self.voice?.backgroundStop()
+                self.refreshPanel()
+            })
+        if let panel { panel.update(controls) }
+        else {
+            let floating = BackgroundVoicePanel(controls: controls)
+            panel = floating
+            floating.present(on: window.screen ?? NSScreen.main)
+        }
+    }
+
     func reset() {
+        clearBackground()
         widgetActivation = nil
         if voice != nil { Self.log.notice("Voice session reset") }
         activation.clear()
@@ -220,10 +329,13 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler, VoiceSessionOwner {
               coordinator.acceptsVoice(view: view, main: frame.isMainFrame, scheme: origin.protocol,
                                        host: origin.host, port: origin.port) else { return }
         let visible = view.window?.isVisible == true && view.window?.isMiniaturized == false &&
+            view.window?.occlusionState.contains(.visible) == true &&
             !NSApp.isHidden && !view.isHiddenOrHasHiddenAncestor
         if message.name == "ciaoVoiceIntent" {
             if visible, message.body as? String == "activate" { activate() }
             else if visible, message.body as? String == "manual" { activateManualKey() }
+            else if message.body as? String == "hide" { covered() }
+            else if message.body as? String == "show" { refreshPanel() }
             else { reset() }
             return
         }
@@ -260,7 +372,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler, VoiceSessionOwner {
     /// One `ciaoVoice` message from an accepted document. `deliver` sends a
     /// `ciao-voice` detail to that page; it is captured by the first request.
     func handle(_ messageBody: Any, visible: Bool, deliver: @escaping ([String: String]) -> Void) {
-        guard let body = messageBody as? [String: Any], let op = body["op"] as? String else { return }
+        guard var body = messageBody as? [String: Any], let op = body["op"] as? String else { return }
         if op == "conversation" {
             if body["active"] as? Bool == false {
                 voice?.leaveConversation()
@@ -276,6 +388,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler, VoiceSessionOwner {
         if voice == nil {
             let voice = makeVoice { [weak self] detail in
                 guard let self else { return }
+                self.backgroundEvent(detail)
                 let conversational = self.voice?.emittingConversationFinal == true
                 self.activation.completed(detail["type"], text: conversational ? detail["text"] : nil)
                 if detail["type"] == "final", detail["text"]?.isEmpty == false, self.voice?.manualConversation == true {
@@ -285,19 +398,36 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler, VoiceSessionOwner {
                     Self.log.notice("Voice turn finished; follow-up authorized: \(self.activation.canMonitor())")
                 }
                 // Dictation and empty finals, like finished read-aloud, free the voice.
-                if ["end", "error", "final"].contains(detail["type"]), self.voice?.isLive != true,
+                if ["end", "error", "final", "stopped"].contains(detail["type"]), self.voice?.isLive != true,
                    !self.activation.canMonitor() {
                     self.ownership.release(self)
                 }
                 deliver(detail)
             }
-            voice.admit = { [weak self] activated in
-                guard let self else { return false }
-                return self.ownership.admit(self, activated: activated)
-            }
             self.voice = voice
         }
-        if (op == "speak" || op == "resume") && !visible { return }
+        // A rejected request must not end the currently recording draft by
+        // reusing its id in an error event.
+        if op == "listen" || op == "speak", let backgroundID, body["id"] as? String == backgroundID { return }
+        if op == "resume" && !visible { return }
+        if op == "speak" && !visible {
+            guard body["background"] as? Bool == true, body["monitor"] == nil,
+                  let previous = body["previousId"] as? String, previous == continuationID else {
+                if body["background"] as? Bool == true, let id = body["id"] as? String, id.utf8.count <= 128 {
+                    deliver(["id": id, "type": "stopped"])
+                }
+                return
+            }
+        }
+        let requestedID = body["background"] as? Bool == true ? body["id"] as? String : nil
+        if op == "listen" {
+            if body.removeValue(forKey: "background") != nil && body["continuous"] as? Bool != true { return }
+        }
+        voice?.admit = { [weak self] activated in
+            guard let self, self.ownership.admit(self, activated: activated) else { return false }
+            if op == "listen" || op == "speak" { self.admitted(id: requestedID, reading: op == "speak") }
+            return true
+        }
         if op == "speak" { activation.beginPlayback(conversational: body["monitor"] != nil) }
         let widgetListen = op == "listen" && visible ? widgetActivation?(body["continuous"] as? Bool == true) : nil
         // An answer that ends while another view records must not take its microphone.
@@ -310,11 +440,17 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler, VoiceSessionOwner {
             widgetActivation = nil
         }
         let activated = visible && (op == "listen" ? activation.consume() || widgetListen != nil || manual :
+            op == "resume" && voice?.backgroundDictating == true ? activation.consume() :
             (op == "speak" || op == "monitor") && activation.canMonitor())
         activation.interrupt(op)
         if op == "listen" || op == "speak" || op == "cancel" || op == "stop" {
             Self.log.notice("Voice \(op, privacy: .public); visible: \(visible); authorized: \(activated)")
         }
         voice?.receive(body, activated: activated, mayStart: widgetListen)
+        if !((voice?.isLive ?? false) || continuationID != nil) {
+            clearBackground()
+            if !activation.canMonitor() { ownership.release(self) }
+        }
+        refreshPanel()
     }
 }

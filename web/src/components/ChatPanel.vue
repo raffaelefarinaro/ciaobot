@@ -1183,7 +1183,7 @@
           <ListenControls v-if="voice.playing" :paused="voice.readingPaused" :can-pause="voice.canPauseReading"
             @toggle="voice.toggleReading" @stop="voice.interrupt" />
           <div v-if="voice.inline && voice.preparing" class="dictation-preparing" role="status">{{ t('Preparing dictation…') }}</div>
-          <DictationWave v-else-if="voice.inline" :levels="voice.levels.mic" />
+          <DictationWave v-else-if="voice.inlineRecording" :levels="voice.levels.mic" />
           <ImageReferenceReview v-if="reviewImages" :disabled="uploadsInFlight" @confirm="reviewImages = false" />
           <!-- Staged attachments. Images, chat comments and file comments share one
                lifecycle (staged here, sent with the next message, cleared on send),
@@ -1260,7 +1260,7 @@
             v-model="inputText"
             v-live-ink="liveInk"
             class="chat-input"
-            :placeholder="voice.inline && !voice.preparing ? t('Dictating…') : inputPlaceholder"
+            :placeholder="voice.inlineRecording ? t('Dictating…') : inputPlaceholder"
             rows="1"
             @compositionstart="startComposition"
             @compositionend.capture="finishComposition"
@@ -1437,6 +1437,7 @@
                 :cancel-only="voice.preparing"
                 :available="!voiceState.loading && !voice.micBusy"
                 @dictate="voice.inline ? voice.submit() : startDictation()"
+                :paused="voice.dictationPaused" @resume="voice.resumeDictation"
                 @cancel="voice.requestEnd"
                 @start="voice.start()"
               />
@@ -5197,7 +5198,7 @@ onMounted(() => {
 onBeforeUnmount(() => { composerBarObserver?.disconnect() })
 watch([
   inputText, hasComposerContent, showStopAction, showVoiceButtons,
-  () => voice.inline, () => voice.preparing, voiceDockOpen,
+  () => voice.inline, () => voice.preparing, () => voice.dictationPaused, voiceDockOpen,
   () => activeModelId.value, chipModelLabel, chipProviderLabel, chipThinkingLabel, loopMenuLabel,
   () => runningWork.value.agents.length, () => runningWork.value.shells.length,
   () => chatLoops.value.length, questionCardVisible,
@@ -7873,7 +7874,7 @@ onMounted(() => {
   --bar-button: 36px;
   row-gap: 2px;
 }
-.input-actions:has(.composer-activity-segs, .recording, .voice-start.image-btn) {
+.input-actions:has(.composer-activity-segs, .voice-start.image-btn), .input-actions.composer-bar--dictating {
   flex-wrap: wrap;
   justify-content: flex-end;
 }
