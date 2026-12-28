@@ -551,18 +551,23 @@ def test_continue_recovery_is_refused_for_a_request_that_never_reached_the_agent
     assert chat.retry_status != "pending"
 
 
+@pytest.mark.parametrize("policy", ["manual", "auto"])
 @pytest.mark.parametrize("superseded", [False, True])
 @pytest.mark.parametrize("unsent", [False, True])
 async def test_retrying_a_failed_schedule_settles_only_its_own_run(
-    tmp_path: Path, superseded: bool, unsent: bool,
+    tmp_path: Path, superseded: bool, unsent: bool, policy: str,
 ) -> None:
+    from unittest.mock import AsyncMock
+
     pcm = _make_manager(tmp_path)
+    pcm._schedule_run_needs_user = AsyncMock(return_value=False)
+    pcm.archive_chat = AsyncMock(return_value=None)
     store = ScheduleStore(tmp_path / ".runtime")
     pcm.schedule_store = store
     project = pcm.create_project("Holder", workspace="personal")
     entry = store.create(
         daily_time_utc="08:00", prompt="brief", model="opus",
-        chat_id=0, frequency="daily", web_project_id=project.project_id, workspace="personal",
+        chat_id=0, frequency="daily", web_project_id=project.project_id, workspace="personal", archive_policy=policy,
     )
     cid = pcm.prepare_schedule_chat(entry, entry.prompt, "opus", "auto", "claude")
     assert cid
@@ -609,6 +614,13 @@ async def test_retrying_a_failed_schedule_settles_only_its_own_run(
     stored = store.get(entry.schedule_id)
     assert stored.last_status == ("error" if superseded else "ok")
     assert stored.last_completed_on == ("" if superseded else "2026-12-14")
+    if policy == "auto" and not superseded:
+        pcm._schedule_run_needs_user.assert_awaited_once()
+        assert pcm._schedule_run_needs_user.await_args.args[1].final_text == "brief ready"
+        pcm.archive_chat.assert_awaited_once()
+    else:
+        pcm._schedule_run_needs_user.assert_not_awaited()
+        pcm.archive_chat.assert_not_awaited()
 
 
 @pytest.mark.parametrize("case", [
