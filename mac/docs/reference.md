@@ -6,7 +6,7 @@ The generated `.app` also carries the brand artwork — the cream tile with the 
 
 ## Download
 
-[Download the latest Ciaobot for Mac release](https://github.com/raffaelefarinaro/ciaobot/releases/latest). Apple silicon, macOS 14 or later. Open the `.dmg`, drag **Ciaobot** into **Applications**, and launch it from there — not from the download folder or the mounted image, or it cannot update itself.
+[Download the latest Ciaobot for Mac release](https://github.com/raffaelefarinaro/ciaobot/releases/latest). Apple silicon, macOS 14 or later. Open `Ciaobot-<version>.dmg`, drag **Ciaobot** into **Applications**, and launch it from there — not from the download folder or the mounted image, or it cannot update itself.
 
 On first launch you enter a server's address, or use the Ciaobot engine bundled in the app where that is offered. The app does not install a server on this Mac. Closing the window leaves the app in the menu bar with its engine still running, so chats and schedules carry on. This Mac is one server among your others: moving the window to another server leaves Ciaobot on this Mac running in the background, and the **Servers** page stops or starts it on purpose. Notifications arrive from every saved server at once. Quitting the app stops a bundled engine: **Quit Ciaobot** asks first when the engine is running (even behind another server) and drains it before the app leaves. An external server is never stopped by the app. Releases are previews for now; existing copies update themselves.
 
@@ -150,8 +150,9 @@ ZIP when `CIAOBOT_ALSO_ZIP=1`). It then builds
 `Ciaobot-<version>.dmg` from that same stapled bundle with
 `scripts/make-dmg.sh`, notarizes the image with the same credentials, staples
 and validates it, and prints its SHA-256 for the release notes. The image's volume
-holds `Ciaobot.app` next to an `Applications` symlink. One artifact ships: the
-DMG is the download and Sparkle's update enclosure. `CIAOBOT_ALSO_ZIP=1` still
+holds `Ciaobot.app` next to an `Applications` symlink. After Gatekeeper accepts the
+final image, the script copies it byte for byte to `Sparkle-<version>.dmg`
+and compares the files. `CIAOBOT_ALSO_ZIP=1` still
 produces a `Ciaobot-<version>-notarized.zip` for anyone who needs one, and no
 `.sha256` file is written. The script writes to a fresh
 temporary directory, never installs the app, and does not publish a release.
@@ -313,7 +314,7 @@ What this build is not:
 
 ## Installing a release
 
-Download the `.dmg`, open it, drag **Ciaobot** into **Applications**, and launch
+Download `Ciaobot-<version>.dmg`, open it, drag **Ciaobot** into **Applications**, and launch
 it from there. The volume holds the app next to an `Applications` symlink, so
 that drag is the whole installation: the window shows the app, an arrow and
 the Applications folder. The image is signed with the same
@@ -330,8 +331,9 @@ and launch the copy in Applications. It keeps the fixed bundle identifier
 `local.ciaobot.mac`, so saved sign-in, WebKit stores and notification permission
 survive the move.
 
-The image is also the Sparkle enclosure that gets downloaded for an automatic
-update, not just the human download. `scripts/make-appcast.sh` mounts the
+`Sparkle-<version>.dmg` is the Sparkle enclosure. People download
+`Ciaobot-<version>.dmg`. GitHub counts requests for each asset separately;
+these counts cannot establish unique installs or launches. `scripts/make-appcast.sh` mounts the
 published image read-only, verifies the app inside it, detaches it, and hands the
 DMG itself to Sparkle's `generate_appcast`, so the EdDSA signature covers exactly
 the bytes on the release page. A ZIP is not published by default; `CIAOBOT_ALSO_ZIP=1`
@@ -464,21 +466,21 @@ NOTARY_ISSUER='00000000-0000-0000-0000-000000000000' \
 scripts/package-notarized.sh
 
 scripts/make-appcast.sh \
-    --archive /path/to/Ciaobot-0.1.2.dmg \
-    --download-url https://github.com/raffaelefarinaro/ciaobot/releases/download/updates/ \
+    --archive /path/to/Sparkle-0.1.2.dmg \
+    --download-url https://github.com/raffaelefarinaro/ciaobot/releases/download/v0.1.2/ \
     --output appcast.xml
 ```
 
-Publish exactly one asset, `Ciaobot-<version>.dmg`. The appcast enclosure is
-that same image, so there is no separate ZIP to publish and no `.sha256` asset:
+Publish both DMGs on the version release. Only `appcast.xml` goes on `updates`.
+There is no ZIP or `.sha256` asset:
 the digest printed by `scripts/package-notarized.sh` goes in the release notes,
 and GitHub publishes one per asset too. `scripts/publish-release.sh --tag
 v<version> --asset Ciaobot-<version>.dmg --notes notes.md --prerelease` attaches
-exactly that one file and refuses a second asset. When the release `v<version>` already exists, which is the case after a release PR merges because `release-on-main` creates it, the script uploads that one file onto it with `gh release upload` and creates nothing; `--notes`, `--title`, `--draft` and `--prerelease` then have no effect, so the digest is recorded in the existing release's notes by hand. That release is a pre-release that is not latest. `scripts/promote-release.sh --tag v<version> [--repo OWNER/NAME]` makes it latest (`gh release edit --prerelease=false --latest`) and refuses unless the release is a published pre-release holding `install.sh`, the engine wheel and `Ciaobot-<version>.dmg` (plus the signed 1.x manifest and its `.sig` on 2.0.0), and only a plain `vX.Y.Z` tag (never `updates`).
+both images after comparing the manual image with its Sparkle sibling. When the release `v<version>` already exists, which is the case after a release PR merges because `release-on-main` creates it, the script uploads both files onto it with `gh release upload` and creates nothing; `--notes`, `--title`, `--draft` and `--prerelease` then have no effect, so the digest is recorded in the existing release's notes by hand. That release is a pre-release that is not latest. `scripts/promote-release.sh --tag v<version> [--repo OWNER/NAME]` makes it latest (`gh release edit --prerelease=false --latest`) and refuses unless the release is a published pre-release holding `install.sh`, the engine wheel and both versioned DMGs (plus the signed 1.x manifest and its `.sig` on 2.0.0), and only a plain `vX.Y.Z` tag (never `updates`).
 
 `make-appcast.sh` refuses a non-https or credential-bearing prefix, an existing
 non-empty output, a wrong `CFBundleIdentifier`, a version in the archive name
-that disagrees with the bundle, a DMG not named `Ciaobot-<version>.dmg`, and a
+that disagrees with the bundle, a DMG not named `Sparkle-<version>.dmg`, and a
 non-arm64, invalidly signed, unnotarized or Gatekeeper-rejected archive. It also
 refuses an archive that this project did not sign: `codesign -d` has to report
 `TeamIdentifier=AXBFS96Y9F` from `release/update-config.env` and a `Developer ID
@@ -492,7 +494,7 @@ is refused rather than advertised. A bundled engine additionally passes
 `engine_sign.py check --distribution` on the app inside the archive.
 It runs Sparkle's pinned `generate_appcast`, so archive signatures are produced
 by the tool and never written by hand. It only writes the local appcast file;
-uploading `appcast.xml` and the DMG to the release is manual.
+the operator uploads both DMGs, promotes the version, then publishes the feed.
 
 Feed signing (`SURequireSignedFeed`) is deliberately off for this first
 release. The archive signature plus notarization authenticate the installed
@@ -538,7 +540,7 @@ The actual blank-window test uses the test-only popup setting (`javaScriptCanOpe
 
 The cross-origin upload rejection test uses a DEBUG-only cross-origin frame test hook and runs in the default/CI debug suite; the release suite omits that test rather than skipping it. The release GUI launch test is an explicit skip because it uses the DEBUG-only launch controls.
 
-`PackagingTests` locks the release artifact contract: the run publishes only `Ciaobot-<version>.dmg` and no ZIP or `.sha256` file, prints the digest after stapling, still produces a ZIP for `CIAOBOT_ALSO_ZIP=1`, and refuses to publish anything but one DMG. The release-flow run also refuses a launcher that writes into the signed engine (an `engine_sign.py inventory` comparison brackets the `--version` probe, with `PYTHONDONTWRITEBYTECODE=1`, whose explicit re-assertion is itself locked), reads only the team identifier from the public config and never sources it, so a `SIGNING_IDENTITY` in `release/update-config.env` cannot redirect signing. It also checks `scripts/build-app.sh`, `scripts/package-app.sh` and this reference: stable bundle identity and version, ad-hoc signing with deep/strict verification, no Developer ID or notarization tooling, no second identifier, no install or launch, the Gatekeeper and notification caveats, the thin-architecture wording, and the manual notification path through the signed package rather than the unsigned build output. `PackagingScriptTests` runs the real script against throwaway app bundles in a unique scratch directory (never the operator's `.build`, an installed app, or the network). It proves an output directory that contains the source app is refused, an output directory inside the source app is refused before anything is created, a non-empty output is refused without touching an existing `Ciaobot.app`, ZIP, `SHA256SUMS` or `MANIFEST.txt`, the removed `--force` option is rejected, the manifest records the executable's exact `lipo -archs` value and no local filesystem path, `shasum -c` verifies the archive, and the source app is never deleted. `SparklePackagingTests` checks the exact `2.10.1` pin and resolved revision without contacting the network, selects and copies the resolved framework slice while asserting symlinks and executable helpers survive, refuses ambiguous or missing slices, compiles and runs a tiny probe that loads the embedded framework by `@rpath`, verifies the inside-out helper signing order with a fake `codesign` (including runtime/timestamp/preserved Downloader entitlements and the get-task-allow refusal), and packages a throwaway app containing the real framework to prove the symlink-preserving ZIP still verifies after extraction. A scratch checkout drives the real `scripts/build-app.sh` with fake build tools: it proves a pre-existing bundle whose `Info.plist` is a symlink to an external sentinel is moved into quarantine without writing through the link, that consecutive builds preserve the previous output in quarantine, that a symlinked `.build` is refused before the toolchain runs, and that the installer still refuses an existing framework destination. It never signs an installed app, notarizes, or starts an updater. `ClientUpdaterTests` drives the updater with a Sparkle double, so no test starts an updater, schedules a check, or contacts the feed: it proves the engine is created and started once, that a second `start()` is a no-op, that no engine exists without a feed or public key, with a foreign bundle identifier, in a DEBUG build or in a test process, that the launch check runs once and only while automatic checks are on, that a manual check is forwarded only while Sparkle is idle, that the immediate-install delegate takes control and returns `true` before running the handler on the main queue, that its Swift signature really maps to Sparkle 2.10.1's `updater:willInstallUpdateOnQuit:immediateInstallationBlock:` selector, and that the unavailable reason stays one bounded, sanitized line. `AppcastScriptTests` runs `scripts/make-appcast.sh` against throwaway archives with fake `ditto`, `hdiutil`, `lipo`, `codesign`, `xcrun`, `spctl` and `generate_appcast` tools: it proves the exact `generate_appcast` argument shape and that the archive is staged under its published name, that a DMG is mounted read-only, verified and detached — including on failure — and handed to the tool unchanged with a `.dmg` enclosure, and that a non-https or credential-bearing prefix, an existing non-empty output, a foreign bundle identifier, a version mismatch, a misnamed DMG, a non-arm64 archive, a bad signature, a missing stapled ticket, a Gatekeeper rejection, an archive signed by another team, an archive with no `TeamIdentifier`, and a non-`Developer ID Application` authority are all refused before the tool runs. `PolicyTests` covers origin parsing, including that one root slash is the same origin while `//`, `/a`, a query, a fragment, or credentials stay rejected, and that navigation and download policy are unchanged.
+`PackagingTests` locks the release artifact contract: the run produces identical `Ciaobot-<version>.dmg` and `Sparkle-<version>.dmg` and no ZIP or `.sha256` file, prints the digest after stapling, still produces a ZIP for `CIAOBOT_ALSO_ZIP=1`, and refuses a missing, different or symlinked Sparkle copy. The release-flow run also refuses a launcher that writes into the signed engine (an `engine_sign.py inventory` comparison brackets the `--version` probe, with `PYTHONDONTWRITEBYTECODE=1`, whose explicit re-assertion is itself locked), reads only the team identifier from the public config and never sources it, so a `SIGNING_IDENTITY` in `release/update-config.env` cannot redirect signing. It also checks `scripts/build-app.sh`, `scripts/package-app.sh` and this reference: stable bundle identity and version, ad-hoc signing with deep/strict verification, no Developer ID or notarization tooling, no second identifier, no install or launch, the Gatekeeper and notification caveats, the thin-architecture wording, and the manual notification path through the signed package rather than the unsigned build output. `PackagingScriptTests` runs the real script against throwaway app bundles in a unique scratch directory (never the operator's `.build`, an installed app, or the network). It proves an output directory that contains the source app is refused, an output directory inside the source app is refused before anything is created, a non-empty output is refused without touching an existing `Ciaobot.app`, ZIP, `SHA256SUMS` or `MANIFEST.txt`, the removed `--force` option is rejected, the manifest records the executable's exact `lipo -archs` value and no local filesystem path, `shasum -c` verifies the archive, and the source app is never deleted. `SparklePackagingTests` checks the exact `2.10.1` pin and resolved revision without contacting the network, selects and copies the resolved framework slice while asserting symlinks and executable helpers survive, refuses ambiguous or missing slices, compiles and runs a tiny probe that loads the embedded framework by `@rpath`, verifies the inside-out helper signing order with a fake `codesign` (including runtime/timestamp/preserved Downloader entitlements and the get-task-allow refusal), and packages a throwaway app containing the real framework to prove the symlink-preserving ZIP still verifies after extraction. A scratch checkout drives the real `scripts/build-app.sh` with fake build tools: it proves a pre-existing bundle whose `Info.plist` is a symlink to an external sentinel is moved into quarantine without writing through the link, that consecutive builds preserve the previous output in quarantine, that a symlinked `.build` is refused before the toolchain runs, and that the installer still refuses an existing framework destination. It never signs an installed app, notarizes, or starts an updater. `ClientUpdaterTests` drives the updater with a Sparkle double, so no test starts an updater, schedules a check, or contacts the feed: it proves the engine is created and started once, that a second `start()` is a no-op, that no engine exists without a feed or public key, with a foreign bundle identifier, in a DEBUG build or in a test process, that the launch check runs once and only while automatic checks are on, that a manual check is forwarded only while Sparkle is idle, that the immediate-install delegate takes control and returns `true` before running the handler on the main queue, that its Swift signature really maps to Sparkle 2.10.1's `updater:willInstallUpdateOnQuit:immediateInstallationBlock:` selector, and that the unavailable reason stays one bounded, sanitized line. `AppcastScriptTests` runs `scripts/make-appcast.sh` against throwaway archives with fake `ditto`, `hdiutil`, `lipo`, `codesign`, `xcrun`, `spctl` and `generate_appcast` tools: it proves the exact `generate_appcast` argument shape and that the archive is staged under its published name, that a DMG is mounted read-only, verified and detached — including on failure — and handed to the tool unchanged with a `.dmg` enclosure, and that a non-https or credential-bearing prefix, an existing non-empty output, a foreign bundle identifier, a version mismatch, a misnamed DMG, a non-arm64 archive, a bad signature, a missing stapled ticket, a Gatekeeper rejection, an archive signed by another team, an archive with no `TeamIdentifier`, and a non-`Developer ID Application` authority are all refused before the tool runs. `PolicyTests` covers origin parsing, including that one root slash is the same origin while `//`, `/a`, a query, a fragment, or credentials stay rejected, and that navigation and download policy are unchanged.
 
 The debug app also accepts two fixture-only environment variables for manual inspection. Start the isolated fixture in one terminal and pass the origin it prints to the app in another:
 

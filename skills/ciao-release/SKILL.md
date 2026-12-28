@@ -430,10 +430,11 @@ findings land as inline comments.
        `LEGACY_MANIFEST_VERSION` is set: it runs `scripts/legacy-update-gate.py`
        from the tagged checkout against the published assets with the pinned 1.x
        wheel. It stages the release and never applies it.
-4. **The Mac DMG, by hand, then latest.** Once `publish.yml` is green, the
-   operator attaches `Ciaobot-<version>.dmg` to the release, runs
+4. **Both Mac DMGs, by hand, then latest.** Once `publish.yml` is green, the
+   operator attaches `Ciaobot-<version>.dmg` for people and its identical
+   `Sparkle-<version>.dmg` copy for the updater, runs
    `mac/scripts/promote-release.sh --tag v<version>` to publish it as latest
-   (it refuses until `install.sh`, the wheel and the DMG are all attached), and
+   (it refuses until `install.sh`, the wheel and both DMGs are attached), and
    then publishes the update feeds, in the order `skills/release-mac/SKILL.md`
    section 6 gives; its Rollback section undoes it. CI does not sign or
    notarize the app, so 2.0.0 does not wait on CI signing. Release notes for a
@@ -452,7 +453,7 @@ release report: on store availability, remove its preview wording on both
 site pages through the next release PR and verify the deployed links.
 
 No manual tag, no `gh release create`, no tap push, no separate desktop release —
-one merge ships the engine and `install.sh`. The DMG is the one artifact attached
+one merge ships the engine and `install.sh`. Both Mac DMGs are attached
 by hand.
 
 End users install it with the release URL, which does not change between
@@ -480,7 +481,7 @@ merge commit, then take the `publish` run newer than it.
 
 After it ships, confirm the tag, the GitHub release (a pre-release until promoted),
 the wheel and `install.sh` (plus the signed manifest and its signature on 2.0.0),
-then attach the DMG and promote it. `pgrep` proves a process
+then attach both DMGs and promote the release. `pgrep` proves a process
 exists, not that the engine runs — the smoke test checks the startup API and the
 installed `ciao`.
 
@@ -608,9 +609,8 @@ Release-cutting traps. Bugs in the code are not here — file them.
   works. It does not show that 1.x engines can reach 2.0.0. Only `legacy-update`
   runs the pinned 1.x updater against the published files. If it is red, or
   skipped on 2.0.0, the 1.x path is unproven whatever else is green.
-- **Release-on-main makes the release "latest" before the DMG exists.** Between
-  the merge and the DMG step, the download page points at a release with no
-  DMG. Attach the DMG before anyone is told the release is out.
+- **Release-on-main creates a pre-release.** Attach both DMGs and promote it
+  before announcing the release. Publish the Sparkle feed after promotion.
 - **`publish-release.sh` ignores `--notes` on an existing release.** The release
   already exists after `release-on-main`, so the DMG digest goes into the notes
   by hand: `gh release edit vX.Y.Z --notes-file <file>`.

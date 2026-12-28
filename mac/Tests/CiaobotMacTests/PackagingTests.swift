@@ -37,13 +37,13 @@ final class PackagingTests: XCTestCase {
         XCTAssertFalse(text.contains("APPLE_ID"), "no Apple Account password path belongs in the script")
     }
 
-    /// The disk image is the only published artifact: a release must build it
+    /// Both downloads must contain the same final image. A release must build it
     /// from the same stapled bundle, notarize and staple it with the same
     /// authentication as the app, and print its digest without writing a
     /// `.sha256` file. This runs the real package-notarized.sh in a scratch
     /// repository with recording doubles, so nothing is compiled, signed with a
     /// real identity, submitted to Apple or mounted for real.
-    func testNotarizedPackagingPublishesOnlyTheStapledDiskImage() throws {
+    func testNotarizedPackagingCopiesTheStapledDiskImageForSparkle() throws {
         let fixture = try makeFakePackageRepository()
 
         let result = try runPackaging(fixture)
@@ -53,8 +53,9 @@ final class PackagingTests: XCTestCase {
         let dmg = output.appendingPathComponent("Ciaobot-0.1.2.dmg")
         let zip = output.appendingPathComponent("Ciaobot-0.1.2-notarized.zip")
         XCTAssertTrue(fileManager.fileExists(atPath: dmg.path), result.output)
-        XCTAssertFalse(fileManager.fileExists(atPath: zip.path),
-                       "the release must publish one artifact, the DMG: \(result.output)")
+        let sparkle = output.appendingPathComponent("Sparkle-0.1.2.dmg")
+        XCTAssertEqual(try Data(contentsOf: sparkle), try Data(contentsOf: dmg))
+        XCTAssertFalse(fileManager.fileExists(atPath: zip.path), result.output)
         let artifacts = try fileManager.contentsOfDirectory(atPath: output.path)
         XCTAssertFalse(artifacts.contains { $0.hasSuffix(".sha256") },
                        "no checksum file may be published: \(artifacts)")
@@ -381,8 +382,7 @@ final class PackagingTests: XCTestCase {
                       "Technical reference must quote the Sparkle refusal people actually see")
         XCTAssertTrue(reference.contains("CIAOBOT_ALSO_ZIP=1"),
                       "Technical reference must document the ZIP as an explicit opt-in")
-        XCTAssertTrue(reference.contains("Ciaobot-<version>.dmg is the Sparkle enclosure")
-                      || reference.contains("The image is also the Sparkle enclosure"),
+        XCTAssertTrue(reference.contains("`Sparkle-<version>.dmg` is the Sparkle enclosure"),
                       "Technical reference must say the DMG is the enclosure Sparkle downloads")
         XCTAssertFalse(reference.contains("keep the ZIP and its `.sha256`"),
                        "Technical reference must not present a ZIP plus checksum as the published pair")
@@ -398,12 +398,12 @@ final class PackagingTests: XCTestCase {
 
     // MARK: - Publishing
 
-    /// A release page must never grow a second download. The publish script
-    /// attaches exactly the DMG it was given and refuses anything else.
-    func testPublishReleaseAttachesExactlyOneDmg() throws {
+    func testPublishReleaseAttachesBothDmgs() throws {
         let fixture = try makePublishFixture()
         let dmg = fixture.directory.appendingPathComponent("Ciaobot-0.1.2.dmg")
         try Data("stand-in disk image\n".utf8).write(to: dmg)
+        let sparkle = fixture.directory.appendingPathComponent("Sparkle-0.1.2.dmg")
+        try fileManager.copyItem(at: dmg, to: sparkle)
 
         let result = try run(
             "/bin/sh",
@@ -423,11 +423,31 @@ final class PackagingTests: XCTestCase {
         // `release create` flag, and a fake that accepts anything hid that.
         XCTAssertFalse(call.contains("--attach"), "gh release create has no --attach flag: \(call)")
         let assets = call.filter { $0.hasSuffix(".dmg") || $0.hasSuffix(".zip") || $0.hasSuffix(".sha256") }
-        XCTAssertEqual(assets, [dmg.path], "exactly one asset, passed positionally: \(call)")
+        XCTAssertEqual(assets, [dmg.path, sparkle.path])
         XCTAssertEqual((dmg.lastPathComponent as NSString).lastPathComponent, "Ciaobot-0.1.2.dmg")
         XCTAssertTrue(call.contains("--prerelease"), "a preview release stays pre-release: \(call)")
         XCTAssertFalse(call.contains { $0.hasSuffix(".zip") }, "no ZIP may be attached: \(call)")
         XCTAssertFalse(call.contains { $0.hasSuffix(".sha256") }, "no checksum asset may be attached: \(call)")
+    }
+
+    func testPublishReleaseRefusesMissingDifferentOrSymlinkedSparkleImage() throws {
+        let fixture = try makePublishFixture()
+        let dmg = fixture.directory.appendingPathComponent("Ciaobot-0.1.2.dmg")
+        let sparkle = fixture.directory.appendingPathComponent("Sparkle-0.1.2.dmg")
+        try Data("manual".utf8).write(to: dmg)
+        func assertRejected() throws {
+            let result = try run("/bin/sh", [publishScript.path, "--tag", "v0.1.2",
+                "--asset", dmg.path, "--notes", fixture.notes.path], environment: fixture.environment)
+            XCTAssertNotEqual(result.status, 0, result.output)
+            XCTAssertTrue(result.output.contains("Sparkle"), result.output)
+            XCTAssertNil(try ghCallsIfAny(in: fixture.ghLog))
+        }
+        try assertRejected()
+        try Data("update".utf8).write(to: sparkle)
+        try assertRejected()
+        try fileManager.removeItem(at: sparkle)
+        try fileManager.createSymbolicLink(at: sparkle, withDestinationURL: dmg)
+        try assertRejected()
     }
 
     func testPublishReleaseRefusesMoreThanOneAsset() throws {
@@ -478,6 +498,8 @@ final class PackagingTests: XCTestCase {
         let fixture = try makePublishFixture()
         let dmg = fixture.directory.appendingPathComponent("Ciaobot-2.0.0.dmg")
         try Data("stand-in disk image\n".utf8).write(to: dmg)
+        let sparkle = fixture.directory.appendingPathComponent("Sparkle-2.0.0.dmg")
+        try fileManager.copyItem(at: dmg, to: sparkle)
         var environment = fixture.environment
         environment["FAKE_GH_VIEW_STATUS"] = "0"
 
@@ -496,7 +518,7 @@ final class PackagingTests: XCTestCase {
         XCTAssertEqual(calls.count, 1, "one gh mutation, no second release: \(calls)")
         let call = calls[0]
         XCTAssertEqual(Array(call.prefix(3)), ["release", "upload", "v2.0.0"], "\(call)")
-        XCTAssertTrue(call.contains(dmg.path), "the DMG is the uploaded asset: \(call)")
+        XCTAssertEqual(call.filter { $0.hasSuffix(".dmg") }, [dmg.path, sparkle.path])
         XCTAssertFalse(call.contains("create"), "an existing release is never created again: \(call)")
         XCTAssertEqual(Array(call.suffix(2)), ["--repo", "owner/name"], "\(call)")
     }
@@ -896,7 +918,9 @@ final class PackagingTests: XCTestCase {
         printf '\\n'
     } >> "$FAKE_XCRUN_LOG"
     case $1 in
-        stapler) exit 0 ;;
+        stapler)
+            case "$2:$3" in staple:*.dmg) printf 'ticket' >> "$3" ;; esac
+            exit 0 ;;
         notarytool)
             # package-notarized.sh redirects this JSON into its result file.
             printf '%s\\n' '{"status":"Accepted","id":"fake-submission"}'

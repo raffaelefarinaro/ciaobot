@@ -1161,13 +1161,16 @@ def _run_promote(
     return result, calls
 
 
-_FULL_ASSETS = ["install.sh", "ciaobot-2.0.1-py3-none-any.whl", "Ciaobot-2.0.1.dmg"]
+_FULL_ASSETS = [
+    "install.sh", "ciaobot-2.0.1-py3-none-any.whl", "Ciaobot-2.0.1.dmg", "Sparkle-2.0.1.dmg"
+]
 
 
 _LEGACY_ASSETS = [
     "install.sh",
     "ciaobot-2.0.0-py3-none-any.whl",
     "Ciaobot-2.0.0.dmg",
+    "Sparkle-2.0.0.dmg",
     "ciaobot-engine-manifest.json",
     "ciaobot-engine-manifest.json.sig",
 ]
@@ -1222,12 +1225,13 @@ def test_promote_release_targets_the_given_repo(tmp_path: Path) -> None:
     assert all("--repo o/r" in call for call in calls)
 
 
-def test_promote_release_refuses_a_release_without_the_dmg(tmp_path: Path) -> None:
+@pytest.mark.parametrize("missing", ["Ciaobot-2.0.1.dmg", "Sparkle-2.0.1.dmg"])
+def test_promote_release_requires_both_dmgs(tmp_path: Path, missing: str) -> None:
     result, calls = _run_promote(
-        tmp_path, "--tag", "v2.0.1", state="false true", assets=_FULL_ASSETS[:2]
+        tmp_path, "--tag", "v2.0.1", state="false true", assets=[a for a in _FULL_ASSETS if a != missing]
     )
     assert result.returncode == 1
-    assert "Ciaobot-2.0.1.dmg" in result.stderr
+    assert missing in result.stderr
     assert not [call for call in calls if call.startswith("release edit")]
 
 

@@ -5,7 +5,7 @@ description: Release the Ciaobot for Mac app (the Swift package in mac/) — bui
 
 # Releasing Ciaobot for Mac
 
-> **Publishing is operator-only.** The app's source, its update feed (the `updates` appcast, see [Feed](#feed)) and the release pipeline all live in this repository. `release-on-main` creates the version release `v<version>` when a release PR merges into `main`, and `publish.yml` builds the engine for it. The DMG is attached and the appcast feed is published by hand, in the order given in section 6. Four things stay with the operator and never run in CI or in an agent session: the Developer ID Application identity, the App Store Connect notary key, the Sparkle EdDSA private key (all in the operator's keychain or outside the repository), and the merge into `main`. Without `--repo`, `scripts/publish-release.sh` targets `raffaelefarinaro/ciaobot`.
+> **Publishing is operator-only.** The app's source, its update feed (the `updates` appcast, see [Feed](#feed)) and the release pipeline all live in this repository. `release-on-main` creates the version release `v<version>` when a release PR merges into `main`, and `publish.yml` builds the engine for it. Both DMGs are attached and the appcast feed is published by hand, in the order given in section 6. Four things stay with the operator and never run in CI or in an agent session: the Developer ID Application identity, the App Store Connect notary key, the Sparkle EdDSA private key (all in the operator's keychain or outside the repository), and the merge into `main`. Without `--repo`, `scripts/publish-release.sh` targets `raffaelefarinaro/ciaobot`.
 
 This repository is public. Treat every committed file as publishable: no
 private keys, app-specific passwords, keychain profile names, Apple Account
@@ -118,8 +118,9 @@ staples and validates it, checks Gatekeeper accepts the image, and prints its
 SHA-256. Treat its failure as fatal; a rejected or unstapled archive or image
 must not be published.
 
-**One artifact ships: the DMG.** It is both the human download and Sparkle's
-update enclosure. Its volume holds `Ciaobot.app` next to an `Applications`
+**One image ships under two names.** After Gatekeeper passes, packaging copies
+`Ciaobot-<version>.dmg` (manual download) byte for byte to `Sparkle-<version>.dmg`
+(updater only). GitHub counts downloads separately. Its volume holds `Ciaobot.app` next to an `Applications`
 symlink, so installing means dragging the app into Applications instead of
 running it from the download folder. The volume opens as the styled install
 window (fixed size, brand background with an arrow, large icons, no toolbar or
@@ -138,10 +139,11 @@ to a password, an unsigned build, or a skipped notarization.
 
 ## 4. Verify the artifact by hand
 
-A release has one artifact, `Ciaobot-<version>.dmg`. Compare it against the
+Compare the images, then check the manual download against the
 digest printed at build time or the digest GitHub shows on the asset:
 
 ```sh
+cmp Ciaobot-<version>.dmg Sparkle-<version>.dmg
 shasum -a 256 Ciaobot-<version>.dmg
 hdiutil verify Ciaobot-<version>.dmg
 xcrun stapler validate Ciaobot-<version>.dmg
@@ -175,7 +177,7 @@ obvious action.
 
 ```sh
 scripts/make-appcast.sh \
-  --archive Ciaobot-<version>.dmg \
+  --archive Sparkle-<version>.dmg \
   --download-url https://github.com/<owner>/<repo>/releases/download/v<version>/ \
   --output appcast.xml
 ```
@@ -186,14 +188,14 @@ directory, verifies the app inside it, detaches it on every exit path, and then
 hands the DMG itself to `generate_appcast`, so the EdDSA signature covers the
 published bytes. It refuses an archive another team signed, without a
 TeamIdentifier, without Developer ID Application authority, unnotarized,
-wrong-version, misnamed (`Ciaobot-<version>.dmg` only), or non-arm64. It only
+wrong-version, misnamed (`Sparkle-<version>.dmg` only), or non-arm64. It only
 reads; it never publishes.
 
-## 6. Publish, one asset, latest, feed last
+## 6. Upload both DMGs, promote to latest, then publish the feed
 
 Order matters: an appcast must never point at an archive that is not yet
 downloadable, no client may be offered a 2.x build before its DMG exists, and the
-release must not be "latest" until the DMG is on it. `releases/latest` feeds the
+release must not be "latest" until both DMGs are on it. `releases/latest` feeds the
 download page, the `install.sh` one-liner and the 1.x updater's manifest, so the
 release `release-on-main` creates is a **pre-release that is not latest**.
 
@@ -203,24 +205,25 @@ release `release-on-main` creates is a **pre-release that is not latest**.
    page keeps pointing at the previous release. A pre-release still fires
    `release: published`, so `publish.yml` runs.
 2. **Wait for `publish.yml` to go green** on that release. It builds the engine
-   and the wheel, and it skips the `updates` feed release. Do not attach the DMG
+   and the wheel, and it skips the `updates` feed release. Do not attach either DMG
    earlier: its asset check fails on any file beyond the expected set.
-3. **Attach the DMG** to `v<version>`:
+3. **Attach both DMGs** to `v<version>`:
    `scripts/publish-release.sh --tag v<version> --asset Ciaobot-<version>.dmg
-   --notes notes.md`. The DMG is what people download, install from, and what
-   Sparkle downloads as the update enclosure. The script attaches exactly one
-   file and refuses a second asset, a ZIP or a `.sha256`. When `v<version>`
-   already exists, as it does after step 1, the script uploads the DMG onto it
+   --notes notes.md`. Pass only the manual asset. The script locates the sibling
+   `Sparkle-<version>.dmg` and requires byte equality before upload. When `v<version>`
+   already exists, as it does after step 1, the script uploads both DMGs onto it
    and creates nothing; its `--notes`, `--title`, `--draft` and `--prerelease`
    are not applied to an existing release. Put the printed digest, and for a
    release that follows 1.x the upgrade note from `/ciao-release-notes` ("The
    1.x upgrade note"), in the release notes by hand with
    `gh release edit v<version> --notes-file notes.md`. The script creates the
    release, pre-release if asked, only when `v<version>` is absent.
+   Verify both GitHub asset SHA-256 digests match the local digest and the
+   enclosure URL ends in `/v<version>/Sparkle-<version>.dmg` before proceeding.
 4. **Publish it as latest**, from `mac/`:
    `scripts/promote-release.sh --tag v<version>`. It refuses unless the release
-   is a published pre-release that holds `install.sh`, the wheel and
-   `Ciaobot-<version>.dmg`, and for 2.0.0 also `ciaobot-engine-manifest.json`
+   is a published pre-release that holds `install.sh`, the wheel,
+   `Ciaobot-<version>.dmg` and `Sparkle-<version>.dmg`, and for 2.0.0 also `ciaobot-engine-manifest.json`
    and its `.sig` (the 1.x updater reads both from `releases/latest`; the rule
    mirrors `publish.yml`'s `LEGACY_MANIFEST_VERSION`), then runs
    `gh release edit v<version> --prerelease=false --latest`. From here the
@@ -280,7 +283,7 @@ installed clients may be fetching them.
    `gh release edit v<previous> --latest`, then
    `gh release edit v<version> --prerelease=true`.
 3. Ship the fix as the next version through section 1 onward. A release stays
-   a pre-release (never latest) until its own DMG is attached and promoted.
+   a pre-release (never latest) until both DMGs are attached and the release is promoted.
 
 If the failure happens before step 4 of section 6 there is nothing to roll back:
 the release is still a pre-release and the download page never moved. Fix
