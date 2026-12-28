@@ -5,6 +5,50 @@ import { boot, COMPOSER, isolate, seedInbox } from '../support/app'
 // service worker registered. This journey needs only the HTTP and WS fixture.
 test.use({ serviceWorkers: 'block' })
 
+for (const reducedMotion of ['no-preference', 'reduce'] as const) {
+  test(`sidebar archive closes the row gap (${reducedMotion})`, async ({ page }, info) => {
+    await isolate(page, `sidebar-archive-${info.testId}`)
+    await page.setViewportSize({ width: 1280, height: 844 })
+    await page.emulateMedia({ reducedMotion })
+    await seedInbox(page, { chats: {
+      'alpha-chat-1': { last_activity_at: '2026-01-02T10:00:00Z' },
+      'alpha-chat-2': { project_id: 'alpha-general', last_activity_at: '2026-01-02T09:00:00Z' },
+    } })
+    await page.route('/api/chats/alpha-chat-1/archive', route => route.fulfill({ json: { ok: true } }))
+    await boot(page, '/chat/alpha-chat-1', COMPOSER)
+    const row = page.locator('.chat-list [data-chat-id="alpha-chat-1"]')
+    const next = page.locator('.chat-list [data-chat-id="alpha-chat-2"]')
+    await expect(row).toBeVisible()
+    await expect(next).toBeVisible()
+    const before = await next.evaluate(el => el.getBoundingClientRect().top)
+    const observed = await row.evaluateHandle(el => {
+      const frames: number[] = []
+      const observer = new MutationObserver(() => {
+        const animation = el.getAnimations().find(a => a.effect?.getTiming().duration === 210)
+        if (!animation || frames.length) return
+        animation.currentTime = 0
+        frames.push(el.getBoundingClientRect().height)
+        animation.currentTime = 95
+        frames.push(el.getBoundingClientRect().height)
+        observer.disconnect()
+      })
+      observer.observe(el, { attributes: true })
+      return frames
+    })
+    await page.getByRole('button', { name: 'Archive chat', exact: true }).click()
+    await page.getByRole('dialog', { name: 'Archive chat' }).getByRole('button', { name: 'Archive', exact: true }).click()
+    await expect(row).toHaveCount(0)
+    await expect(next).toBeVisible()
+    const frames = await observed.jsonValue()
+    expect(frames).toHaveLength(reducedMotion === 'reduce' ? 0 : 2)
+    if (frames.length) {
+      expect(frames[1]).toBeGreaterThan(0)
+      expect(frames[1]).toBeLessThan(frames[0])
+    }
+    expect(await next.evaluate(el => el.getBoundingClientRect().top)).toBeLessThan(before)
+  })
+}
+
 // Exercise the real chat → Home route transition on both sides of the POST.
 for (const timing of ['delayed', 'immediate'] as const) {
   test(`Home acknowledges a manual archive (${timing} response)`, async ({ page }, info) => {

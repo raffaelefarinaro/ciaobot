@@ -1,4 +1,4 @@
-import { toolCall } from '../../src/test/agUiFixtures'
+import { snapshot, toolCall } from '../../src/test/agUiFixtures'
 import { expect, test, type Page } from '@playwright/test'
 import { COMPOSER, boot, horizontalOverflow, isolate, settled, TOUCH_FLOOR } from '../support/app'
 
@@ -14,6 +14,55 @@ async function speak(page: Page, frames: unknown[]) {
     return response.status
   }, frames)
   expect(status).toBe(200)
+}
+
+for (const reduced of [false, true]) {
+  test(`Working folds into Activity at the tail (reduced motion: ${reduced})`, async ({ page }, info) => {
+    await isolate(page, `working-fold-${info.testId}`)
+    await page.emulateMedia({ reducedMotion: reduced ? 'reduce' : 'no-preference' })
+    const chat_id = 'alpha-chat-1'
+    const history = snapshot(Array.from({ length: 40 }, (_, i) => ({
+      role: i % 2 ? 'assistant' : 'user', content: `Earlier message ${i}`,
+    })))
+    // Keep the provisional disclosure mounted through the full animation.
+    let release!: () => void
+    const held = new Promise<void>(resolve => { release = resolve })
+    let finishing = false
+    await page.route(`**/api/chats/${chat_id}/messages*`, async route => {
+      if (finishing) await held
+      await route.fulfill({ json: history })
+    })
+    await boot(page, `/chat/${chat_id}`, COMPOSER)
+    const transcript = page.locator('.chat-panel .messages')
+    await expect(transcript.getByText('Earlier message 39')).toBeInViewport()
+    await page.request.post('/__fixture__/streams', { data: { chat_ids: [chat_id] } })
+    await speak(page, [
+      { type: 'RUN_STARTED', threadId: chat_id, runId: 'fold' },
+      { type: 'CUSTOM', name: 'ciao.user_echo', value: { text: 'Check it.', turn_index: 20 } },
+      ...toolCall('Read', '/fixture/check.md', 'r'),
+      { type: 'TOOL_CALL_RESULT', messageId: 'r', toolCallId: 'r', content: '', ciao: { tool_name: 'Read' } },
+    ])
+    await expect(transcript.locator('.trace-block.live')).toBeInViewport()
+    await transcript.evaluate(el => {
+      el.addEventListener('animationstart', event => {
+        const target = event.target as HTMLElement
+        if (target.matches('.working-fold')) el.setAttribute('data-fold-duration', getComputedStyle(target).animationDuration)
+      })
+    })
+    finishing = true
+    try {
+      await speak(page, [{ type: 'RUN_FINISHED', threadId: chat_id, runId: 'fold', result: { text: 'Checked.' } }])
+      await page.request.post('/__fixture__/streams', { data: { chat_ids: [] } })
+      await expect(transcript.locator('.message.assistant').last()).toContainText('Checked.')
+      await expect(transcript.locator('.trace-block:not(.live) .trace-summary')).toBeInViewport()
+      if (!reduced) await expect(transcript).toHaveAttribute('data-fold-duration', '0.26s')
+      await expect(transcript.locator('.working-fold')).toHaveCount(0)
+      if (reduced) expect(await transcript.getAttribute('data-fold-duration')).toBeNull()
+      await expect.poll(() => transcript.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThanOrEqual(4)
+    } finally {
+      release()
+    }
+  })
 }
 
 for (const phone of [false, true]) {

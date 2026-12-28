@@ -1,7 +1,69 @@
 import { snapshot } from '../../src/test/agUiFixtures'
 import { readFileSync } from 'node:fs'
 import { expect, test } from '@playwright/test'
-import { COMPOSER, boot, isolate } from '../support/app'
+import { COMPOSER, attachComposerFile, boot, isolate, settled } from '../support/app'
+
+for (const source of ['sent', 'composer']) {
+  test(`image viewer travels between the ${source} chip and dialog`, async ({ page }, info) => {
+    await isolate(page, `image-motion-${info.testId}`)
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
+    if (source === 'composer') await page.setViewportSize({ width: 390, height: 844 })
+    const png = readFileSync(new URL('../../public/icons/icon-192.png', import.meta.url))
+    await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: snapshot([
+      { role: 'user', content: 'Screenshot', images: ['upload-sample.png'], turn_index: 0 },
+    ]) }))
+    await page.route('**/api/images/upload-sample.png', route => route.fulfill({ body: png, contentType: 'image/png' }))
+    await page.route('**/api/chats/alpha-chat-1/images', route => route.fulfill({ json: [{ ref: 'upload-sample.png' }] }))
+    await boot(page, '/chat/alpha-chat-1', COMPOSER)
+    if (source === 'composer') {
+      await attachComposerFile(page, { name: 'icon.png', mimeType: 'image/png', buffer: png })
+      await expect(page.locator('.image-preview img')).toHaveAttribute('src', '/api/images/upload-sample.png')
+    }
+    const chip = page.locator(source === 'sent' ? '.message-image-link' : '.image-preview')
+    const trigger = source === 'sent' ? chip : chip.locator('.image-ref-chip')
+    // Sample both ends synchronously so a busy runner cannot miss a short animation.
+    const trips = await chip.evaluateHandle(origin => {
+      const samples: { direction: PlaybackDirection; distance: number; growth: number }[] = []
+      const animate = Element.prototype.animate
+      Element.prototype.animate = function (frames, options) {
+        const animation = animate.call(this, frames, options)
+        if (this.matches('.fv-modal') && animation.effect?.getTiming().duration === 310) {
+          const direction = animation.effect.getTiming().direction!
+          const chipBox = origin.getBoundingClientRect()
+          animation.currentTime = direction === 'reverse' ? 309.99 : 0
+          const small = this.getBoundingClientRect()
+          animation.currentTime = direction === 'reverse' ? 0 : 309.99
+          const large = this.getBoundingClientRect()
+          animation.currentTime = 0
+          samples.push({ direction, growth: large.width / small.width,
+            distance: Math.hypot((small.left + small.right - chipBox.left - chipBox.right) / 2,
+              (small.top + small.bottom - chipBox.top - chipBox.bottom) / 2) })
+        }
+        return animation
+      }
+      return samples
+    })
+    const dialog = page.locator('.fv-modal')
+    await trigger.click()
+    await expect(dialog.locator('.fv-img')).toBeVisible()
+    await settled(dialog)
+    await page.keyboard.press('Escape')
+    await expect(dialog).toHaveCount(0)
+    await expect(trigger).toBeFocused()
+    const samples = await trips.jsonValue()
+    expect(samples.map(s => s.direction)).toEqual(['normal', 'reverse'])
+    for (const sample of samples) {
+      expect(sample.distance).toBeLessThan(2)
+      expect(sample.growth).toBeGreaterThan(1.5)
+    }
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await trigger.click()
+    await expect(dialog).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(dialog).toHaveCount(0)
+    expect(await trips.jsonValue()).toHaveLength(2)
+  })
+}
 
 /**
  * A message attachment is a served `/api/images/<ref>`, not a workspace path.

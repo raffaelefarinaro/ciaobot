@@ -1,6 +1,6 @@
 import { t } from '../i18n'
 import { defineStore } from 'pinia'
-import { computed, onScopeDispose, ref, watch } from 'vue'
+import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import { api } from '../lib/api'
 import { isPinnableFilePath } from '../lib/pinnableFile'
 export { isPinnableFilePath }
@@ -45,6 +45,7 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
   // '' = a workspace-path image (the existing `<path>` mode); a served chat
   // attachment opens by URL, which `/api/workspace-image` cannot resolve.
   const imageUrl = ref('')
+  const imageChip = shallowRef<HTMLElement | null>(null)
   // Local previews belong to the viewer, independently of the thumbnail.
   // Its chip can confirm, renumber or disappear while the preview is open.
   let localPreview = ''
@@ -209,6 +210,7 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
     kind.value = 'text'
     downloadPath.value = ''
     imageUrl.value = ''
+    imageChip.value = null
     htmlView.value = 'preview'
     sourceLoading.value = false
     sourceError.value = ''
@@ -441,20 +443,21 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
 
   // A served image (a chat message attachment) has no workspace path: render
   // its URL directly and make no request until the `<img>` loads it.
-  function openImageUrl(url: string, name: string, chat = ''): void {
+  function openImageUrl(url: string, name: string, chat = '', chip: HTMLElement | null = null): void {
     if (!url) return
     _reset()
     isOpen.value = true
     kind.value = 'image'
     path.value = name || 'image'
     imageUrl.value = url
+    imageChip.value = chip
     chatId.value = chat
     loadToken.value++
   }
 
-  function openImageFile(file: File, name: string, chat = ''): void {
+  function openImageFile(file: File, name: string, chat = '', chip: HTMLElement | null = null): void {
     const preview = URL.createObjectURL(file)
-    openImageUrl(preview, name, chat)
+    openImageUrl(preview, name, chat, chip)
     localPreview = preview
   }
 
@@ -651,6 +654,7 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
     path,
     downloadPath,
     imageUrl,
+    imageChip,
     line,
     heading,
     content,

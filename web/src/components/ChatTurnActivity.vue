@@ -3,10 +3,22 @@
     <button
       type="button"
       class="trace-summary"
+      :class="{ 'trace-fold': folding }"
       :aria-expanded="Boolean(open)"
       @click="emit('toggle')"
     >
       <svg class="trace-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>
+      <span
+        v-if="folding"
+        class="working-fold"
+        aria-hidden="true"
+        @animationend.self="working = undefined"
+        @animationcancel.self="working = undefined"
+      >
+        <ActivityGlyph kind="working" />
+        {{ t('Working') }}
+        <span class="live-preview-text">{{ working }}</span>
+      </span>
       <span class="trace-label">{{ durationMs ? t('Worked for {time}').replace('{time}', formatDuration(durationMs)) : t('Activity') }}</span>
       <span class="trace-meta">
         <span
@@ -144,10 +156,11 @@ import { t } from '../i18n'
  * styling, which both pull from `chatTrace.css`.
  */
 import AppIcon from './AppIcon.vue'
+import ActivityGlyph from './ActivityGlyph.vue'
 import ChatOutputRow from './ChatOutputRow.vue'
 import { ScheduleCard, SubagentCard } from './asyncActivityCards'
 import ShellCard from './ShellCard.vue'
-import { computed, shallowReactive, watch } from 'vue'
+import { computed, ref, shallowReactive, watch } from 'vue'
 import type { RunActivity } from '../lib/runActivity'
 import {
   activityLines,
@@ -163,6 +176,7 @@ import { formatDuration } from '../lib/time'
 
 const props = defineProps<{
   chatId?: string
+  workingPreview?: string
   /** The turn's intermediate assistant text and tool calls, in order. */
   steps: ChatMessage[]
   /** Files the turn wrote, listed in the collapsible Outputs disclosure. */
@@ -182,6 +196,11 @@ const props = defineProps<{
   /** Wall-clock length of the turn, from its closing bubble's meta, when known. */
   durationMs?: number
 }>()
+
+// Snapshot only on mount. Opening the real disclosure interrupts the handoff.
+const working = ref(props.workingPreview)
+const folding = computed(() => working.value !== undefined && !props.open)
+watch(() => props.open, () => { working.value = undefined })
 
 // Schedule cards render below the trace, open or not; the timeline holds the rest.
 const scheduleSteps = computed(() => props.steps.filter(step => step.tool_name === '_schedule' && step.schedule))
@@ -262,6 +281,38 @@ const emit = defineEmits<{
 
 <style scoped src="./chatTrace.css"></style>
 <style scoped>
+/* The chevron and button keep their final geometry throughout the fold. */
+.working-fold { display: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .trace-fold {
+    position: relative;
+    --fold-duration: 260ms;
+  }
+  .working-fold {
+    position: absolute;
+    inset: 0 0 0 20px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    white-space: nowrap;
+    overflow: hidden;
+    pointer-events: none;
+    transform-origin: left center;
+    animation: fold-working var(--fold-duration) var(--ease) both;
+  }
+  .trace-fold :is(.trace-label, .trace-meta) {
+    animation: reveal-activity var(--fold-duration) var(--ease) both;
+  }
+}
+@keyframes fold-working {
+  0% { opacity: 1; transform: scale(1); clip-path: inset(0); }
+  68%, 100% { opacity: 0; transform: scale(.88, .55); clip-path: inset(0 100% 0 0); }
+}
+@keyframes reveal-activity {
+  0%, 18% { opacity: 0; transform: translateX(-6px); }
+  100% { opacity: 1; transform: none; }
+}
+
 .trace-loading {
   width: 72%;
   height: 1.75rem;
