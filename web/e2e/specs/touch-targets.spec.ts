@@ -474,7 +474,7 @@ test.describe('touch targets', () => {
   test('every control in the empty chat view is at least 44×44 on touch', async ({ page }) => {
     await boot(page)
     await page.click(BOOTED)
-    await expect(page.locator('.chat-empty-knowledge')).toBeVisible()
+    await expect(page.locator('.chat-empty-hint')).toBeVisible()
     const found = await measure(page)
     expect(found.total, 'no controls measured in chat').toBeGreaterThan(0)
     expect(found.bad, `controls under ${TOUCH_MIN}px:\n${found.bad.join('\n')}`).toEqual([])

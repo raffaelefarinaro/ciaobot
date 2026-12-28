@@ -607,18 +607,6 @@ describe('ChatPanel Outputs section', () => {
     expect(wrapper.find('#chat-work-rail details.agent-context-loaded').exists()).toBe(false)
   })
 
-  it('opens Always loaded from "See what Ciao knows" when the drawer was closed', async () => {
-    localStorage.removeItem('ciao.chatDetails.alwaysLoadedOpen')
-    const { wrapper } = await mountPanel({ AgentContextSection: false, ContextInstructions: false })
-    expect(wrapper.find('#chat-work-rail').exists()).toBe(false)
-    const link = wrapper.findAll('button').find(b => b.text() === 'See what Ciao knows')
-    expect(link).toBeTruthy()
-    await link!.trigger('click')
-    await vi.dynamicImportSettled()
-    await flushPromises()
-    expect(wrapper.get('#chat-work-rail details.agent-context-loaded').attributes('open')).toBeDefined()
-  })
-
   it('opens the memory source from the pass itself, not the browser chat list', async () => {
     // After a reload the archived source is not in the active chat list, so the
     // origin link has to read the path and title the engine sent on this pass.

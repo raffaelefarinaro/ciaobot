@@ -154,7 +154,7 @@ describe('AgentContextSection', () => {
     expect(summary.classes()).toContain('cd-row')
   })
 
-  it('remembers an opened Always loaded and opens when pointed at', async () => {
+  it('remembers an opened Always loaded', async () => {
     localStorage.removeItem('ciao.chatDetails.alwaysLoadedOpen')
     const wrapper = await mountSection()
     const details = wrapper.get('details.agent-context-loaded')
@@ -164,8 +164,6 @@ describe('AgentContextSection', () => {
     localStorage.setItem('ciao.chatDetails.alwaysLoadedOpen', '0')
     const closed = await mountSection()
     expect(closed.get('details.agent-context-loaded').attributes('open')).toBeUndefined()
-    await closed.setProps({ revealKey: 1 })
-    expect(closed.get('details.agent-context-loaded').attributes('open')).toBeDefined()
   })
 
   it('puts the meter and Always loaded under one Context heading', async () => {
