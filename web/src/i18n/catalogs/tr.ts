@@ -2507,7 +2507,7 @@ export default {
   "Replace the secret {name} uses. Senders must update theirs.": "{name} gizli anahtarını değiştirin. Gönderenler anahtarı güncellemelidir.",
   "Reply to Ciaobot": "Ciaobot’a yanıt ver",
   "Reply — 1 comment will be sent with it": "Yanıtla — 1 yorum birlikte gönderilecek",
-  "Reply — it is queued until Ciaobot finishes": "Yanıtla — Ciaobot bitirene kadar sırada bekler",
+  "Reply and queue": "Yanıtı sıraya al",
   "Reply — {n} comments will be sent with it": "Yanıtla — {n} yorum birlikte gönderilecek",
   "Report unreadable": "Rapor okunamıyor",
   "Repository": "Depo",

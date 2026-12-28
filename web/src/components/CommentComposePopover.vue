@@ -28,7 +28,7 @@
             v-model="text"
             class="compose-input"
             :aria-label="t('Comment')"
-            :placeholder="mic?.inline && !mic.preparing ? t('Dictating…') : t('Add a note for Ciao')"
+            :placeholder="mic?.inlineRecording ? t('Dictating…') : t('Add a note for Ciao')"
             :rows="images.length && viewportH < 300 ? 1 : 3"
             @compositionstart="mic?.startComposition()"
             @compositionend.capture="mic?.finishComposition()"

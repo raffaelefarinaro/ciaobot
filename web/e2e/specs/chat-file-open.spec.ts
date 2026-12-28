@@ -5,6 +5,28 @@ import { gzipSync } from 'node:zlib'
 import { boot, COMPOSER, horizontalOverflow, isolate } from '../support/app'
 
 for (const mobile of [false, true]) {
+  test(`published artifact links fit on ${mobile ? 'mobile' : 'desktop'}`, async ({ page }, info) => {
+    await isolate(page, `published-${info.workerIndex}-${mobile}`)
+    await page.setViewportSize(mobile ? { width: 390, height: 844 } : { width: 1280, height: 900 })
+    const id = 'a1b2c3d4'.repeat(4)
+    await page.route('**/api/artifacts?workspace=alpha', route => route.fulfill({ json: {
+      artifacts: [{ id, title: 'Weekly status', origin_chat_id: 'alpha-chat-1', archived: false }],
+    } }))
+    await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: snapshot([
+      { role: 'user', content: 'Check my report', turn_index: 0 },
+      { role: 'assistant', content: `Artifact id: \`${id}\` (published).\n\nChecked \`index.html\` and \`data.json\`.`, turn_index: 0 },
+    ]) }))
+    await boot(page, '/chat/alpha-chat-1', COMPOSER)
+    const reply = page.locator('.message-content').filter({ hasText: 'Artifact id:' })
+    const link = reply.getByRole('link', { name: id })
+    await expect(link).toHaveAttribute('data-file-path', `Artifacts/active/${id}/index.html`)
+    await expect(reply.getByRole('link', { name: 'data.json' })).toHaveAttribute('data-file-path', `Artifacts/active/${id}/data.json`)
+    await link.focus()
+    await expect(link).toBeFocused()
+    expect((await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
+    await reply.screenshot({ path: info.outputPath('published.png') })
+  })
+
   test(`chat-relative file opens on ${mobile ? 'mobile' : 'desktop with a failed pin'}`, async ({ page }, testInfo) => {
     await isolate(page, `chat-file-${testInfo.workerIndex}-${mobile}`)
     await page.setViewportSize(mobile ? { width: 390, height: 844 } : { width: 1280, height: 900 })

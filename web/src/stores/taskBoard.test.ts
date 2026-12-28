@@ -380,7 +380,7 @@ describe('taskBoard store', () => {
     })
   })
 
-  it('sends the chosen provider and model with a delegation', async () => {
+  it('leaves delegation permissions to the workspace with or without a model choice', async () => {
     const store = useTaskBoardStore()
     get.mockResolvedValue({ workspace: 'personal', tasks: [task()] })
     await store.reload('personal')
@@ -401,6 +401,7 @@ describe('taskBoard store', () => {
     const body = post.mock.calls.at(-1)?.[1] as Record<string, unknown>
     expect(body).not.toHaveProperty('provider')
     expect(body).not.toHaveProperty('model')
+    expect(body).not.toHaveProperty('mode')
   })
 
   it('adopts the attempt a second delegation returned rather than inventing one',

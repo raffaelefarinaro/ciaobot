@@ -388,6 +388,55 @@ final class NativeVoiceTests: XCTestCase {
         func stop() { stopped = true }
     }
 
+    func testBackgroundReadingRequiresStandaloneOptInAndTracksBothControls() throws {
+        let player = Playback()
+        player.preparing = true
+        var events = [[String: String]]()
+        let voice = NativeVoice(emit: { events.append($0) }, playback: { player })
+        var read: [String: Any] = ["op": "speak", "id": "r", "language": "auto", "text": "Hello"]
+        voice.receive(read, activated: true)
+        XCTAssertNil(voice.backgroundID)
+        voice.backgroundStop()
+        XCTAssertFalse(player.stopped)
+        let first = try XCTUnwrap(player.output)
+        read["id"] = "next"
+        read["previousId"] = "r"
+        read["background"] = true
+        voice.receive(read, activated: false)
+        first(.end)
+        XCTAssertEqual(voice.backgroundID, "next")
+        XCTAssertFalse(voice.backgroundDictating)
+        XCTAssertTrue(voice.backgroundCanPause)
+        voice.backgroundToggle()
+        XCTAssertEqual(events.last, ["id": "next", "type": "paused"])
+        XCTAssertTrue(voice.backgroundPaused)
+        player.output?(.ready)
+        voice.receive(["op": "resume", "id": "next"], activated: false)
+        XCTAssertFalse(voice.backgroundPaused)
+        voice.receive(["op": "pause", "id": "next"], activated: false)
+        XCTAssertTrue(voice.backgroundPaused)
+        voice.backgroundToggle()
+        XCTAssertEqual(events.last, ["id": "next", "type": "resumed"])
+        XCTAssertEqual(player.pauses, [true, false, true, false])
+        player.stopped = false
+        for enabled in [false, true] {
+            read["monitor"] = enabled
+            voice.receive(read, activated: true)
+            XCTAssertEqual(events.last?["type"], "error")
+        }
+        read["monitor"] = nil
+        read["background"] = 1
+        voice.receive(read, activated: true)
+        XCTAssertEqual(events.last?["type"], "error")
+        XCTAssertFalse(player.stopped)
+        XCTAssertTrue(player.callbacks.isEmpty)
+        voice.backgroundStop()
+        player.output?(.end)
+        XCTAssertTrue(player.stopped)
+        XCTAssertNil(voice.backgroundID)
+        XCTAssertEqual(events.last, ["id": "next", "type": "stopped"])
+    }
+
     func testPauseOnlyControlsCurrentStandaloneReadingEvenDuringLoading() {
         let playback = Playback()
         playback.preparing = true
@@ -664,6 +713,142 @@ final class NativeVoiceTests: XCTestCase {
         audio.replace(with: nil)
         audio.append(buffer)
         XCTAssertEqual(last.samples, [7])
+    }
+
+    func testBackgroundDictationRetainsSegmentsAndRequiresFreshResumeForBothEngines() {
+        for useFluid in [false, true] {
+            var events = [[String: String]]()
+            var callbacks = [NativeVoice.RecognitionCallback]()
+            var recordings = [Recording]()
+            let capture: NativeVoice.Listen = { language, callback in
+                XCTAssertEqual(language, "it-IT")
+                callbacks.append(callback)
+                let recorder = Recording()
+                recordings.append(recorder)
+                return recorder
+            }
+            let voice = NativeVoice(emit: { events.append($0) }, listen: { language, callback in
+                XCTAssertFalse(useFluid)
+                return capture(language, callback)
+            }, fluid: { language, callback in useFluid ? capture(language, callback) : nil })
+            voice.receive(["op": "listen", "id": "d", "language": "it-IT", "continuous": true], activated: true)
+            XCTAssertEqual(voice.backgroundID, "d")
+            XCTAssertTrue(voice.backgroundDictating)
+            XCTAssertFalse(voice.backgroundCanPause)
+            callbacks[0](.recording)
+            if !useFluid { callbacks[0](.final("Prima")) }
+            voice.backgroundToggle()
+            XCTAssertTrue(voice.backgroundPaused)
+            XCTAssertFalse(voice.backgroundCanPause)
+            XCTAssertEqual(recordings[0].finishes, 1)
+            let resume = ["op": "resume", "id": "d"]
+            voice.receive(resume, activated: true)
+            callbacks[0](.final("parte"))
+            XCTAssertEqual(events.last, ["id": "d", "type": "paused"])
+            XCTAssertTrue(recordings[0].cancelled)
+            XCTAssertTrue(voice.isLive)
+            XCTAssertTrue(voice.backgroundCanPause)
+            XCTAssertFalse(events.contains { $0["type"] == "final" })
+            voice.receive(resume, activated: false)
+            voice.receive(["op": "resume", "id": "old"], activated: true)
+            XCTAssertEqual(recordings.count, 1)
+            XCTAssertTrue(voice.backgroundPaused)
+            voice.backgroundToggle()
+            XCTAssertFalse(voice.backgroundPaused)
+            XCTAssertEqual(events.last, ["id": "d", "type": "resumed"])
+            XCTAssertEqual(recordings.count, 2)
+            callbacks[0](.final("stale"))
+            callbacks[0](.error("late"))
+            callbacks[1](.recording)
+            voice.receive(["op": "pause", "id": "d"], activated: false)
+            XCTAssertTrue(voice.backgroundPaused)
+            callbacks[1](.final("seconda"))
+            voice.receive(resume, activated: true)
+            XCTAssertFalse(voice.backgroundPaused)
+            XCTAssertEqual(events.last, ["id": "d", "type": "resumed"])
+            callbacks[2](.recording)
+            voice.backgroundStop()
+            voice.receive(["op": "finish", "id": "d"], activated: false)
+            XCTAssertEqual(voice.backgroundID, "d")
+            XCTAssertFalse(voice.backgroundCanPause)
+            XCTAssertEqual(recordings[2].finishes, 1)
+            callbacks[2](.final("terza"))
+            XCTAssertEqual(events.suffix(2), [
+                ["id": "d", "type": "finishDraft"],
+                ["id": "d", "type": "final", "text": useFluid ? "parte seconda terza" : "Prima parte seconda terza"]
+            ])
+            XCTAssertNil(voice.backgroundID)
+        }
+    }
+
+    func testFailedResumeFinalizesTheRetainedDraft() {
+        var events = [[String: String]]()
+        var callback: NativeVoice.RecognitionCallback?
+        let voice = NativeVoice(emit: { events.append($0) }, fluid: { _, result in
+            callback = result
+            return Recording()
+        })
+        voice.receive(["op": "listen", "id": "d", "language": "auto", "continuous": true], activated: true)
+        callback?(.recording)
+        voice.backgroundToggle()
+        callback?(.final("kept"))
+        voice.backgroundToggle()
+        callback?(.error("No input device"))
+        XCTAssertEqual(events.suffix(2), [
+            ["id": "d", "type": "finishDraft"], ["id": "d", "type": "final", "text": "kept"]
+        ])
+        XCTAssertFalse(voice.isLive)
+    }
+
+    func testStopPausedDraftBeforeAndAfterDecoderReturns() {
+        for pending in [false, true] {
+            var events = [[String: String]]()
+            var callback: NativeVoice.RecognitionCallback?
+            let recorder = Recording()
+            let voice = NativeVoice(emit: { events.append($0) }, fluid: { _, result in
+                callback = result
+                return recorder
+            })
+            voice.receive(["op": "listen", "id": "d", "language": "auto", "continuous": true], activated: true)
+            callback?(.recording)
+            voice.backgroundToggle()
+            if !pending { callback?(.final("kept")) }
+            voice.backgroundStop()
+            voice.backgroundStop()
+            voice.receive(["op": "finish", "id": "d"], activated: false)
+            if pending { callback?(.final("kept")) }
+            callback?(.error("late"))
+            XCTAssertEqual(recorder.finishes, 1)
+            XCTAssertEqual(events.filter { $0["type"] == "finishDraft" }.count, 1)
+            XCTAssertEqual(events.last, ["id": "d", "type": "final", "text": "kept"])
+            XCTAssertFalse(voice.isLive)
+        }
+    }
+
+    func testCancelPausedDraftDiscardsWordsAndManualTurnsNeverExposeControls() {
+        var events = [[String: String]]()
+        var callbacks = [NativeVoice.RecognitionCallback]()
+        let voice = NativeVoice(emit: { events.append($0) }, fluid: { _, result in
+            callbacks.append(result)
+            return Recording()
+        })
+        voice.receive(["op": "listen", "id": "d", "language": "auto", "continuous": true], activated: true)
+        callbacks[0](.recording)
+        voice.backgroundToggle()
+        callbacks[0](.final("discarded"))
+        voice.receive(["op": "cancel", "id": "d"], activated: false)
+        voice.receive(["op": "resume", "id": "d"], activated: true)
+        XCTAssertFalse(voice.isLive)
+        XCTAssertEqual(callbacks.count, 1)
+        voice.receive(["op": "listen", "id": "d", "language": "auto", "manual": true], activated: true)
+        voice.leaveConversation()
+        callbacks[1](.recording)
+        XCTAssertNil(voice.backgroundID)
+        voice.backgroundToggle()
+        voice.backgroundStop()
+        voice.receive(["op": "finish", "id": "d"], activated: false)
+        callbacks[1](.final("new"))
+        XCTAssertEqual(events.last?["text"], "new")
     }
 
     func testContinuousDictationWaitsForFinishAcrossSegmentsAndRecordingLimit() throws {

@@ -162,6 +162,7 @@
 "Daily Turkish practice" = "Práctica diaria de turco";
 "Dictate an editable draft without sending it." = "Dicta un borrador editable sin enviarlo.";
 "Dictate" = "Dictar";
+"Dictating" = "Dictando";
 "Dictation exceeded the 30-minute audio limit. Please record a shorter message." = "El dictado superó el límite de audio de 30 minutos. Graba un mensaje más corto.";
 "Dictation requires the Ciaobot app bundle." = "El dictado requiere la app Ciaobot completa.";
 "Dictation stopped before the microphone was ready. Please try again." = "El dictado se detuvo antes de que el micrófono estuviera listo. Inténtalo de nuevo.";
@@ -312,6 +313,8 @@
 "Or enter the address" = "O introduce la dirección";
 "Other servers" = "Otros servidores";
 "Paste Address" = "Pegar dirección";
+"Pause" = "Pausar";
+"Paused" = "En pausa";
 "Persistent sign-in applies only to HTTPS addresses on macOS 14 or later." = "El inicio de sesión persistente solo está disponible para direcciones HTTPS en macOS 14 o posterior.";
 "Persistent sign-in is HTTPS-only. This address uses an in-memory store that is discarded when the app quits." = "El inicio de sesión persistente requiere HTTPS. Esta dirección usa un almacén en memoria que se descarta al salir de la app.";
 "Persistent sign-in needs macOS 14 or later, so the session was not saved. It stays in memory for this launch." = "El inicio de sesión persistente requiere macOS 14 o posterior, así que la sesión no se guardó. Permanece en memoria hasta que salgas de la app.";
@@ -333,6 +336,7 @@
 "Quit Ciaobot" = "Salir de Ciaobot";
 "Quit Ciaobot?" = "¿Salir de Ciaobot?";
 "Quit" = "Salir";
+"Reading aloud" = "Lectura en voz alta";
 "Release" = "Versión";
 "Remove Fluid Speech Pro?" = "¿Quitar Fluid Speech Pro?";
 "Remove the items Ciaobot could not read to send the rest." = "Quita los elementos que Ciaobot no pudo leer para enviar el resto.";
@@ -347,6 +351,7 @@
 "Reply" = "Responder";
 "Reports" = "Informes";
 "Restoring your previous setup…" = "Restaurando tu configuración anterior…";
+"Resume" = "Reanudar";
 "Retries removing the saved sign-in after the session view closes." = "Vuelve a intentar eliminar el inicio de sesión guardado cuando se cierre la sesión.";
 "Retry Forget saved sign-in" = "Volver a intentar olvidar el inicio de sesión";
 "Return to the connection screen without contacting or restarting the server. Sign-in consent is asked again for the new host." = "Vuelve a la pantalla de conexión sin contactar con el servidor ni reiniciarlo. Para el nuevo servidor se te volverá a preguntar si quieres mantener la sesión.";

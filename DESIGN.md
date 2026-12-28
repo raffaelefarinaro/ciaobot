@@ -226,6 +226,7 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
 ## Layout
 
 - During **Listen**, highlight a continuous passage in the rendered answer. Keep short sentences together and advance through a table one cell at a time, including headers. Playback must leave formatting and layout intact.
+- Hovering another passage in that answer previews it with a lighter tint. Click or tap to continue from there, even within a long paragraph or while paused. Preserve links, comments and text selection.
 - Keep **Reading**, **Pause** and **Stop** above the reply field throughout standalone playback. While paused, show **Paused** and **Play** in the same positions and keep the highlighted passage visible. Play resumes the same audio. Stop clears the highlight and the playback row. The reply field remains editable.
 - With a mouse, the **Comment** button sits beside the end of the selection. On touch screens it is centred at the bottom of the reading area, or at the top when the selection is near the bottom, so the system's Copy menu never covers it.
 - While composing a comment on selected text, keep the box beside the selection as it scrolls. Clamp the box to the visible viewport and preserve the draft, focus and caret.
@@ -270,6 +271,9 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
   Lead managed previews with the artifact title, hide the storage directory,
   and group **Preview** and **Code** beside **Manage**. Ordinary files retain
   their names and paths. Use the full-screen viewer on narrow screens.
+- In a final assistant reply, keep a managed artifact ID copyable and link it
+  to the same preview as its Files row. When the reply names one such ID,
+  link `index.html` and `data.json` to that artifact’s files.
 - Workspace images can be pinned beside a chat. Opening one from a pinned
   folder keeps Back available. Images with only a temporary preview URL
   have no file path to pin.
@@ -371,6 +375,7 @@ With Spoken replies enabled in voice mode, automatically read the main assistant
 - When Fluid Speech Pro is selected on iOS, name the iPhone or iPad as the
   device that transcribes offline. Show Mac transfer guidance during setup.
 - When the native app reports preparation, show **Preparing dictation…** and keep Cancel available. Wait for capture to start before showing the meter, insertion marker or Stop, or enabling Send.
+- On supported Macs, standalone **Dictate** and **Listen** continue when the window or Quick Entry panel loses focus or hides. Keep the page controls in sync with the floating controls. While dictation is paused, hide recording visuals and keep **Resume** beside **Stop dictation**. Stopping dictation from the overlay leaves the merged text in its original field, unsent. Stopping playback clears the highlight and skips the rest of the message. Voice conversations stay in the foreground.
 - For standalone dictation on Mac and iOS, show the live microphone meter and an inline accent pill immediately after the original caret or selection start. The pill shows microphone levels and elapsed minutes and seconds. It wraps with the text, stays anchored as the user edits elsewhere and disappears on Stop. Insert the final transcript once, preserving those edits and the keyboard selection. Send waits for the transcript, even from an empty field. If the user is composing a character when the transcript arrives, finish the edit first and leave the result as a draft. In forms, replace Stop with Cancel while transcription is pending. Cancel discards the recording and keeps manual edits. Manual voice turns show the same pill beside **Listening…** while they record, and hide it on Send. Hands-free voice shows live speech instead.
 - In a native comment bubble, **Dictate** sits beside Attach. Speech edits the comment at its caret. Stop keeps the text editable; only **Add comment** or Command/Ctrl+Enter saves it.
 - Use the same waveform, speech tint and insertion marker in comments, Delegate and other writing fields. Keep the wave in the gap above a multiline field, inside the comment popover padding, or along the top edge of a single line. Keep the text, labels and resize handle clear. In forms, place Dictate inside the right edge and replace it in place with Stop. Leave technical inputs and secrets alone.

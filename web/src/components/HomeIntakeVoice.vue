@@ -2,6 +2,7 @@
   <ChatVoiceButtons
     :has-draft="hasDraft"
     :dictating="voice.inline"
+    :paused="voice.dictationPaused" @resume="voice.resumeDictation"
     :cancel-only="voice.preparing"
     :available="!blocked && !voice.micBusy"
     @dictate="voice.inline ? voice.submit() : startDictation()"
@@ -72,6 +73,7 @@ defineExpose({
   /** The textarea's text, including manual edits during capture. */
   text: dictation.inputText,
   inline: computed(() => voice.inline),
+  inlineRecording: computed(() => voice.inlineRecording),
   preparing: computed(() => voice.preparing),
   levels: computed(() => voice.levels.mic),
   open: computed(() => voice.open),

@@ -162,6 +162,7 @@
 "Daily Turkish practice" = "Günlük Türkçe alıştırması";
 "Dictate an editable draft without sending it." = "Göndermeden düzenlenebilir bir taslak dikte et.";
 "Dictate" = "Dikte et";
+"Dictating" = "Dikte ediliyor";
 "Dictation exceeded the 30-minute audio limit. Please record a shorter message." = "Dikte 30 dakikalık ses sınırını aştı. Daha kısa bir mesaj kaydet.";
 "Dictation requires the Ciaobot app bundle." = "Dikte, Ciaobot uygulama paketini gerektirir.";
 "Dictation stopped before the microphone was ready. Please try again." = "Dikte, mikrofon hazır olmadan durdu. Tekrar dene.";
@@ -312,6 +313,8 @@
 "Or enter the address" = "Veya adresi gir";
 "Other servers" = "Diğer sunucular";
 "Paste Address" = "Adresi yapıştır";
+"Pause" = "Duraklat";
+"Paused" = "Duraklatıldı";
 "Persistent sign-in applies only to HTTPS addresses on macOS 14 or later." = "Kalıcı oturum yalnızca macOS 14 veya sonrasında HTTPS adresleri için kullanılabilir.";
 "Persistent sign-in is HTTPS-only. This address uses an in-memory store that is discarded when the app quits." = "Kalıcı oturum yalnızca HTTPS ile çalışır. Bu adres, uygulamadan çıkıldığında silinen bellek içi bir depo kullanır.";
 "Persistent sign-in needs macOS 14 or later, so the session was not saved. It stays in memory for this launch." = "Kalıcı oturum macOS 14 veya sonrasını gerektirir, bu yüzden oturum kaydedilmedi. Uygulama kapanana kadar bellekte kalır.";
@@ -333,6 +336,7 @@
 "Quit Ciaobot" = "Ciaobot’tan çık";
 "Quit Ciaobot?" = "Ciaobot’tan çıkılsın mı?";
 "Quit" = "Çık";
+"Reading aloud" = "Sesli okunuyor";
 "Release" = "Sürüm";
 "Remove Fluid Speech Pro?" = "Fluid Speech Pro kaldırılsın mı?";
 "Remove the items Ciaobot could not read to send the rest." = "Diğerlerini göndermek için Ciaobot’un okuyamadığı öğeleri kaldır.";
@@ -347,6 +351,7 @@
 "Reply" = "Yanıtla";
 "Reports" = "Raporlar";
 "Restoring your previous setup…" = "Önceki kurulumun geri yükleniyor…";
+"Resume" = "Sürdür";
 "Retries removing the saved sign-in after the session view closes." = "Oturum görünümü kapandıktan sonra kayıtlı oturumu kaldırmayı yeniden dener.";
 "Retry Forget saved sign-in" = "Kayıtlı oturumu unutmayı tekrar dene";
 "Return to the connection screen without contacting or restarting the server. Sign-in consent is asked again for the new host." = "Sunucuyla iletişim kurmadan ve onu yeniden başlatmadan bağlantı ekranına dön. Yeni sunucu için oturumun açık kalması yeniden sorulur.";

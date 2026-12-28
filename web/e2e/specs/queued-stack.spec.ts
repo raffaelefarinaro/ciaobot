@@ -45,6 +45,7 @@ for (const { width, height } of [{ width: 390, height: 844 }, { width: 1280, hei
       await expect(rows).toHaveCount(1)
       await expect(strip).toContainText('5 more queued')
       await expect(strip).toContainText('2 waiting for you')
+      await expect(page.locator(COMPOSER)).toHaveAttribute('placeholder', 'Reply and queue')
       await quiesce(page)
       await page.screenshot({ path: info.outputPath('folded.png') })
 

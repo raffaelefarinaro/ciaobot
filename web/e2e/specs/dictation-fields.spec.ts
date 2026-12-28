@@ -97,6 +97,64 @@ test('Mac Delegate can cancel a missing final from the field', async ({ page }, 
   await expect(field.locator('.live-ink')).toHaveCount(0)
 })
 
+for (const narrow of [false, true]) {
+  test.describe(`Mac paused dictation ${narrow ? 'narrow' : 'desktop'}`, () => {
+    test.use({ hasTouch: narrow, viewport: { width: narrow ? 640 : 1280, height: 800 } })
+    test('keeps Resume and Stop accessible together', async ({ page, browserName }, info) => {
+      await isolate(page, `paused-${info.testId}`)
+      await page.addInitScript(narrow => {
+        localStorage.setItem('ciao-theme', narrow ? 'dark' : 'light')
+        if (narrow) localStorage.setItem('ciao-font-scale', '1.5')
+        Object.assign(window, { ciaoBackgroundVoice: true, webkit: { messageHandlers: { ciaoVoice: {
+          postMessage({ op, id }: { op: string; id: string }) {
+            const emit = (type: string, text = '') => window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id, type, text } }))
+            if (op === 'listen') {
+              emit('recording')
+              window.addEventListener('fixture-pause', () => emit('paused'))
+            }
+            if (op === 'resume') emit('resumed')
+            if (op === 'finish') queueMicrotask(() => emit('final', 'tomorrow'))
+          },
+        } } } })
+      }, narrow)
+      await boot(page, '/chat/alpha-chat-1', COMPOSER)
+      const input = page.locator(COMPOSER)
+      const surface = page.locator('.chat-panel .composer-surface')
+      await input.fill('Call Alex')
+      await surface.getByRole('button', { name: 'Dictate', exact: true }).click()
+      const pause = () => page.evaluate(() => window.dispatchEvent(new Event('fixture-pause')))
+      await pause()
+      if (narrow) await page.setViewportSize({ width: 320, height: 700 })
+      const resume = surface.getByRole('button', { name: 'Resume', exact: true })
+      const stop = surface.getByRole('button', { name: 'Stop dictation' })
+      await expect(surface.locator('.waves, .speech-caret, .recording')).toHaveCount(0)
+      await expect(input).toHaveValue('Call Alex')
+      for (const control of [resume, stop]) {
+        await expect(control).toBeInViewport({ ratio: 1 })
+        await control.click({ trial: true })
+        const rect = await box(control)
+        if (narrow) expect(Math.min(rect.width, rect.height)).toBeGreaterThanOrEqual(44)
+      }
+      expect((await box(resume)).y).toBeCloseTo((await box(stop)).y, 0)
+      await resume.focus()
+      // Safari uses Option+Tab to include buttons in keyboard navigation.
+      const tab = browserName === 'webkit' && process.platform === 'darwin' ? 'Alt+Tab' : 'Tab'
+      await page.keyboard.press(tab)
+      await expect(stop).toBeFocused()
+      expect(await stop.evaluate(el => el.matches(':focus-visible') && getComputedStyle(el).outlineStyle !== 'none')).toBe(true)
+      await surface.screenshot({ path: info.outputPath('paused.png') })
+      await page.keyboard.press(`Shift+${tab}`)
+      await expect(resume).toBeFocused()
+      await page.keyboard.press('Enter')
+      await expect(surface.locator('.speech-caret')).toBeVisible()
+      await pause()
+      await stop.click()
+      await expect(input).toHaveValue('Call Alex tomorrow')
+      await expect(resume).toHaveCount(0)
+    })
+  })
+}
+
 test('Mac Dictate marks the original insertion while typing elsewhere without partials', async ({ page }, info) => {
   await isolate(page, `mac-dictate-${info.testId}`)
   await page.addInitScript(() => {

@@ -77,7 +77,7 @@ describe('startFileDiscussion', () => {
     const store = makeStore({ fileComments: { 'note.md': [{ text: 'private' }] } })
     await startFileDiscussion(asStore(store), { path: 'note.md', seed: 'recommend?', careKey: 'k' })
     expect(store.createChat).toHaveBeenCalledWith('p-personal', 'Discuss note.md', undefined, undefined,
-      expect.objectContaining({ careKey: 'k', deferOpen: true, manualApproval: true }))
+      { careKey: 'k', deferOpen: true, shouldOpen: undefined })
     expect(store.pinFile).toHaveBeenCalledWith('c1', '/install/note.md')
     expect(store.activeChatId).toBe('c1')
     expect(readChatDraft('c1')).toBe('')
