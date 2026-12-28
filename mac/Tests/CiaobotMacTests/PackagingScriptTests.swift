@@ -184,6 +184,7 @@ final class PackagingScriptTests: XCTestCase {
         let result = try runPackaging(["--no-build", "--app", app.path, "--output", output.path])
 
         XCTAssertEqual(result.status, 0, result.output)
+        XCTAssertTrue(result.output.contains("This build omits Mac widgets and the Share extension."), result.output)
         XCTAssertFalse(fileManager.fileExists(atPath: output.appendingPathComponent("Ciaobot.app/Contents/PlugIns").path))
         let extracted = scratch.appendingPathComponent("extracted", isDirectory: true)
         try fileManager.createDirectory(at: extracted, withIntermediateDirectories: true)

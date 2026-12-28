@@ -406,6 +406,23 @@ final class AppSessionStatus: ObservableObject {
         }
     }
 
+    func readWidgetUsage(workspace: String, completion: @escaping (UsageGlance?) -> Void) {
+        guard let origin = currentOrigin, let webView, let url = webView.url,
+              origin.navigation(url, userInitiated: false) == .inWindow else { completion(nil); return }
+        webView.callAsyncJavaScript("""
+            if (location.origin !== new URL(expected).origin) return null;
+            const response = await fetch('/api/stats?range=today&workspace=' + encodeURIComponent(workspace),
+                { credentials: 'same-origin', redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(20000) });
+            if (!response.ok) return null;
+            const data = await response.json();
+            return JSON.stringify({ workspace: data.workspace, today: data.today });
+            """, arguments: ["expected": origin.url.absoluteString, "workspace": workspace], in: nil, in: .defaultClient) { [weak self, weak webView] result in
+            guard let self, let webView, self.webView === webView, self.currentOrigin == origin,
+                  case .success(let raw as String) = result else { completion(nil); return }
+            completion(UsageGlance.decode(Data(raw.utf8), workspace: workspace))
+        }
+    }
+
     func readWidgetWorkspace(completion: @escaping (String) -> Void) {
         guard let origin = currentOrigin, let webView, let url = webView.url,
               origin.navigation(url, userInitiated: false) == .inWindow else { return }

@@ -198,6 +198,17 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
   event stream asks WidgetKit for a reload on chat and task changes, coalesced
   to one a second; iOS may still defer it, and in the background the widget
   refreshes when the system runs the background task.
+- **Usage.** Edit the Home Screen widget to choose a server and workspace.
+  The default is the server's first workspace. Small shows messages sent and
+  chats opened today. Medium adds completed tasks and daily averages over
+  the preceding 30 days. Large also shows archived chats and projects worked
+  on. The signed-in `/api/stats` request uses the server's local day. WidgetKit
+  decides when to honour the 15-minute refresh request. Figures expire
+  after 30 minutes or at device midnight, whichever comes first. Preview all sizes
+  with `-CiaobotDebugWidgets YES -CiaobotDebugUsage YES` in Debug.
+- **Mac gallery.** The iPhone widgets mark Mac placement as disfavored so
+  macOS can list them under Other. Choose the native Mac widgets for the
+  Mac's server and Quick Actions. WidgetKit controls gallery grouping.
 - **Quick Actions.** Add the small Home Screen widget and optionally edit it to
   choose a server. Each row targets the displayed server. Add the three controls
   individually to the Lock Screen or Control Center to use the app's selected

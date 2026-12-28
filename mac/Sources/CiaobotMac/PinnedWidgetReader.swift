@@ -10,7 +10,9 @@ struct PinnedWidgetReader {
     let origin: Origin
     let store: WKWebsiteDataStore
 
-    func read(workspace preference: String?) async throws -> WidgetContent {
+    private typealias Fetch = @MainActor (String, [URLQueryItem]) async throws -> Data
+
+    private func withSession<T>(_ body: @MainActor (Fetch) async throws -> T) async throws -> T {
         let cookies = await store.httpCookieStore.allCookies()
         let config = URLSessionConfiguration.ephemeral
         config.httpCookieStorage = nil
@@ -19,7 +21,7 @@ struct PinnedWidgetReader {
         config.timeoutIntervalForRequest = 12
         let session = URLSession(configuration: config)
         defer { session.invalidateAndCancel() }
-        func data(_ path: String, query: [URLQueryItem] = []) async throws -> Data {
+        func data(_ path: String, query: [URLQueryItem]) async throws -> Data {
             var parts = URLComponents(url: origin.url.appendingPathComponent(path), resolvingAgainstBaseURL: false)!
             parts.queryItems = query.isEmpty ? nil : query
             guard let url = parts.url, origin.navigation(url, userInitiated: false) == .inWindow else { throw Failure.unavailable }
@@ -37,10 +39,23 @@ struct PinnedWidgetReader {
             }
             return body
         }
-        let raw = try await data("api/menubar-chats", query: [.init(name: "widget", value: "1"), .init(name: "limit", value: "20")])
-        let feed = try ChatListPayload.decode(raw).get()
-        return try await Self.content(origin: origin, feed: feed, preference: preference) { workspace in
-            try await data("api/tasks", query: [.init(name: "workspace", value: workspace)])
+        return try await body(data)
+    }
+
+    func read(workspace preference: String?) async throws -> WidgetContent {
+        try await withSession { data in
+            let raw = try await data("api/menubar-chats", [.init(name: "widget", value: "1"), .init(name: "limit", value: "20")])
+            let feed = try ChatListPayload.decode(raw).get()
+            return try await Self.content(origin: origin, feed: feed, preference: preference) { workspace in
+                try await data("api/tasks", [.init(name: "workspace", value: workspace)])
+            }
+        }
+    }
+
+    func usage(workspace: String) async throws -> UsageGlance? {
+        try await withSession { data in
+            let raw = try await data("api/stats", UsageGlance.query(workspace))
+            return UsageGlance.decode(raw, workspace: workspace)
         }
     }
 
@@ -53,6 +68,7 @@ struct PinnedWidgetReader {
             : WidgetFeed.content(list, activity: nil, workspace: workspace)
         let serverID = WidgetServerChoice(origin: origin.canonicalKey, label: "").id
         var boards = feed.widgetWorkspaces.map { WidgetWorkspaceBoard(serverID: serverID, name: $0.name, color: $0.color) }
+        content.defaultUsageBoardID = boards.first { $0.name == workspace?.name }?.id
         for index in boards.indices where boards[index].name == workspace?.name || requested(boards[index].id) {
             let name = boards[index].name
             let boardData: Data

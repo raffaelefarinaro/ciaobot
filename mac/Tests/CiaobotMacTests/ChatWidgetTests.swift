@@ -5,6 +5,19 @@ import XCTest
 import CiaobotWidgetData
 
 final class ChatWidgetTests: XCTestCase {
+    func testUnchangedPollsRenewTheTimelineBeforeItsExpiry() {
+        var renewal = WidgetTimelineRenewal()
+        let start = Date()
+        let half = WidgetSnapshot.lifetime / 2
+        XCTAssertTrue(renewal.shouldReload(changed: true, at: start))
+        XCTAssertFalse(renewal.shouldReload(changed: false, at: start.addingTimeInterval(half - 1)))
+        XCTAssertTrue(renewal.shouldReload(changed: false, at: start.addingTimeInterval(half)))
+        XCTAssertFalse(renewal.shouldReload(changed: false, at: start.addingTimeInterval(half + 1)))
+        XCTAssertTrue(renewal.shouldReload(changed: true, at: start.addingTimeInterval(half + 2)))
+        XCTAssertFalse(renewal.shouldReload(changed: false, at: start.addingTimeInterval(half * 2)))
+        XCTAssertTrue(renewal.shouldReload(changed: false, at: start.addingTimeInterval(half * 2 + 2)))
+    }
+
     @MainActor
     func testMissingPinnedWorkspaceCannotReadAnotherBoard() async throws {
         let origin = try XCTUnwrap(Origin("https://second.test"))

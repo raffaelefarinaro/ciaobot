@@ -47,6 +47,7 @@ struct ChatsWidget: Widget {
         .configurationDisplayName("Ciaobot Chats")
         .description("What needs you, what's in progress, and where you left off, with each chat's project.")
         .supportedFamilies([.systemSmall, .systemMedium, .systemLarge, .accessoryRectangular, .accessoryCircular, .accessoryInline])
+        .disfavoredLocations([.iPhoneWidgetsOnMac], for: [.systemSmall, .systemMedium, .systemLarge])
     }
 }
 

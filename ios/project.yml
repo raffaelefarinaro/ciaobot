@@ -46,6 +46,8 @@ targets:
       - path: ../mac/Localization
         includes: ["*.lproj/Localizable.strings"]
       - path: ../mac/Sources/CiaobotWidgetData/TaskGlance.swift
+      - path: ../mac/Sources/CiaobotWidgetData/UsageGlance.swift
+      - path: ../mac/Sources/CiaobotWidgetData/UsageGlanceView.swift
       - path: ../mac/Sources/CiaobotWidgetData/WidgetReloadCoalescer.swift
       - path: ../mac/Sources/CiaobotWidgetData/WorkingGlyphFrame.swift
       # Also in the app for its Debug widget preview (-CiaobotDebugWidgets).
@@ -118,6 +120,8 @@ targets:
         includes: ["*.lproj/Localizable.strings"]
       - path: ../mac/Sources/CiaobotWidgetData/TaskGlance.swift
       - path: ../mac/Sources/CiaobotWidgetData/TaskGlanceView.swift
+      - path: ../mac/Sources/CiaobotWidgetData/UsageGlance.swift
+      - path: ../mac/Sources/CiaobotWidgetData/UsageGlanceView.swift
       - path: ../mac/Sources/CiaobotWidgetData/WorkingGlyphFrame.swift
     entitlements:
       path: Widgets/CiaobotWidgets.entitlements
@@ -152,6 +156,7 @@ targets:
       - path: ../mac/Localization
         includes: ["*.lproj/Localizable.strings"]
       - path: ../mac/Sources/CiaobotWidgetData/TaskGlance.swift
+      - path: ../mac/Sources/CiaobotWidgetData/UsageGlance.swift
       - path: ../mac/Sources/CiaobotWidgetData/WorkingGlyphFrame.swift
     entitlements:
       path: Share/CiaobotShare.entitlements

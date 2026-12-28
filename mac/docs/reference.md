@@ -819,7 +819,13 @@ Same-origin images, PDFs, and downloads open in a transient app-owned child wind
 
 `createWebViewWith` uses the WebKit-provided configuration, copied with a fresh user content controller so the child does not inherit the main frame's scripts or gesture bridge. WebKit requires that configuration: returning a webview with a different `websiteDataStore` crashed `createNewPage` in investigation, so a JS popup child cannot be cookie-isolated with public API. A child therefore shares the connection's store, which is safe because the child is restricted to the exact selected origin and the store itself is per-origin. The OAuth placeholder decision path (`about:blank` after a gated `window.open`) shares that store but never loads the external authorization URL: the URL is handed to the system browser and the child closes. The blank-window handoff is tested with a test-only popup setting and a seeded activation; production's real user-gesture/popup-blocker behavior remains unverified. The app has one main window plus these transient content/sign-in windows, and a **Change Server…** command (Command-Shift-L) for recovery. Changing the server dismantles the WebView and returns to the connection screen; if the initial page fails to load, the app returns there with an error.
 
-## Desktop Quick Actions, Chats and Tasks widgets
+## Desktop Quick Actions, Chats, Tasks and Usage widgets
+
+Native widgets require the Developer ID build. If the gallery only offers
+widgets from iPhone, check the installed app for
+`Contents/PlugIns/CiaobotChatWidget.appex`. The ad-hoc package omits it.
+The iPhone app asks WidgetKit to put mirrored versions under Other on Mac;
+macOS controls the final grouping.
 
 **Quick Actions** is a Small widget for the desktop and Notification Center.
 The C mark and server label sit above three buttons. Each opens a fresh
@@ -866,7 +872,17 @@ footer carries Home's attention sentence ("2 chats need your attention"). The
 row glyphs and the project dot take the workspace accent in full colour and
 stay legible in the system's tinted and clear modes.
 
-All three widgets use a transparent C mark and the server name at the right. Tasks groups visible cards by status in board order, and a card's rail mark (working, needs you, ready to review) matches the task sidebar. Select a card to open its detail, or **New task** to open an unsaved draft on that board.
+**Ciaobot Usage** shows messages sent and chats opened today. Medium adds
+completed tasks and daily averages over the preceding 30 days. Large adds
+archived chats and projects worked on. Edit the widget to pin a server and
+workspace, or leave them unset to follow the app's widget preferences.
+While running, the app checks for requested workspaces on its minute timer
+and reads `/api/stats?range=today` at most once every five minutes per
+requested workspace. Chats and Tasks can refresh independently. The server's
+local day determines the counts. Only the summary enters the expiring widget
+snapshot. A newly added widget may need a refresh before it shows figures.
+
+All four widgets use a transparent C mark and the server name at the right. Tasks groups visible cards by status in board order, and a card's rail mark (working, needs you, ready to review) matches the task sidebar. Select a card to open its detail, or **New task** to open an unsaved draft on that board.
 
 **Edit Widget → Server** pins each Chats or Tasks widget independently. Leave Server unset to follow the app. Tasks leads with the first **In review** card in board order, then **To do** when review is empty. The Mac app refreshes pinned snapshots while running, using the saved sign-in for that server.
 
@@ -886,7 +902,9 @@ activity, a read, a finished turn, a `tasks_changed` on a board — with
 requests coalesced to at most one per second per widget, so a burst of events
 costs one reload. The Tasks widget re-reads the board it shows on that event
 instead of waiting for its minute timer. macOS still controls when a widget
-redraws. Closing the main window leaves the feed running.
+redraws. The app also requests a refresh halfway through the ten-minute
+snapshot lifetime when successful polls keep returning the same content.
+Closing the main window leaves the feed running.
 Quitting clears the snapshot and requests a redraw with **Ciaobot is closed**
 and **Open Ciaobot**. After an unexpected exit the snapshot expires after ten
 minutes; WidgetKit then shows **Chat status unavailable** without chat titles.

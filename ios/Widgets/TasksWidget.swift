@@ -50,5 +50,6 @@ struct TasksWidget: Widget {
             }
         }.configurationDisplayName("Ciaobot Tasks").description("Review first, then the next task on your board.")
         .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
+        .disfavoredLocations([.iPhoneWidgetsOnMac], for: [.systemSmall, .systemMedium, .systemLarge])
     }
 }

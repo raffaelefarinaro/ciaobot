@@ -151,6 +151,9 @@ private struct ChatWidgetView: View {
     private var large: some View {
         let rows = entry.content.rows
         return ViewThatFits(in: .vertical) {
+            if rows.isEmpty {
+                Text(tr("No open chats")).foregroundStyle(.secondary)
+            }
             ForEach(Array(stride(from: rows.count, through: 1, by: -1)), id: \.self) { count in
                 sections(rows.prefix(count))
                     .fixedSize(horizontal: false, vertical: true)
@@ -267,7 +270,7 @@ private struct ChatWidgetView: View {
 
 @main
 struct CiaobotWidgets: WidgetBundle {
-    var body: some Widget { CiaobotChatWidget(); CiaobotTaskWidget(); QuickActionsWidget() }
+    var body: some Widget { CiaobotChatWidget(); CiaobotTaskWidget(); CiaobotUsageWidget(); QuickActionsWidget() }
 }
 
 private struct ActionEntry: TimelineEntry {
