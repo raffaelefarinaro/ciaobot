@@ -301,6 +301,13 @@ const HANDOVER_TRANSCRIPT = [
   { role: 'assistant', content: 'Picking up from the handover.', sent_at: '2026-01-01T09:52:10Z', turn_index: 1 },
 ]
 
+/** A handover right after a failed turn: the new agent has not run the request yet. */
+const HANDOVER_FAILED_TRANSCRIPT = [
+  HANDOVER_TRANSCRIPT[0],
+  { ...HANDOVER_TRANSCRIPT[1], content: 'opencode could not complete the turn. Provider authentication failed.', is_error: true },
+  HANDOVER_TRANSCRIPT[2],
+].map((row, i) => ({ ...row, i }))
+
 /**
  * A settled reply followed by the user's comment-reference turn: the sent
  * `<user-comment-reference>` card (see lib/commentContext.ts) sits immediately
@@ -1277,6 +1284,8 @@ const server = http.createServer(async (req, res) => {
                   ? NATIVE_BACKGROUND_TRANSCRIPT
                   : body?.shape === 'monitor-progress'
                     ? MONITOR_PROGRESS_TRANSCRIPT
+                  : body?.shape === 'handover-failed'
+                    ? HANDOVER_FAILED_TRANSCRIPT
                   : body?.shape === 'handover'
                     ? HANDOVER_TRANSCRIPT
                     : body?.shape === 'task-handover'

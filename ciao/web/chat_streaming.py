@@ -1639,6 +1639,9 @@ class ChatStreaming:
                     failed_request if had_error and failed_request
                     and ("prompt" in failed_request or not chat_meta.session_id) else {}
                 )
+                chat_meta.failure_request = (
+                    failed_request if had_error and failed_request and not chat_meta.failure_resend else {}
+                )
                 if not had_error and last_answer_text.strip() and not self._host._result_work_pending(chat_id):
                     # The sidebar snippet rides this save rather than a second
                     # full registry write after the repo refresh below.
@@ -2912,6 +2915,7 @@ class ChatStreaming:
                                 chat_now.last_response_status = "success"
                                 chat_now.last_error = ""
                                 chat_now.failure_id = ""
+                                chat_now.failure_request = {}
                             self._host._save()
                         title = chat_now.title if chat_now else "Ciaobot"
                         if settled:
@@ -2947,6 +2951,8 @@ class ChatStreaming:
                             )
                             chat_now.last_error = last_error
                             chat_now.failure_id = uuid.uuid4().hex if is_error else ""
+                            # This result belongs to background work, not to the saved request.
+                            chat_now.failure_request = {}
                             self._host._save()
                         if is_error and chat_now is not None and chat_now.failure_resend:
                             # The older retry owns the stored error. This failed

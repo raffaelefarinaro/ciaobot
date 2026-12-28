@@ -130,7 +130,9 @@ Bulk starts include only missed slots that did not run.
 
 In the failed chat, **Retry** resumes a session or resends an unsent request.
 If no session survived and the request may have run, Retry asks before
-replaying the saved request. A successful replay clears the failed slot;
+replaying the saved request. After a handover that follows a failure, the
+**Handed over** card offers **Continue**, which runs that request on the new
+agent with the same check. A successful replay clears the failed slot;
 an unrelated reply does not count as recovery.
 
 The chat panel and pinned-file panel load when their views need them; a direct
@@ -186,7 +188,7 @@ Production hashed JavaScript and CSS under `/assets` use negotiated gzip above
 existing response path. Conditional and ranged asset requests retain their
 identity representation.
 
-The Mac app uses Command+Left and Right for the chat rail and Command+1–9 for workspaces. In browsers these remain Option/Alt+Left and Right and unmodified 1–9 outside text fields. The rail consumes matching chords at its ends, and the focused title still supports bare arrows. Configured Option shortcuts work in editable fields, including keys reported as dead keys; IME composition, AltGr and controls that claim their keys retain precedence. Explicit custom and disabled bindings are shared across clients and preserved.
+The Mac app uses Command+Shift+[ and ] for the chat rail and Command+1–9 for workspaces. In browsers these remain Option/Alt+Left and Right and unmodified 1–9 outside text fields. The rail consumes matching chords at its ends, and the focused title still supports bare arrows. Saved Option shortcuts work in editable fields, including keys reported as dead keys; the [typing rule](#keyboard-shortcuts-and-sending) limits the defaults on Apple; IME composition, AltGr and controls that claim their keys retain precedence. Explicit custom and disabled bindings are shared across clients and preserved.
 
 An incomplete proposal read (unreadable folder, skipped files or a truncated
 listing) cannot establish that the queue is empty or that a linked suggestion is
@@ -700,9 +702,9 @@ Standalone dictation may send `preparing` while verifying or loading the model. 
 
 Standalone dictation inserts the completed transcript once at the original caret or in place of a selection. Partial recognition never changes the draft. A waveform marks where speech goes, even when you move the keyboard cursor. Type anywhere without stopping capture. Space types and Enter always inserts a newline during Dictate; Command/Ctrl+Enter sends. Tap the microphone again to stop. Only sending the matching message can forward up to eight single-word spelling pairs to Workspace Care. They stay out of chat text, local history and retry storage. An abandoned or recovered draft carries no corrections.
 
-In voice mode, settings and the close X sit beside the status. Settings includes microphone mute and, once live words exist, **Edit transcript**. Editing requests `finish` and opens the transcript in place. The matching final can replace the preview until the first keystroke. **Continue dictating** appends another take; a pause returns to review. Only **Send** submits from review; **Use text** closes the dock with an editable draft. Navigation recovers the transcript without replacing the original draft selection.
+In voice mode, the close X, status, tools and microphone share one row; below 560px **Voice settings** moves into the composer options menu with Model and Attach. Settings includes microphone mute and, once live words exist, **Edit transcript**. Editing requests `finish` and opens the transcript in place. The matching final can replace the preview until the first keystroke. **Continue dictating** appends another take; a pause returns to review. Only **Send** submits from review; **Use text** closes the dock with an editable draft. Navigation recovers the transcript without replacing the original draft selection.
 
-Conversational voice shares the chat composer surface instead of replacing it. Upload progress and staged attachments stay above the live caption or transcript editor, and the model picker and Attach button stay the same mounted DOM controls across text, dictation and voice mode; only the bottom-right voice/dictate/send controls swap to the voice controls. `.voice-dock` is on that shared composer only while conversational voice is active, with `.controls` and `.transcript .status` inside the same ancestor. Staged attachments survive voice mode and send with the spoken message through the normal attachment lifecycle. Only typed text (`inputText.trim()`) blocks voice mode as an unsent draft; Quick Actions still require `hasComposerContent` false. A paperclip upload in flight does not end voice mode; **Send** during it returns the spoken words to the editable draft instead of sending. On narrow phone widths the composer bar wraps the voice controls onto a new row so every control keeps its 44px target without horizontal overflow.
+Conversational voice shares the chat composer surface instead of replacing it. Upload progress and staged attachments stay above the live caption or transcript editor, and the model picker and Attach button stay the same mounted DOM controls across text, dictation and voice mode; only the bottom-right voice/dictate/send controls swap to the voice controls. `.voice-dock` is on that shared composer only while conversational voice is active, with `.controls` and `.transcript .status` inside the same ancestor. Staged attachments survive voice mode and send with the spoken message through the normal attachment lifecycle. Only typed text (`inputText.trim()`) blocks voice mode as an unsent draft; Quick Actions still require `hasComposerContent` false. A paperclip upload in flight does not end voice mode; **Send** during it returns the spoken words to the editable draft instead of sending. `.composer-surface--voice` is a grid: `ChatVoiceText` adds `voice-text--stacked` to put live words or the editor on a full line above the row. Below 560px (`VOICE_ROW_MIN`) the bar uses its compact options menu, so the row never wraps.
 
 The Mac and iPhone apps expose `window.webkit.messageHandlers.ciaoVoice`. Regular browsers show no voice controls, even when browser speech synthesis is available. **Dictate** keeps the composer mounted and preserves keyboard focus. **Listen** beside **Fork** plays one answer without enabling the microphone. **Start voice mode** (Control–Option–V) uses the conversation dock on the shared composer and pauses for questions and approvals.
 
@@ -730,9 +732,9 @@ The normal composer keeps **Dictate** beside Stop while the agent works. **Send*
 
 While **Thinking**, the paused microphone offers **Dictate follow-up**. Each tap starts one recording. In hands-free mode, silence submits through the normal composer queue unless you choose **Edit** or **Use text**. If the agent finishes during capture, sending starts a new turn. The microphone returns to its previous mute setting. The running task is never interrupted.
 
-During generation, voice mode reads complete sentences from the main agent’s visible text, including commentary. A text step that finishes between renders uses the same narration queue. Keep the spoken prefix across the transition from Working to the final answer and read only the unread tail. Never narrate reasoning, tool output or child deltas. A spoken interruption before completion uses the normal message queue. For **Listen**, the message is already complete; native Phonon streams the audio without waiting for the whole message to render.
+During generation, voice mode reads complete sentences from the main agent’s visible text, including commentary. A text step that finishes between renders uses the same narration queue. Keep the spoken prefix across the transition from Working to the final answer and read only the unread tail. Never narrate reasoning, tool output or child deltas. If the turn ends while its last sentence is playing, the answer stays in the unread queue until that sentence ends. In manual turns `markAnswer` passes the rendered reply to `listenHighlight` with the unread text; it aligns the two by letters and digits, marks the passage already playing, then follows the app's `phrase` events. No match means no marks, and the caption stays. Hands-free requests carry `monitor`, which the apps reject together with `phrases`. A spoken interruption before completion uses the normal message queue. For **Listen**, the message is already complete; native Phonon streams the audio without waiting for the whole message to render.
 
-For a hands-free reply, `speak` carries `monitor: true` or `false` according to mic mute. Standalone playback and progress updates omit the field. `level` events drive the two traces; volume alone never changes turns. A native `interrupt` event promotes the same recognition session, preserving the opening words. A late playback `end` cannot end that capture.
+For a hands-free reply, `speak` carries `monitor: true` or `false` according to mic mute. Standalone playback and progress updates omit the field. `level` events drive the waveform, which shows output during playback and the microphone otherwise; volume alone never changes turns. A native `interrupt` event promotes the same recognition session, preserving the opening words. A late playback `end` cannot end that capture.
 
 Standalone **Dictate** sends `continuous: true` on `listen`. Pauses and typing leave the microphone open until you finish. During hands-free conversations, including follow-ups, native `silence` events carry the remaining milliseconds in `text` (`0` clears the deadline). On Mac and iOS, the 3.35-second pause starts with 350 ms of quiet before the waveform switches to a three-second countdown. Speak again or activate **Keep talking** to renew the pause. The countdown is visual. Outside review, only a native final can trigger hands-free sending.
 
@@ -765,6 +767,14 @@ in text fields. A blocking question or permission card gets first refusal on
 the bare digits it displays. An overlay owns its keys while open; do not
 navigate behind it. Settings › Keyboard shortcuts can rebind or disable
 shortcuts, and its preferences (including Enter-to-send) are engine-wide.
+`lib/keyboardShortcuts.ts` owns the defaults per client and the typing rule: on
+Apple, a default never takes a key that types a character or edits text in a
+text field. There, Option defaults, Command+Backspace and Command+arrows stay
+with the field, while other Command defaults still fire. Off Apple, Alt defaults
+fire while typing. A saved binding keeps firing while typing with Option/Alt, or
+with Command in the Mac app, and beats any default it equals on that client.
+On Apple `Mod` is Command only and `Ctrl` is separate. Command+= and Command+-
+match the typed character, because layouts put them on different keys.
 Keep composing/IME input out of both paths.
 
 Desktop `chat-pane` widths under 386px keep Close and show a two-line title
@@ -772,7 +782,7 @@ beside the same ⋯ menu phones use for Chat details and Archive. Open the title
 to read the full name and project above recent chats.
 
 Option/Alt+R (Command+R in the Mac app) opens Recently opened on the focused
-chat's title, also from the composer. The recents popover is the only open
+chat's title, also from the composer except with the Option default on Apple. The recents popover is the only open
 layer the shortcut dispatcher reaches past (`data-recent-chats`), and only for
 that chord. Browsers keep Command/Ctrl+R as reload.
 
@@ -1354,7 +1364,7 @@ establish:
 | Spec | What only a real browser can decide |
 | --- | --- |
 | `interface-language.spec.ts` | Browser language detection, keyboard selection, persistence across reload, and the selector’s size and fit on a narrow touch screen. |
-| `workspace-shortcuts.spec.ts` | Where a typed character actually lands: the browser’s bare `1`–`9` shortcuts follow visible sidebar order and leave focused text fields alone. The Mac app uses Command for workspace switching and the model picker. Also walks Tab through primary navigation to catch click-only controls. |
+| `workspace-shortcuts.spec.ts` | Where a typed character actually lands: the browser’s bare `1`–`9` shortcuts follow visible sidebar order and leave focused text fields alone. The Mac app uses Command for workspace switching and the model picker. On Apple, the default shortcuts leave word and line editing keys to the composer. Also walks Tab through primary navigation to catch click-only controls. |
 | `chat-title-rail.spec.ts` | That the header's rail centres the title with the neighbours off-screen and the state track on the header's bottom edge, snaps and settles to a neighbour, slides and switches on the arrow key, keeps the 61px header and close on the title block's centre, and that the body never scrolls sideways.; and that dragging the title down closes the chat to Home, a short pull springs back, and a mouse drag sideways switches |
 | `chat-motion.spec.ts` | That a chat opened from Home rises into place, archiving opens the next chat in the rail order rather than Home, and the phone drawer slides out on close with its rows still in it.; Chat details stays closed in the next chat once closed; and a pinned file slides in after the chat |
 | `shared-brain-settings.spec.ts` | Shared brains on Settings › Shared brains: folder navigation has 44px touch targets, desktop supports keyboard focus and zoom, the review shows the derived name and Git update consent, mixed Folder and Git rows keep their kinds after reload and saves, local folder availability stays distinct from cloud sync status and setup status, a creation review separates shared text from the private audience, a refused path shows the engine's words inline, and Remove asks first and runs from the keyboard. |

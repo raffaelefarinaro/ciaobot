@@ -41,7 +41,7 @@ it('shows Command shortcuts in the native Mac app', async () => {
   vi.stubGlobal('__CIAOBOT_DESKTOP__', true)
   vi.stubGlobal('__CIAOBOT_DESKTOP_COMMAND_M__', true)
   const labels = await shortcutLabels('MacIntel')
-  expect(labels).toEqual(expect.arrayContaining(['⌘N', '⌘⌫', '⌘S', '⌘M', '⌘=', '⌘-', '⌘←', '⌘→', '⌘R', '⌘1', '⌘9']))
+  expect(labels).toEqual(expect.arrayContaining(['⌘N', '⌘⌫', '⌘S', '⌘M', '⌘=', '⌘-', '⌘⇧[', '⌘⇧]', '⌘R', '⌘1', '⌘9']))
 })
 
 it.each(['Win32', 'Linux x86_64'])('shows Alt labels for browser shortcuts on %s', async (platform) => {
@@ -119,5 +119,43 @@ it('lists Open recently opened chats in the Chats group', async () => {
     await flushPromises()
     const chats = wrapper.findAll('.shortcut-disclosure').find(group => group.text().includes('Chats') && group.text().includes('Previous chat'))!
     expect(chats.findAll('.shortcut-setting-row').some(row => row.text().includes('Open recently opened chats'))).toBe(true)
+  } finally { wrapper.unmount() }
+})
+
+it('says when a saved Option chord also fires while typing, and Reset and Enable remove the override', async () => {
+  Object.defineProperty(navigator, 'platform', { value: 'MacIntel', configurable: true })
+  const settings = { keyboard_shortcuts: { archiveChat: 'Alt+KeyK', newChat: 'disabled' }, keyboard_send_mode: 'modifier', revision: '' }
+  vi.spyOn(api, 'get').mockResolvedValue(settings)
+  const save = vi.spyOn(api, 'patch').mockResolvedValue(settings)
+  const wrapper = mount(SettingsKeyboardShortcuts)
+  try {
+    await flushPromises()
+    const notes = wrapper.findAll('.shortcut-typing-note')
+    expect(notes).toHaveLength(1)
+    expect(wrapper.get('#shortcut-archiveChat').text()).toContain('Also works while you type')
+    await wrapper.get('#shortcut-archiveChat').findAll('button')[2].trigger('click')
+    await flushPromises()
+    expect(save).toHaveBeenLastCalledWith('/api/settings/keyboard', expect.objectContaining({ keyboard_shortcuts: { newChat: 'disabled' } }))
+    await wrapper.get('#shortcut-newChat').findAll('button')[1].trigger('click')
+    await flushPromises()
+    expect(save).toHaveBeenLastCalledWith('/api/settings/keyboard', expect.objectContaining({ keyboard_shortcuts: { archiveChat: 'Alt+KeyK' } }))
+    await wrapper.get('.shortcut-heading select').setValue('pc')
+    expect(wrapper.find('.shortcut-typing-note').exists()).toBe(false)
+  } finally { wrapper.unmount() }
+})
+
+it('records Control separately from Command on Apple', async () => {
+  Object.defineProperty(navigator, 'platform', { value: 'MacIntel', configurable: true })
+  const settings = { keyboard_shortcuts: {}, keyboard_send_mode: 'modifier', revision: '' }
+  vi.spyOn(api, 'get').mockResolvedValue(settings)
+  const save = vi.spyOn(api, 'patch').mockResolvedValue({ ...settings, keyboard_shortcuts: { newChat: 'Ctrl+KeyK' } })
+  const wrapper = mount(SettingsKeyboardShortcuts)
+  try {
+    await flushPromises()
+    await wrapper.get('#shortcut-newChat').find('button').trigger('click')
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', code: 'KeyK', ctrlKey: true, bubbles: true, cancelable: true }))
+    await flushPromises()
+    expect(save).toHaveBeenCalledWith('/api/settings/keyboard', expect.objectContaining({ keyboard_shortcuts: { newChat: 'Ctrl+KeyK' } }))
+    expect(wrapper.get('#shortcut-newChat kbd').text()).toBe('⌃K')
   } finally { wrapper.unmount() }
 })

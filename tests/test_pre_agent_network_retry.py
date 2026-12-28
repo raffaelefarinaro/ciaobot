@@ -837,3 +837,64 @@ def test_resend_is_not_offered_on_a_queue_draft(tmp_path: Path) -> None:
     assert chat.to_dict()["resend_eligible"] is True
     chat.memory_draft = ("workspace", "draft-1")
     assert chat.to_dict()["resend_eligible"] is False
+
+
+@pytest.mark.parametrize("unsent", [False, True])
+async def test_a_handover_after_a_failure_lets_the_new_agent_run_the_request(
+    tmp_path: Path, unsent: bool,
+) -> None:
+    pcm = _make_manager(tmp_path)
+    project = pcm.create_project("retry", workspace="personal")
+    chat = pcm.create_chat(project.project_id, title="net", provider="claude", model="opus")
+    chat.session_id = "sess-old"
+    sent: list[tuple[str, str]] = []
+
+    async def fake_stream_chat(chat_id, prompt, images=None, **_kwargs):
+        sent.append((chat.provider, prompt))
+        failed = len(sent) == 1
+        yield ResultEvent(
+            type="result", result="Provider authentication failed." if failed else "Done.",
+            session_id=chat.session_id or "sess-new", is_error=failed, prompt_not_sent=failed and unsent,
+            effective_model=chat.model, usage={}, quota={},
+        )
+
+    pcm.stream_chat = fake_stream_chat  # type: ignore[assignment]
+    await asyncio.wait_for(_consume(pcm.start_stream(chat.chat_id, "task")), timeout=10)
+    failure_id = chat.failure_id
+    assert chat.to_dict()["recovery_eligible"] is not unsent
+
+    # The saved request survives a restart between the failure and the handover.
+    stored = _make_manager(tmp_path).get_chat(chat.chat_id)
+    assert stored is not None
+    assert (stored.failure_request, stored.failure_resend) == (chat.failure_request, chat.failure_resend)
+
+    pcm.handover_chat(chat.chat_id, provider="opencode", model="openai/gpt-5.6")
+    payload = chat.to_dict()
+    assert payload["failure_id"] == failure_id
+    assert (payload["resend_eligible"], payload["replay_eligible"]) == (unsent, not unsent)
+    assert payload["recovery_eligible"] is False
+    assert len(sent) == 1
+
+    # A request that may have run still needs the person's confirmation.
+    assert pcm.resend_failed_turn(chat.chat_id, failure_id, confirm_replay=unsent) is None
+    stream = pcm.resend_failed_turn(chat.chat_id, failure_id, confirm_replay=not unsent)
+    assert stream is not None
+    await asyncio.wait_for(_consume(stream), timeout=10)
+    assert sent == [("claude", "task"), ("opencode", "task")]
+    assert chat.last_response_status == "success"
+    assert not chat.failure_request and not chat.failure_resend
+
+
+async def test_a_handover_after_a_success_offers_nothing_to_run(tmp_path: Path) -> None:
+    pcm = _make_manager(tmp_path)
+    project = pcm.create_project("retry", workspace="personal")
+    chat = pcm.create_chat(project.project_id, title="net", provider="claude", model="opus")
+
+    async def fake_stream_chat(chat_id, prompt, images=None, **_kwargs):
+        yield ResultEvent(type="result", result="Done.", session_id="sess-old")
+
+    pcm.stream_chat = fake_stream_chat  # type: ignore[assignment]
+    await asyncio.wait_for(_consume(pcm.start_stream(chat.chat_id, "task")), timeout=10)
+    pcm.handover_chat(chat.chat_id, provider="opencode", model="openai/gpt-5.6")
+    payload = chat.to_dict()
+    assert not (payload["resend_eligible"] or payload["replay_eligible"] or payload["recovery_eligible"])

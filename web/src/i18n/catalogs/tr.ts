@@ -625,6 +625,7 @@ export default {
   "All run-now requests failed.": "Tüm hemen çalıştırma istekleri başarısız oldu.",
   "All workspaces": "Tüm çalışma alanları",
   "Already in your list:": "Zaten listende:",
+  "Also works while you type, replacing what this key normally does in a text field.": "Yazarken de çalışır ve bu tuşun metin alanında normalde yaptığı işlemin yerine geçer.",
   "Always loaded": "Her zaman yüklü",
   "Always required": "Her zaman gerekli",
   "An agent browser": "Aracı tarayıcısı",
@@ -4474,6 +4475,6 @@ export default {
   "Paste into the terminal": "Terminale yapıştır",
   "Touch and hold to paste": "Yapıştırmak için basılı tut",
   "Release to send": "Göndermek için bırak",
-  "Hold the microphone to talk": "Konuşmak için mikrofonu basılı tut",
+  "Hold to talk": "Konuşmak için basılı tut",
   "Hold Space to talk": "Konuşmak için Boşluk tuşunu basılı tut",
 }
