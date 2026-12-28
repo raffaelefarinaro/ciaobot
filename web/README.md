@@ -647,6 +647,19 @@ engine's additional event fields live in `ciao`; application controls arrive
 as `CUSTOM` events named `ciao.*`. Client control commands and the separate
 `/ws/events` awareness socket retain their existing protocols.
 
+`ChatPanel` captures the draft before a direct send and uses its send ID to
+find the new bubble after scrolling. `lib/sendLift.ts` animates a temporary,
+inert copy inside that pane. The real bubble stays in the transcript and
+takes over immediately if the target moves. `chat-open-scroll.spec.ts`
+checks the text and attachment paths, clipped trays and reduced motion.
+
+For queued turns, `lastQueueStart` connects the departing queue entry to
+the turn index from the live user echo. Only the pane following that turn
+can lift its visible chip. `queued-chip-type.spec.ts` covers automatic and
+manual starts. `live-working-row.spec.ts` checks the Working → Activity fold,
+`chat-image-viewer.spec.ts` checks the round trip between an image chip and
+the dialog, and `home-archive.spec.ts` measures sidebar row collapse.
+
 ### WebSocket suspension
 
 iOS Safari suspends JS and WebSockets when the PWA is backgrounded. On resume, `readyState` may still report `OPEN` while no events flow. Listen for `visibilitychange` (visible) and `pageshow` (bfcache restore) on any view that depends on a WebSocket, and force-disconnect + reconnect.

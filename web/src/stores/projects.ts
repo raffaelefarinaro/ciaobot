@@ -488,6 +488,9 @@ export const useProjectStore = defineStore('projects', () => {
   // streaming). Cleared when the server echoes them back as a user_echo at
   // flush time, or on result when the queue ends up empty.
   const queuedMessages = ref<Record<string, QueuedMessage[]>>({})
+  // Only a live echo links a departing queue row to a transcript turn.
+  // Queue edits, removals and snapshots must never look like sends.
+  const lastQueueStart = shallowRef<{ chatId: string; entryId: string; turnIndex: number }>()
   const QUEUE_HOLD_MS = 30_000
 
   function queueChip(entry: Omit<QueuedMessage, 'id'> & { id?: string }): QueuedMessage {
@@ -6327,8 +6330,11 @@ export const useProjectStore = defineStore('projects', () => {
       ? list.findIndex(q => q.id === entryId)
       : list.findIndex(q => q.text.trim() === text.trim())
     if (idx === -1) return
-    list.splice(idx, 1)
+    const [removed] = list.splice(idx, 1)
     replaceQueue(chatId, list)
+    // A manual Send now may echo without an id. With matching duplicates
+    // there is no way to identify the source row for a visual handoff.
+    if (entryId || !list.some(q => q.text.trim() === text.trim())) return removed.id
   }
 
   function canReorderQueued(chatId: string, fromIndex: number, toIndex: number): boolean {
@@ -7076,7 +7082,10 @@ export const useProjectStore = defineStore('projects', () => {
             // the server's queue. It hasn't started and owns no foreground state.
             if (event.duplicate && event.turn_index == null && event.send_id) break
             if (!event.duplicate) noteStreamStart(chatId)
-            removeEchoedQueued(chatId, event.entry_id || held?.entry_id || event.send_id, trimmed)
+            const entryId = removeEchoedQueued(chatId, event.entry_id || held?.entry_id || event.send_id, trimmed)
+            if (!event.duplicate && entryId && event.turn_index != null) {
+              lastQueueStart.value = { chatId, entryId, turnIndex: event.turn_index }
+            }
             if (event.duplicate) {
               // A resent queue frame was already accepted. Its acknowledgement
               // does not own the live transcript or the foreground stream.
@@ -7440,7 +7449,7 @@ export const useProjectStore = defineStore('projects', () => {
     workspaceProjects, workspaceOptions, activeChat, activeProject, activeMessages,
     isViewedChat, viewedChatIds, chatById, messagesFor, isMessageHistoryLoading, isChatWakeStreaming,
     hasStagedAttachments: annotations.hasStagedAttachments, dismissedArchiveSuggestions, rejectedArchiveVersions,
-    streamingTextFor, isCommentaryFor, liveSubagentActivityFor, streamingThinkingFor, queuedFor, timelineFor,
+    streamingTextFor, isCommentaryFor, liveSubagentActivityFor, streamingThinkingFor, queuedFor, lastQueueStart, timelineFor,
     deniedToolUseIdsFor, streamStartedAtFor, pendingImagesFor, pendingFilesFor, pendingCommentsFor, pendingChatCommentsFor,
     isStreaming, currentStreamingText, currentStreamingThinking, currentQueued, currentActivity, currentTimeline, currentDeniedToolUseIds, currentLiveUsage, currentStreamStartedAt, projectChats,
     chatUnread, chatNeedsInput, chatFailed, chatNeedsManualRetry, chatNeedsYou, chatPendingQuestion, chatLastSnippet, chatIsAttentionItem, projectNeedsInput, projectUnread, workspaceUnread, workspaceNeedsInput, totalUnread, attentionChatCount, clearUnread, markRead, markUnread, markAllRead,

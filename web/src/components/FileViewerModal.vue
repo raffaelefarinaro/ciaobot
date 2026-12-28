@@ -379,6 +379,7 @@ import {
 } from 'reka-ui'
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, ref, watch, type ComponentPublicInstance } from 'vue'
 import { useFileViewerStore } from '../stores/fileViewer'
+import { useImageChipMotion } from '../composables/useImageChipMotion'
 import { errorMessage } from '../lib/errorMessage'
 import { imageLoadErrorMessage } from '../lib/fileLoadError'
 import { useProjectStore } from '../stores/projects'
@@ -416,7 +417,7 @@ const downloadHref = computed(() => {
   if (store.loading || store.kind === 'folder') return ''
   return store.imageUrl || (store.downloadPath ? workspaceDownloadHref(store.downloadPath) : '')
 })
-useOverlayBackEntry(() => store.isOpen, () => store.backOrClose())
+useOverlayBackEntry(() => store.isOpen, () => store.imageChip && !store.returnFolder ? requestClose() : store.backOrClose())
 const props = withDefaults(defineProps<{ opener?: HTMLElement | null }>(), { opener: null })
 const opener = ref<HTMLElement | null>(props.opener)
 watch(() => store.isOpen, (open, wasOpen) => {
@@ -428,11 +429,17 @@ const projectsStore = useProjectStore()
 const memoryMapStore = useMemoryMapStore()
 let closePending = false
 
-async function requestClose(): Promise<void> {
-  if (!store.isOpen || closePending) return
+async function requestClose(): Promise<boolean> {
+  if (!store.isOpen || closePending) return false
   closePending = true
   try {
-    await store.close()
+    const token = store.loadToken
+    const motion = returnToChip()
+    if (motion) {
+      await motion
+      if (!store.isOpen || store.loadToken !== token || !modalEl.value) return false
+    }
+    return await store.close()
   } finally {
     closePending = false
   }
@@ -857,6 +864,7 @@ function onPreClick(e: MouseEvent): void {
 }
 
 const modalEl = ref<HTMLElement>()
+const returnToChip = useImageChipMotion(store, modalEl)
 const mainEl = ref<HTMLElement>()
 const bodyEl = ref<HTMLElement>()
 const popupEl = ref<HTMLElement>()

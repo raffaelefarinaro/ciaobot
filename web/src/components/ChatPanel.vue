@@ -246,6 +246,7 @@
           :outputs-open="Boolean(openOutputs[i])"
           :outputs-id="domId(`outputs-${i}`)"
           :open="Boolean(openTraces[traceKeys[i]])"
+          :working-preview="foldingTrace?.key === item.key ? foldingTrace.preview : undefined"
           :thinking-expanded="thinkingExpanded"
           :render-markdown="renderMarkdown"
           :render-activity-line="renderActivityLine"
@@ -288,7 +289,7 @@
         <!-- User message -->
         <div v-else-if="item.kind === 'user'" class="message-wrap user">
           <div class="message-row">
-            <div class="message user" :data-msg-id="item.msg.timestamp ? `msg-${item.msg.timestamp}` : `msg-user-${i}`" :data-msg-index="i" data-msg-role="user">
+            <div class="message user" :data-send-id="item.msg.send_id" :data-turn-index="item.msg.turn_index" :data-msg-id="item.msg.timestamp ? `msg-${item.msg.timestamp}` : `msg-user-${i}`" :data-msg-index="i" data-msg-role="user">
               <div class="message-content">
                 <!-- Sent images stay chips, as they were in the composer: a
                      thumbnail plus the "Image N" the prompt refers to. Click
@@ -301,7 +302,7 @@
                     class="message-image-link"
                     :aria-label="t('Open image {n}').replace('{n}', String(ii + 1))"
                     :title="t('Open image')"
-                    @click="openMessageImage(img)"
+                    @click="openMessageImage(img, $event)"
                   >
                     <img :src="img.startsWith('data:') ? img : `/api/images/${img}`" alt="" aria-hidden="true" class="message-image" />
                     <span class="message-image-label">Image {{ ii + 1 }}</span>
@@ -313,7 +314,7 @@
                     <span class="message-file-name">{{ f.name }}</span>
                   </li>
                 </ul>
-                <div v-html="renderUserMessage(userText(item.msg.content))"></div>
+                <div class="message-body" v-html="renderUserMessage(userText(item.msg.content))"></div>
               </div>
               <!-- An automation's tick, not something the reader typed.
                    Without this the two are indistinguishable in the
@@ -1660,6 +1661,7 @@
 import { readHistory, type HistoryPage, type ChatEvent } from '../lib/agUi'
 import { t } from '../i18n'
 import { ref, computed, defineAsyncComponent, h, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
+import { captureSendLift } from '../lib/sendLift'
 import { useRouter } from 'vue-router'
 import { useQuickActions } from '../composables/useQuickActions'
 import { useResizeObserver } from '@vueuse/core'
@@ -2696,6 +2698,19 @@ const forkLoadingKey = ref<string | null>(null)
 const commentComposeDraftRef = ref<InstanceType<typeof CommentComposePopover> | null>(null)
 const commentComposeEditRef = ref<InstanceType<typeof CommentComposePopover> | null>(null)
 const isNearBottom = ref(true)
+watch(() => store.lastQueueStart, start => {
+  if (!start || start.chatId !== props.chatId || props.inactive || !isNearBottom.value) return
+  const row = panelEl.value?.querySelector<HTMLElement>(`[data-queue-id="${CSS.escape(start.entryId)}"]`)
+  const lift = row && captureSendLift(row)
+  if (!lift) return
+  // Capture before Vue removes the queue chip. Let the transcript's normal
+  // scroll anchoring settle before measuring the new bubble.
+  requestAnimationFrame(() => {
+    if (start.chatId !== props.chatId || !isNearBottom.value || props.inactive) return
+    const bubble = messagesEl.value?.querySelector<HTMLElement>(`.message.user[data-turn-index="${start.turnIndex}"]`)
+    if (bubble) lift(bubble)
+  })
+})
 let messagesResizeObserver: ResizeObserver | null = null
 const showScrollBtn = computed(() => Boolean(messagesEl.value && view.activeMessages.length > 0 && !isNearBottom.value))
 const showModelPicker = ref(false)
@@ -4798,12 +4813,13 @@ function openFileCard(filePath: string): void {
 
 /** A message attachment is served at `/api/images/<ref>`, outside the
  *  workspace sandbox, so the viewer opens the URL rather than a path. */
-function openMessageImage(ref: string): void {
+function openMessageImage(ref: string, event?: MouseEvent): void {
   const data = ref.startsWith('data:')
   fileViewer.openImageUrl(
     data ? ref : `/api/images/${ref}`,
     data ? 'image' : ref,
     chat.value?.chat_id || '',
+    event?.currentTarget instanceof HTMLElement ? event.currentTarget : null,
   )
 }
 
@@ -5285,16 +5301,33 @@ watch(() => view.isStreaming, (streaming) => {
   if (streaming) resetLiveTraceState()
 })
 
+function finishedTraceIndex() {
+  const items = renderItems.value
+  for (let i = items.length - 1; i >= 0; i--) {
+    if (items[i].kind === 'user') break
+    if (items[i].kind === 'trace') return i
+  }
+  return -1
+}
+
+// Only the first patch replacing Working can hand its visible text to a
+// newly mounted disclosure. A history refresh must never replay the fold.
+const foldingTrace = ref<{ key: string; preview: string }>()
+function foldWorkingRow() {
+  if (!isNearBottom.value || blockingHistoryLoad.value ||
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return
+  const live = messagesEl.value?.querySelector('.trace-block.live .live-preview')
+  if (!live) return
+  const idx = finishedTraceIndex()
+  const answer = renderItems.value[idx + 1]
+  if (idx < 0 || answer?.kind !== 'assistant' || answer.msg.is_error || openTraces.value[traceKeys.value[idx]]) return
+  foldingTrace.value = { key: renderItems.value[idx].key, preview: live.textContent ?? '' }
+  nextTick(() => { foldingTrace.value = undefined })
+}
+
 // Hold the finished turn's trace open until the reader returns to the bottom.
 function holdTraceOpen() {
-  let lastUser = -1
-  let traceIdx = -1
-  renderItems.value.forEach((item, idx) => {
-    if (item.kind === 'user') lastUser = idx
-  })
-  renderItems.value.forEach((item, idx) => {
-    if (item.kind === 'trace' && idx > lastUser) traceIdx = idx
-  })
+  const traceIdx = finishedTraceIndex()
   if (traceIdx < 0) return
   checkScroll()
   const key = traceKeys.value[traceIdx]
@@ -5355,6 +5388,7 @@ watch(
       nextTick(holdTraceOpen)
       return
     }
+    if (wasStreaming && !streaming) foldWorkingRow()
     nextTick(() => {
       stickToBottomIfNeeded()
       checkScroll()
@@ -5520,12 +5554,17 @@ function send(spoken = false) {
   const chatId = chat.value.chat_id
   const clear = () => composer.clearDraft(chatId)
   const corrections = composerDictation.corrections()
+  const previous = view.activeMessages.at(-1)
+  const lift = !spoken && !view.isStreaming && inputEl.value && !view.pendingComments.length
+    && !view.pendingChatComments.length ? captureSendLift(inputEl.value) : undefined
   const sent = spoken || corrections.length
     ? store.sendMessage(chatId, sendText, undefined, clear, corrections, spoken)
     : store.sendMessage(chatId, sendText, undefined, clear)
   // If the send was deferred (chat WS is down), keep the text in the composer
   // and draft so the user doesn't lose it when the page updates/reloads.
   if (!sent) return
+  const added = view.activeMessages.at(-1)
+  const sendId = added !== previous && added?.role === 'user' ? added.send_id : undefined
   nativeHaptic('send')
   composerDictation.clearCorrections()
   // Sending implies following the reply: jump to the bottom even if the
@@ -5537,6 +5576,10 @@ function send(spoken = false) {
     autoResize()
     nextTick(() => {
       scrollToBottom()
+      if (lift && sendId && props.chatId === chatId) {
+        const bubble = messagesEl.value?.querySelector<HTMLElement>(`[data-send-id="${CSS.escape(sendId)}"]`)
+        if (bubble) lift(bubble)
+      }
       requestAnimationFrame(() => scrollToBottom())
     })
   })

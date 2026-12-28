@@ -32,7 +32,7 @@ function delegatedTask(overrides: Partial<Task> = {}): Task {
   } as Task
 }
 
-async function mountSidebar() {
+async function mountSidebar(realTransitions = false) {
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [{ path: '/', component: { template: '<div />' } }],
@@ -42,7 +42,7 @@ async function mountSidebar() {
   return mount(ProjectSidebar, {
     attachTo: document.body,
     props: { collapsed: false, mode: 'chat' },
-    global: { plugins: [router] },
+    global: { plugins: [router], stubs: realTransitions ? { TransitionGroup: false } : {} },
   })
 }
 
@@ -82,7 +82,53 @@ describe('ProjectSidebar chat actions', () => {
   afterEach(() => {
     document.body.innerHTML = ''
     vi.restoreAllMocks()
+    vi.unstubAllGlobals()
   })
+
+  it.each(['archive', 'rollback', 'reduced', 'move', 'delete'] as const)(
+    'reserves the collapsing row only for archive motion: %s',
+    async scenario => {
+      const store = useProjectStore()
+      store.chats.push({ ...store.chats[0], chat_id: 'following', title: 'Following' })
+      const wrapper = await mountSidebar(true)
+      const row = wrapper.get<HTMLElement>(`[data-chat-id="${chatId}"]`).element
+      const following = wrapper.get('[data-chat-id="following"]').element
+      let finish!: () => void
+      const finished = new Promise<void>(resolve => { finish = resolve })
+      const animate = vi.fn(() => ({ finished }))
+      Object.defineProperty(row, 'animate', { value: animate })
+      Object.defineProperty(row, 'offsetHeight', { value: 36 })
+      vi.stubGlobal('matchMedia', () => ({ matches: scenario === 'reduced' }))
+
+      if (scenario === 'delete') store.chats.shift()
+      else if (scenario === 'move') store.chats[0].project_id = 'other'
+      else store.chats[0].archived = true
+      await nextTick()
+
+      if (scenario === 'archive' || scenario === 'rollback') {
+        expect(row.inert).toBe(true)
+        expect(row.nextElementSibling).toBe(following)
+        expect(animate).toHaveBeenCalledWith([
+          expect.objectContaining({ height: '36px', opacity: 1 }),
+          expect.objectContaining({ height: '36px', opacity: .15 }),
+          expect.objectContaining({ height: '0px', opacity: 0, transform: 'translateX(-10px)' }),
+        ], expect.objectContaining({ duration: 210 }))
+        if (scenario === 'rollback') {
+          store.chats[0].archived = false
+          await nextTick()
+          expect(wrapper.findAll(`[data-chat-id="${chatId}"]`)).toHaveLength(1)
+        }
+        finish()
+        await flushPromises()
+      } else {
+        expect(animate).not.toHaveBeenCalled()
+      }
+      expect(row.isConnected).toBe(false)
+      expect(following.isConnected).toBe(true)
+      expect(wrapper.find(`[data-chat-id="${chatId}"]`).exists()).toBe(scenario === 'rollback')
+      wrapper.unmount()
+    },
+  )
 
   it('uses the workspace accent for Delete chat while still requiring confirmation', async () => {
     const store = useProjectStore()

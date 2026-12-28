@@ -328,6 +328,12 @@ Reuse production spacing and radius roles. Squared tags label attributes; pills 
 
 ## Components
 
+- On a direct chat send, lift the text and image/file chips from the composer into the new user bubble over 230 ms. Fade the bubble in as they land. A queued message lifts from its own visible row only when the turn starts. Leave the current draft, focus and scroll position alone. Skip travel for ambiguous sources, deferred sends, spoken input, comment blocks, clipping and incompatible wrapping.
+- Open an attached image from its chip and return to the visible chip on close (310 ms). Keep the viewer modal throughout. An early close reverses the entrance.
+- At the end of a live reply, fold the visible Working preview into Activity over 260 ms. Show the answer immediately. Preserve an expanded trace and never replay the handoff on a history refresh.
+- On archive, fade and collapse the sidebar chat row over 210 ms so the rows below move up with it. Moving or filtering chats must not suggest an archive.
+- All four transitions respect reduced motion. Present the destination immediately when motion is reduced.
+
 On iPhone, switching apps or locking the screen lets the current spoken message finish. Keep the microphone off until the person returns and resumes. Switching chats still stops playback.
 
 With Spoken replies enabled in voice mode, automatically read the main assistant’s updates under Working and continue into the final answer without replaying spoken sentences. Keep Listen available for manual replay.

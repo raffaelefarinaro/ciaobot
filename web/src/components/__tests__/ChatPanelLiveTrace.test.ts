@@ -1018,6 +1018,40 @@ describe('ChatPanel live trace', () => {
     expect(wrapper.get('.trace-block.live').classes()).not.toContain('open')
   })
 
+  it('folds the last Working preview once, with the answer and disclosure already available', async () => {
+    const { wrapper, store } = await streamingPanel(false)
+    const preview = wrapper.get('.live-preview').text()
+    await finishTurn(store)
+    const fold = wrapper.get('.working-fold')
+    expect(fold.attributes('aria-hidden')).toBe('true')
+    expect(fold.text()).toContain(preview)
+    expect(wrapper.get('.message.assistant').text()).toContain('All done, final reply.')
+    await fold.trigger('animationend')
+    expect(wrapper.find('.working-fold').exists()).toBe(false)
+    store.messages['chat-1'] = []
+    await flushPromises()
+    store.messages['chat-1'] = turnMessages()
+    await flushPromises()
+    expect(wrapper.find('.trace-summary').exists()).toBe(true)
+    expect(wrapper.find('.working-fold').exists()).toBe(false)
+  })
+
+  it('interrupts the fold when the reader opens Activity', async () => {
+    const { wrapper, store } = await streamingPanel(false)
+    await finishTurn(store)
+    await wrapper.get('.trace-summary').trigger('click')
+    expect(wrapper.find('.working-fold').exists()).toBe(false)
+    expect(wrapper.get('.trace-body').text()).toContain(MID)
+  })
+
+  it('skips the handoff under reduced motion', async () => {
+    const { wrapper, store } = await streamingPanel(false)
+    vi.stubGlobal('matchMedia', (q: string) => ({ matches: q.includes('reduced-motion') }))
+    await finishTurn(store)
+    expect(wrapper.find('.working-fold').exists()).toBe(false)
+    expect(wrapper.get('.trace-summary').attributes('aria-expanded')).toBe('false')
+  })
+
   it('renders the finished turn collapsed with only the final reply as a bubble', async () => {
     const { wrapper, store } = await mountPanel()
     store.messages['chat-1'] = turnMessages().slice(0, 1)
@@ -1350,6 +1384,7 @@ describe('ChatPanel live trace', () => {
 
     await finishTurn(store)
     expect(wrapper.get('.trace-block').classes()).toContain('open')
+    expect(wrapper.find('.working-fold').exists()).toBe(false)
     messagesEl.dispatchEvent(new Event('scroll'))
     await flushPromises()
     expect(wrapper.get('.trace-block').classes()).toContain('open')

@@ -652,10 +652,17 @@
             </DropdownMenuRoot>
 
             <!-- Chats in project -->
-            <div v-if="expandedProjects.has(project.project_id)" class="chat-list">
-              <template
+            <TransitionGroup
+              v-if="expandedProjects.has(project.project_id)"
+              tag="div"
+              class="chat-list"
+              :css="false"
+              @leave="leaveChatRow"
+            >
+              <div
                 v-for="chat in store.projectChats(project.project_id)"
                 :key="chat.chat_id"
+                :data-chat-id="chat.chat_id"
               >
                 <DropdownMenuRoot
                   :open="chatMenu === chat.chat_id"
@@ -790,9 +797,8 @@
                     </DropdownMenuContent>
                   </DropdownMenuPortal>
                 </DropdownMenuRoot>
-
-              </template>
-            </div>
+              </div>
+            </TransitionGroup>
           </template>
           </div>
         </TransitionGroup>
@@ -2033,6 +2039,26 @@ async function copyChatId(chatId: string) {
 async function doMarkUnread(chatId: string) {
   closeChatMenus()
   await store.markUnread(chatId)
+}
+
+// Both optimistic archives and socket events set archived. Moving, deleting
+// or filtering a chat also unmounts its row, but should leave no trace.
+function leaveChatRow(element: Element, done: () => void) {
+  const row = element as HTMLElement
+  if (!store.chatById(row.dataset.chatId!)?.archived || !row.animate ||
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+    done()
+    return
+  }
+  // Collapse the measured wrapper so subsequent projects move with the chats.
+  row.inert = true
+  row.style.overflow = 'hidden'
+  const animation = row.animate([
+    { height: `${row.offsetHeight}px`, opacity: 1, transform: 'translateX(0)' },
+    { height: `${row.offsetHeight}px`, opacity: .15, transform: 'translateX(-8px)', offset: .4 },
+    { height: '0px', opacity: 0, transform: 'translateX(-10px)' },
+  ], { duration: 210, easing: getComputedStyle(row).getPropertyValue('--ease').trim() || 'ease-out' })
+  animation.finished.then(done, done)
 }
 
 async function doArchiveChat(chatId: string) {
