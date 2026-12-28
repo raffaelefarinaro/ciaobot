@@ -56,7 +56,12 @@ Settings → Shared brains defaults new links to **Selected projects** (1–100)
 
 **Open setup draft** rechecks the registration and opens an editable, unsent draft in a new eligible project chat. The project selector defaults to General when available and otherwise to the first eligible project. The draft names the brain, asks for an inspection and a setup proposal or guidance on the existing structure, and waits for approval. It contains no path or routing settings. Disabled and unavailable links have no setup action.
 
-The Memory Map uses one canvas for the local vault and each shared brain with
+Memory Map opens in **Topics**. The client groups each brain independently
+using weighted Louvain on note links, downweighting journals and generic hubs.
+The overview shows up to ten groups per brain. Titles come from representative
+notes; no model call or vault write is involved. Brain selection and journal
+visibility apply to Topics. Use **Connections only** to inspect citations
+between selected sources. **Graph** uses one canvas for the local vault and each shared brain with
 notes. Each source has its own named force layout. Citations are drawn between
 the notes they actually connect when both endpoints are visible. Settings
 registrations appear as source status in List; they do not draw lines.

@@ -6,6 +6,7 @@ import { useStorage } from '@vueuse/core'
 import { useRoute } from 'vue-router'
 import { t } from '@/i18n'
 import ArtifactDetailShape from './ArtifactDetailShape.vue'
+import MemoryMapShape from './MemoryMapShape.vue'
 
 const props = defineProps<{ page: 'project' | 'memory' | 'schedules' | 'settings' | 'tasks' | 'stats' | 'artifacts' }>()
 const route = useRoute()
@@ -28,6 +29,7 @@ function label() {
 <template>
   <div class="route-skeleton" role="status" aria-live="polite" :aria-label="label()" :data-page="page">
     <ArtifactDetailShape v-if="page === 'artifacts' && detail" />
+    <MemoryMapShape v-else-if="graph" />
     <div v-else-if="page === 'memory' && route.params.section === 'changes'" class="page-grid changes" aria-hidden="true">
       <div class="page-main">
         <span class="sk-line sk-line--title" />
@@ -74,9 +76,6 @@ function label() {
         </div>
         <div v-if="page === 'stats'" class="sk-block" />
       </template>
-      <div v-else-if="graph" class="graph">
-        <span v-for="n in 9" :key="n" class="sk-dot" />
-      </div>
       <template v-else>
         <div v-if="page === 'schedules' || page === 'project'" class="bar">
           <span v-for="n in 3" :key="n" class="sk-pill" />
@@ -110,8 +109,6 @@ function label() {
 .page-grid > .sk-block { height: 160px; }
 .totals, .board { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .board .sk-block, .totals .sk-block { height: 88px; }
-.graph { display: grid; grid-template-columns: repeat(3, 1fr); place-items: center; gap: var(--space-6); width: min(320px, 80%); margin: 20vh auto; }
-.graph :nth-child(even) { transform: translate(50%, -80%) scale(1.4); }
 @container chat-pane (max-width: 940px) {
   .board { grid-template-columns: 1fr; }
   .board > :not(:first-child) { display: none; }

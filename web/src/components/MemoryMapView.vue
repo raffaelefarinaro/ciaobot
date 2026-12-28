@@ -75,6 +75,12 @@
           <div class="mm-seg" role="group" :aria-label="t('View')">
             <button
               type="button"
+              :class="{ active: mm.view === 'topics' }"
+              :aria-pressed="mm.view === 'topics'"
+              @click="setMapView('topics')"
+            >{{ t('Topics') }}</button>
+            <button
+              type="button"
               :class="{ active: mm.view === 'graph' }"
               :aria-pressed="mm.view === 'graph'"
               :title="t('Show the vault as a graph')"
@@ -99,7 +105,7 @@
             <option value="hide">{{ t('Linked only') }}</option>
             <option value="only">{{ t('Orphans only') }}</option>
           </select>
-          <p class="mm-toolbar-stats" :aria-label="t('Map counts')">
+          <p v-if="mm.view !== 'topics' || mm.staleFilter" class="mm-toolbar-stats" :aria-label="t('Map counts')">
             <span :title="t('Notes shown after filters')"><strong>{{ visibleMapNodes.length.toLocaleString(formatLocale) }}</strong> {{ visibleMapNodes.length === 1 ? t('note') : t('notes') }}</span>
             <span :title="t('Links and citations across the loaded map, before filters')"><strong>{{ mapLinkCount.toLocaleString(formatLocale) }}</strong> {{ mapLinkCount === 1 ? t('link') : t('links') }}</span>
             <span :title="t('Notes with no links or citations in the loaded map, before filters')"><strong>{{ mm.mapUnlinkedCount.toLocaleString(formatLocale) }}</strong> {{ t('unlinked') }}</span>
@@ -128,8 +134,37 @@
           <span role="status">{{ sharedLoading ? t('Loading shared brains…') : sharedError ? t('Could not load shared brains.') : t('Partial map: some shared notes or citations may be missing.') }}</span>
           <button v-if="sharedError" type="button" @click="loadSharedGraph(store.activeWorkspace)">{{ t('Retry') }}</button>
         </div>
-        <SkeletonLoader v-if="mm.loading" :label="t('Loading vault graph')" variant="graph" />
-        <div v-else-if="mm.loadError" class="mm-empty">{{ mm.loadError }}</div>
+        <div v-if="mm.refreshFailed" class="mm-brain-notice" role="status">
+          {{ t('Showing saved notes. Refresh failed.') }}
+          <button type="button" @click="mm.loadGraph(store.activeWorkspace, { background: true })">{{ t('Retry') }}</button>
+        </div>
+        <SkeletonLoader v-if="mm.loading && mm.view === 'topics'" :label="t('Loading vault graph')" variant="custom">
+          <MemoryMapShape />
+        </SkeletonLoader>
+        <SkeletonLoader v-else-if="mm.loading" :label="t('Loading vault graph')" variant="graph" />
+        <div v-else-if="mm.loadError" class="mm-empty" role="alert">
+          {{ mm.loadError }}
+          <button class="btn-secondary" type="button" @click="mm.loadGraph(store.activeWorkspace)">{{ t('Retry') }}</button>
+        </div>
+        <template v-else-if="mm.view === 'topics'">
+          <div v-if="!visibleMapNodes.length && !sharedLoading" class="mm-empty" role="status">
+            <template v-if="mm.nodes.length || sharedNodes.length">
+              {{ t('No notes match these filters.') }}
+              <button class="btn-secondary" type="button" @click="clearMapFilters">{{ t('Clear filters') }}</button>
+            </template>
+            <template v-else>{{ t('No notes found') }}</template>
+          </div>
+          <MemoryTopicExplorer
+            v-else
+            :key="store.activeWorkspace"
+            :brains="topicBrains"
+            :refreshing="sharedLoading"
+            :linked-ids="linkedIds"
+            :edges="visibleInternalEdges"
+            :citations="visibleCitations"
+            @open="openTopicNote"
+          />
+        </template>
         <template v-else-if="mm.view === 'graph'">
         <div class="mm-canvas-wrap" ref="canvasWrap" tabindex="0" role="region" :aria-label="t('Vault graph')">
           <canvas
@@ -373,6 +408,8 @@ import { formatLocale, t } from '../i18n'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, toRaw, watch } from 'vue'
 import PaneHeader from './PaneHeader.vue'
 import SkeletonLoader from './SkeletonLoader.vue'
+import MemoryMapShape from './MemoryMapShape.vue'
+import MemoryTopicExplorer from './MemoryTopicExplorer.vue'
 import MemoryGuideBudget from './MemoryGuideBudget.vue'
 import MemoryCategoriesPanel from './MemoryCategoriesPanel.vue'
 import MemoryUnsurePanel from './MemoryUnsurePanel.vue'
@@ -387,7 +424,7 @@ import MemoryCareRail from './MemoryCareRail.vue'
 import { useProjectStore } from '../stores/projects'
 import {
   useMemoryMapStore, categoryLabelFor, categoryColorFor, catKeyFor, isMemorySection,
-  memorySectionPath, seededOffset, type MemoryGraphEdge, type MemoryGraphEntryCoverage, type MemoryGraphEntryFinding, type MemoryGraphNode, type MemorySection,
+  memorySectionPath, seededOffset, type MapView, type MemoryGraphEdge, type MemoryGraphEntryCoverage, type MemoryGraphEntryFinding, type MemoryGraphNode, type MemorySection,
 } from '../stores/memoryMap'
 import { placeBrainClusters, type SharedMapBrain, type SharedMapGraph } from '../lib/memoryBrainGraph'
 import { api } from '../lib/api'
@@ -510,6 +547,7 @@ watch([sharedNodes, knownCitations], ([nodes, citations]) => {
 })
 const selectedMapNote = computed(() => mm.selectedNode ?? sharedNodes.value.find(note => note.id === mm.selectedId))
 const visibleMapNodes = computed(() => [...mm.visibleNodes, ...mm.visibleSharedNodes])
+const linkedIds = computed(() => new Set(visibleMapNodes.value.filter(n => mm.mapDegreeOf(n) > 0).map(n => n.id)))
 const visibleMapById = computed(() => new Map(visibleMapNodes.value.map(note => [note.id, note])))
 const sharedInternalEdges = computed(() => (sharedGraph.value?.brains ?? []).flatMap(brain => brain.edges))
 const mapLinkCount = computed(() => mm.edges.length + sharedInternalEdges.value.length + knownCitations.value.length)
@@ -518,6 +556,26 @@ function visibleEdges(edges: MemoryGraphEdge[]) {
 }
 const visibleInternalEdges = computed(() => visibleEdges([...mm.edges, ...sharedInternalEdges.value]))
 const visibleCitations = computed(() => visibleEdges(knownCitations.value))
+const topicBrains = computed(() => {
+  const brains = [{ id: 'local', name: store.activeWorkspace, shared: false, nodes: mm.visibleNodes }]
+  for (const brain of sharedGraph.value?.brains ?? []) {
+    if (brain.status !== 'available') continue
+    const nodes = brain.nodes.flatMap(note => visibleMapById.value.get(note.id) ?? [])
+    if (nodes.length) brains.push({ id: 'shared:' + brain.id, name: brain.name, shared: true, nodes })
+  }
+  return brains.filter(brain => brain.nodes.length)
+})
+function clearMapFilters() {
+  mm.search = ''
+  mm.orphanFilter = 'all'
+  mm.resetCategories()
+}
+function openTopicNote(id: string) {
+  if (!visibleMapById.value.has(id)) return
+  detailReturnFocus.value = { id, el: document.activeElement instanceof HTMLElement ? document.activeElement : null }
+  mm.selectNode(id)
+  if (!isNarrow.value) void nextTick(() => detailPanel.value?.querySelector('button')?.focus())
+}
 const drawnEdges = computed(() => [
   ...visibleInternalEdges.value.map(edge => ({ ...edge, citation: false })),
   ...visibleCitations.value.map(edge => ({ ...edge, citation: true })),
@@ -1619,10 +1677,10 @@ function onWheel(e: WheelEvent) {
 // The sections are listed in the sidebar next to the workspace toggle; this
 // component only mirrors the shared `mm.view` state, seeding it from the URL
 // on mount.
-/** Switch the map's rendering. Graph and List are one section (/memory/map),
+/** Switch the map's rendering. Topics, Graph and List are one section (/memory/map),
  * so there is no route to push — only `mapView` to remember. */
-function setMapView(next: 'graph' | 'list') {
-  if (next === 'graph') relationshipsOpen.value = false
+function setMapView(next: MapView) {
+  if (next !== 'list') relationshipsOpen.value = false
   mm.view = next
   mm.mapView = next
 }
@@ -1655,6 +1713,7 @@ watch(() => route.params.section, (param) => {
   if (param === 'review') return
   if (isMemorySection(param)) {
     mm.setSection(param)
+    if (param === 'map' && mm.pendingFocus) setMapView('graph')
     return
   }
   void viewRouter.replace(memorySectionPath(mm.section))
@@ -1809,8 +1868,9 @@ watch(() => mm.selectedId, (id) => {
     // surface's own region, so focus never drops to the document body.
     const listTitle = Array.from(document.querySelectorAll<HTMLElement>('[data-mm-return]'))
       .find(candidate => candidate.dataset.mmReturn === returnId)
-    if (listTitle) listTitle.focus()
-    else document.querySelector<HTMLElement>('.mm-canvas-wrap, .mm-list-wrap')?.focus()
+    const surface = document.querySelector<HTMLElement>('.mm-canvas-wrap, .mm-list-wrap')
+    const target = listTitle ?? surface ?? document.querySelector<HTMLElement>('.mm-seg button.active')
+    target?.focus()
   })
 })
 // Hoisted: constructing a collator per comparison is roughly an order of
@@ -2345,6 +2405,7 @@ onBeforeUnmount(() => {
 }
 .mm-seg {
   display: flex; gap: 2px; padding: var(--mm-seg-padding);
+  flex-wrap: wrap; max-width: 100%;
   background: var(--bg2); border: var(--mm-seg-border) solid var(--border);
   border-radius: var(--radius-sm);
 }
@@ -2408,6 +2469,7 @@ onBeforeUnmount(() => {
 }
 
 .mm-filter {
+  max-width: 100%;
   /* Native WebKit selects need an explicit height; min-height alone is ignored. */
   height: var(--mm-control-height);
   padding: 0 var(--space-5) 0 var(--space-2);
@@ -2417,6 +2479,10 @@ onBeforeUnmount(() => {
 }
 .mm-filter:hover { border-color: var(--border-strong); }
 .mm-filter:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@container memory-map (max-width: 440px) {
+  .mm-seg button { padding-inline: var(--space-2); }
+  .mm-toolbar { column-gap: var(--space-2); }
+}
 @media (pointer: coarse), (max-width: 700px) {
   .mm-toolbar { --mm-seg-button-height: var(--touch); }
   .mm-stat-btn { min-height: var(--touch); padding-inline: var(--space-3); }

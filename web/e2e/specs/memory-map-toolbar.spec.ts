@@ -24,7 +24,7 @@ async function expectAlignedControls(page: Page, { coarse, narrow }: { coarse: b
   expect(geometry.filter.height, 'native select height matches the switch track').toBeCloseTo(geometry.track.height, 0)
   expect(geometry.filter.top, 'native select lines up with the switch track').toBeCloseTo(geometry.track.top, 0)
   if (coarse || narrow) {
-    expect(geometry.buttons).toHaveLength(2)
+    expect(geometry.buttons).toHaveLength(3)
     for (const control of [...geometry.buttons, geometry.filter]) {
       expect(control.width).toBeGreaterThanOrEqual(TOUCH_FLOOR)
       expect(control.height).toBeGreaterThanOrEqual(TOUCH_FLOOR)
