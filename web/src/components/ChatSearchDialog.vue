@@ -24,10 +24,8 @@
         <div class="chat-search-body">
         <p v-if="step?.error" class="chat-search-status" role="alert">{{ step.error }}</p>
         <button v-if="step?.text" class="chat-search-more chat-search-submit" type="button" :disabled="step.busy || !query.trim()" @click="submit">{{ step.label }}</button>
-        <p v-else-if="step && !optionCount" class="chat-search-status" role="status">{{ t('No matches') }}</p>
-        <p v-if="status" class="chat-search-status" role="status" aria-live="polite">{{ t(status).replace('{n}', String(items.length)) }}</p>
+        <p v-else-if="(step || commandsOnly) && !optionCount" class="chat-search-status" role="status">{{ t('No matches') }}</p>
         <p v-if="askError" class="chat-search-status" role="alert">{{ askError }}</p>
-        <button v-if="retryAction" type="button" class="chat-search-more chat-search-retry" @click="retry">{{ t('Try again') }}</button>
         <div v-if="optionCount" id="chat-search-results" class="chat-search-results" role="listbox" :aria-label="t('Quick actions')">
           <div v-for="group in groups" :key="group.label" role="group" :aria-label="group.label">
             <div class="chat-search-group" aria-hidden="true">{{ group.label }}</div>
@@ -56,6 +54,8 @@
             </li>
           </ul>
         </div>
+        <p v-if="status" class="chat-search-status" role="status" aria-live="polite"><strong v-if="actions.length">{{ t('Chats') }} · </strong>{{ t(status).replace('{n}', String(items.length)) }}</p>
+        <button v-if="retryAction" type="button" class="chat-search-more chat-search-retry" @click="retry">{{ t('Try again') }}</button>
         <button v-if="shownQuery && !optionCount && !loading && !retryAction" class="chat-search-more chat-search-ask" type="button" :disabled="askBusy" @click="ask">{{ askBusy ? t('Opening draft…') : t('Ask Ciaobot to look') }}</button>
         <p v-if="skippedLarge" class="chat-search-help">{{ t('Some large transcripts were skipped. A title match may still appear.') }}</p>
         </div>
@@ -76,11 +76,11 @@ type SearchItem = { chat_id: string; title: string; project_title: string; archi
 type SearchPage = { items: SearchItem[]; next_cursor: string | null; skipped_large_transcripts: boolean }
 type ActionRow = { id: string; label: string; group: string; shortcut?: string; keywords?: string; queryOnly?: boolean }
 type ActionStep = { label: string; text?: boolean; initial?: string; error?: string; busy?: boolean }
-const props = defineProps<{ step?: ActionStep; rows?: ActionRow[]; open: boolean; workspace: string; askBusy?: boolean; askError?: string }>()
+const props = defineProps<{ initialQuery?: string; step?: ActionStep; rows?: ActionRow[]; open: boolean; workspace: string; askBusy?: boolean; askError?: string }>()
 const emit = defineEmits<{ back: []; submit: [value: string]; run: [id: string]; query: [value: string]; close: []; select: [chatId: string]; ask: [query: string, workspace: string] }>()
 const input = ref<HTMLInputElement | null>(null)
 const fieldLabel = computed(() => props.step?.label ?? t('Search chats or run an action'))
-const query = ref(props.step?.initial ?? '')
+const query = ref(props.step?.initial ?? props.initialQuery ?? '')
 let rootQuery = ''
 const RECENT_KEY = 'ciao:quick-actions'
 const RECENT_LIMIT = 10
@@ -101,12 +101,18 @@ function choose(row: ActionRow) {
   emit('run', row.id)
 }
 const items = ref<SearchItem[]>([])
+const commandsOnly = computed(() => !props.step && query.value.trimStart().startsWith('>'))
+const canSearchChats = computed(() => !props.step && !commandsOnly.value && query.value.trim().length >= 2)
 const actions = computed(() => {
   if (props.step?.text) return []
-  const term = query.value.trim().toLocaleLowerCase()
-  const matches = (props.rows ?? []).filter(row => term
-    ? [row.label, row.keywords].some(value => value?.toLocaleLowerCase().includes(term))
-    : !row.queryOnly)
+  const text = query.value.trim()
+  const term = (commandsOnly.value ? text.slice(1).trimStart() : text).toLocaleLowerCase()
+  const matches = (props.rows ?? []).filter(row => {
+    if (commandsOnly.value && row.queryOnly) return false
+    return term
+      ? [row.label, row.keywords].some(value => value?.toLocaleLowerCase().includes(term))
+      : !row.queryOnly
+  })
   if (props.step || !term) return matches
   const ranked = recent.value.flatMap(id => matches.filter(row => !row.queryOnly && row.id === id))
   return [...ranked.map(row => ({ ...row, group: t('Recent actions') })), ...matches.filter(row => !ranked.includes(row))]
@@ -181,7 +187,7 @@ function ask() {
 }
 async function run(cursor: string | null = null) {
   const q = query.value.trim()
-  if (props.step || q.length < 2 || loading.value) return
+  if (!canSearchChats.value || loading.value) return
   const workspace = props.workspace
   const token = ++generation
   if (!cursor) {
@@ -272,7 +278,7 @@ watch(() => [props.open, props.workspace, query.value, props.step?.label] as con
     status.value = ''
   }
   activeIndex.value = actions.value.length ? 0 : -1
-  if (!props.step && query.value.trim().length >= 2) timer = setTimeout(() => void run(), 250)
+  if (canSearchChats.value) timer = setTimeout(() => void run(), 250)
 }, { immediate: true })
 onBeforeUnmount(() => {
   generation += 1
@@ -280,6 +286,7 @@ onBeforeUnmount(() => {
 })
 watch(() => props.open, (open) => {
   if (open) {
+    if (props.initialQuery) query.value = props.initialQuery
     const active = document.activeElement
     invokingElement = active instanceof HTMLElement && active !== document.body ? active : null
     return
@@ -298,7 +305,7 @@ watch(() => props.open, (open) => {
 
 <style scoped>
 .chat-search-backdrop { position: fixed; inset: 0; z-index: 1000; background: rgb(0 0 0 / 55%); }
-.chat-search { display: flex; flex-direction: column; position: fixed; z-index: 1001; inset: 50% auto auto 50%; transform: translate(-50%, -50%); width: min(560px, calc(100vw - 32px)); max-height: min(80vh, 720px); overflow: hidden; padding: var(--space-5); background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius); color: var(--fg); }
+.chat-search { display: flex; flex-direction: column; position: fixed; z-index: 1001; inset: 10svh auto auto 50%; transform: translateX(-50%); width: min(560px, calc(100vw - 32px)); max-height: min(80vh, 720px); overflow: hidden; padding: var(--space-5); background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius); color: var(--fg); }
 .chat-search-back { transform: rotate(180deg); }
 .chat-search-submit { margin-top: var(--space-3); }
 .chat-search-title { flex: 1; overflow-wrap: anywhere; margin: 0; font-size: 1.1rem; }
@@ -330,5 +337,5 @@ watch(() => props.open, (open) => {
 .chat-search-more { min-height: 44px; padding: 0 var(--space-3); color: inherit; background: var(--bg2); border: 1px solid var(--border); border-radius: var(--radius); }
 .chat-search-ask { margin: var(--space-2) var(--space-2) 0 0; }
 .chat-search :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-@media (max-width: 600px) { .chat-search { inset: auto 0 0; transform: none; width: auto; max-height: calc(var(--app-h, 100dvh) * .9); border-radius: var(--radius) var(--radius) 0 0; padding: var(--space-4) max(var(--space-4), var(--safe-left)) max(var(--space-4), env(safe-area-inset-bottom)) max(var(--space-4), var(--safe-right)); } }
+@media (max-width: 600px) { .chat-search { inset: max(5svh, env(safe-area-inset-top)) 0 auto; transform: none; width: auto; max-height: calc(var(--app-h, 100dvh) * .9); border-radius: var(--radius); padding: var(--space-4) max(var(--space-4), var(--safe-left)) max(var(--space-4), env(safe-area-inset-bottom)) max(var(--space-4), var(--safe-right)); } }
 </style>

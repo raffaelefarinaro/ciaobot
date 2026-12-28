@@ -232,7 +232,8 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
 
 - In a sent message, separate the last chat or document comment from the
   user's new text with one thin rule. Omit it when comments stand alone.
-- Quick actions comes first in the sidebar and collapsed rail. Show the configured shortcut beside the expanded label and in the rail tooltip. Open the same dialog on mobile. Put focused chat or project commands first, then creation, view and navigation. Preserve the invoking focus on dismissal. The Projects heading keeps New project (+) and Completed projects.
+- Quick actions comes first in the sidebar and collapsed rail. Match the Home row size. Show the configured shortcut on the left inside the expanded search input and in the rail tooltip. Open the same dialog on mobile. Put focused chat or project commands first, then creation, view and navigation. Keep the dialog top fixed while results change. Preserve the invoking focus on dismissal. The Projects heading keeps New project (+) and Completed projects.
+- Start a query with `>` to filter commands only. A bare `>` lists all available commands. Skip chat search in this mode. Treat the prefix literally in second-step inputs.
 - An ellipsis opens a second step in Quick actions. Backspace from an empty field returns to the previous query. Rank recent commands among matches only. Store only command IDs locally. Keep tasks and automations scoped to the active workspace.
 
 - Show assistant images only in the file viewer. Use the image description

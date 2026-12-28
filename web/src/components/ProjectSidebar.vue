@@ -54,11 +54,14 @@
       </button>
       </div>
       <template v-if="!collapsed">
-      <button type="button" class="nav-item sidebar-search-item touch-hit" :aria-label="t('Quick actions')" :title="quickTitle" @click="chatSearchOpen = true">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 5 5" /></svg>
-        <span>{{ t('Quick actions') }}</span>
-        <kbd v-if="quickHint">{{ quickHint }}</kbd>
-      </button>
+        <input
+          v-model="launcherQuery" type="search" class="nav-item sidebar-search-item"
+          :aria-label="t('Quick actions')" :title="quickTitle"
+          :placeholder="[quickHint, t('Quick actions')].filter(Boolean).join('  ')"
+          autocomplete="off" aria-haspopup="dialog"
+          @click="chatSearchOpen = true" @keydown.enter.prevent="chatSearchOpen = true"
+          @input="chatSearchOpen = true"
+        />
         <!-- Every row here leaves for a page, so any click closes the phone drawer,
              including on the page already open behind it. -->
         <nav class="nav-links" :aria-label="t('Primary navigation')" @click="closeDrawerOnLink">
@@ -247,7 +250,7 @@
       <NotificationBell class="sidebar-rail-bell" @navigate="emit('chat-selected')" />
 
     </div>
-    <ChatSearchDialog :step="step" @back="emit('back')" @submit="emit('submit', $event)" :rows="commands" @run="emit('run', $event)" v-if="chatSearchMounted" :open="chatSearchOpen" :workspace="store.activeWorkspace" :ask-busy="chatSearchAsking" :ask-error="chatSearchError" @close="chatSearchOpen = false" @select="openSearchedChat" @ask="askAboutSearch" />
+    <ChatSearchDialog :initial-query="launcherQuery" :step="step" @back="emit('back')" @submit="emit('submit', $event)" :rows="commands" @run="emit('run', $event)" v-if="chatSearchMounted" :open="chatSearchOpen" :workspace="store.activeWorkspace" :ask-busy="chatSearchAsking" :ask-error="chatSearchError" @close="chatSearchOpen = false" @select="openSearchedChat" @ask="askAboutSearch" />
 
     <div v-if="!collapsed" ref="contextListEl" class="sidebar-context">
     <!-- Automations: the create action on the group label (as New sits on
@@ -1015,6 +1018,8 @@ function canOpenChatBeside(chat: { chat_id: string; local?: boolean }): boolean 
 const store = useProjectStore()
 const chatActions = useChatActions()
 const chatSearchOpen = defineModel<boolean>('quickOpen', { default: false })
+const launcherQuery = ref('')
+watch(chatSearchOpen, open => { if (!open) launcherQuery.value = '' })
 const quickHint = computed(() => {
   const binding = effectiveBinding(keyboardSettings.value, 'quickActions', shortcutProfile)
   return binding === 'disabled' ? '' : displayBinding(binding, appleKeyboard)
@@ -2383,8 +2388,17 @@ async function confirmDeleteChat(chatId: string) {
   min-width: 0;
 }
 
-.sidebar-search-item { width: 100%; margin-top: 10px; background: transparent; cursor: pointer; }
-.sidebar-search-item kbd { margin-left: auto; font-size: var(--text-xs); }
+.nav-item.sidebar-search-item {
+  box-sizing: border-box;
+  width: 100%;
+  margin-top: 10px;
+  background: var(--bg);
+  border-color: var(--border);
+  font: inherit;
+  text-align: left;
+  appearance: none;
+}
+.sidebar-search-item::placeholder { color: var(--fg2); }
 .sidebar-search-rail:hover { color: var(--fg); }
 .sidebar-search-rail { display: flex; align-items: center; justify-content: center; color: var(--fg2); background: transparent; border: 0; cursor: pointer; }
 

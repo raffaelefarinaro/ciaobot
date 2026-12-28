@@ -1429,6 +1429,18 @@ const server = http.createServer(async (req, res) => {
     }
     const body = await readBody(req)
     const writer = sessionOf(req)
+    if (req.method === 'POST' && pathname === '/api/chats/search') {
+      const projects = new Map((writer.projects || PROJECTS)
+        .filter(project => project.workspace === body.workspace && project.kind !== 'memory')
+        .map(project => [project.project_id, project.name]))
+      const query = String(body.q || '').trim().toLowerCase()
+      const items = liveChats(writer)
+        .filter(chat => projects.has(chat.project_id) && chat.title?.toLowerCase().includes(query))
+        .map(({ chat_id, title, project_id, archived }) => ({
+          chat_id, title, project_title: projects.get(project_id), archived: !!archived, snippet: '',
+        }))
+      return sendJson(res, { items, next_cursor: null, skipped_large_transcripts: false })
+    }
     writer.writes.push({ method: req.method, path: pathname })
     // Stopping a loop deletes its schedule for this session (DELETE /api/schedules/:id).
     const scheduleDelete = req.method === 'DELETE' ? /^\/api\/schedules\/([^/]+)$/.exec(pathname) : null

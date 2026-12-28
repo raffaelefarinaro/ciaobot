@@ -422,6 +422,26 @@ describe('ChatSearchDialog', () => {
     { id: 'project', label: 'Shell tools', group: 'Projects', queryOnly: true },
   ]
 
+  it('limits > to commands and skips chat search, including on Enter', async () => {
+    vi.useFakeTimers()
+    const wrapper = mount(ChatSearchDialog, { attachTo: document.body, props: { open: true, workspace: 'work', rows } })
+    await settle()
+    const options = () => [...document.querySelectorAll('[role="option"]')].map(row => row.textContent)
+    await searchFor('>')
+    expect(options()).toHaveLength(2)
+    await searchFor('> shell')
+    expect(options()).toEqual(['Open terminal'])
+    const input = await searchFor('>missing')
+    await press(input, { key: 'Enter' })
+    expect(document.body.textContent).toContain('No matches')
+    expect(post).not.toHaveBeenCalled()
+    post.mockResolvedValueOnce(two)
+    await searchFor('shell')
+    expect(options()).toContain('Shell tools')
+    expect(post).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
   it('selects the first matching task even when its board loads after typing', async () => {
     vi.useFakeTimers()
     post.mockResolvedValueOnce({ items: [], next_cursor: null, skipped_large_transcripts: false })
