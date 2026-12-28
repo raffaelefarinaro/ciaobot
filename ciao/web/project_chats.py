@@ -6189,19 +6189,19 @@ class ProjectChatManager:
             chat.archive_suggested_at = previous
             raise
 
+    @staticmethod
+    def _archive_snapshot(chat: ChatInfo) -> tuple:
+        return (chat.project_id, chat.provider, chat.session_id, chat.user_turn_count,
+                chat.archive_activity_generation, chat.archive_drain_generation)
+
     async def archive_if_unchanged(self, chat: ChatInfo, expected: str) -> ArchiveOutcome | None:
         project = self.get_project(chat.project_id)
-
-        def snapshot() -> tuple:
-            return (chat.project_id, chat.provider, chat.session_id, chat.user_turn_count,
-                    chat.archive_activity_generation, chat.archive_drain_generation)
-
-        initial = snapshot()
+        initial = self._archive_snapshot(chat)
 
         @contextmanager
         def guard() -> Iterator[None]:
             if (project is None or self.get_project(chat.project_id) is not project
-                    or chat.last_activity_at != expected or snapshot() != initial
+                    or chat.last_activity_at != expected or self._archive_snapshot(chat) != initial
                     or not self.archive_candidate(chat)):
                 raise ChatTeardownConflict("Chat changed or is no longer eligible for archive.")
             yield
@@ -10053,7 +10053,7 @@ class ProjectChatManager:
         if claimed:
             publish_automations_changed(self)
 
-    def _settle_schedule_retry(self, chat_id: str, *, succeeded: bool) -> None:
+    def _settle_schedule_retry(self, chat_id: str, *, succeeded: bool) -> bool:
         """Write ok/error on a schedule row waiting on this chat's retry.
 
         No-op while any retry is still pending on the chat. Reads the store only
@@ -10061,17 +10061,62 @@ class ProjectChatManager:
         """
         store = getattr(self, "schedule_store", None)
         if store is None:
-            return
+            return False
         chat = self._chats.get(chat_id)
         if chat is not None and chat.retry_status == "pending":
-            return
+            return False
         try:
             changed = settle_retrying_runs(store, chat_id, "ok" if succeeded else "error")
         except Exception:  # noqa: BLE001 — the row is advisory; never break a turn end
             logger.exception("Could not settle the retrying schedule run for %s", chat_id)
-            return
+            return False
         if changed:
             publish_automations_changed(self)
+        return changed
+
+    async def _archive_schedule_retry(self, chat_id: str, final_text: str) -> None:
+        """Classify only the reply that settled the run. Never replay the prompt."""
+        chat = self._chats.get(chat_id)
+        store = self.schedule_store
+        if not chat or not chat.schedule_id or store is None:
+            return
+        initial = self._archive_snapshot(chat)
+        outcome = chat_service.ScheduleRunOutcome(completed=True, final_text=final_text)
+        try:
+            entry = store.get(chat.schedule_id)
+            if entry is None or entry.owner_chat_id or not chat_service._should_auto_archive_schedule_run(entry, outcome):
+                return
+            dispatch = entry.last_dispatch_id
+
+            def guard() -> AbstractContextManager[None]:
+                # Classification and transcript staging both yield to new turns.
+                current = store.get(entry.schedule_id)
+                provider = self._providers.get(chat_id)
+                if (
+                    not current or current.last_dispatch_id != dispatch or current.last_run_chat_id != chat_id
+                    or current.last_status != "ok" or current.owner_chat_id
+                    or not chat_service._should_auto_archive_schedule_run(current, outcome)
+                    or self._chats.get(chat_id) is not chat or chat.archived
+                    or self._archive_snapshot(chat) != initial or self._broker.get(chat_id) is not None
+                    or chat.pending_queue or self.chat_needs_person(chat_id) or chat.retry_status == "pending"
+                    or chat.last_response_status != "success" or chat.memory_draft
+                    or self._background_followups_blocked(chat_id) or self._result_work_pending(chat_id)
+                    or bool(getattr(provider, "running_agents", 0) or getattr(provider, "running_shells", 0))
+                ):
+                    raise ChatTeardownConflict("Scheduled retry is no longer ready to archive.")
+                return nullcontext()
+
+            guard()
+            if await self._schedule_run_needs_user(entry, outcome, chat_id=chat_id):
+                return
+            project = self._projects.get(chat.project_id)
+            archived = await self.archive_chat(chat_id, commit_guard=guard)
+            if archived is not None:
+                await self.run_archive_postprocess(chat_id, archived, chat, project)
+        except ChatTeardownConflict:
+            return
+        except Exception:
+            logger.exception("Could not auto-archive retried schedule chat %s", chat_id)
 
     def try_chat_retry_now(
         self, chat_id: str, *, schedule_id: str | None = None, _confirmed_draft: bool = False,

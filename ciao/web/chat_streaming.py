@@ -316,7 +316,8 @@ class ChatStreamingHost(Protocol):
 
     def _release_recovery_claim(self, chat_id: str) -> None: ...
     def _owns_retry(self, chat_id: str, stream: ChatStream) -> bool: ...
-    def _settle_schedule_retry(self, chat_id: str, *, succeeded: bool) -> None: ...
+    def _settle_schedule_retry(self, chat_id: str, *, succeeded: bool) -> bool: ...
+    async def _archive_schedule_retry(self, chat_id: str, final_text: str) -> None: ...
 
     def _settle_manual_resend(self, chat: ChatInfo, prompt: str) -> None: ...
 
@@ -703,6 +704,7 @@ class ChatStreaming:
         current_images = images
         current_turn_index = turn_index
         current_origin = stream.foreground_origin
+        retry_followed_by_input = False
         conversation_ready = False
         # ``prompt`` is the bare command when the drive began as a compaction,
         # so the late title below must not read it as the user's words.
@@ -1458,6 +1460,7 @@ class ChatStreaming:
 
                 # An agent's queued send keeps the unattended flag and hops of
                 # the run that sent it; a person's queued message has neither.
+                retry_followed_by_input = True
                 turn_unattended = next_pending.get("unattended") is True
                 turn_hops = entry_hops(next_pending)
                 turn_index2: int | None = None
@@ -1785,9 +1788,12 @@ class ChatStreaming:
                             logger.exception("Could not release recovery claim for %s", chat_id)
                     else:
                         self._host._clear_chat_retry(current_chat, status="stopped")
+            archive_retry = False
             if (stream.network_retry_turn or is_retry) and not began_compact and owns_retry:
-                self._host._settle_schedule_retry(
-                    chat_id, succeeded=not (had_error or permission_denied) and bool(last_assistant_text.strip())
+                succeeded = not (had_error or permission_denied) and bool(last_assistant_text.strip())
+                settled = self._host._settle_schedule_retry(chat_id, succeeded=succeeded)
+                archive_retry = settled and succeeded and stream.completed_execution is not None and not (
+                    retry_followed_by_input or stream.user_stopped or refresh_cancelled or stream.reload_continue
                 )
             if stream.reload_continue and not stream.user_stopped:
                 # A reload still owed here was not paid by any tail: the turn was refused
@@ -1815,6 +1821,9 @@ class ChatStreaming:
             )
             if refresh_cancelled:
                 raise asyncio.CancelledError
+
+            if archive_retry:
+                await self._host._archive_schedule_retry(chat_id, last_assistant_text)
 
     def commit_run_budget(self, chat: ChatInfo, stream: ChatStream) -> None:
         """Commit a fresh run once, after the guarded prompt write.
