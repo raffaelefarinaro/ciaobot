@@ -516,3 +516,168 @@ def test_a_rename_names_the_automations_that_still_use_the_old_path(vault: Path,
     notes._schedules = schedules
     renamed = next(f for f in notes.fix()["fixed"] if f["action"] == "rename_main")
     assert renamed["automations"] == ["Weekly atlas"]
+
+
+LEAD = FRONT + "# Atlas\n\nGoal.\n\n## Open\n\n- one\n"
+SECOND = (
+    "---\ntitle: Old atlas\ndescription: The atlas\ntags:\n- maps\n---\n\n# Atlas\n\nSee [atlas](atlas.md).\n\n"
+    "## Open\n\n- one\n- two\n\n## Setup\n\n- one\n\n```sh\n# not a heading\n```\n"
+)
+
+
+def _pair(vault: Path, lead: str = LEAD, second: str = SECOND) -> tuple[Path, Path]:
+    return (
+        _write(vault, "projects/active/atlas/atlas.md", lead),
+        _write(vault, "projects/active/atlas/README.md", second),
+    )
+
+
+def test_keep_joins_both_notes_and_repoints_links(vault: Path) -> None:
+    main, readme = _pair(vault)
+    link = _write(vault, "a.md", "[g](projects/active/atlas/README.md#setup)\n")
+    result = _notes(vault).keep("atlas")
+    assert not readme.exists()
+    assert main.read_text() == (
+        "---\ntitle: Atlas\ntype: project\nstatus: active\ndescription: The atlas\ntags:\n- maps\n---\n\n"
+        "# Atlas\n\nGoal.\n\n## Open\n\n- one\n\n## From README.md\n\nSee [atlas](atlas.md).\n\n"
+        "### Open\n\n- two\n\n### Setup\n\n- one\n\n```sh\n# not a heading\n```\n"
+    )
+    assert link.read_text() == "[g](projects/active/atlas/atlas.md#setup)\n"
+    assert result["replaced_fields"] == {"title": "Old atlas"} and result["links_updated_in"] == 1
+    copies = {p.name: p.read_text() for p in (vault / result["copies"]).rglob("*.bak")}
+    assert copies == {"atlas.md.bak": LEAD, "README.md.bak": SECOND}
+    assert not [p for p in _notes(vault).check()["projects"] if p["ask"]]
+    with pytest.raises(pn.ProjectNotesError, match="does not have two"):
+        _notes(vault).keep("atlas")
+
+
+def test_keep_can_put_the_readme_first(vault: Path) -> None:
+    main, readme = _pair(vault)
+    second = SECOND.replace("Old atlas", "Atlas")
+    readme.write_text(second)
+    _notes(vault).keep("atlas", "README.md")
+    text = main.read_text()
+    assert not readme.exists() and pn._split_front(second)[1].rstrip() in text
+    assert text.endswith("## From atlas.md\n\nGoal.\n")
+    with pytest.raises(pn.ProjectNotesError):
+        _pair(vault)
+        _notes(vault).keep("atlas", "../other.md")
+
+
+@pytest.mark.parametrize(("lead", "second", "reason"), [
+    (LEAD, "---\nstatus: paused\n---\n\n# Atlas\n\ntext\n", "disagree on status"),
+    (LEAD, "---\na: [\n---\n\ntext\n", "cannot be read"),
+    (LEAD, "---\n\"two words\": x\n---\n\ntext\n", "front matter"),
+    (LEAD + "\n```\nopen\n", SECOND, "open code block"),
+])
+def test_keep_refuses_what_it_would_lose(vault: Path, lead: str, second: str, reason: str) -> None:
+    main, readme = _pair(vault, lead, second)
+    with pytest.raises(pn.ProjectNotesError, match=reason):
+        _notes(vault).keep("atlas")
+    assert (main.read_text(), readme.read_text()) == (lead, second)
+
+
+@pytest.mark.parametrize("when", ["links", "unlink", "edited"])
+def test_a_failed_keep_leaves_files_and_links_as_they_were(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, when: str,
+) -> None:
+    from ciao import project_folder_move as move
+
+    main, readme = _pair(vault, LEAD + "\n[old](README.md)\n")
+    link = _write(vault, "a.md", "[g](projects/active/atlas/README.md)\n")
+    os.utime(main, (1_700_000_000, 1_700_000_000))
+    before = {p: p.read_bytes() for p in (main, link)}
+    if when == "links":
+        def refuse(_pairs: object) -> None:
+            raise OSError("disk full")
+        monkeypatch.setattr(move, "_write_texts", refuse)
+    elif when == "unlink":
+        real_unlink = Path.unlink
+
+        def unlink(path: Path, missing_ok: bool = False) -> None:
+            if path.name == "README.md":
+                raise OSError("denied")
+            real_unlink(path, missing_ok=missing_ok)
+        monkeypatch.setattr(Path, "unlink", unlink)
+    else:
+        real_write = pn.write_queue_atomically
+
+        def write(path: Path, text: str, **kwargs: object) -> object:
+            result = real_write(path, text, **kwargs)  # type: ignore[arg-type]
+            if path.name == "atlas.md":
+                readme.write_text(SECOND + "\nnew work\n")
+            return result
+        monkeypatch.setattr(pn, "write_queue_atomically", write)
+    with pytest.raises(ValueError):
+        _notes(vault).keep("atlas")
+    assert {p: p.read_bytes() for p in before} == before
+    assert readme.read_text() == SECOND + ("\nnew work\n" if when == "edited" else "")
+    assert main.stat().st_mtime == 1_700_000_000
+
+
+@pytest.mark.parametrize("lead_is_readme", [False, True])
+def test_joining_again_after_a_crash_repeats_nothing(lead_is_readme: bool) -> None:
+    lead, second, name = (SECOND, LEAD, "atlas.md") if lead_is_readme else (LEAD, SECOND, "README.md")
+    second = second.replace("# Atlas\n", "# Another title\n", 1)
+    joined, _ = pn.join_notes(lead, second, name)
+    again, _ = pn.join_notes(lead, joined, name) if lead_is_readme else pn.join_notes(joined, second, name)
+    assert again.count("Goal.") == 1 and again.count("- two") == 1 and again.count("## From") == 1
+
+
+def test_a_joined_note_keeps_its_line_endings_and_heading_scope() -> None:
+    second = "# T\n\n## A\n\nfirst\n\n### B\n\ninner\n\n# U\n\nlast\n"
+    joined, _ = pn.join_notes("# T\r\n\r\nx\r\n", second, "README.md")
+    assert joined.replace("\r\n", "\n") == (
+        "# T\n\nx\n\n## From README.md\n\n### A\n\nfirst\n\n#### B\n\ninner\n\n### U\n\nlast\n"
+    )
+    assert "\n" not in joined.replace("\r\n", "")
+    joined, _ = pn.join_notes("# T\n\nx\n", "## A\n\nfirst\n\n# T\n\nlast\n", "README.md")
+    assert joined.endswith("### A\n\nfirst\n\n### T\n\nlast\n")
+
+
+def test_keeping_both_stops_the_question_until_the_second_note_changes(vault: Path) -> None:
+    second = SECOND.replace("description: The atlas\n", "")
+    main, readme = _pair(vault, second=second)
+    _notes(vault).fix()
+    assert _notes(vault).keep_both("atlas") == {"folder": "atlas", "main": "atlas.md", "kept_both": True}
+
+    def asks() -> list[str]:
+        projects = _notes(vault, days=30).check()["projects"]
+        return next((p["ask"] for p in projects if p["folder"] == "atlas"), [])
+
+    assert asks() == []
+    main.write_text(main.read_text() + "\nAn ordinary edit.\n")
+    assert asks() == []
+    _notes(vault).fix()
+    assert readme.read_text() == second
+    readme.write_text(second + "\nMore.\n")
+    assert asks() == ["two_main_notes"]
+
+
+def test_one_file_under_both_names_is_not_two_notes(vault: Path) -> None:
+    path = _write(vault, "projects/active/readme/readme.md", "# Readme\n")
+    if not path.with_name("README.md").is_file():
+        os.link(path, path.with_name("README.md"))
+    assert not [p for p in _notes(vault).check()["projects"] if p["ask"]]
+    with pytest.raises(pn.ProjectNotesError):
+        _notes(vault).keep("readme")
+
+
+def test_the_answer_about_two_notes_has_a_command(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    from ciao import cli
+
+    _main, readme = _pair(vault)
+    monkeypatch.setattr(pn, "for_active_workspace", lambda: _notes(vault))
+    parser = cli.build_parser()
+    for argv, code in ((["keep"], 2), (["keep-both", "--project", "atlas"], 0), (["keep", "--project", "gone"], 2)):
+        args = parser.parse_args(["project-notes", *argv])
+        assert args.func(args) == code
+    # The person changed their mind about keeping both.
+    args = parser.parse_args(["project-notes", "keep", "--project", "atlas", "--main", "README.md"])
+    assert args.func(args) == 0 and not readme.exists()
+    adopted = _notes(vault, adopted=True)
+    for call in (adopted.keep, adopted.keep_both):
+        with pytest.raises(pn.ProjectNotesError, match="your own folder"):
+            call("atlas")

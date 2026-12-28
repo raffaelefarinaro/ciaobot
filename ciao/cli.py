@@ -3146,7 +3146,7 @@ def _project_notes_command(args: argparse.Namespace) -> int:
 
     try:
         notes = project_notes.for_active_workspace()
-        if args.action in {"outline", "apply"} and not args.project:
+        if args.action in {"outline", "apply", "keep", "keep-both"} and not args.project:
             raise project_notes.ProjectNotesError(f"{args.action} needs --project")
         if args.action == "outline":
             result = notes.outline(args.project)
@@ -3155,6 +3155,10 @@ def _project_notes_command(args: argparse.Namespace) -> int:
             if not isinstance(plan, dict) or not all(isinstance(value, str) for value in plan.values()):
                 raise project_notes.ProjectNotesError("the plan must be a JSON object of id: destination")
             result = notes.apply(args.project, args.revision, plan)
+        elif args.action == "keep":
+            result = notes.keep(args.project, args.main)
+        elif args.action == "keep-both":
+            result = notes.keep_both(args.project)
         else:
             result = {"check": notes.check, "fix": notes.fix, "ask": notes.ask}[args.action]()
     except (project_notes.ProjectNotesError, QueueLockError, UnsureError, OSError, ValueError) as exc:
@@ -4427,11 +4431,17 @@ def build_parser() -> argparse.ArgumentParser:
         description=(
             "JSON for the active workspace. check: what differs (changes nothing). fix: rename the main "
             "note, add a missing log, ask once before sorting. outline: a note's blocks not yet sorted. "
-            "apply: move blocks by id, from a JSON plan on standard input. ask: put the question back."
+            "apply: move blocks by id, from a JSON plan on standard input. ask: put the question back. "
+            "keep: join a project's two main notes into one, after the person chose. keep-both: leave them."
         ),
     )
-    project_notes_parser.add_argument("action", choices=("check", "fix", "outline", "apply", "ask"))
+    project_notes_parser.add_argument(
+        "action", choices=("check", "fix", "outline", "apply", "ask", "keep", "keep-both"),
+    )
     project_notes_parser.add_argument("--project", default="", help="Project folder name.")
+    project_notes_parser.add_argument(
+        "--main", default="", help="For keep: the file that comes first. Default: <folder>.md.",
+    )
     project_notes_parser.add_argument("--revision", default="", help="The revision the outline printed.")
     project_notes_parser.set_defaults(func=_project_notes_command)
 

@@ -359,11 +359,14 @@ def _put_dates_back(dates: dict[Path, int]) -> None:
             pass
 
 
-def move_note(root: Path, source: Path, destination: Path, *, workspace: str) -> list[str]:
+def move_note(
+    root: Path, source: Path, destination: Path, *, workspace: str, expected: str | None = None,
+) -> list[str]:
     """Repoint every reference to the note *source* at *destination*, then rename it.
 
     When *destination* already exists, *source* was only a pointer to it: the
     references move and *source* is removed, so the caller keeps a copy first.
+    *expected* is the text the caller already dealt with; anything else is refused.
     All or nothing, as for a folder. Returns the edited notes.
     """
     root, source, destination = Path(root).resolve(), Path(source).resolve(), Path(destination).resolve()
@@ -373,6 +376,8 @@ def move_note(root: Path, source: Path, destination: Path, *, workspace: str) ->
         raise ValueError(f"project note {source.name} does not exist")
     replaces_pointer = destination.exists()
     original = _read_exact(source)
+    if expected is not None and original != expected:
+        raise ValueError(f"{source.name} changed meanwhile")
     entries = scan_vault(root, workspace=workspace, include_unheaded=True)
     edited, rewrites = _plan_reference_rewrites(
         root, entries, [(_vault_path(root, source), _vault_path(root, destination))]

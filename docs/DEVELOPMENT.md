@@ -538,6 +538,7 @@ ciao vault-index --workspace default --format json  # Query the vault index
 ciao vault-search "keyword" --limit 5 # FTS search over the configured vault
 ciao vault-lint --vault-root memory-vault # Vault hygiene lint
 ciao project-notes check # Which projects differ from the standard main note + log.md (read-only)
+ciao project-notes keep --project atlas # Join two main notes into atlas.md; --main README.md puts that one first
 ciao os-audit --json # Strict AI OS setup and context-hygiene audit
 ciao memory-audit --json # Bounded-memory rot only (regions; add --with-vault for note aging)
 cd web && npm test             # Frontend unit tests
