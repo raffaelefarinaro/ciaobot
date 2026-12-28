@@ -61,6 +61,7 @@ _MANAGED = re.compile(r"^ {0,3}<!-- (ciao:[\w-]+) -->\s*$")
 _MD_LINK = re.compile(r"\]\(<?([^)>\s#]+\.md)(?:#[^)]*)?>?\)")
 #: A second main note is a pointer only when its body is one paragraph this short.
 _POINTER_MAX_CHARS = 300
+_DEFINITION = re.compile(r"(?m)^ {0,3}\[([^\]\n]+)\]:[ \t]*(.*)$")
 _FRONT_KEY = re.compile(r"(?m)^([A-Za-z_][\w-]*):")
 
 
@@ -431,6 +432,14 @@ def _same_file(stem: Path, readme: Path) -> bool:
     return stem.samefile(readme)
 
 
+def _as_on_disk(path: Path) -> Path:
+    """*path* spelled as the file is: a disk that ignores case finds ``readme.md`` as ``README.md``, links do not."""
+    names = {child.name for child in path.parent.iterdir()}
+    if path.name in names or not path.is_file():
+        return path
+    return path.with_name(next((n for n in sorted(names) if n.casefold() == path.name.casefold()), path.name))
+
+
 def _is_pointer(readme: Path, target: Path) -> bool:
     """Whether *readme* holds nothing but a short reference to *target*.
 
@@ -477,10 +486,13 @@ class ProjectNotes:
                 state[key] = {}
         return state
 
-    def _save_state(self) -> None:
+    def _save_state(self, *keys: str) -> None:
+        """Write the state. With *keys*, only those: Care and a chat may both be running."""
         path = self.vault / STATE_RELATIVE
         path.parent.mkdir(parents=True, exist_ok=True)
         with queue_lock(path):
+            if keys:
+                self.state = {**self._load_state(), **{key: self.state[key] for key in keys}}
             write_queue_atomically(path, json.dumps(self.state, indent=1, sort_keys=True) + "\n")
 
     def _folders(self, status: str) -> list[Path]:
@@ -584,7 +596,7 @@ class ProjectNotes:
         consent = self._consent()
         if consent != self.state.get("consent", "none"):
             self.state["consent"] = consent
-            self._save_state()
+            self._save_state("consent")
         line = self._consent_line() if consent == "approved" else None
         if line is not None:
             try:
@@ -659,7 +671,7 @@ class ProjectNotes:
             self._ask()
             after = self.check()
         self.state["asked"] = {"digest": after["asks_digest"], "on": self._today().isoformat()}
-        self._save_state()
+        self._save_state("asked")
         return {"fixed": fixed, "waiting": waiting, **self.check()}
 
     def _ask(self) -> None:
@@ -669,7 +681,7 @@ class ProjectNotes:
             today=self._today().isoformat(),
         )
         self.state["consent"] = "waiting"
-        self._save_state()
+        self._save_state("consent")
 
     def ask(self) -> dict[str, Any]:
         """Put the question back on the list, for a person who removed it and changed their mind."""
@@ -691,7 +703,7 @@ class ProjectNotes:
 
     def _move_readme(self, folder: Path, *, expected: str | None = None) -> dict[str, Any]:
         """Give the README's name up for ``<folder>.md``, and name what still spells the old path."""
-        stem, readme = (folder / name for name in main_note_names(folder.name))
+        stem, readme = (_as_on_disk(folder / name) for name in main_note_names(folder.name))
         edited = project_folder_move.move_note(
             self.vault, readme, stem, workspace=self.workspace, expected=expected,
         )
@@ -738,7 +750,7 @@ class ProjectNotes:
                     write_queue_atomically(stem, text, mtime_ns=dates[0])
                 raise
         if self.state["both"].pop(name, None) is not None:
-            self._save_state()
+            self._save_state("both")
         return {
             "folder": name, "main": stem.name, "bytes": stem.stat().st_size, "replaced_fields": differs,
             "copies": f"{BACKUP_RELATIVE}/{name}", **moved,
@@ -748,7 +760,7 @@ class ProjectNotes:
         """Leave both files as they are, and ask again only when the second one changes."""
         folder = self._two_notes(name)
         self.state["both"][name] = self._second_note(folder)
-        self._save_state()
+        self._save_state("both")
         return {"folder": name, "main": self.state["both"][name]["main"], "kept_both": True}
 
     def _automations(self, needle: str) -> list[str]:
@@ -830,7 +842,7 @@ class ProjectNotes:
         # By age, not name: several batches can share a second, and a pruned one's name is reused.
         batches = sorted((p for p in target.iterdir() if p.is_dir()), key=lambda p: p.stat().st_mtime_ns)
         # The first copy of a file is the person's original; a long sort must not push it out.
-        kept: set[Path] = set()
+        kept = {batch}
         seen: set[str] = set()
         for old in batches:
             names = {child.name for child in old.iterdir()}
@@ -937,7 +949,7 @@ class ProjectNotes:
             "since": since or self._today().isoformat(),
             "kept": sorted({n.digest for n in left} & judged),
         }
-        self._save_state()
+        self._save_state("projects")
         return {
             "folder": name, "done": done, "bytes_before": len(text.encode()),
             "bytes_after": len(new_main.encode()), "moved_to_log": len(new_log.encode()) - len(log.encode()),
@@ -972,7 +984,8 @@ def _front_fields(front: str) -> tuple[dict[str, Any], dict[str, str]]:
 def _join_front(lead: str, other: str) -> tuple[str, dict[str, str]]:
     """*lead* with the fields only *other* fills in, and the values of *other* that gave way."""
     if not lead or not other:
-        return lead or other, {}
+        front = lead or other
+        return front and front.rstrip("\n") + "\n", {}
     (values, raw), (other_values, other_raw) = _front_fields(lead), _front_fields(other)
     empty: tuple[Any, ...] = (None, "", [], {})
     added = {k: v for k, v in other_values.items() if v not in empty and values.get(k) in empty}
@@ -987,69 +1000,82 @@ def _join_front(lead: str, other: str) -> tuple[str, dict[str, str]]:
             "give both the value the person wants, then try again"
         )
     raw.update({str(k): other_raw.get(str(k), "") for k in added})
-    joined = "---\n" + "\n".join(part for part in raw.values() if part) + "\n---\n"
+    lines = "\n".join(part for part in raw.values() if part).split("\n")
+    lines += [line for line in other.splitlines() if line.lstrip().startswith("#") and line not in lines]
+    joined = "\n".join(["---", *lines, "---", ""])
     if _front_fields(joined)[0] != {**values, **added}:
         raise ProjectNotesError("the front matter of the two notes cannot be joined without losing some of it")
     return joined, {k: str(v) for k, v in differs.items()}
 
 
-def join_notes(lead: str, other: str, other_name: str) -> tuple[str, dict[str, str]]:
-    """*lead*, then every block only *other* has, verbatim under the headings it came from.
+def _definitions(text: str) -> dict[str, str]:
+    """Link and footnote definitions. The first of two with one label would answer for both."""
+    found: dict[str, str] = {}
+    for label, target in _DEFINITION.findall(text):
+        found.setdefault(" ".join(label.casefold().split()), target.strip())
+    return found
 
-    A block counts as shared only when *lead* has the same text under the same
-    headings. Also returns the front matter values of *other* that gave way.
-    Raises :class:`ProjectNotesError` when a line would be lost.
+
+def _sections(nodes: list[_Node]) -> list[tuple[tuple[str, ...], list[int], list[str]]]:
+    """Each heading's own text: the titles above and including it, their indexes, and the blocks directly under it."""
+    found: list[tuple[tuple[str, ...], list[int], list[str]]] = [((), [], [])]
+    for index, node in enumerate(nodes):
+        if node.heading:
+            chain = [*node.parents, index]
+            found.append((tuple(nodes[i].title for i in chain), chain, []))
+        else:
+            found[-1][2].append(node.text.strip("\n").rstrip())
+    return found
+
+
+def join_notes(lead: str, other: str, other_name: str) -> tuple[str, dict[str, str]]:
+    """*lead*, then every section of *other* it does not hold already, verbatim.
+
+    A section is left out only when *lead* has all of it, in order, under the same
+    headings: one repeated line can mean something else beside other text. Also returns
+    the front matter values of *other* that gave way. Raises :class:`ProjectNotesError`
+    when text would be lost or change its meaning.
     """
     newline = "\r\n" if "\r\n" in lead else "\n"
-    lead, other = lead.replace("\r\n", "\n"), other.replace("\r\n", "\n")
+    lead, other = (text.removeprefix("\ufeff").replace("\r\n", "\n") for text in (lead, other))
+    ours, theirs = _definitions(lead), _definitions(other)
+    clash = sorted(label for label in ours.keys() & theirs.keys() if ours[label] != theirs[label])
+    if clash:
+        raise ProjectNotesError(f"both notes define [{clash[0]}] differently; give one of them another label, then try again")
     front, differs = _join_front(_split_front(lead)[0], _split_front(other)[0])
     body = _split_front(lead)[1]
-    ours, theirs = _parse(lead).nodes, _parse(other).nodes
+    present = [(titles, blocks) for titles, _chain, blocks in _sections(_parse(lead).nodes)]
+    our_titles = {n.title for n in _parse(lead).nodes if n.heading and n.level == 1}
+    nodes = _parse(other).nodes
     label = f"From {other_name}"
-    # Titles and this section's own heading say nothing about where a block belongs.
-    outer = {label.casefold(), *(n.title.casefold() for n in (*ours, *theirs) if n.heading and n.level == 1)}
-
-    def place(nodes: list[_Node], node: _Node) -> tuple[str, ...]:
-        titles = (nodes[i].title.casefold() for i in node.parents)
-        return tuple(title for title in titles if title not in outer)
-
-    present = {(place(ours, n), n.text.strip()) for n in ours if not n.heading}
-    headings = {n.title.casefold() for n in ours if n.heading}
+    first_title = next((i for i, n in enumerate(nodes) if n.heading and n.level == 1), -1)
+    # The shared title says nothing new, and a joined note left by a crash already has this section.
+    silent = {i for i, n in enumerate(nodes) if n.heading and (
+        n.title == label or (i == first_title and n.title in our_titles))}
     added: list[str] = []
     shown: list[int] = []
-    for index, node in enumerate(theirs):
-        if node.heading:
-            has_content = any(index in n.parents for n in theirs if not n.heading)
-            if has_content or node.title.casefold() in headings or node.title == label:
-                continue  # written with its first block, or already there
-        elif (place(theirs, node), node.text.strip()) in present:
+    for titles, chain, blocks in _sections(nodes):
+        has_subheading = bool(chain) and any(chain[-1] in n.parents for n in nodes if n.heading)
+        if (titles, blocks) in present or (not blocks and (has_subheading or not chain)):
             continue
-        chain = [
-            i for i in (*node.parents, *((index,) if node.heading else ()))
-            if theirs[i].title != label and not (theirs[i].level == 1 and theirs[i].title.casefold() in headings)
-        ]
-        if not chain and shown:
-            # Under a title left out as already there: named, or the text would read as part of the last heading.
-            chain = [i for i in node.parents if theirs[i].title != label]
+        chain = [i for i in chain if i not in silent]
         common = 0
         while common < min(len(chain), len(shown)) and chain[common] == shown[common]:
             common += 1
-        added += [f"{'#' * min(6, 3 + depth)} {theirs[chain[depth]].title}" for depth in range(common, len(chain))]
+        added += [f"{'#' * min(6, 3 + depth)} {nodes[chain[depth]].title}" for depth in range(common, len(chain))]
         shown = chain
-        if not node.heading:
-            added.append(node.text)
+        added += blocks
     joined = front + body
-    if added:
-        joined = front + body.rstrip() + f"\n\n## {label}\n\n" + _render(added) + "\n"
+    section = f"## {label}\n\n{_render(added)}\n"
+    if added and section not in body:
+        joined = f"{front}{body.rstrip()}\n\n{section}"
         if not any(n.heading and n.title == label for n in _parse(joined).nodes):
             raise ProjectNotesError("the note to keep ends inside an open code block or comment; close it first")
-    lines, titles = _line_counts(joined)
-    our_lines, our_titles = _line_counts(lead)
-    their_lines, their_titles = _line_counts(other)
-    # A heading that differs only in case is the one line left out.
-    missing = {t.casefold() for t in our_titles | their_titles} - {t.casefold() for t in titles}
-    if our_lines - lines or set(their_lines) - set(lines) or missing:
-        raise ProjectNotesError("joining the notes would lose text, so nothing was written")
+    lines, titles_after = _line_counts(joined)
+    for text in (lead, other):
+        text_lines, text_titles = _line_counts(text)
+        if set(text_lines) - set(lines) or text_titles - titles_after:
+            raise ProjectNotesError("joining the notes would lose text, so nothing was written")
     return joined.replace("\n", newline), differs
 
 

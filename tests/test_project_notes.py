@@ -540,7 +540,7 @@ def test_keep_joins_both_notes_and_repoints_links(vault: Path) -> None:
     assert main.read_text() == (
         "---\ntitle: Atlas\ntype: project\nstatus: active\ndescription: The atlas\ntags:\n- maps\n---\n\n"
         "# Atlas\n\nGoal.\n\n## Open\n\n- one\n\n## From README.md\n\nSee [atlas](atlas.md).\n\n"
-        "### Open\n\n- two\n\n### Setup\n\n- one\n\n```sh\n# not a heading\n```\n"
+        "### Open\n\n- one\n- two\n\n### Setup\n\n- one\n\n```sh\n# not a heading\n```\n"
     )
     assert link.read_text() == "[g](projects/active/atlas/atlas.md#setup)\n"
     assert result["replaced_fields"] == {"title": "Old atlas"} and result["links_updated_in"] == 1
@@ -558,7 +558,7 @@ def test_keep_can_put_the_readme_first(vault: Path) -> None:
     _notes(vault).keep("atlas", "README.md")
     text = main.read_text()
     assert not readme.exists() and pn._split_front(second)[1].rstrip() in text
-    assert text.endswith("## From atlas.md\n\nGoal.\n")
+    assert text.endswith("## From atlas.md\n\nGoal.\n\n### Open\n\n- one\n")
     with pytest.raises(pn.ProjectNotesError):
         _pair(vault)
         _notes(vault).keep("atlas", "../other.md")
@@ -569,6 +569,7 @@ def test_keep_can_put_the_readme_first(vault: Path) -> None:
     (LEAD, "---\na: [\n---\n\ntext\n", "cannot be read"),
     (LEAD, "---\n\"two words\": x\n---\n\ntext\n", "front matter"),
     (LEAD + "\n```\nopen\n", SECOND, "open code block"),
+    (LEAD + "\n[b][1]\n\n[1]: https://a.test\n", "[bank][1]\n\n[1]: https://b.test\n", "define \\[1\\]"),
 ])
 def test_keep_refuses_what_it_would_lose(vault: Path, lead: str, second: str, reason: str) -> None:
     main, readme = _pair(vault, lead, second)
@@ -616,12 +617,74 @@ def test_a_failed_keep_leaves_files_and_links_as_they_were(
 
 
 @pytest.mark.parametrize("lead_is_readme", [False, True])
-def test_joining_again_after_a_crash_repeats_nothing(lead_is_readme: bool) -> None:
+@pytest.mark.parametrize("title", ["Atlas", "Another title"])
+def test_joining_again_after_a_crash_repeats_nothing(lead_is_readme: bool, title: str) -> None:
     lead, second, name = (SECOND, LEAD, "atlas.md") if lead_is_readme else (LEAD, SECOND, "README.md")
-    second = second.replace("# Atlas\n", "# Another title\n", 1)
+    second = second.replace("# Atlas\n", f"# {title}\n", 1)
     joined, _ = pn.join_notes(lead, second, name)
     again, _ = pn.join_notes(lead, joined, name) if lead_is_readme else pn.join_notes(joined, second, name)
-    assert again.count("Goal.") == 1 and again.count("- two") == 1 and again.count("## From") == 1
+    assert pn._split_front(again)[1] == pn._split_front(joined)[1]
+
+
+@pytest.mark.parametrize(("lead", "second", "kept"), [
+    ("## Open\n\nDone:\n\n- Bob\n", "## Open\n\nTo do:\n\n- Bob\n- Pay\n", "### Open\n\nTo do:\n\n- Bob\n- Pay\n"),
+    ("# Home\n\n- 500\n", "# Office\n\n- 500\n- Desk\n", "### Office\n\n- 500\n- Desk\n"),
+    ("# Atlas\n\nGoal.\n", "# Atlas overview\n\nGoal.\n", "### Atlas overview\n\nGoal.\n"),
+    ("# Atlas\n\nGoal.\n", "# Atlas\n\nGoal.\n\n## Later\n", "## From README.md\n\n### Later\n"),
+])
+def test_a_shared_line_keeps_its_context(lead: str, second: str, kept: str) -> None:
+    joined, _ = pn.join_notes(lead, second, "README.md")
+    assert joined.startswith(lead) and joined.endswith(kept)
+
+
+def test_only_what_the_first_note_lacks_is_added() -> None:
+    lead = "# T\n\nGoal.\n\n## Open\n\n- one\n"
+    assert pn.join_notes(lead, lead, "README.md") == (lead, {})
+    joined, _ = pn.join_notes(lead, "# T\n\n## Open\n\n- one\n\n## Info\n\nx\n", "README.md")
+    assert joined == lead + "\n## From README.md\n\n### Info\n\nx\n"
+
+
+def test_front_matter_survives_marks_comments_and_a_missing_newline() -> None:
+    joined, _ = pn.join_notes("\ufeff---\na: 1\n---\n\nx\n", "---\n# ask Bob\nb: 2\n---", "README.md")
+    assert joined == "---\na: 1\nb: 2\n# ask Bob\n---\n\nx\n"
+    assert pn.join_notes("x\n", "---\nb: 2\n---", "README.md")[0] == "---\nb: 2\n---\nx\n"
+
+
+def test_answers_from_care_and_a_chat_do_not_undo_each_other(vault: Path) -> None:
+    _pair(vault)
+    care, chat = _notes(vault), _notes(vault)
+    chat.keep_both("atlas")
+    care.fix()
+    assert "atlas" in _notes(vault).state["both"]
+    _notes(vault).fix()
+    _tick(vault)
+    chat = _notes(vault)
+    _write(vault, "projects/active/two/two.md", "# Two\n")
+    _write(vault, "projects/active/two/README.md", "# Two\n\nOther.\n")
+    _notes(vault).fix()
+    chat.keep_both("two")
+    assert _notes(vault).check()["consent"] == "approved"
+
+
+def test_the_newest_copy_is_never_the_one_pruned(vault: Path) -> None:
+    main, readme = _pair(vault)
+    log = _write(vault, "projects/active/atlas/log.md", "# Log\n")
+    notes = _notes(vault)
+    for paths in ((readme,), (main, readme), (main, log)):
+        notes._backup(main.parent, *paths)
+    readme.write_text(SECOND + "\nReturned.\n")
+    result = notes.keep("atlas")
+    assert any("Returned." in p.read_text() for p in (vault / result["copies"]).rglob("README.md.bak"))
+
+
+def test_links_follow_a_readme_spelled_in_lower_case(vault: Path) -> None:
+    main, readme = _pair(vault)
+    readme.rename(readme.with_name("readme.md"))
+    if not readme.is_file():
+        pytest.skip("this disk tells the two names apart")
+    link = _write(vault, "a.md", "[g](projects/active/atlas/readme.md)\n")
+    _notes(vault).keep("atlas")
+    assert not readme.is_file() and link.read_text() == "[g](projects/active/atlas/atlas.md)\n"
 
 
 def test_a_joined_note_keeps_its_line_endings_and_heading_scope() -> None:
@@ -631,7 +694,7 @@ def test_a_joined_note_keeps_its_line_endings_and_heading_scope() -> None:
         "# T\n\nx\n\n## From README.md\n\n### A\n\nfirst\n\n#### B\n\ninner\n\n### U\n\nlast\n"
     )
     assert "\n" not in joined.replace("\r\n", "")
-    joined, _ = pn.join_notes("# T\n\nx\n", "## A\n\nfirst\n\n# T\n\nlast\n", "README.md")
+    joined, _ = pn.join_notes("# T\n\nx\n", "# T\n\n## A\n\nfirst\n\n# T\n\nlast\n", "README.md")
     assert joined.endswith("### A\n\nfirst\n\n### T\n\nlast\n")
 
 
