@@ -144,7 +144,8 @@ def test_real_per_root_config_discovers_workspace_and_vault(tmp_path):
         str(sibling_note),
     ])
     assert _results(response) == [
-        _canon(agent_file), _canon(vault_note), _canon(vault_note), _canon(vault_note), None, None,
+        _canon(agent_file), _canon(vault_note), _canon(vault_note), _canon(vault_note),
+        _canon(sibling_agent), _canon(sibling_note),
     ]
 
 
@@ -341,16 +342,51 @@ def test_absolute_home_parent_and_native_path_policy(tmp_path, monkeypatch):
     assert _results(_post(client, chat.chat_id, ["C:\\Users\\x\\a.md"])) == [None]
 
 
-def test_agent_grants_do_not_expand_discovery(tmp_path):
+def test_only_a_full_path_links_outside_the_workspace(tmp_path, monkeypatch):
     config = _per_root_config(tmp_path)
-    credentials = _write(config.workspace_root / "gws" / "token.json", "{}")
-    data_root = _write(config.workspace_root / "data" / "secret.md")
-    vault_note = _write(config.workspace_vault_root("work") / "n.md")
+    shot = _write(tmp_path / "shots" / "setup.png")
+    hidden = _write(tmp_path / ".ssh" / "config.txt")
+    runtime = _write(config.state_path.parent / "state.json", "{}")
+    alias = tmp_path / "shots" / "alias.txt"
+    alias.symlink_to(hidden)
+    through = tmp_path / ".cache-link"
+    through.symlink_to(tmp_path / "shots")
+    own_hidden = _write(config.workspace_vault_root("work") / ".drafts" / "a.md")
+    manager = _manager(config)
+    client = _client(manager, config)
+    chat = _chat(manager, "work")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert _results(_post(client, chat.chat_id, [
+        str(shot), f"{shot}:3", "~/shots/setup.png", str(own_hidden),
+    ])) == [_canon(shot)] * 3 + [_canon(own_hidden)]
+    assert _results(_post(client, chat.chat_id, [
+        "shots/setup.png", "setup.png", "../../shots/setup.png",
+        str(hidden), "~/.ssh/config.txt", str(alias), str(through / "setup.png"), str(runtime),
+        str(tmp_path / "shots"), str(tmp_path / "shots" / "missing.png"),
+    ])) == [None] * 10
+
+    # Without a usable workspace nothing links, not even a full path.
+    orphan = manager.create_chat(manager.create_project("Empty", workspace="").project_id, title="empty")
+    assert _results(_post(client, orphan.chat_id, [str(shot)])) == [None]
+
+
+def test_a_custom_runtime_folder_and_network_mounts_never_link(tmp_path, monkeypatch):
+    config = _per_root_config(tmp_path)
+    config.state_path = _write(tmp_path / "engine-state" / "state.json", "{}")
     manager = _manager(config)
     chat = _chat(manager, "work")
-    client = _client(manager, config)
-    result = _results(_post(client, chat.chat_id, [str(credentials), str(data_root), "n.md"]))
-    assert result == [None, None, _canon(vault_note)]
+    resolved: list[str] = []
+    real = Path.resolve
+
+    def resolve(self, strict=False):
+        resolved.append(str(self))
+        return real(self, strict=strict)
+
+    monkeypatch.setattr(Path, "resolve", resolve)
+    assert _results(_post(_client(manager, config), chat.chat_id, [
+        str(config.state_path), "/net/evil.example/a.md", "/Network/Servers/evil.example/a.md",
+    ])) == [None] * 3
+    assert not [path for path in resolved if "evil.example" in path]
 
 
 def test_line_suffix_and_file_type_size_rules(tmp_path):
@@ -558,9 +594,9 @@ def test_delayed_vault_reconfiguration_same_workspace_discards_result(tmp_path, 
     chat = _chat(manager, "work")
     original = routes_api._resolve_file_mention_batch
 
-    def reconfigure_then_resolve(roots, paths):
+    def reconfigure_then_resolve(roots, runtime, paths):
         config.workspaces["work"] = WorkspaceConfig(name="work", vault_root="memory-vault/moved")
-        return original(roots, paths)
+        return original(roots, runtime, paths)
 
     monkeypatch.setattr(routes_api, "_resolve_file_mention_batch", reconfigure_then_resolve)
     response = _post(_client(manager, config), chat.chat_id, ["notes.md"])
@@ -579,7 +615,7 @@ def test_delayed_membership_and_repo_changes_discard_result(tmp_path, monkeypatc
     project = manager.get_project(chat.project_id)
     original = routes_api._resolve_file_mention_batch
 
-    def mutate_then_resolve(roots, paths):
+    def mutate_then_resolve(roots, runtime, paths):
         if mutation == "project_move":
             project.workspace = "other"
         elif mutation == "code_mode":
@@ -588,7 +624,7 @@ def test_delayed_membership_and_repo_changes_discard_result(tmp_path, monkeypatc
             chat.repo_location = {"path": str(tmp_path / "gone"), "exists": True, "is_worktree": True, "branch": "x"}
         else:
             manager.delete_chat(chat.chat_id)
-        return original(roots, paths)
+        return original(roots, runtime, paths)
 
     monkeypatch.setattr(routes_api, "_resolve_file_mention_batch", mutate_then_resolve)
     response = _post(_client(manager, config), chat.chat_id, ["notes.md"])

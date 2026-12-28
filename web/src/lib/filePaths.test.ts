@@ -222,3 +222,12 @@ describe('looksLikeFolderPath', () => {
     }
   })
 })
+
+describe('full paths outside the workspace', () => {
+  it('are candidates in code and prose, so the engine can confirm them', () => {
+    const path = '/Users/sam/repos/app-wt/shots-12/desktop-setup-status.png'
+    expect(findFileMentionSpans(path, true).map(span => span.input)).toEqual([path])
+    expect(findFileMentionSpans(`Open ${path}, then reply.`).map(span => span.input)).toEqual([path])
+    expect(findFileMentionSpans('~/Desktop/notes.md', true).map(span => span.input)).toEqual(['~/Desktop/notes.md'])
+  })
+})
