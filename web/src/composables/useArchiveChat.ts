@@ -21,11 +21,12 @@ export function useArchiveChat() {
     const task = taskSignals.taskForChat(chat)
     const workspace = taskSignals.loadedWorkspace
     if (task && workspace && task.status !== 'done' && taskSignals.chatHoldsTask(chat, task)) {
+      // Approval clears an existing chat's stamp. Capture its origin before
+      // opening the dialog so an explicit Archive still takes effect.
+      const serverArchives = chat.helper?.kind === 'task_delegation' && !chat.helper.existing_chat
       const choice = await askArchiveTask(task, workspace, taskSignals.isAwaitingReview(task))
       if (choice === 'cancel') return false
-      // An approval archives the chat on the server (ControlPlane._learn_from_approved),
-      // with the approved-task memory pass; archiving here too would race it.
-      if (choice === 'approved') {
+      if (choice === 'approved' && serverArchives) {
         if (options.next) await store.switchChat(options.next)
         return true
       }

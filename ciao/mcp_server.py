@@ -1796,12 +1796,12 @@ async def _op_task_add_update(service: CiaoMcpService, task_id: str,
 async def _op_task_link_chat(service: CiaoMcpService, task_id: str,
                              expected_revision: str, chat_id: str = "",
                              remove: bool = False) -> dict[str, Any]:
-    """Record that a chat worked on a task, or unlink it with `remove`. Not a
-    delegation: it does not complete, move or assign the task.
+    """Delegate a task to an existing chat without starting or queuing a turn.
 
     chat_id: id or exact title; empty for this chat. Pass the
-    `expected_revision` you just read. A linked chat may add progress notes
-    with action=add_update.
+    `expected_revision` you just read. The owning chat should report its outcome
+    with action=report before ending its turn. The user approves Done. Use detach
+    to release ownership; remove only removes older reference links.
     """
     return await service._invoke(
         "task_link_chat",

@@ -1507,6 +1507,10 @@ calling chat), `chat {action:'handover'}`, `chat {action:'stop'}` (never the cal
 `task` (stop, resume, retry, detach). Delegated task completion needs board approval: an agent that stopped or released a delegated run
 (`agent_released` on the attempt, kept across an agent's retry) cannot
 complete that task, and an agent cannot stop a result waiting for review.
+`task {action:'link'}` assigns an existing ordinary chat in the same workspace
+at or below the caller's permission mode. It consumes no turn budget. The
+owning chat reports before finishing its current or next turn; approval leaves
+the existing conversation open. `remove:true` only removes legacy references.
 Agent-started turns are bounded: at most 3 hops in a row from a person
 (`agent_hop_limit`), at most 10 turn-starting calls per run (`turn_start_limit`, counted on the
 chat as `agent_turn_starts`: a self-reload, a shell or task wake, a restart

@@ -728,16 +728,12 @@ export const useTaskBoardStore = defineStore('taskBoard', () => {
     }
   }
 
-  /**
-   * Link a chat to the task, or unlink it (`remove`). A linked chat is a record
-   * that it worked on the task, not a delegation: status and assignee never move.
-   */
-  async function linkChat(
+  /** Remove a historical reference. Active delegations use detach. */
+  async function unlinkChat(
     workspace: string,
     taskId: string,
     expectedRevision: string,
     chatId: string,
-    remove = false,
   ): Promise<TaskDetail | null> {
     if (!workspace || !taskId || !expectedRevision || !chatId) return null
     descriptionSeq++
@@ -748,7 +744,7 @@ export const useTaskBoardStore = defineStore('taskBoard', () => {
         workspace,
         expected_revision: expectedRevision,
         chat_id: chatId,
-        remove,
+        remove: true,
       })
       if (!drawingWorkspace(workspace)) return null
       const task = adopt(data?.task)
@@ -964,7 +960,7 @@ export const useTaskBoardStore = defineStore('taskBoard', () => {
     order, orderError, remoteChangeEpoch,
     attempts, attemptsTaskId, attemptsLoading, attemptsLoaded, attemptsError,
     reload, revisionOf, get,
-    create, update, complete, reorder, addUpdate, linkChat, editUpdate, remove, clearError,
+    create, update, complete, reorder, addUpdate, unlinkChat, editUpdate, remove, clearError,
     delegate, attemptAction,
     ensureAttempts, invalidateAttempts, resetAttempts,
   }

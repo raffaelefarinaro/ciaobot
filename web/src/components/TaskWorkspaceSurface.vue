@@ -1366,7 +1366,7 @@ async function unlinkChat(chatId: string) {
   const task = detailTask.value
   if (!task || detailSaving.value) return
   linkedChatsError.value = ''
-  const saved = await board.linkChat(workspace.value, task.id, task.revision, chatId, true)
+  const saved = await board.unlinkChat(workspace.value, task.id, task.revision, chatId)
   if (!saved) {
     linkedChatsError.value = board.error || t('Could not update the linked chats.')
     board.clearError()

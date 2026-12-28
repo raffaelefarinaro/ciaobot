@@ -1902,6 +1902,7 @@ export default {
   "Markdown. What done looks like, links, notes.": "Markdown. Ziel, Links, Notizen.",
   "Marking \"{title}\" done completes the task and archives this chat.": "Wenn du „{title}“ als erledigt markierst, wird die Aufgabe abgeschlossen und dieser Chat archiviert.",
   "Marks the task done and archives this chat.": "Schließt die Aufgabe ab und archiviert den Chat.",
+  "Marks the task done and keeps this chat open.": "Schließt die Aufgabe ab und lässt diesen Chat offen.",
   "Matching chats": "Passende Chats",
   "Max": "Maximal",
   "May be out of date": "Möglicherweise veraltet",

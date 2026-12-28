@@ -231,6 +231,10 @@ class _RecordingPcm:
     def get_chat(self, chat_id):
         return self.chats.get(chat_id)
 
+    def set_task_owner(self, chat_id, helper, *, expected):
+        assert self.chats[chat_id].helper == expected
+        self.chats[chat_id].helper = helper
+
     def get_active_stream(self, chat_id):
         """The turn still running in this chat, or ``None``.
 
@@ -2661,8 +2665,9 @@ async def test_approving_a_delegated_result_runs_normal_archive_postprocessing(
     archived: list[str] = []
     postprocessed: list[str] = []
 
-    async def archive_chat(chat_id: str) -> Any:
-        archived.append(chat_id)
+    async def archive_chat(chat_id: str, *, commit_guard) -> Any:
+        with commit_guard():
+            archived.append(chat_id)
         return SimpleNamespace(path=tmp_path / "archive.md", turn_count=3)
 
     pcm.archive_chat = archive_chat  # type: ignore[attr-defined]
@@ -2697,7 +2702,7 @@ async def test_approving_with_a_long_resolution_still_archives_the_chat(
     archived: list[str] = []
     postprocessed: list[str] = []
 
-    async def archive_chat(chat_id: str) -> Any:
+    async def archive_chat(chat_id: str, *, commit_guard) -> Any:
         archived.append(chat_id)
         return SimpleNamespace(path=tmp_path / "archive.md", turn_count=3)
 
@@ -2722,6 +2727,31 @@ async def test_approving_with_a_long_resolution_still_archives_the_chat(
 
     assert archived == [outcome["chat_id"]]
     assert postprocessed == [outcome["chat_id"]]
+
+
+async def test_archive_commit_rechecks_attempt_after_transcript_render(tmp_path: Path, monkeypatch) -> None:
+    plane, pcm = _world(tmp_path)
+    task = _create(plane, title="Verify ownership at archive commit")
+    _delegate(plane, task)
+    _agent_says_done(plane)
+    await _end_turns(pcm)
+    refused: list[str] = []
+
+    async def archive_chat(chat_id, *, commit_guard):
+        with commit_guard():
+            pcm.chats[chat_id].helper = {}
+        with pytest.raises(ControlPlaneError) as error:
+            with commit_guard():
+                pytest.fail("The replacement session must remain open")
+        refused.append(error.value.code)
+
+    monkeypatch.setattr(pcm, "archive_chat", archive_chat, raising=False)
+    reviewed = _get_task(plane, task["id"])
+    plane.workspace_task_action(
+        "personal", "complete", task["id"], expected_revision=reviewed["revision"], actor="user",
+    )
+    await asyncio.gather(*plane._watchers)
+    assert refused == ["task_owner_conflict"]
 
 
 async def test_approving_a_review_records_the_resolution_on_the_same_write(
@@ -2797,6 +2827,10 @@ def _register_agent_chat(pcm: _RecordingPcm, chat_id: str = "chat-agent", projec
         project_id=project_id,
         title="Agent chat",
         mode=None,
+        user_turn_count=1,
+        user_turn_unattended={},
+        user_turn_origin={},
+        user_turn_hops={},
         archived=False,
         helper={},
         pending_question="",
@@ -2811,24 +2845,77 @@ async def test_an_agent_links_its_own_chat_and_may_then_add_a_note(tmp_path: Pat
 
     linked = plane.task_link_chat(_principal(), task["id"], expected_revision=task["revision"])
     assert linked["ok"] is True
-    assert linked["data"]["linked_chats"] == ["chat-agent"]
-    assert linked["data"]["chat_id"] is None
-    assert linked["data"]["attempt_id"] is None
-
-    moved = plane.workspace_task_update(
-        "personal",
-        task["id"],
-        expected_revision=linked["data"]["revision"],
-        changes={"status": "in_progress"},
-        actor="user",
-    )
+    moved = linked["data"]
+    assert moved["linked_chats"] == []
+    assert moved["chat_id"] == "chat-agent"
+    assert moved["attempt_id"] == pcm.chats["chat-agent"].helper["attempt_id"]
+    assert moved["attempt_state"] == "needs_you"
+    assert not _creates(pcm) and not _starts(pcm)
     noted = plane.task_add_update(
         _principal(), task["id"], expected_revision=moved["revision"], text="Halfway."
     )
     assert noted["data"]["revision"] != moved["revision"]
     body = (_tasks_dir(plane) / f"{task['id']}.md").read_text(encoding="utf-8")
     assert "chat `chat-agent`" in body
-    assert "attempt:" not in body
+    assert moved["attempt_id"] in body
+
+
+@pytest.mark.parametrize("already_running", [False, True])
+async def test_link_follows_the_existing_or_next_turn_through_approval(tmp_path: Path, already_running: bool) -> None:
+    plane, pcm = _world(tmp_path)
+    _register_agent_chat(pcm)
+    task = _create(plane, title="Review work in this conversation")
+    if already_running:
+        pcm.answer_in_chat("chat-agent", "Work here")
+    before = list(pcm.calls)
+    linked = plane.task_link_chat(_principal(), task["id"], expected_revision=task["revision"])["data"]
+    assert linked["attempt_state"] == ("running" if already_running else "needs_you")
+    assert linked["status"] == "in_progress" and linked["assignee"] == "agent"
+    again = plane.task_link_chat(_principal(), task["id"], expected_revision=linked["revision"])["data"]
+    assert again["attempt_id"] == linked["attempt_id"]
+    assert pcm.calls == before
+    if not already_running:
+        pcm.answer_in_chat("chat-agent", "Work here")
+    assert not pcm.streams[0].queued
+    assert _get_task(plane, task["id"])["attempt_state"] == "running"
+    with pytest.raises(ControlPlaneError, match="only the chat"):
+        plane.workspace_task_report("personal", task["id"], chat_id="other", outcome="done", summary="No")
+    plane.task_report(_principal(), task["id"], outcome="done", summary="Ready")
+    assert _get_task(plane, task["id"])["status"] == "in_progress"
+    await _end_turns(pcm)
+    reviewed = _get_task(plane, task["id"])
+    assert (reviewed["status"], reviewed["attempt_state"]) == ("in_review", "ready_for_review")
+    with pytest.raises(ControlPlaneError):
+        plane.task_action(_principal(), "complete", task["id"], expected_revision=reviewed["revision"], reason="done")
+    approved = plane.workspace_task_action(
+        "personal", "complete", task["id"], expected_revision=reviewed["revision"], actor="user",
+    )
+    assert approved["status"] == "done"
+    await asyncio.gather(*plane._watchers)
+    assert not pcm.chats["chat-agent"].archived and not pcm.chats["chat-agent"].helper
+
+
+async def test_link_preserves_other_references_and_refuses_conflicting_ownership(tmp_path: Path) -> None:
+    plane, pcm = _world(tmp_path)
+    _register_agent_chat(pcm)
+    _register_agent_chat(pcm, "other")
+    task = _create(plane, title="Promote an old reference")
+    store = plane._task_store("personal")
+    old = store.set_linked_chats(task["id"], expected_revision=task["revision"], add="chat-agent")
+    old = store.set_linked_chats(task["id"], expected_revision=old.revision, add="other")
+    with pytest.raises(ControlPlaneError) as stale:
+        plane.task_link_chat(_principal(), task["id"], expected_revision=task["revision"])
+    assert stale.value.code == "task_revision_conflict"
+    linked = plane.task_link_chat(_principal(), task["id"], expected_revision=old.revision)["data"]
+    assert linked["linked_chats"] == ["other"]
+    second = _create(plane, title="Another task")
+    for row, chat in [(linked, "other"), (second, "chat-agent")]:
+        with pytest.raises(ControlPlaneError) as conflict:
+            plane.workspace_task_link_chat("personal", row["id"], expected_revision=row["revision"], chat_id=chat)
+        assert conflict.value.code == "task_owner_conflict"
+    await _act(plane, linked["attempt_id"], "detach")
+    assert not pcm.chats["chat-agent"].helper
+    assert not _starts(pcm) and not _creates(pcm)
 
 
 async def test_linking_a_chat_from_another_workspace_is_refused(tmp_path: Path) -> None:
@@ -2841,6 +2928,123 @@ async def test_linking_a_chat_from_another_workspace_is_refused(tmp_path: Path) 
         )
     assert refused.value.code == "chat_not_found"
     assert _get_task(plane, task["id"])["linked_chats"] == []
+
+
+@pytest.mark.parametrize("case", ["archived", "helper", "done", "mode"])
+async def test_link_rejects_unsafe_assignment_before_creating_attempt(tmp_path: Path, case: str) -> None:
+    plane, pcm = _world(tmp_path)
+    _register_agent_chat(pcm)
+    _register_agent_chat(pcm, "target")
+    task = _create(plane, title="Protect the conversation")
+    target = pcm.chats["target"]
+    if case == "archived":
+        target.archived = True
+    elif case == "helper":
+        target.helper = {"kind": "memory_pass"}
+    elif case == "done":
+        task = plane.workspace_task_action(
+            "personal", "complete", task["id"], expected_revision=task["revision"], actor="user",
+        )
+    else:
+        target.mode = "bypass"
+    with pytest.raises(ControlPlaneError) as refused:
+        plane.task_link_chat(_principal(), task["id"], expected_revision=task["revision"], chat_id="target")
+    assert refused.value.code == {
+        "archived": "attempt_chat_archived", "helper": "task_owner_conflict",
+        "done": "invalid_task", "mode": "mode_ceiling_refused",
+    }[case]
+    assert not _attempt_store(plane).list_for_task(task["id"])
+    assert _get_task(plane, task["id"])["revision"] == task["revision"]
+    assert not _starts(pcm) and not _creates(pcm)
+
+
+async def test_link_rolls_back_stamp_when_board_write_fails(tmp_path: Path, monkeypatch) -> None:
+    from ciao.task_board import TaskBoardError, TaskBoardStore
+
+    plane, pcm = _world(tmp_path)
+    _register_agent_chat(pcm)
+    task = _create(plane, title="Fail during the revision-checked write")
+
+    def conflict(*args, **kwargs):
+        raise TaskBoardError("revision_conflict", "Concurrent edit")
+
+    monkeypatch.setattr(TaskBoardStore, "link", conflict)
+    with pytest.raises(ControlPlaneError) as refused:
+        plane.task_link_chat(_principal(), task["id"], expected_revision=task["revision"])
+    assert refused.value.code == "task_revision_conflict"
+    assert not pcm.chats["chat-agent"].helper
+    assert not _attempt_store(plane).get_live(task["id"])
+    assert _get_task(plane, task["id"])["revision"] == task["revision"]
+
+
+@pytest.mark.parametrize("verb", ["stop", "detach"])
+@pytest.mark.parametrize("own", [False, True])
+async def test_linked_attempt_cannot_bypass_mcp_stop_guards(tmp_path: Path, verb: str, own: bool) -> None:
+    plane, pcm = _world(tmp_path)
+    _register_agent_chat(pcm)
+    _register_agent_chat(pcm, "target")
+    chat = "chat-agent" if own else "target"
+    task = _create(plane, title="Work already underway")
+    pcm.answer_in_chat(chat, "Continue")
+    linked = plane.task_link_chat(
+        _principal(), task["id"], expected_revision=task["revision"], chat_id=chat,
+    )["data"]
+    pcm.chats["target"].mode = "bypass"
+    with pytest.raises(ControlPlaneError) as refused:
+        await plane.task_attempt_action(_principal(), linked["attempt_id"], verb)
+    assert refused.value.code == ("self_stop_forbidden" if own else "mode_ceiling_refused")
+    assert not pcm.stop_awaited
+    assert _get_task(plane, task["id"])["attempt_state"] == "running"
+    await _end_turns(pcm)
+
+
+@pytest.mark.parametrize("action", ["delete", "retry"])
+async def test_delete_or_retry_frees_the_original_conversation(tmp_path: Path, action: str) -> None:
+    plane, pcm = _world(tmp_path)
+    _register_agent_chat(pcm)
+    task = _create(plane, title="Release this existing conversation")
+    linked = plane.task_link_chat(_principal(), task["id"], expected_revision=task["revision"])["data"]
+    attempt_id = linked["attempt_id"]
+    assert _attempt_store(plane).get(attempt_id).existing_chat
+    if action == "delete":
+        plane.workspace_task_delete("personal", task["id"], expected_revision=linked["revision"], actor="user")
+        await asyncio.gather(*plane._watchers)
+        assert not _starts(pcm)
+    else:
+        await _act(plane, attempt_id, "stop")
+        retried = await _act(plane, attempt_id, "retry")
+        assert retried["chat_id"] != "chat-agent"
+        await _end_turns(pcm)
+    assert not _attempt_store(plane).get(attempt_id).is_live
+    assert not pcm.chats["chat-agent"].helper
+    assert not pcm.stop_awaited
+
+
+@pytest.mark.parametrize("existing", [False, True])
+async def test_approval_never_archives_a_replacement_session(tmp_path: Path, existing: bool, monkeypatch) -> None:
+    from unittest.mock import AsyncMock
+
+    plane, pcm = _world(tmp_path)
+    archive = AsyncMock()
+    monkeypatch.setattr(pcm, "archive_chat", archive, raising=False)
+    task = _create(plane, title="Review before resetting the session")
+    if existing:
+        _register_agent_chat(pcm)
+        chat_id = "chat-agent"
+        plane.task_link_chat(_principal(), task["id"], expected_revision=task["revision"])
+        pcm.answer_in_chat(chat_id, "Go")
+    else:
+        chat_id = _delegate(plane, task)["chat_id"]
+    _agent_says_done(plane)
+    await _end_turns(pcm)
+    reviewed = _get_task(plane, task["id"])
+    pcm.chats[chat_id].helper = {}
+    done = plane.workspace_task_action(
+        "personal", "complete", task["id"], expected_revision=reviewed["revision"], actor="user",
+    )
+    await asyncio.gather(*plane._watchers)
+    assert done["status"] == "done"
+    archive.assert_not_awaited()
 
 
 async def test_an_unlinked_chat_still_cannot_add_a_note(tmp_path: Path) -> None:
