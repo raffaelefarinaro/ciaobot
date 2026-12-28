@@ -689,6 +689,10 @@ states and emitted actions.
 
 ### Native chat voice
 
+When the Mac bridge advertises `window.ciaoBackgroundVoice === true`, standalone **Dictate** adds `background: true` to `listen` alongside `continuous: true`. Standalone **Listen** adds `background: true` to each `speak` and, after the first chunk, `previousId` equal to the preceding native request ID. Omit `monitor`. Conversation requests never opt in. Only an existing standalone request can continue through blur, hiding or a history refresh; pane deactivation, navigation and `pagehide` still cancel it.
+
+The Mac overlay controls audio directly. Matching `ciao-voice` events `paused` and `resumed` update the controls. A click on **Resume** posts `{op: 'resume', id}` for that same recording. `finishDraft` commits dictation once as editable text, even when `final` arrives first or the page stays hidden. Hiding during a pending dictation Send also keeps a draft. Playback `stopped` clears the highlight and all unread chunks.
+
 On iOS, `window.ciaoBackgroundPlayback` lets native speech finish the current read while WebKit is suspended. `speak` carries the remaining chunks and optional phrase lists; `appendSpeech` adds a finalized reply tail to the current request. Native sends `chunk` at transitions and one `end`. Backgrounding revokes the microphone grant. Returning during playback keeps the controls attached; completion waits for a gesture before recording again.
 
 A progress update does not satisfy a manual voice turn. Preserve the pending answer during a same-chat history refresh. If the final answer arrives while hidden, read the unspoken portion once when the same chat is visible and ready. Skip, End and leaving the chat cancel that automatic read.

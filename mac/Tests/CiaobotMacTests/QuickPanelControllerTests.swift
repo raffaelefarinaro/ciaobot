@@ -100,7 +100,11 @@ private final class FakeQuickPanelPage: QuickPanelPage {
         log.events.append("page.notifyShown")
     }
 
-    func stopVoice() {
+    func hideVoice(lostFocus: Bool) {
+        if lostFocus {
+            log.events.append("page.backgroundVoice")
+            return
+        }
         stopVoiceCount += 1
         log.events.append("page.stopVoice")
     }
@@ -619,7 +623,7 @@ final class QuickPanelControllerTests: XCTestCase {
         XCTAssertEqual(observed, 1, "A plain created keeps the existing handoff")
     }
 
-    func testEveryHideStopsThePanelDictation() throws {
+    func testFocusLossBackgroundsDictationButExplicitCloseStopsIt() throws {
         let controller = makeController()
         controller.show()
         page.send(.hello(state: .ready))
@@ -628,13 +632,17 @@ final class QuickPanelControllerTests: XCTestCase {
         XCTAssertLessThan(try XCTUnwrap(index(of: "page.stopVoice")), try XCTUnwrap(index(of: "host.dismiss")))
         controller.show()
         host.onResignKey?()
+        XCTAssertNotNil(index(of: "page.backgroundVoice"))
+        XCTAssertEqual(page.stopVoiceCount, 1)
+        let shown = page.notifyCount
+        page.bridge.showSource()
+        XCTAssertTrue(controller.isVisible)
+        XCTAssertEqual(page.notifyCount, shown + 1)
+        page.send(.close)
         XCTAssertEqual(page.stopVoiceCount, 2)
         controller.show()
-        page.send(.close)
-        XCTAssertEqual(page.stopVoiceCount, 3)
-        controller.show()
         controller.toggle()
-        XCTAssertEqual(page.stopVoiceCount, 4)
+        XCTAssertEqual(page.stopVoiceCount, 3)
     }
 
     func testCreatedWhileHiddenIsIgnored() {

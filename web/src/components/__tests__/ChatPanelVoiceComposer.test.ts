@@ -165,6 +165,24 @@ afterEach(() => {
 })
 
 describe('ChatPanel voice composer', () => {
+  it('offers Resume and Stop together without recording visuals on a paused Mac', async () => {
+    vi.stubGlobal('ciaoBackgroundVoice', true)
+    const { wrapper } = await mountPanel()
+    await wrapper.get('[aria-label="Dictate"]').trigger('click')
+    const id = listenId()
+    window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id, type: 'paused' } }))
+    await nextTick()
+    expect(wrapper.find('.waves, .speech-caret, .dictate.recording').exists()).toBe(false)
+    expect(wrapper.find('[aria-label="Resume"]').exists()).toBe(true)
+    await wrapper.get('[aria-label="Stop dictation"]').trigger('click')
+    expect(postMessage).toHaveBeenLastCalledWith({ op: 'finish', id })
+    window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id, type: 'final', text: 'Draft' } }))
+    await nextTick()
+    expect(wrapper.get<HTMLTextAreaElement>('textarea.chat-input').element.value).toBe('Draft')
+    expect(send).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
   it('mounts native controls in the first composer render, before any lazy imports settle', async () => {
     const { wrapper } = await mountPanel(bar => {
       expect(bar.querySelector('[aria-label="Dictate"]')).not.toBeNull()

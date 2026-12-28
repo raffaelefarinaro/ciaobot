@@ -24,6 +24,20 @@ async function speak(type: string, text: string) {
 }
 afterEach(() => { vi.unstubAllGlobals(); postMessage.mockClear() })
 
+it.each(['input', 'textarea'])('can stop a paused Mac %s without resuming', async tag => {
+  vi.stubGlobal('ciaoBackgroundVoice', true)
+  const w = await field(tag)
+  await w.get('[aria-label="Dictate"]').trigger('click')
+  await speak('paused', '')
+  expect(w.find('.field-mic [aria-label="Resume"]').exists()).toBe(true)
+  expect(w.find('.recording, .waves, .speech-caret').exists()).toBe(false)
+  await w.get('[aria-label="Stop dictation"]').trigger('click')
+  expect(postMessage.mock.calls.map(([m]) => m.op)).toEqual(['listen', 'finish'])
+  await speak('final', 'lunch')
+  expect(w.vm.text).toBe('Before after lunch')
+  w.unmount()
+})
+
 it('leaves the original field alone in a browser', async () => {
   const w = await field('textarea', false)
   expect(w.find('button').exists()).toBe(false)
