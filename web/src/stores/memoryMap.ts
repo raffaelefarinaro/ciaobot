@@ -188,6 +188,7 @@ function matchesSearch(n: MemoryGraphNode, term: string): boolean {
 /** The memory page's sections, in sidebar order. */
 export const MEMORY_SECTIONS = ['map', 'categories', 'queue', 'unsure', 'skills', 'changes', 'care'] as const
 export type MemorySection = typeof MEMORY_SECTIONS[number]
+export type MapView = 'topics' | 'graph' | 'list'
 export function isMemorySection(value: unknown): value is MemorySection {
   return typeof value === 'string' && (MEMORY_SECTIONS as readonly string[]).includes(value)
 }
@@ -202,6 +203,7 @@ export const useMemoryMapStore = defineStore('memoryMap', () => {
   const edges = ref<MemoryGraphEdge[]>([])
   const loading = ref(false)
   const loadError = ref('')
+  const refreshFailed = ref(false)
   const search = ref('')
   const activeCats = reactive(new Set<string>())
   const selectedId = ref<string | null>(null)
@@ -229,15 +231,15 @@ export const useMemoryMapStore = defineStore('memoryMap', () => {
    * sidebar next to the workspace toggle, so this state is shared between
    * `ProjectSidebar` (the buttons) and `MemoryMapView` (the surfaces).
    */
-  const view = ref<'graph' | 'list' | 'page'>('graph')
+  const view = ref<MapView | 'page'>('topics')
   /**
-   * Which rendering the map surface uses. Graph and list are two drawings of
+   * Which rendering the map surface uses. Topics, Graph and List are views of
    * one thing — the same notes, the same workspace, the same filters — so the
    * sidebar offers `Memory | Review` and this choice lives in the map's own
    * toolbar beside the other view controls. Kept separate from `view` so
    * leaving Review returns to the drawing that was on screen before it.
    */
-  const mapView = ref<'graph' | 'list'>('graph')
+  const mapView = ref<MapView>('topics')
   /**
    * Which of the memory page's sections is on screen. The sidebar lists
    * them the way it lists Settings' tabs, and each one is a route
@@ -418,15 +420,17 @@ export const useMemoryMapStore = defineStore('memoryMap', () => {
    * and the detail panel has to show it. Leaving it out is how "the same graph"
    * would swallow a verification that just landed and leave the map calling a
    * note current while the note holds a fact it does not. */
-  function signatureOf(ns: { id: string; updated: string; degree: number; stale: boolean; entryCoverage?: MemoryGraphEntryCoverage | null }[], es: MemoryGraphEdge[]): string {
+  function signatureOf(ns: MemoryGraphNode[], es: MemoryGraphEdge[]): string {
     const nodePart = ns.map(n => {
       const cov = n.entryCoverage
       const covPart = cov
         ? `${cov.stale}/${cov.unverified}/${cov.uncovered}/${cov.fully_verified ? 1 : 0}/${cov.stale_entries.map(e => e.fact_id || e.identity).join(',')}`
         : '-'
-      return `${n.id}|${n.updated}|${n.degree}|${n.stale ? 1 : 0}|${covPart}`
-    }).join('\n')
-    return `${ns.length}:${es.length}\n${nodePart}`
+      return [n.id, n.title, n.type, n.tags, n.aliases, n.description, n.updated, n.degree, n.stale, covPart]
+    })
+    // Rewiring can leave every degree and the total link count unchanged.
+    // Compare endpoints too, or Topics can keep showing obsolete communities.
+    return JSON.stringify([nodePart, es])
   }
 
   function adopt(workspace: string, snap: GraphSnapshot) {
@@ -447,7 +451,9 @@ export const useMemoryMapStore = defineStore('memoryMap', () => {
   async function ensureGraph(workspace: string) {
     const cached = graphCache.get(workspace)
     if (cached && cached.nodes.length) {
-      if (loadedWorkspace.value !== workspace) adopt(workspace, cached)
+      // A pending foreground load for another workspace can still own the
+      // spinner even when the cached workspace is the last one we displayed.
+      if (loadedWorkspace.value !== workspace || loading.value) adopt(workspace, cached)
       void loadGraph(workspace, { background: true })
       return
     }
@@ -457,6 +463,7 @@ export const useMemoryMapStore = defineStore('memoryMap', () => {
   async function loadGraph(workspace: string, opts?: { background?: boolean }) {
     const background = opts?.background === true
     const seq = ++graphRequestSeq
+    refreshFailed.value = false
     if (!background) loading.value = true
     loadError.value = ''
     try {
@@ -526,7 +533,9 @@ export const useMemoryMapStore = defineStore('memoryMap', () => {
         // mostly new notes at random coordinates is not.
         warm: Boolean(previous?.warm) && carried >= incoming.length * 0.5,
       }
-      const hidden = background && loadedWorkspace.value === workspace
+      const refreshing = background && loadedWorkspace.value === workspace
+      const reviewOnly = refreshing && staleFilter.value
+      const hidden = refreshing
         ? categoryList.value.filter(c => !activeCats.has(c.key))
         : []
       graphCache.set(workspace, snap)
@@ -536,11 +545,14 @@ export const useMemoryMapStore = defineStore('memoryMap', () => {
       graphIsWarm.value = snap.warm
       resetCategories()
       for (const category of hidden) activeCats.delete(category.key)
+      if (reviewOnly && staleNotes.value.length) staleFilter.value = true
     } catch (err) {
       // A silent background refresh must not replace the graph on screen with
       // an error card; the data we are showing is still the data we had. Nor
       // may a superseded load report a failure for a scope nobody is on.
-      if (!background && seq === graphRequestSeq) {
+      if (background && seq === graphRequestSeq && loadedWorkspace.value === workspace) {
+        refreshFailed.value = true
+      } else if (!background && seq === graphRequestSeq) {
         loadError.value = err instanceof Error ? err.message : t('Failed to load the vault graph.')
       }
       return false
@@ -698,7 +710,7 @@ export const useMemoryMapStore = defineStore('memoryMap', () => {
   }
 
   return {
-    nodes, edges, loading, loadError, search, activeCats, selectedId, focusSignal, loadedWorkspace,
+    nodes, edges, loading, loadError, refreshFailed, search, activeCats, selectedId, focusSignal, loadedWorkspace,
     pendingFocus,
     hideOrphans, orphanFilter, view, mapView, section, setSection,
     nodesById, adjacency, categoryList, visibleNodes, visibleIds, visibleEdgeCount, mapUnlinkedCount,

@@ -21,12 +21,19 @@ function selectedIdFor(state: MapState): string | undefined {
 }
 
 type MapState =
+  | 'topics' | 'topics-loading' | 'topics-error' | 'shared-loading' | 'shared-error' | 'graph'
   | 'default' | 'shared' | 'unsure' | 'unsure-phone' | 'unsure-empty' | 'unsure-error' | 'unsure-many' | 'loading' | 'error'
   | 'skills' | 'skills-phone' | 'queue'
   | 'detail-stale' | 'detail-facts'
 
 const stateDescription: Record<MapState, string> = {
-  default: 'the store default section (the map): toolbar over the drawing',
+  default: 'the store default section and view: Map, opened on Topics',
+  topics: '835 local notes plus Engineering and Sales, with eight note citations',
+  'topics-loading': 'a held first read behind the Topics skeleton',
+  'topics-error': 'a failed first read in Topics',
+  'shared-loading': 'local topics while the shared scan is pending',
+  'shared-error': 'local topics after the shared scan fails',
+  graph: 'the graph toolbar and counts',
   shared: 'the local vault and three shared brains on one graph',
   unsure: 'the Unsure queue: thirteen lines, one approved, the first open in full, with the rail windows',
   'unsure-phone': 'the Unsure queue in a 390px pane: one card at a time with the buttons under it',
@@ -45,7 +52,8 @@ const stateDescription: Record<MapState, string> = {
 function mountState(host: HTMLElement, state: MapState) {
   return mountMapFixture(host, MemoryMapView, {
     section: state === 'queue' ? 'queue' : state.startsWith('unsure') ? 'unsure' : state.startsWith('skills') ? 'skills' : undefined,
-    view: state === 'default' || state === 'queue' || state.startsWith('unsure') || state.startsWith('skills') ? undefined : 'graph',
+    view: state.startsWith('topics') || state.startsWith('shared-') ? 'topics'
+      : ['graph', 'shared', 'loading', 'error', 'detail-stale', 'detail-facts'].includes(state) ? 'graph' : undefined,
     selectedId: selectedIdFor(state),
   })
 }
@@ -69,7 +77,8 @@ function renderState(state: MapState, paneWidth?: number) {
           style: {
             container: 'chat-pane / inline-size',
             maxWidth: paneWidth === undefined ? undefined : `${paneWidth}px`,
-            height: state === 'shared' ? 'calc(100dvh - 108px)' : undefined,
+            height: state === 'queue' || state.startsWith('skills') || state.startsWith('unsure')
+              ? undefined : 'calc(100dvh - 108px)',
           },
         }),
         h('p', { role: 'status' }, `Fixture requests: ${fixture.value?.boundary.requests.length ?? 0}. Violations: ${fixture.value?.boundary.violations.length ?? 0}.`),
@@ -117,8 +126,13 @@ async function assertToolbarGeometry(canvas: PlayCanvas, wrapped = false) {
   const statsBox = stats.getBoundingClientRect()
   const toolbarStyle = getComputedStyle(toolbar)
   expect(Math.abs(trackBox.height - filterBox.height), 'control heights').toBeLessThanOrEqual(0.5)
-  expect(Math.abs(trackBox.top - filterBox.top), 'control alignment').toBeLessThanOrEqual(0.5)
-  expect(Math.abs(filterBox.left - trackBox.right - parseFloat(toolbarStyle.columnGap)), 'gap between controls').toBeLessThanOrEqual(0.5)
+  if (wrapped && filterBox.top >= trackBox.bottom) {
+    expect(Math.abs(trackBox.left - filterBox.left), 'stacked filter alignment').toBeLessThanOrEqual(0.5)
+    expect(Math.abs(filterBox.top - trackBox.bottom - parseFloat(toolbarStyle.rowGap)), 'gap above filter').toBeLessThanOrEqual(0.5)
+  } else {
+    expect(Math.abs(trackBox.top - filterBox.top), 'control alignment').toBeLessThanOrEqual(0.5)
+    expect(Math.abs(filterBox.left - trackBox.right - parseFloat(toolbarStyle.columnGap)), 'gap between controls').toBeLessThanOrEqual(0.5)
+  }
   const radius = getComputedStyle(track).borderTopLeftRadius
   expect(getComputedStyle(filter).borderTopLeftRadius, 'filter radius').toBe(radius)
   expect(getComputedStyle(checked).borderTopLeftRadius, 'unchecked chip radius').toBe(radius)
@@ -142,20 +156,103 @@ async function assertToolbarGeometry(canvas: PlayCanvas, wrapped = false) {
   expect(Math.abs((toolbarBox.right - statsBox.right) - (trackBox.left - toolbarBox.left)), 'symmetric page gutters').toBeLessThanOrEqual(0.5)
   expect(stats.scrollWidth).toBeLessThanOrEqual(stats.clientWidth + 1)
   if (wrapped) {
-    expect(Math.abs(statsBox.top - trackBox.bottom - parseFloat(toolbarStyle.rowGap)), 'gap below the controls').toBeLessThanOrEqual(0.5)
+    expect(Math.abs(statsBox.top - filterBox.bottom - parseFloat(toolbarStyle.rowGap)), 'gap below the controls').toBeLessThanOrEqual(0.5)
     expect(Math.abs(statsBox.left - trackBox.left), 'left alignment after wrapping').toBeLessThanOrEqual(0.5)
   }
 }
 
-// The store's default section is the map: toolbar over the drawing.
+// Leave both view fields unseeded to exercise the store's initial selection.
 export const Default: Story = {
   parameters: { fixture: { routes: mapRoutes({ graph: 'loaded' }) } },
   render: () => renderState('default'),
-  play: async ({ canvas }) => {
-    await waitFor(() => expect(canvas.getByRole('group', { name: 'View' })).toBeTruthy())
+  play: async ({ canvas, userEvent }) => {
+    const track = await canvas.findByRole('group', { name: 'View' })
+    const buttons = [...track.querySelectorAll('button')]
+    expect(buttons.map(button => button.textContent?.trim())).toEqual(['Topics', 'Graph', 'List'])
+    expect(buttons[0]).toHaveAttribute('aria-pressed', 'true')
+    expect(await canvas.findByRole('region', { name: 'Topics' })).toBeVisible()
     expect(canvas.getByText('Memory · Map')).toBeTruthy()
     expect(canvas.queryByRole('complementary', { name: 'Always loaded' })).toBeNull()
+    await userEvent.click(buttons[1])
     await assertToolbarGeometry(canvas)
+    await userEvent.click(buttons[2])
+    expect(await canvas.findByRole('table')).toBeVisible()
+    await userEvent.click(buttons[0])
+    expect(await canvas.findByRole('region', { name: 'Topics' })).toBeVisible()
+    await assertSettled(canvas)
+  },
+}
+
+const demoParameters = { fixture: { routes: mapRoutes({ graph: 'loaded', topics: true }) } }
+const checkTopics: NonNullable<Story['play']> = async ({ canvas }) => {
+  expect(await canvas.findByRole('button', { name: 'Connections only' })).toBeEnabled()
+  expect(canvas.getByRole('checkbox', { name: 'Journals' })).not.toBeChecked()
+  expect(canvas.getByRole('searchbox', { name: 'Search notes and topics' })).toBeVisible()
+  await assertSettled(canvas)
+}
+
+export const Topics: Story = {
+  parameters: demoParameters, render: () => renderState('topics'), play: checkTopics,
+}
+export const TopicsPhone: Story = {
+  parameters: demoParameters, render: () => renderState('topics', 390), play: checkTopics,
+}
+export const TopicCitations: Story = {
+  parameters: demoParameters, render: () => renderState('topics'),
+  play: async ({ canvas, userEvent }) => {
+    await userEvent.click(await canvas.findByRole('button', { name: 'Connections only' }))
+    expect(await canvas.findByText('Note citations · 8')).toBeVisible()
+    expect(canvas.getByRole('button', { name: /Demo guide.*Sales/ })).toBeVisible()
+    expect(canvas.getByRole('button', { name: /Migration guide.*Engineering/ })).toBeVisible()
+    await assertSettled(canvas)
+  },
+}
+
+const checkTopicsLoading: NonNullable<Story['play']> = async ({ canvas }) => {
+  const skeleton = await canvas.findByRole('status', { name: 'Loading vault graph' })
+  expect(skeleton.querySelectorAll('.controls')).toHaveLength(2)
+  expect(skeleton.querySelectorAll('.territory .sk-dot')).toHaveLength(6)
+  expect(canvas.queryByRole('group', { name: 'View' })).toBeNull()
+  await assertSettled(canvas)
+}
+export const TopicsLoading: Story = {
+  parameters: { fixture: { routes: mapRoutes({ graph: 'held' }) } },
+  render: () => renderState('topics-loading'), play: checkTopicsLoading,
+}
+export const TopicsLoadingPhone: Story = {
+  parameters: { fixture: { routes: mapRoutes({ graph: 'held' }) } },
+  render: () => renderState('topics-loading', 390), play: checkTopicsLoading,
+}
+const checkTopicsError: NonNullable<Story['play']> = async ({ canvas }) => {
+  expect(await canvas.findByRole('alert')).toHaveTextContent('Synthetic vault graph unavailable')
+  expect(canvas.getByRole('button', { name: 'Retry' })).toBeEnabled()
+  expect(canvas.queryByRole('region', { name: 'Topics' })).toBeNull()
+  await assertSettled(canvas)
+}
+export const TopicsError: Story = {
+  parameters: { fixture: { routes: mapRoutes({ graph: 'error' }) } },
+  render: () => renderState('topics-error'), play: checkTopicsError,
+}
+export const TopicsErrorPhone: Story = {
+  parameters: { fixture: { routes: mapRoutes({ graph: 'error' }) } },
+  render: () => renderState('topics-error', 390), play: checkTopicsError,
+}
+export const SharedLoading: Story = {
+  parameters: { fixture: { routes: mapRoutes({ graph: 'loaded', topics: true, sharedMode: 'held' }) } },
+  render: () => renderState('shared-loading'),
+  play: async ({ canvas }) => {
+    expect(await canvas.findByText('Loading shared brains…')).toBeVisible()
+    expect(await canvas.findByRole('region', { name: 'Topics' })).toBeVisible()
+    await assertSettled(canvas)
+  },
+}
+export const SharedError: Story = {
+  parameters: { fixture: { routes: mapRoutes({ graph: 'loaded', topics: true, sharedMode: 'error' }) } },
+  render: () => renderState('shared-error'),
+  play: async ({ canvas }) => {
+    expect(await canvas.findByText('Could not load shared brains.')).toBeVisible()
+    expect(canvas.getByRole('button', { name: 'Retry' })).toBeEnabled()
+    expect(await canvas.findByRole('region', { name: 'Topics' })).toBeVisible()
     await assertSettled(canvas)
   },
 }
@@ -163,7 +260,7 @@ export const Default: Story = {
 // A narrow pane moves the counts to a separate row without changing the gutters.
 export const ToolbarNarrow: Story = {
   parameters: { fixture: { routes: mapRoutes({ graph: 'loaded' }) } },
-  render: () => renderState('default', 720),
+  render: () => renderState('graph', 720),
   play: async ({ canvas }) => {
     await assertToolbarGeometry(canvas, true)
     await assertSettled(canvas)
@@ -173,7 +270,7 @@ export const ToolbarNarrow: Story = {
 // A phone-width pane can wrap individual counts onto additional rows.
 export const ToolbarPhone: Story = {
   parameters: { fixture: { routes: mapRoutes({ graph: 'loaded' }) } },
-  render: () => renderState('default', 390),
+  render: () => renderState('graph', 390),
   play: async ({ canvas }) => {
     await assertToolbarGeometry(canvas, true)
     await assertSettled(canvas)

@@ -120,7 +120,8 @@ describe('MemoryMapView keyboard and touch access', () => {
     })
     const wrapper = await mountView()
     await nextTick()
-    const skeleton = wrapper.get('.skeleton.skeleton--graph')
+    const skeleton = wrapper.get('.skeleton.skeleton--custom')
+    expect(skeleton.find('.graph .clusters').exists()).toBe(true)
     expect(skeleton.attributes('role')).toBe('status')
     expect(skeleton.attributes('aria-label')).toBe('Loading vault graph')
     expect(wrapper.find('.mm-canvas-wrap').exists()).toBe(false)
@@ -138,9 +139,10 @@ describe('MemoryMapView keyboard and touch access', () => {
     })
     const wrapper = await mountView()
     await flushPromises()
-    expect(wrapper.find('.mm-canvas-wrap').exists()).toBe(true)
+    expect(wrapper.findComponent({ name: 'MemoryTopicExplorer' }).exists()).toBe(true)
+    expect(wrapper.find('.mm-canvas-wrap').exists()).toBe(false)
     expect(apiGet).toHaveBeenCalledWith('/api/vault/shared-brain-graph?workspace=personal', expect.any(AbortSignal))
-    expect(wrapper.get('[aria-label="View"]').findAll('button').map(button => button.text())).toEqual(['Graph', 'List'])
+    expect(wrapper.get('[aria-label="View"]').findAll('button').map(button => button.text())).toEqual(['Topics', 'Graph', 'List'])
     expect(wrapper.find('.mm-brain-notice').exists()).toBe(false)
     wrapper.unmount()
   })
@@ -239,7 +241,44 @@ describe('MemoryMapView keyboard and touch access', () => {
     }
   }
 
+  it('opens Topics with real citations only and uses the read-only shared inspector', async () => {
+    apiGet.mockImplementation(async (url: string) => url.includes('shared-brain-graph') ? sharedPayload() : graphPayload())
+    const wrapper = await mountView()
+    await flushPromises()
+    const explorer = wrapper.getComponent({ name: 'MemoryTopicExplorer' })
+    expect(explorer.props('citations')).toEqual(sharedPayload().citations.slice(0, 2))
+    expect(explorer.props('brains')).toHaveLength(4)
+    explorer.vm.$emit('open', 'studio-note')
+    await nextTick()
+    expect(useMemoryMapStore().selectedId).toBe('studio-note')
+    expect(wrapper.text()).toContain('Read-only')
+    expect(wrapper.findComponent(PinnedFilePanelStub).exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('retries a failed scan, distinguishes filtering from empty, and restores all topics', async () => {
+    apiGet.mockImplementation(async (url: string) => {
+      if (url.includes('shared-brain-graph')) return { workspace: 'personal', brains: [], citations: [], connections: [] }
+      throw new Error('offline')
+    })
+    const wrapper = await mountView()
+    await flushPromises()
+    expect(wrapper.get('.mm-empty').text()).toContain('offline')
+    apiGet.mockResolvedValueOnce(graphPayload())
+    await wrapper.get('.mm-empty button').trigger('click')
+    await flushPromises()
+    const mm = useMemoryMapStore()
+    mm.search = 'no-match'
+    await nextTick()
+    expect(wrapper.get('.mm-empty').text()).toContain('No notes match')
+    await wrapper.get('.mm-empty button').trigger('click')
+    expect(mm.visibleNodes).toHaveLength(2)
+    expect(wrapper.findComponent({ name: 'MemoryTopicExplorer' }).exists()).toBe(true)
+    wrapper.unmount()
+  })
+
   it('mounts all sources on the same canvas and lists only note-level relationships', async () => {
+    useMemoryMapStore().mapView = 'graph'
     apiGet.mockImplementation((url: string) => Promise.resolve(url.includes('/api/vault/shared-brain-graph') ? sharedPayload() : graphPayload()))
     const wrapper = await mountView()
     await flushPromises()
@@ -249,7 +288,7 @@ describe('MemoryMapView keyboard and touch access', () => {
     expect(wrapper.get('.mm-canvas-note').text()).toContain('Note citation')
     expect(wrapper.find('select[aria-label*="Citation"]').exists()).toBe(false)
 
-    await wrapper.get('[aria-label="View"] button:nth-child(2)').trigger('click')
+    await wrapper.get('[aria-label="View"] button:last-child').trigger('click')
     const details = wrapper.get<HTMLDetailsElement>('.mm-map-relationships')
     details.element.open = true
     await details.trigger('toggle')
@@ -299,7 +338,7 @@ describe('MemoryMapView keyboard and touch access', () => {
     finishPersonal(sharedPayload())
     await flushPromises()
     expect(apiGet).toHaveBeenCalledWith('/api/vault/shared-brain-graph?workspace=other', expect.any(AbortSignal))
-    expect(wrapper.get('.mm-canvas-note').text()).not.toContain('Note citation')
+    expect(wrapper.findComponent({ name: 'MemoryTopicExplorer' }).props('citations')).toEqual([])
     expect(useMemoryMapStore().visibleSharedNodes).toEqual([])
     wrapper.unmount()
   })
@@ -432,6 +471,7 @@ describe('MemoryMapView keyboard and touch access', () => {
   })
 
   it('restores an attached graph before consuming same-route file focus from List', async () => {
+    useMemoryMapStore().mapView = 'graph'
     HTMLCanvasElement.prototype.getContext = vi.fn(() => ({})) as never
     const wrapper = await mountView()
     await flushPromises()
@@ -471,6 +511,7 @@ describe('MemoryMapView keyboard and touch access', () => {
    * zero-sized canvas, so it stays at the origin with DEFAULT_SCALE (0.55); a
    * node at world (x, 0) therefore lands at screen x * 0.55. */
   async function mountGraph() {
+    useMemoryMapStore().mapView = 'graph'
     const wrapper = await mountView()
     await flushPromises()
     const mm = useMemoryMapStore()
@@ -1108,6 +1149,7 @@ describe('MemoryMapView sections', () => {
 describe('MemoryMapView stale notes', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
+    useMemoryMapStore().mapView = 'graph'
     apiGet.mockReset()
     apiGet.mockImplementation((url: string) => {
       if (url.includes('/api/vault/graph')) return Promise.resolve(staleNotePayload())
