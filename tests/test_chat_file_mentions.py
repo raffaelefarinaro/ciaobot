@@ -375,18 +375,58 @@ def test_a_custom_runtime_folder_and_network_mounts_never_link(tmp_path, monkeyp
     config.state_path = _write(tmp_path / "engine-state" / "state.json", "{}")
     manager = _manager(config)
     chat = _chat(manager, "work")
-    resolved: list[str] = []
-    real = Path.resolve
+    client = _client(manager, config)
+    runtime = config.state_path.parent
+    spellings = [str(config.state_path)]
+    # A case-insensitive disk and the macOS data volume both offer other names for one folder.
+    for other in (runtime.with_name("ENGINE-state"), Path(f"/System/Volumes/Data{runtime.resolve()}")):
+        if other.exists():
+            spellings.append(str(other / "state.json"))
+    assert _results(_post(client, chat.chat_id, spellings)) == [None] * len(spellings)
 
-    def resolve(self, strict=False):
-        resolved.append(str(self))
-        return real(self, strict=strict)
+    share = tmp_path / "share"
+    share.symlink_to("/net/evil.example")
+    alias = tmp_path / "alias"
+    alias.symlink_to("share")
+    looked_up: list[str] = []
+    real = os.lstat
 
-    monkeypatch.setattr(Path, "resolve", resolve)
-    assert _results(_post(_client(manager, config), chat.chat_id, [
-        str(config.state_path), "/net/evil.example/a.md", "/Network/Servers/evil.example/a.md",
-    ])) == [None] * 3
-    assert not [path for path in resolved if "evil.example" in path]
+    def lstat(path, *args, **kwargs):
+        looked_up.append(os.fspath(path))
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "lstat", lstat)
+    monkeypatch.setattr(Path, "lstat", lambda self: lstat(self))
+    up = "../" * 40
+    paths = [
+        "/net/evil.example/a.md", "/Network/Servers/evil.example/a.md", "/NET/evil.example/a.md",
+        "/../net/evil.example/a.md", f"{tmp_path}/{up}net/evil.example/a.md", f"~/{up}net/evil.example/a.md",
+        "/System/Volumes/Data/net/evil.example/a.md", "/.nofollow/net/evil.example/a.md",
+        str(share / "a.md"), str(alias / "a.md"), f"{up}net/evil.example/a.md",
+    ]
+    assert _results(_post(client, chat.chat_id, paths)) == [None] * len(paths)
+    assert looked_up
+    reached = [path for path in looked_up if "evil.example" in path or Path(path).name.casefold() in {"net", "network", ".nofollow"}]
+    assert reached == []
+
+
+def test_symlinks_resolve_as_the_system_does(tmp_path):
+    real = _write(tmp_path / "docs" / "deep" / "a.md")
+    (tmp_path / "abs").symlink_to(tmp_path / "docs")
+    (tmp_path / "docs" / "rel").symlink_to("deep/../deep")
+    (tmp_path / "loop").symlink_to("loop")
+    for spelling in (real, tmp_path / "abs" / "rel" / "a.md", tmp_path / "abs" / "deep" / ".." / ".." / "docs" / "rel" / "a.md"):
+        assert routes_api._resolve_mention_path(spelling) == spelling.resolve(strict=True) == real.resolve()
+    assert routes_api._resolve_mention_path(tmp_path / "loop" / "a.md") is None
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads every file")
+def test_a_file_the_viewer_cannot_read_never_links(tmp_path):
+    config = _per_root_config(tmp_path)
+    locked = _write(tmp_path / "shots" / "locked.md")
+    locked.chmod(0)
+    manager = _manager(config)
+    assert _results(_post(_client(manager, config), _chat(manager, "work").chat_id, [str(locked)])) == [None]
 
 
 def test_line_suffix_and_file_type_size_rules(tmp_path):

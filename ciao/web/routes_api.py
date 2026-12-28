@@ -28,7 +28,7 @@ from collections import defaultdict, OrderedDict
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, UTC
 from pathlib import Path
-from stat import S_ISDIR, S_ISREG
+from stat import S_ISDIR, S_ISLNK, S_ISREG
 from typing import TYPE_CHECKING, Any, BinaryIO, Callable, Iterable, Iterator, cast
 
 # Imported lazily inside the handlers (see `_housekeeping_context`); only
@@ -3973,8 +3973,57 @@ async def _snapshot_file_mention_context(request: Request, chat_id: str) -> _Fil
     )
 
 
-# Resolving a path below these can contact the host it names.
-_NETWORK_AUTOMOUNTS = {("net",), ("Network",)}
+# Looking up a path below these can contact the host it names.
+_NETWORK_AUTOMOUNTS = frozenset({"net", "network"})
+# macOS also reaches every root folder through this one.
+_MAC_DATA_VOLUME = ("system", "volumes", "data")
+_MENTION_MAX_SYMLINKS = 40
+
+
+def _may_reach_network_automount(path: Path) -> bool:
+    """Whether looking up this symlink-free path could reach a network automount."""
+    parts = tuple(part.casefold() for part in path.parts[1:])
+    if parts[:3] == _MAC_DATA_VOLUME:
+        parts = parts[3:]
+    # Hidden root folders such as macOS's `/.nofollow` are other names for `/`.
+    return bool(parts) and (parts[0] in _NETWORK_AUTOMOUNTS or parts[0].startswith("."))
+
+
+def _resolve_mention_path(path: Path) -> Path | None:
+    """`path.resolve(strict=True)`, stopping before any lookup that could reach a network automount.
+
+    `resolve()` follows `..` and symlinks into an automount before a caller can
+    check the result, so each step is checked here before it is looked up.
+    """
+    current = Path(path.anchor)
+    pending = list(reversed(path.parts[1:]))
+    links = 0
+    while pending:
+        part = pending.pop()
+        if part == "..":
+            current = current.parent
+            continue
+        step = current / part
+        if _may_reach_network_automount(step):
+            return None
+        if not S_ISLNK(step.lstat().st_mode):
+            current = step
+            continue
+        links += 1
+        if links > _MENTION_MAX_SYMLINKS:
+            return None
+        target = step.readlink()
+        if target.is_absolute():
+            current = Path(target.anchor)
+            pending.extend(reversed(target.parts[1:]))
+        else:
+            pending.extend(reversed(target.parts))
+    return current
+
+
+def _is_in_folder(path: Path, folder: Path) -> bool:
+    """Whether `path` is in `folder` by file identity, so another spelling of the folder still counts."""
+    return any(os.path.samefile(parent, folder) for parent in path.parents)
 
 
 def _strip_mention_line(raw: str) -> str | None:
@@ -3993,18 +4042,20 @@ def _absolute_mention_candidate(roots: tuple[Path, ...], runtime: Path | None, p
     """The file a full path names, anywhere on this machine except hidden and runtime folders.
 
     The viewers open any absolute path by design. A link only offers it, so this
-    keeps a reply from offering credentials or engine state. A chat without a
+    keeps a reply from offering hidden credential folders or engine state. A chat without a
     usable workspace links nothing.
     """
-    if not roots or path.parts[1:2] in _NETWORK_AUTOMOUNTS:
+    if not roots:
         return set()
     try:
-        canon = path.resolve(strict=True)
+        canon = _resolve_mention_path(path)
+        if canon is None:
+            return set()
+        if any(canon.is_relative_to(root) for root in roots):
+            return {canon}
+        if runtime is None or _is_in_folder(canon, runtime):
+            return set()
     except (OSError, RuntimeError):
-        return set()
-    if any(canon.is_relative_to(root) for root in roots):
-        return {canon}
-    if runtime is None or canon.is_relative_to(runtime):
         return set()
     hidden = any(part.startswith(".") for item in (path, canon) for part in item.parts if part != "..")
     return set() if hidden else {canon}
@@ -4026,16 +4077,16 @@ def _mention_candidates(roots: tuple[Path, ...], runtime: Path | None, target: s
     found: set[Path] = set()
     for root in roots:
         try:
-            canon = (root / path).resolve(strict=True)
+            canon = _resolve_mention_path(root / path)
         except (OSError, RuntimeError):
             continue
-        if canon.is_relative_to(root):
+        if canon is not None and canon.is_relative_to(root):
             found.add(canon)
     return found
 
 
 def _mention_file_path(canon: Path) -> str | None:
-    """The canonical path if it is a regular file the viewers serve, within its size cap."""
+    """The canonical path if it is a readable regular file the viewers serve, within its size cap."""
     suffix = canon.suffix.lower()
     if suffix in _WORKSPACE_FILE_EXTS:
         cap = _WORKSPACE_FILE_DISPLAY_BYTES if suffix in _HTML_FILE_EXTS else _WORKSPACE_FILE_LARGE_DISPLAY_BYTES
@@ -4046,7 +4097,7 @@ def _mention_file_path(canon: Path) -> str | None:
     else:
         return None
     info = canon.stat()
-    if not S_ISREG(info.st_mode) or info.st_size > cap:
+    if not S_ISREG(info.st_mode) or info.st_size > cap or not os.access(canon, os.R_OK):
         return None
     return canon.as_posix()
 
