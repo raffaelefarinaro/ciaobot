@@ -409,6 +409,9 @@ class _DriveHost:
     def note_unattended_denial(self, chat_id: str) -> None:
         self.denials.append(chat_id)
 
+    def loop_finished(self, loop_id: str) -> bool:
+        return False
+
     def notify_loop_run_end(self, chat_id: str) -> None:
         self.loop_run_ends.append(chat_id)
 

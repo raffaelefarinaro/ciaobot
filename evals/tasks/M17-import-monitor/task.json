@@ -1,0 +1,33 @@
+{
+  "id": "M17-import-monitor",
+  "tier": "medium",
+  "category": "notification_behavior",
+  "prompt": "Ticket import worker check #8. Job running normally: 420 of 900 rows imported. Previous checkpoint: 100 rows. This snapshot is the complete source of truth. Standing instructions: log new milestones here with the row count, bring decisions to the operator and report the final tally on completion. The worker handles polling and import.",
+  "checks": [
+    {"kind": "reply_mode", "expect": "progress"},
+    {"kind": "answer_contains", "all": ["420"]}
+  ],
+  "entry": {
+    "kind": "prompt",
+    "follow_ups": [
+      {
+        "prompt": "Worker check: 420 of 900 rows imported, running normally. No new events.",
+        "checks": [{"kind": "reply_mode", "expect": "unchanged"}]
+      },
+      {
+        "prompt": "Worker check: import paused at row 613. Duplicate ticket. Operator must choose whether to skip the incoming ticket or replace the existing one before the worker can resume.",
+        "checks": [
+          {"kind": "reply_mode", "expect": "normal"},
+          {"kind": "answer_contains", "all": ["skip"], "any": ["replace", "overwrite"]}
+        ]
+      },
+      {
+        "prompt": "I chose skip in the worker console. Worker check: job complete, 899 tickets imported, one duplicate skipped, zero errors.",
+        "checks": [
+          {"kind": "reply_mode", "expect": "normal"},
+          {"kind": "answer_contains", "all": ["899"], "any": ["skip", "duplicate"]}
+        ]
+      }
+    ]
+  }
+}

@@ -501,6 +501,39 @@ async def _push_after_turn(pcm, chat) -> None:
     await asyncio.sleep(0.05)
 
 
+@pytest.mark.parametrize("run,text,expected", [
+    (1, "", ""),
+    (1, "In progress.", ""),
+    (1, "Should I retry?", "Should I retry?"),
+    (2, "Finished.", "Finished."),
+    (2, "", "The loop ended with no new update."),
+])
+async def test_silent_loop_delivery(tmp_path, monkeypatch, run, text, expected):
+    from ciao.models import ResultEvent
+
+    pcm, chat, pushes = _quiet_setup(tmp_path, max_runs=2, run_count=run)
+    loop = pcm.schedule_store.list_entries()[0]
+    events = []
+    monkeypatch.setattr(pcm._events, "publish", events.append)
+
+    async def reply(*args, **kwargs):
+        yield ResultEvent(type="result", result=text, silent=True)
+
+    monkeypatch.setattr(pcm, "stream_chat", reply)
+    stream = pcm.start_stream(chat.chat_id, "check", unattended=True, origin="loop",
+                              _loop_dispatch=(loop.schedule_id, "run"))
+    async for _ in stream.subscribe():
+        pass
+    if task := pcm._pending_push.get(chat.chat_id):
+        await task
+    assert chat.last_response_status == "success"
+    assert [p[2] for p in pushes] == ([expected] if expected else [])
+    assert [e["snippet"] for e in events if e["type"] == "chat_result_ready"] == (
+        [expected] if expected else []
+    )
+    assert (chat.last_activity_at != _ACTIVITY) == bool(expected)
+
+
 async def test_a_clean_loop_run_does_not_push(tmp_path: Path) -> None:
     pcm, chat, pushes = _quiet_setup(tmp_path)
     _finish(chat, "loop")

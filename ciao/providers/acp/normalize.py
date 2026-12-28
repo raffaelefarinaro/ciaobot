@@ -152,6 +152,9 @@ def _canonical_value(value: Any) -> Any:
     return value
 
 
+_SILENT = "[silent]"
+
+
 @dataclass(slots=True)
 class TurnText:
     """Top-level text of one turn.
@@ -164,20 +167,54 @@ class TurnText:
     _split: bool = False
     _seen_tools: set[str] = field(default_factory=set)
 
-    def feed(self, event: StreamEvent) -> None:
+    _prefix: str = ""
+    silent: bool = False
+
+    def feed(self, event: StreamEvent) -> list[StreamEvent]:
+        """Return only displayable events, holding a possible prefix until its boundary."""
+        if isinstance(event, (AssistantTextDelta, ToolUseEvent)) and event.parent_tool_use_id is not None:
+            return [event]
         if isinstance(event, AssistantTextDelta):
-            if event.parent_tool_use_id is None:
-                self._segments[-1] += event.text
+            chunk = event.text
+            if not self._segments[-1]:
+                if self.silent:
+                    chunk = chunk.lstrip()
+                else:
+                    chunk = self._prefix + chunk
+                    candidate = chunk.lstrip()
+                    if _SILENT.startswith(candidate):
+                        self._prefix = chunk
+                        return []
+                    self._prefix = ""
+                    if candidate.startswith(_SILENT) and candidate[len(_SILENT)].isspace():
+                        self.silent = True
+                        chunk = candidate[len(_SILENT):].lstrip()
+            if not chunk:
+                return []
+            self._segments[-1] += chunk
+            event.text = chunk
         elif isinstance(event, ToolUseEvent) and event.type == "tool_use":
-            if event.parent_tool_use_id is not None:
-                return
             # A refresh re-announces a call already seen: it does not split the text.
             if event.tool_use_id is not None:
                 if event.tool_use_id in self._seen_tools:
-                    return
+                    return [event]
                 self._seen_tools.add(event.tool_use_id)
+            pending = self.finish()
+            self.silent = False
             self._split = True
             self._segments.append("")
+            return [*pending, event]
+        return [event]
+
+    def finish(self) -> list[AssistantTextDelta]:
+        """An exact marker at segment end is silent; shorter prefixes are literal."""
+        prefix, self._prefix = self._prefix, ""
+        if prefix.lstrip() == _SILENT:
+            self.silent = True
+        elif prefix:
+            self._segments[-1] += prefix
+            return [AssistantTextDelta(type="text", text=prefix)]
+        return []
 
     @property
     def result(self) -> str:
@@ -1371,6 +1408,7 @@ def result_event(
     origin: str = "",
 ) -> ResultEvent:
     """The terminal event for one ``session/prompt`` response."""
+    text.finish()
     is_error, stopped = True, False
     if stop_reason == "end_turn":
         is_error, body = False, text.result
@@ -1397,4 +1435,5 @@ def result_event(
         stopped=stopped,
         origin=origin,
         final_text=text.final_text,
+        silent=text.silent and stop_reason == "end_turn",
     )
