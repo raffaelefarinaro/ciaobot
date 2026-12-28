@@ -140,6 +140,7 @@ class _Session:
     execution_active: bool = False
     unattended: bool = True
     note_generation: int = 0
+    on_artifact: Callable[[str, str, str], None] | None = field(default=None, repr=False)
 
 
 class AgentSessionRegistry:
@@ -436,6 +437,22 @@ class AgentSessionRegistry:
             item = self._by_token.get(token)
             return bool(item and item.expires_at > int(time.time())
                         and item.execution_active)
+
+    def watch_artifacts(self, token: str, callback: Callable[[str, str, str], None]) -> None:
+        """Subscribe only the owning execution, never the process's reusable credential."""
+        with self._lock:
+            if self.execution_active(token):
+                self._by_token[token].on_artifact = callback
+
+    def artifact_saved(self, token: str, key: str, title: str, action: str) -> None:
+        with self._lock:
+            callback = self._by_token[token].on_artifact if self.execution_active(token) else None
+        if callback is not None:
+            try:
+                callback(key, title, action)
+            except Exception:
+                # A display failure must not turn a committed save into a retry.
+                logger.exception("Could not publish the managed artifact card")
 
     def _current_execution(self, token: str, principal: AgentPrincipal, *, unattended: bool) -> bool:
         with self._lock:
@@ -2370,6 +2387,12 @@ class CiaoMcpService:
                             error.get("retryable") is True,
                         )}
                     return {"ok": False, "error": safe_mcp_error("internal_error")}
+                if name in {"artifact_create", "artifact_publish"} and value.get("ok") is True:
+                    assert access is not None
+                    data = value["data"]
+                    self.registry.artifact_saved(
+                        access.token, data["id"], data["title"], "created" if name == "artifact_create" else "edited",
+                    )
                 return value
             return {"ok": True, "data": value}
         except ControlPlaneError as exc:
