@@ -840,6 +840,9 @@ describe('ChatLayout', () => {
       const dialog = wrapper.getComponent({ name: 'ChatSearchDialog' })
       expect(dialog.props('open')).toBe(true)
       expect(dialog.props('rows').some((row: { id: string }) => row.id === 'newChat')).toBe(true)
+      // Go to mirrors the sidebar's pages, in the sidebar's order (ProjectSidebar.test pins the same list).
+      const pages = dialog.props('rows').map((row: { id: string }) => row.id).filter((id: string) => id.startsWith('/'))
+      expect(pages).toEqual(['/', '/schedules', '/memory', '/tasks', '/artifacts', '/stats', '/settings'])
       const signals = useTaskSignalsStore()
       signals.loadedWorkspace = 'another-workspace'
       signals.tasks = [{ id: 'invoice', title: 'Pay invoice' }] as typeof signals.tasks

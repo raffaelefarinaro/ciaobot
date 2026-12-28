@@ -1765,7 +1765,8 @@ const commands = computed(() => {
   add('toggleSidebar', 'Show or hide sidebar', 'View', () => { sidebarCollapsed.value = !sidebarCollapsed.value }, 'toggleSidebar')
   add('fontIncrease', 'Increase font size', 'View', () => fontScale.adjust(FONT_SCALE_STEP), 'fontIncrease')
   add('fontDecrease', 'Decrease font size', 'View', () => fontScale.adjust(-FONT_SCALE_STEP), 'fontDecrease')
-  for (const [label, path] of Object.entries({ Home: '/', Tasks: '/tasks', Automations: '/schedules', Memory: '/memory', Usage: '/stats', Settings: '/settings' })) {
+  // The sidebar's pages, in its order.
+  for (const [label, path] of Object.entries({ Home: '/', Automations: '/schedules', Memory: '/memory', Tasks: '/tasks', Artifacts: '/artifacts', Usage: '/stats', Settings: '/settings' })) {
     add(path, label, 'Go to', () => router.push(path))
   }
   const workspaces = store.workspaceOptions.map(ws => ({
