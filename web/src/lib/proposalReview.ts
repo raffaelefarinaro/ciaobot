@@ -39,8 +39,8 @@ export function proposalKindWords(kind: Proposal['kind']): string {
 }
 
 /**
- * The draft an Approve opens a new chat with. Never sent: the person reads it
- * and presses Send. An upstream issue is shown before it is filed and filed
+ * The request sent when the approved proposal opens in chat.
+ * An upstream issue is shown before it is filed and filed
  * only on their yes. Automation review grants no authority to change a schedule.
  */
 export function approveDraft(kind: Proposal['kind'], path: string): string {

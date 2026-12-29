@@ -154,7 +154,7 @@ An Unsure question offers short suggested answers when provided and always
 allows a written answer. Source labels open the vault preview over the current
 item. Sending records the answer on that item without approving or applying
 anything. The answer stays visible on return; an optional discussion opens an
-editable, unsent draft. If the original finding changed, the old question
+ordinary chat and sends the question reference. If the original finding changed, the old question
 remains readable but cannot accept a new answer.
 Linked-note findings from Workspace Care appear in Captured activity. The
 Queue shows a source notice until the person chooses **Read linked evidence**.
@@ -466,7 +466,9 @@ With Spoken replies enabled in voice mode, automatically read the main assistant
 - Use **Discuss** for an unresolved conflict with no proposed approval. After a discussion starts, **Open discussion** returns to that chat. Archiving it clears its active finding without approving a memory edit. Give the button, keyboard shortcut and swipe the same meaning.
 - Unsure distinguishes **Needs an answer** from **Proposed change**. Only a
   complete supported change names its exact text, destination and timing for
-  approval; incomplete legacy items open an unsent discussion draft. Sources
+  approval; incomplete legacy items start a discussion. New individual discussions
+  and proposal approvals send once after navigation. Reopening a linked chat
+  never sends again. Sources
   lead the detail on both widths. Previously checked ambiguous items must not
   be described as a specific approved change. Keep previously checked findings
   collapsed by default, even when nothing is waiting. Expanded history retains

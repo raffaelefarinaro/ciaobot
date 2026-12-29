@@ -53,7 +53,7 @@ async function openDiscussion() {
   try {
     await props.discuss()
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : t('Could not open the chat draft.')
+    error.value = cause instanceof Error ? cause.message : t('Could not start discussion')
   } finally {
     openingChat.value = false
   }
@@ -81,7 +81,7 @@ async function openDiscussion() {
       <p>{{ t('No memory change was approved.') }}</p>
       <div v-if="discuss">
         <button type="button" class="rq-link queue-question__discuss" :disabled="openingChat" @click="openDiscussion">
-          {{ openingChat ? t('Opening draft…') : t('Discuss answer in chat') }}
+          {{ openingChat ? t('Opening chat…') : t('Discuss answer in chat') }}
         </button>
       </div>
       <p v-if="error" role="alert" class="queue-question__error">{{ error }}</p>

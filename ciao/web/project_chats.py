@@ -6122,16 +6122,16 @@ class ProjectChatManager:
         now = datetime.now(UTC)
         if activity is None or activity.tzinfo is None or activity > now:
             return False
-        if not during_turn and (
-            chat.archive_suggested_at != chat.last_activity_at and now - activity < _ARCHIVE_REVIEW_AGE
-        ):
-            return False
+        # Only passive review excludes pinned files and Unsure discussions.
+        if not during_turn and chat.archive_suggested_at != chat.last_activity_at:
+            if (now - activity < _ARCHIVE_REVIEW_AGE or chat.pinned_file_path
+                    or chat.unsure_discussion or chat.unsure_finding_key):
+                return False
         project = self.get_project(chat.project_id)
         provider = self._providers.get(cid)
         if (
             self.get_chat(cid) is not chat or project is None or project.is_system
-            or chat.pinned_file_path or chat.helper or chat.memory_draft
-            or chat.unsure_discussion or chat.queue_care or chat.artifact_id
+            or chat.helper or chat.memory_draft or chat.queue_care or chat.artifact_id
             or chat.pending_queue or chat.pending_question or chat.pending_permission
             or any(action.state in ("open", "working", "waiting") for action in chat.actions)
             or chat.last_error or chat.retry_status == "pending" or chat.archive_review is not None

@@ -19,9 +19,13 @@ import { useProjectStore } from '../../stores/projects'
 import { useCareReportStore } from '../../stores/careReport'
 import { useFileViewerStore } from '../../stores/fileViewer'
 import type { UnsureItem, UnsureList } from '../../lib/unsureList'
+import type { QueueQuestion } from '../../composables/useMemoryQueueQuestions'
+import type { ChatInfo } from '../../lib/types'
 
 const startFileDiscussion = vi.hoisted(() => vi.fn())
-vi.mock('../../lib/fileDiscussion', () => ({ startFileDiscussion }))
+vi.mock('../../lib/fileDiscussion', async importOriginal => ({
+  ...await importOriginal<typeof import('../../lib/fileDiscussion')>(), startFileDiscussion,
+}))
 vi.mock('../../lib/api', () => ({
   api: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), del: vi.fn() },
 }))
@@ -44,14 +48,14 @@ function listOf(items: UnsureItem[]): UnsureList {
   return { workspace: 'work', discussion_token: 'revision', path: PATH, found: true, items, counts: { waiting: items.length - ticked, ticked } }
 }
 
-function answer(list: UnsureList | Error) {
+function answer(list: UnsureList | Error, questions: QueueQuestion[] = []) {
   apiGet.mockImplementation(async (url: string) => {
     if (url.startsWith('/api/memory/unsure')) {
       if (list instanceof Error) throw list
       return list
     }
     if (url.startsWith('/api/memory/managed-queue')) {
-      return { workspace: new URL(url, 'https://ciaobot.local').searchParams.get('workspace'), questions: [] }
+      return { workspace: new URL(url, 'https://ciaobot.local').searchParams.get('workspace'), questions }
     }
     if (url.startsWith('/api/care-report')) {
       return { status: 'ok', workspace: 'work', steps: [], needs_you: [], counts: { total: 0, done: 0, blocked: 0, open: 0 }, schedule: { id: 'system-memory-curation@work', enabled: true, last_status: '', last_run_at: '' }, running: null }
@@ -100,6 +104,25 @@ describe('MemoryUnsurePanel', () => {
   const titles = (wrapper: Awaited<ReturnType<typeof mountPanel>>) => wrapper.findAll('.rq-row-title').map(t => t.text())
   const detailTitle = (wrapper: Awaited<ReturnType<typeof mountPanel>>) => wrapper.get('#mu-detail-title').text()
   const live = () => document.querySelector('[data-unsure-live]')?.textContent ?? ''
+  it('sends the answered question reference once, without copying its answer or granting approval', async () => {
+    const store = useProjectStore()
+    store.workspaceRegistryStatus = 'ready'
+    vi.spyOn(store, 'generalProject').mockReturnValue({ project_id: 'general' } as NonNullable<ReturnType<typeof store.generalProject>>)
+    vi.spyOn(store, 'createChat').mockResolvedValue({ chat_id: 'answer-chat', project_id: 'general' } as ChatInfo)
+    vi.spyOn(store, 'switchChat').mockImplementation(async id => { store.activeChatId = id })
+    const send = vi.spyOn(store, 'sendMessage').mockReturnValue(true)
+    answer(listOf([]), [{
+      id: 'q-example', revision: 2, status: 'answered', question: 'Which one?', choices: [], sources: [],
+      answer: { choice: '', comment: 'private answer' },
+    }])
+    const wrapper = await mountPanel()
+    await button(wrapper, 'Discuss answer in chat').trigger('click')
+    await flushPromises()
+    expect(send).toHaveBeenCalledExactlyOnceWith('answer-chat', expect.stringContaining('q-example'), expect.anything())
+    expect(send.mock.calls[0][1]).not.toContain('private answer')
+    expect(send.mock.calls[0][1]).toContain('Do not save anything until I explicitly approve')
+  })
+
   it('offers discussion, not approval, for an incomplete legacy question', async () => {
     answer(listOf([item('a', { proposal: '', destination: '', destination_ok: false })]))
     const wrapper = await mountPanel()
@@ -382,7 +405,7 @@ describe('MemoryUnsurePanel', () => {
     expect(apiPost).not.toHaveBeenCalled()
   })
 
-  it('Discuss opens a draft with the finding, source and optional context', async () => {
+  it('Discuss sends the finding, source and optional context', async () => {
     answer(listOf([item('a', { proposal: '', destination: '', destination_ok: false })]))
     const wrapper = await mountPanel()
     await wrapper.get('textarea').setValue('The team confirmed the newer brief is current.')
@@ -390,6 +413,7 @@ describe('MemoryUnsurePanel', () => {
     expect(apiPost).not.toHaveBeenCalled()
     const [, options] = startFileDiscussion.mock.calls[0]
     expect(options.path).toBe(PATH)
+    expect(options).toMatchObject({ sendNow: true })
     expect(options.seed).toContain('Item a? More detail. — unsure because only one chat says it; source: chat-0123abcd')
     expect(options.seed).toContain('My context:\nThe team confirmed the newer brief is current.')
   })
@@ -554,7 +578,7 @@ describe('MemoryUnsurePanel', () => {
     expect(apiPost).not.toHaveBeenCalled()
   })
 
-  it('labels a durable conflict Discuss and opens a draft without ticking it', async () => {
+  it('labels a durable conflict Discuss and starts a chat without ticking it', async () => {
     const title = 'Which release rule applies?'
     answer(listOf([item('m', { malformed: true, kind: '', title, raw: `- Discuss: ${title}` })]))
     const wrapper = await mountPanel()
@@ -631,7 +655,7 @@ describe('MemoryUnsurePanel', () => {
       expect(apiPost).not.toHaveBeenCalled()
     })
 
-    it('a conflict card says Discuss and a right swipe starts a draft without a write', async () => {
+    it('a conflict card says Discuss and a right swipe starts a chat without a write', async () => {
       vi.useFakeTimers()
       const title = 'Which release rule applies?'
       answer(listOf([item('m', { malformed: true, title, raw: `- Discuss: ${title}` })]))
