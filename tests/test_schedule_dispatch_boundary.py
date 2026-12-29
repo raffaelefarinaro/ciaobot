@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import os
 import threading
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -1553,6 +1555,10 @@ async def test_project_health_on_care_page_preserves_report(tmp_path, monkeypatc
 
     def start(*args, **kwargs):
         report.write_text(text)
+        # A fast fixture write can get a filesystem timestamp before dispatch.
+        # Stamp the completed report explicitly from the same wall clock.
+        now = time.time_ns()
+        os.utime(report, ns=(now, now))
         return original(*args, **kwargs)
 
     monkeypatch.setattr(host, "start_stream", start)
