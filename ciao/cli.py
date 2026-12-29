@@ -4162,7 +4162,7 @@ def build_parser() -> argparse.ArgumentParser:
     index_parser.add_argument("--related-to", dest="related_to", default=None)
     index_parser.add_argument("--neighbors", default=None)
     index_parser.add_argument("--depth", type=int, default=2)
-    index_parser.add_argument("--format", choices=["tsv", "md", "json"], default="tsv")
+    index_parser.add_argument("--format", choices=["tsv", "md", "json", "category-review"], default="tsv")
     index_parser.add_argument(
         "--write",
         action="store_true",
