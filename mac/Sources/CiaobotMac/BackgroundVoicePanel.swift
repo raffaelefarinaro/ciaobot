@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import CiaobotWidgetData
 import SwiftUI
 
@@ -68,8 +69,24 @@ struct BackgroundVoiceControls: View {
     }
 }
 
+struct VoicePanelPlacement {
+    private var lastVisibleFrame: NSRect?
+
+    mutating func origin(pointer: NSPoint, screens: [(frame: NSRect, visible: NSRect)],
+                         fallback: NSRect?, width: CGFloat) -> NSPoint? {
+        let target = screens.first { NSMouseInRect(pointer, $0.frame, false) }?.visible
+        // Preserve manual dragging until the pointer changes displays.
+        guard let visible = target ?? fallback, visible != lastVisibleFrame else { return nil }
+        lastVisibleFrame = visible
+        return NSPoint(x: visible.midX - width / 2, y: visible.minY + QuickPanelLayout.bottomInset)
+    }
+}
+
 @MainActor
 final class BackgroundVoicePanel: NSPanel {
+    private var placement = VoicePanelPlacement()
+    private var tracking: AnyCancellable?
+
     private final class Content: NSHostingView<BackgroundVoiceControls> {
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     }
@@ -93,12 +110,25 @@ final class BackgroundVoicePanel: NSPanel {
         isMovableByWindowBackground = true
     }
 
-    func present(on screen: NSScreen?) {
-        if let visible = screen?.visibleFrame {
-            setFrameOrigin(NSPoint(x: visible.midX - frame.width / 2,
-                                   y: visible.minY + QuickPanelLayout.bottomInset))
-        }
+    func present() {
+        followPointer()
         orderFrontRegardless()
+        tracking = Timer.publish(every: 0.15, on: .main, in: .common)
+            .autoconnect().sink { [weak self] _ in self?.followPointer() }
+    }
+
+    override func orderOut(_ sender: Any?) {
+        tracking = nil
+        super.orderOut(sender)
+    }
+
+    private func followPointer() {
+        guard NSEvent.pressedMouseButtons == 0 || !isVisible else { return }
+        if let origin = placement.origin(pointer: NSEvent.mouseLocation,
+                                         screens: NSScreen.screens.map { ($0.frame, $0.visibleFrame) },
+                                         fallback: NSScreen.main?.visibleFrame, width: frame.width) {
+            setFrameOrigin(origin)
+        }
     }
 
     func update(_ controls: BackgroundVoiceControls) {

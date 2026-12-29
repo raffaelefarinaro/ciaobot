@@ -176,6 +176,22 @@ final class QuickPanelVoiceTests: XCTestCase {
         return (ownership, Side(ownership: ownership, origin: origin), Side(ownership: ownership, origin: origin))
     }
 
+    func testVoicePanelFollowsDisplayChangesIncludingPointerOverDock() {
+        let main = NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let left = NSRect(x: -1920, y: -180, width: 1920, height: 1080)
+        let visible = NSRect(x: -1920, y: -100, width: 1920, height: 980)
+        var placement = VoicePanelPlacement()
+        func move(_ x: CGFloat, _ y: CGFloat) -> NSPoint? {
+            placement.origin(pointer: NSPoint(x: x, y: y), screens: [(main, main), (left, visible)],
+                             fallback: main, width: 328)
+        }
+        XCTAssertEqual(move(-500, -150), NSPoint(x: -1124, y: -84))
+        XCTAssertNil(move(-120, 300))
+        XCTAssertEqual(move(200, 300), NSPoint(x: 556, y: 16))
+        XCTAssertNil(move(400, 500))
+        XCTAssertEqual(move(-500, 200), NSPoint(x: -1124, y: -84))
+    }
+
     func testFloatingPanelLeavesKeyboardInTheCurrentApp() {
         let controls = BackgroundVoiceControls(dictating: true, paused: false, canPause: true,
                                               showSource: {}, toggle: {}, stop: {})
@@ -207,6 +223,31 @@ final class QuickPanelVoiceTests: XCTestCase {
         panel.bridge.covered()
         XCTAssertTrue(panel.recordings[0].cancelled)
         XCTAssertNil(ownership.current)
+    }
+
+    func testSourceFocusTracksOnlyCurrentStandaloneRequest() {
+        let (_, main, _) = sides()
+        func focus(_ id: String, _ focused: Bool) {
+            main.send(["op": "sourceFocus", "id": id, "focused": focused])
+        }
+        main.listen("draft", extra: ["continuous": true, "background": true])
+        focus("draft", false)
+        focus("other", true)
+        main.bridge.returnToSource?()
+        XCTAssertEqual(main.events.last, ["id": "draft", "type": "showSource"])
+        focus("draft", true)
+        XCTAssertNil(main.bridge.returnToSource)
+        XCTAssertFalse(main.recordings[0].cancelled)
+        focus("draft", false)
+        main.bridge.reset()
+        XCTAssertNil(main.bridge.returnToSource)
+        main.send(["op": "speak", "id": "read", "language": "auto", "text": "Hello", "background": true])
+        focus("draft", false)
+        XCTAssertNil(main.bridge.returnToSource)
+        focus("read", false)
+        XCTAssertNotNil(main.bridge.returnToSource)
+        main.playback.event?(.end)
+        XCTAssertNil(main.bridge.returnToSource)
     }
 
     func testLegacyDictationStillStopsWhenHidden() {
