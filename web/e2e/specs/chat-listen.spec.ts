@@ -60,6 +60,36 @@ test('Listen stays reachable above a draft while reading earlier paragraphs', as
   await expect(controls).toHaveCount(0)
 })
 
+test('Mac Listen badge centers the spoken passage and allows seeking', async ({ page, browserName }) => {
+  await isolate(page, `listen-badge-${browserName}`)
+  await page.addInitScript(() => {
+    const postMessage = ({ op, id, phrases }: { op: string; id: string; phrases: string[] }) => {
+      if (op !== 'speak') return
+      const emit = (type: string, text = '') =>
+        window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id, type, text } }))
+      const first = phrases[0] === 'Read paragraph 0.'
+      emit('phrase', first ? '9' : '0')
+      if (first) window.addEventListener('badge-click', () => emit('revealReading'), { once: true })
+    }
+    Object.assign(window, { ciaoBackgroundVoice: true, ciaoVoicePhrases: true,
+      webkit: { messageHandlers: { ciaoVoice: { postMessage } } } })
+  })
+  const content = Array.from({ length: 70 }, (_, i) => `Read paragraph ${i}.`).join('\n\n')
+  await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: snapshot([
+    { role: 'user', content: 'Read the notes.', turn_index: 0 },
+    { role: 'assistant', content, turn_index: 0 },
+  ]) }))
+  await boot(page, '/chat/alpha-chat-1', COMPOSER)
+  await page.getByRole('button', { name: 'Listen to message' }).click()
+  const spoken = page.getByText('Read paragraph 9.', { exact: true })
+  await expect(spoken).not.toBeInViewport()
+  await page.evaluate(() => window.dispatchEvent(new Event('badge-click')))
+  await expect(spoken).toBeInViewport({ ratio: 1 })
+  await page.getByText('Read paragraph 8.', { exact: true }).click({ position: { x: 12, y: 12 } })
+  await expect.poll(() => page.evaluate(() => [...CSS.highlights.get('ciao-listen')!][0].toString()))
+    .toBe('Read paragraph 8.')
+})
+
 test('Mac voice keeps keyboard control across recording and sending', async ({ page, browserName }) => {
   await isolate(page, `manual-voice-${browserName}`)
   await page.addInitScript(() => {
