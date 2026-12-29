@@ -1605,12 +1605,12 @@
           @click="railShowAll.tools = !railShowAll.tools"
         >{{ railShowAll.tools ? t('Show fewer') : t('Show all {n}').replace('{n}', String(railTools.length)) }}</button>
       </section>
-      <section class="cd-section cd-block chat-rail-files" :aria-labelledby="domId('chat-rail-files')">
+      <section v-if="railFiles.length" class="cd-section cd-block chat-rail-files" :aria-labelledby="domId('chat-rail-files')">
         <div class="cd-head">
           <h3 :id="domId('chat-rail-files')" class="cd-heading">{{ t('Files') }}</h3>
-          <span v-if="railFiles.length" class="cd-count">{{ railFiles.length }}</span>
+          <span class="cd-count">{{ railFiles.length }}</span>
         </div>
-        <div v-if="railFiles.length" class="cd-rows">
+        <div class="cd-rows">
           <ChatOutputRow
             v-for="file in shownFiles"
             :key="file.file_path"
@@ -1626,7 +1626,6 @@
           :aria-expanded="railShowAll.files"
           @click="railShowAll.files = !railShowAll.files"
         >{{ railShowAll.files ? t('Show fewer') : t('Show all {n}').replace('{n}', String(railFiles.length)) }}</button>
-        <p v-else-if="!railFiles.length" class="cd-empty">{{ t('None yet.') }}</p>
       </section>
     </aside>
     </div>
