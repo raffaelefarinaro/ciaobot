@@ -139,7 +139,8 @@ function guardClick(event: MouseEvent) {
   width: var(--touch);
   height: var(--touch);
 }
-.swipe-content--menu :deep(.list-row) {
+/* Outrank the row's own padding-inline regardless of chunk load order. */
+.swipe-row .swipe-content--menu :deep(.list-row) {
   padding-right: calc(var(--space-3) + var(--touch));
 }
 .swipe-hint {

@@ -2577,6 +2577,7 @@ export default {
   "Retrying…": "Reintentando…",
   "Check the image numbers in your message and reattach any missing images before sending.": "Revisa los números de las imágenes en tu mensaje y vuelve a adjuntar las que falten antes de enviarlo.",
   "Review": "Revisar",
+  "Review the command in the terminal, then press Enter to run it.": "Revisa el comando en el terminal y pulsa Intro para ejecutarlo.",
   "Review command": "Revisar comando",
   "Review deletion again": "Revisar eliminación de nuevo",
   "Review details": "Revisar detalles",

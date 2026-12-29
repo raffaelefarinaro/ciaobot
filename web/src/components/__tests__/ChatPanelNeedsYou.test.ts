@@ -138,7 +138,7 @@ describe('ChatPanel needs-you card', () => {
         { id: 'return', label: 'Return', kind: 'single', choices },
       ],
     } } as never] }
-    await flushPromises()
+    await vi.dynamicImportSettled()
     expect(panel.findAll('.input-choice .question-option-key').map(k => k.text())).toEqual(['1', '2'])
     const vm = panel.vm as InstanceType<typeof ChatPanel>
     expect(vm.handleChoiceShortcut(new KeyboardEvent('keydown', { key: '2' }))).toBe(true)
@@ -153,7 +153,7 @@ describe('ChatPanel needs-you card', () => {
     store.chatActions = { [CHAT_ID]: [{ ...ACTION, kind: 'request_input', params: {}, revision: 'rev', input: {
       question: 'Which route?', fields: [{ id: 'note', label: 'Note', kind: 'text', required: false }],
     } } as never] }
-    await flushPromises()
+    await vi.dynamicImportSettled()
     expect(panel.text()).toContain('Which route?')
     apiPost.mockResolvedValueOnce({ actions: [] })
     await panel.get('.needs-you-card').findAll('button').find(b => b.text() === 'Dismiss')!.trigger('click')
@@ -163,7 +163,7 @@ describe('ChatPanel needs-you card', () => {
   it('shows the chat\'s needs-you card above the queue and the composer', async () => {
     const { wrapper: panel, store } = await mountPanel()
     store.chatActions = { [CHAT_ID]: [ACTION as never] }
-    await flushPromises()
+    await vi.dynamicImportSettled()
 
     const card = panel.get('.needs-you-card').element
     expect(panel.get('.needs-you-card-title').text()).toBe('Suggested command — review before running')
@@ -201,7 +201,7 @@ describe('ChatPanel needs-you card', () => {
   it('hands the focus to the composer when the card goes', async () => {
     const { wrapper: panel, store } = await mountPanel()
     store.chatActions = { [CHAT_ID]: [ACTION as never] }
-    await flushPromises()
+    await vi.dynamicImportSettled()
 
     const dismiss = panel.get('.needs-you-card .needs-you-btn--quiet')
     ;(dismiss.element as HTMLElement).focus()

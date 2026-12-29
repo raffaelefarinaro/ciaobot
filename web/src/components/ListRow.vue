@@ -1,15 +1,19 @@
 <template>
   <RouterLink v-if="to" :to="to" class="list-row">
+    <slot name="start" />
     <span class="list-row-main">
       <span class="list-row-heading"><slot name="heading"><span class="list-row-title">{{ text }}</span></slot></span>
+      <slot name="hint" />
       <span v-if="$slots.sub" class="list-row-sub"><slot name="sub" /></span>
       <slot name="detail" />
     </span>
     <span v-if="$slots.end" class="list-row-end"><slot name="end" /></span>
   </RouterLink>
   <button v-else type="button" class="list-row">
+    <slot name="start" />
     <span class="list-row-main">
       <span class="list-row-heading"><slot name="heading"><span class="list-row-title">{{ text }}</span></slot></span>
+      <slot name="hint" />
       <span v-if="$slots.sub" class="list-row-sub"><slot name="sub" /></span>
       <slot name="detail" />
     </span>

@@ -106,6 +106,9 @@
                     :title="homeRowTitle(chat)"
                     @click="chat.local !== false && store.switchChat(chat.chat_id)"
                   >
+                    <template #start>
+                      <HomeTerminalReview v-if="terminalReview(chat)" part="icon" />
+                    </template>
                     <template #heading>
                       <span
                         v-if="chat.title_status === 'pending'"
@@ -131,6 +134,12 @@
                            as text: in the row title for a pointer, and here for AT. -->
                       <span v-if="taskSignals.isTaskChat(chat)" class="sr-only">, {{ taskBadgeTitle(chat) }}</span>
                     </template>
+                    <template #hint>
+                      <span v-if="terminalReview(chat)" class="home-terminal-hint">
+                        {{ t('Review the command in the terminal, then press Enter to run it.') }}
+                        <span class="sr-only">{{ t('Open chat') }}</span>
+                      </span>
+                    </template>
                     <!-- Project plus a status phrase read from the same signals
                          that sorted the row into its tier, so the sub-line can
                          never claim more than the tier heading above it. -->
@@ -148,10 +157,11 @@
                       </span>
                       <span v-if="entry.key !== 'quiet' || taskSignals.isTaskChat(chat) || !store.chatLastSnippet(chat.chat_id)"
                         class="home-chat-status">{{ statusPhrase(entry.key, chat) }}</span>
+                      <span v-if="terminalReview(chat)" class="home-chat-time">{{ relativeActivity(chat) }}</span>
                       <span v-if="chat.local === false" class="remote-chip">{{ t('remote') }}</span>
                     </template>
                     <template #detail>
-                      <span v-if="rowReview(chat)" class="home-command-review">
+                      <span v-if="rowReview(chat) && !terminalReview(chat)" class="home-command-review">
                         {{ rowReview(chat) }}<span aria-hidden="true">&nbsp;→</span>
                       </span>
                       <span v-if="entry.key === 'needsYou' && store.chatPendingQuestion(chat.chat_id)" class="home-chat-question">
@@ -170,7 +180,8 @@
                         density="row"
                         :hue="colorOf(chat)"
                       />
-                      <span class="list-row-when home-chat-time">{{ relativeActivity(chat) }}</span>
+                      <HomeTerminalReview v-if="terminalReview(chat)" part="open" />
+                      <span v-else class="list-row-when home-chat-time">{{ relativeActivity(chat) }}</span>
                     </template>
                   </ListRow>
                 </HomeChatActions>
@@ -254,6 +265,8 @@ const ArchiveSuggestion = defineAsyncComponent(() => import('./ArchiveSuggestion
 type NewWorkspaceChatAction = { workspace: string; projectId: string; isCreating: boolean }
 const HomeStalledChats = defineAsyncComponent(() => import('./HomeStalledChats.vue'))
 const HomeAnswer = defineAsyncComponent(() => import('./HomeAnswer.vue'))
+// The hint and accessible label remain available without the decorative chunk.
+const HomeTerminalReview = defineAsyncComponent(() => import('./HomeTerminalReview.vue'))
 const EmptyChatSuggestion = defineAsyncComponent(() => import('./EmptyChatSuggestion.vue'))
 // Only gate the download here. The suggestion rechecks eligibility before deleting.
 const mayBeEmpty = (chat: ChatInfo) => chat.user_turn_count === 0 && chat.title === DEFAULT_CHAT_TITLE
@@ -590,12 +603,18 @@ function taskBadgeTitle(chat: ChatInfo): string {
 }
 
 // A sole suggestion is already revealed by the chat's NeedsYouStack on open.
-// Keep HomeAnswer and the status for mixed requests or a command in progress.
+// Keep HomeAnswer and the status for mixed requests.
+function terminalReview(chat: ChatInfo): boolean {
+  return store.chatActions[chat.chat_id]?.[0]?.state === 'working' && !!rowReview(chat)
+}
+
 function rowReview(chat: ChatInfo): string {
   const actions = store.chatActions[chat.chat_id]
-  if (chat.local === false || actions?.length !== 1 || actions[0].state !== 'open'
+  if (chat.local === false || actions?.length !== 1
     || store.chatNeedsInput(chat.chat_id) || store.chatNeedsManualRetry(chat)) return ''
   const [action] = actions
+  if (action.kind === 'command' && action.state === 'working') return t('Open chat')
+  if (action.state !== 'open') return ''
   if (action.kind === 'command') return t('Review command')
   if (action.kind !== 'system_setting') return ''
   const setting = SYSTEM_SETTING_TITLES[action.params.setting ?? '']

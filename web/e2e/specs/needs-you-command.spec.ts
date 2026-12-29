@@ -164,6 +164,58 @@ for (const { width, height, mobile } of [
       expect(writes).toEqual([])
     })
 
+    test('Home reopens a typed command without running it', async ({ page }, testInfo) => {
+      await isolate(page, `home-terminal-${width}-${testInfo.workerIndex}`)
+      await page.emulateMedia({ colorScheme: 'dark' })
+      const command = 'echo still-pending'
+      await raiseCommand(page, command)
+      await boot(page, CHAT_PATH, COMPOSER)
+      const started = page.waitForResponse(response => response.url().endsWith('/start')
+        && response.url().includes(`/chats/${CHAT_ID}/actions/`))
+      await page.getByRole('button', { name: 'Type it in a terminal', exact: true }).click()
+      expect((await started).ok()).toBe(true)
+      await expect.poll(() => pendingInputs(page)).toEqual([command])
+
+      await boot(page, '/', '.home-terminal-hint')
+      const tier = page.locator('.home-tier--needsYou')
+      const line = tier.locator('.chat-line').filter({ hasText: 'alpha first conversation' })
+      const row = line.locator('.home-chat-item')
+      const hint = row.locator('.home-terminal-hint')
+      const time = row.locator('.list-row-sub .home-chat-time')
+      const open = row.locator('.list-row-end .home-terminal-open')
+      await expect(line.locator('.home-answer, .home-command-review')).toHaveCount(0)
+      await expect(hint).toContainText('press Enter')
+      await expect(time).toBeVisible()
+      await expect(open.locator('svg')).toBeVisible()
+      await expect(row).toHaveAccessibleName(/Open chat/)
+      await settled(row)
+      // The narrow label remains available to screen readers but takes no layout space.
+      const arrow = (await open.locator('svg').boundingBox())!
+      const openBox = (await open.boundingBox())!
+      if (mobile) expect(openBox.width).toBeCloseTo(arrow.width)
+      else expect(openBox.width).toBeGreaterThan(arrow.width)
+      const titleBox = (await row.locator('.home-chat-title').boundingBox())!
+      const hintBox = (await hint.boundingBox())!
+      expect(hintBox.y).toBeGreaterThanOrEqual(titleBox.y + titleBox.height)
+      expect((await time.boundingBox())!.y).toBeGreaterThanOrEqual(hintBox.y + hintBox.height)
+      expect((await row.boundingBox())!.height).toBeGreaterThanOrEqual(TOUCH_FLOOR)
+      expect((await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
+      await tier.screenshot({ path: testInfo.outputPath(`terminal-${width}.png`) })
+
+      if (mobile) {
+        const menu = (await line.locator('.item-menu-trigger').boundingBox())!
+        expect(openBox.x + openBox.width).toBeLessThanOrEqual(menu.x)
+        await open.tap()
+      } else {
+        await row.focus()
+        await expect(row).toHaveAccessibleName(/Open chat/)
+        await row.press('Enter')
+      }
+      await expect(page).toHaveURL(new RegExp(`${CHAT_PATH}$`))
+      await expect(page.locator('.needs-you-card-title')).toHaveText('Review it, then press Enter in the terminal')
+      expect(await pendingInputs(page)).toEqual([command])
+    })
+
     test('shows a banner without resizing the card', async ({ page, context }, testInfo) => {
       await isolate(page, `needs-you-command-copy-${width}-${testInfo.workerIndex}`)
       await context.grantPermissions(['clipboard-read', 'clipboard-write'])
