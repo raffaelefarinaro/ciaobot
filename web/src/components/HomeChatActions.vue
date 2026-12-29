@@ -46,7 +46,7 @@ const props = defineProps<{ chat: ChatInfo; working?: boolean }>()
 const emit = defineEmits<{ act: [host: HTMLElement | null, run: () => Promise<unknown>] }>()
 const host = ref<HTMLElement | null>(null)
 const store = useProjectStore()
-const { archiveChatWithTaskCheck, toggleReadWithUndo } = useArchiveChat()
+const { archiveChatWithTaskCheck, toggleChatRead } = useArchiveChat()
 const unread = computed(() => store.chatUnread(props.chat.chat_id) > 0)
 const readLabel = computed(() => unread.value ? t('Mark read') : t('Mark unread'))
 
@@ -55,7 +55,7 @@ function act(run: () => Promise<unknown>, event?: MouseEvent) {
   emit('act', keyboard ? host.value : null, run)
 }
 
-const toggleRead = () => toggleReadWithUndo(props.chat)
+const toggleRead = () => toggleChatRead(props.chat)
 // A failed archive already put the row back and showed a toast.
 const archive = () => archiveChatWithTaskCheck(props.chat).catch(() => {})
 </script>

@@ -88,7 +88,7 @@
               <DropdownMenuItem v-else as-child @select="actions.setRetry(chat.chat_id)">
                 <button type="button"><span class="chat-more-label">{{ t('Schedule literal rerun…') }}</span></button>
               </DropdownMenuItem>
-              <DropdownMenuItem as-child @select="toggleReadWithUndo(chat)">
+              <DropdownMenuItem as-child @select="toggleChatRead(chat)">
                 <button type="button"><span class="chat-more-label">{{ store.chatUnread(chat.chat_id) ? t('Mark read') : t('Mark unread') }}</span></button>
               </DropdownMenuItem>
               <DropdownMenuItem as-child @select="emit('archive')">
@@ -149,7 +149,7 @@ const inbox = useNotificationInboxStore()
 const historyNav = useHistoryNav()
 const store = useProjectStore()
 const actions = useChatActions()
-const { toggleReadWithUndo } = useArchiveChat()
+const { toggleChatRead } = useArchiveChat()
 const moveTargets = computed(() => actions.moveTargets(props.chat))
 
 const menuOpen = ref(false)

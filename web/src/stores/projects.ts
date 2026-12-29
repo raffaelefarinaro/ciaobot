@@ -2223,9 +2223,8 @@ export const useProjectStore = defineStore('projects', () => {
     }
   }
 
-  // A manual change can be reversed until a newer action, a new reply or
-  // opening the conversation supersedes it. Automatic reads stay silent.
-  async function changeChatRead(chatId: string, read: boolean): Promise<{ commit: () => void; undo: () => Promise<void> } | undefined> {
+  // Roll back a failed save only while this action still owns the read state.
+  async function changeChatRead(chatId: string, read: boolean): Promise<void> {
     const chat = chatById(chatId)
     if (!chat || chat.archived) return
     const activity = chat.last_activity_at
@@ -2233,34 +2232,20 @@ export const useProjectStore = defineStore('projects', () => {
     const overlay = unread.value[chatId]
     const intent = Symbol()
     manualReadIntents.set(chatId, intent)
-    const current = () => {
-      const row = chatById(chatId)
-      return manualReadIntents.get(chatId) === intent && row && row.last_activity_at === activity
-    }
-    const finish = () => {
-      if (manualReadIntents.get(chatId) === intent) manualReadIntents.delete(chatId)
-    }
     try {
       await (read ? markRead(chatId, intent) : markUnread(chatId, intent))
     } catch (error) {
       const row = chatById(chatId)
-      if (row && current()) {
+      if (row && manualReadIntents.get(chatId) === intent && row.last_activity_at === activity) {
         row.last_read_at = previous
         if (overlay) {
           unread.value[chatId] = overlay
           persistUnread()
         }
       }
-      finish()
       throw error
-    }
-    if (!current()) { finish(); return }
-    return {
-      commit: finish,
-      async undo() {
-        if (current()) (await changeChatRead(chatId, !read))?.commit()
-        finish()
-      },
+    } finally {
+      if (manualReadIntents.get(chatId) === intent) manualReadIntents.delete(chatId)
     }
   }
 
