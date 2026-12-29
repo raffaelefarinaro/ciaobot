@@ -7,23 +7,24 @@ final class QuickActionsTests: XCTestCase {
         let chat = URL(string: "https://studio.local/chat/abc")!
         var gate = VoiceActivation()
         gate.record(.dictate, at: chat)
-        XCTAssertTrue(gate.consume(at: chat, continuous: true, conversational: true))
+        XCTAssertTrue(gate.consume(at: chat, continuous: true))
         gate.completed("final", text: "draft")
-        XCTAssertFalse(gate.canMonitor())
-        XCTAssertFalse(gate.consume(at: chat, conversational: true))
+        XCTAssertFalse(gate.canListenAgain())
+        XCTAssertFalse(gate.consume(at: chat, manual: true))
     }
 
-    func testOnlyLiveVoiceConversationCanFollowUp() {
+    func testVoiceQuickActionStartsManualConversationAndFollowUp() {
         let chat = URL(string: "https://studio.local/chat/abc")!
         var gate = VoiceActivation()
         gate.record(.voice, at: chat)
-        XCTAssertTrue(gate.consume(at: chat, conversational: true))
+        XCTAssertTrue(gate.consume(at: chat, manual: true))
         gate.completed("final", text: "hello")
-        XCTAssertTrue(gate.canMonitor())
-        gate.beginPlayback(conversational: true)
+        XCTAssertTrue(gate.canListenAgain())
+        XCTAssertTrue(gate.consume(at: chat, manual: true))
+        gate.completed("final", text: "again")
         gate.endConversation()
         gate.completed("end")
-        XCTAssertFalse(gate.consume(at: chat, conversational: true))
+        XCTAssertFalse(gate.consume(at: chat, manual: true))
     }
 
     @MainActor
@@ -47,13 +48,13 @@ final class QuickActionsTests: XCTestCase {
         var gate = VoiceActivation()
         let chat = URL(string: "https://studio.local/chat/abc")!
         gate.record(.voice, at: chat)
-        XCTAssertTrue(gate.consume(at: chat, conversational: true))
+        XCTAssertTrue(gate.consume(at: chat, manual: true))
         XCTAssertTrue(gate.canStartCapture(foreground: true))
         XCTAssertFalse(gate.canStartCapture(foreground: false))
         gate.interruptPreparation()
         XCTAssertFalse(gate.canStartCapture(foreground: true))
         gate.record()
-        XCTAssertTrue(gate.consume(conversational: true))
+        XCTAssertTrue(gate.consume(manual: true))
         gate.interruptPreparation()
         XCTAssertTrue(gate.canStartCapture(foreground: true))
     }
@@ -62,11 +63,11 @@ final class QuickActionsTests: XCTestCase {
         var gate = VoiceActivation()
         let chat = URL(string: "https://studio.local/chat/abc")!
         gate.record(.voice, at: chat)
-        XCTAssertTrue(gate.consume(at: chat, conversational: true))
+        XCTAssertTrue(gate.consume(at: chat, manual: true))
         gate.captureStarted()
         XCTAssertFalse(gate.interruptPreparation())
         gate.completed("final", text: "hello")
-        XCTAssertTrue(gate.consume(at: chat, conversational: true))
+        XCTAssertTrue(gate.consume(at: chat, manual: true))
     }
 
     @MainActor
@@ -234,16 +235,18 @@ final class QuickActionsTests: XCTestCase {
         for action in [QuickAction.voice, .dictate, .chat] {
             var activation = VoiceActivation()
             let continuous = action == .dictate
+            let manual = action == .voice
             activation.record(action, at: chat, now: now)
-            XCTAssertFalse(activation.canMonitor(now: now))
-            XCTAssertEqual(activation.consume(at: chat, continuous: continuous, now: now), action != .chat)
-            XCTAssertFalse(activation.consume(at: chat, continuous: continuous, now: now))
+            XCTAssertFalse(activation.canListenAgain(now: now))
+            XCTAssertEqual(activation.consume(at: chat, continuous: continuous, manual: manual, now: now), action != .chat)
+            XCTAssertFalse(activation.consume(at: chat, continuous: continuous, manual: manual, now: now))
             activation.record(action, at: chat, now: now)
-            XCTAssertFalse(activation.consume(at: chat, continuous: !continuous, now: now))
+            XCTAssertFalse(activation.consume(at: chat, continuous: !continuous, manual: !manual, now: now))
             activation.record(action, at: chat, now: now)
-            XCTAssertFalse(activation.consume(at: chat.appending(path: "other"), continuous: continuous, now: now))
+            XCTAssertFalse(activation.consume(at: chat.appending(path: "other"), continuous: continuous, manual: manual, now: now))
             activation.record(action, at: chat, now: now)
-            XCTAssertFalse(activation.consume(at: chat, continuous: continuous, now: now.addingTimeInterval(2)))
+            XCTAssertFalse(activation.consume(at: chat, continuous: continuous, manual: manual,
+                                             now: now.addingTimeInterval(2)))
         }
     }
 

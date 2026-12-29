@@ -2,13 +2,11 @@ import Accelerate
 import AVFoundation
 import CiaobotWidgetData
 import NaturalLanguage
-import Speech
 #if canImport(CiaoPhonon)
 import CiaoPhonon
 #endif
 
 enum VoiceMeter {
-    static let speechLevel: Float = 0.11
     // Map -60...-6 dBFS to the display range. Engine taps use float PCM.
     static func level(_ buffer: AVAudioPCMBuffer) -> Float {
         guard let channels = buffer.floatChannelData, buffer.frameLength > 0 else { return 0 }
@@ -19,56 +17,6 @@ enum VoiceMeter {
             if rms.isFinite { peak = max(peak, rms) }
         }
         return min(1, max(0, (20 * log10(max(peak, 0.001)) + 60) / 54))
-    }
-}
-
-/// Bridge short gaps between recognition updates without counting stale speech.
-struct BargeIn {
-    private static let minimumVoicedSeconds = 1.0
-    private(set) var echo: VoiceEcho
-    private var voiced = 0.0
-    private var span = 0.0
-    private var gap = 0.0
-    private var candidate: String?
-    private var age = 0.0
-
-    init(reply: String) { echo = VoiceEcho(reply: reply) }
-
-    private var interruption: String? {
-        guard span >= Self.minimumVoicedSeconds, voiced >= 0.6 * span,
-              gap < 0.65, age < 0.8 else { return nil }
-        return candidate
-    }
-
-    @discardableResult
-    mutating func sample(level: Float, seconds: Double) -> String? {
-        age += seconds
-        // The processed mic can be much quieter than the raw mic. Count a
-        // short word gap only when speech resumes, never as trailing silence.
-        if level >= VoiceMeter.speechLevel {
-            if gap >= 0.35 {
-                voiced = 0
-                span = 0
-                candidate = nil
-            }
-            span += seconds + (voiced > 0 ? gap : 0)
-            voiced += seconds
-            gap = 0
-        } else {
-            gap += seconds
-            return nil
-        }
-        return interruption
-    }
-
-    mutating func confirm(_ text: String) -> String? {
-        candidate = echo.filter(text)
-        if echo.isEcho {
-            span = 0
-            voiced = 0
-        }
-        age = 0
-        return interruption
     }
 }
 
@@ -168,7 +116,6 @@ enum PlaybackEvent {
 protocol VoicePlayback {
     func setPaused(_ paused: Bool)
     func start(_ speech: SpeechPlan, language: String, rate: Float, output: String, event: @escaping @MainActor (PlaybackEvent) -> Void)
-    func monitor(language: String, result: @escaping NativeVoice.RecognitionCallback) -> VoiceRecording?
     func stop()
 }
 
@@ -230,7 +177,6 @@ final class VoiceModelPreview {
     }
 }
 
-/// Render through the same voice-processing I/O unit that feeds recognition.
 /// The mixer tap measures playback, not the synthesizer writing ahead.
 @MainActor
 final class ApplePlayback: VoicePlayback {
@@ -250,57 +196,11 @@ final class ApplePlayback: VoicePlayback {
         self.previewModel = previewModel
     }
 
-    static func configureDuplex(_ engine: AVAudioEngine) throws {
-        try engine.inputNode.setVoiceProcessingEnabled(true)
-        engine.inputNode.isVoiceProcessingInputMuted = true
-        // VoiceProcessingIO rejects differing client rates (-10875). An
-        // implicit mixer connection can select 44.1 kHz even on a 48 kHz
-        // route. Keep the speaker's channels, not the mic's reference buses.
-        let rate = engine.inputNode.outputFormat(forBus: 0).sampleRate
-        let output = engine.outputNode
-        let channels = output.inputFormat(forBus: 0).channelCount
-        guard rate > 0, channels > 0,
-              let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: channels) else {
-            try engine.inputNode.setVoiceProcessingEnabled(false)
-            throw CocoaError(.featureUnsupported)
-        }
-        engine.connect(engine.mainMixerNode, to: output, format: format)
-    }
-
     private func installMeter(_ event: @escaping @MainActor (PlaybackEvent) -> Void) {
         engine.mainMixerNode.installTap(onBus: 0, bufferSize: 1024, format: nil) { @Sendable buffer, _ in
             let level = VoiceMeter.level(buffer)
             DispatchQueue.main.async { event(.level(level)) }
         }
-    }
-
-    func monitor(language: String, result: @escaping NativeVoice.RecognitionCallback) -> VoiceRecording? {
-        guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
-              SFSpeechRecognizer.authorizationStatus() == .authorized else { return nil }
-        if engine.inputNode.isVoiceProcessingEnabled {
-            return AppleRecording(language: language, playback: engine, result: result)
-        }
-        let running = engine.isRunning
-        if running {
-            player.pause()
-            engine.stop()
-            engine.mainMixerNode.removeTap(onBus: 0)
-        }
-        defer {
-            if running {
-                if let event { installMeter(event) }
-                do {
-                    try engine.start()
-                    player.play()
-                } catch {
-                    DispatchQueue.main.async { [weak self] in self?.event?(.error(tr("Could not resume playback."))) }
-                }
-            }
-        }
-        do {
-            try Self.configureDuplex(engine)
-        } catch { return nil }
-        return AppleRecording(language: language, playback: engine, result: result)
     }
 
     func start(_ speech: SpeechPlan, language: String, rate: Float, output: String, event: @escaping @MainActor (PlaybackEvent) -> Void) {
@@ -447,6 +347,5 @@ final class ApplePlayback: VoicePlayback {
             player.stop()
             engine.mainMixerNode.removeTap(onBus: 0)
         }
-        // On interruption the recording retains this engine until endAudio.
     }
 }

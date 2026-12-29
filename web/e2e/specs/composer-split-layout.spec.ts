@@ -243,7 +243,7 @@ for (const layout of ['split', 'touch split', 'phone']) {
       await page.addInitScript(theme => {
         localStorage.setItem('ciao-theme', theme)
         if (theme === 'light') localStorage.setItem('ciao-font-scale', '1.5')
-        Object.assign(window, { webkit: { messageHandlers: { ciaoVoice: { postMessage() {} } } } })
+        Object.assign(window, { ciaoManualVoice: true, webkit: { messageHandlers: { ciaoVoice: { postMessage() {} } } } })
       }, layout === 'touch split' ? 'light' : 'dark')
       const title = 'Preparing the Ciaobot 2.3.0 release'
       await page.route(/\/api\/chats(?:\/beta-chat-1)?(?:\?.*)?$/, async route => {
@@ -344,7 +344,7 @@ test.describe('phone recording with background work', () => {
     await isolate(page, `recording-${info.project.name}-${info.workerIndex}`)
     await page.addInitScript(() => {
       localStorage.setItem('ciao-theme', 'dark')
-      Object.assign(window, { webkit: { messageHandlers: { ciaoVoice: { postMessage() {} } } } })
+      Object.assign(window, { ciaoManualVoice: true, webkit: { messageHandlers: { ciaoVoice: { postMessage() {} } } } })
     })
     await page.routeWebSocket('**/ws/events', ws => {
       ws.connectToServer().onMessage(message => {
@@ -406,7 +406,7 @@ for (const layout of ['desktop with pinned file', 'phone with dictation', 'touch
       await isolate(page, `loop-${info.project.name}-${info.workerIndex}`)
       if (touch) await page.addInitScript(() => {
         localStorage.setItem('ciao-theme', 'dark')
-        Object.assign(window, { webkit: { messageHandlers: { ciaoVoice: { postMessage() {} } } } })
+        Object.assign(window, { ciaoManualVoice: true, webkit: { messageHandlers: { ciaoVoice: { postMessage() {} } } } })
       })
       if (touch) await page.route(/\/api\/chats(?:\/beta-chat-1)?(?:\?.*)?$/, async route => {
         const response = await route.fetch()

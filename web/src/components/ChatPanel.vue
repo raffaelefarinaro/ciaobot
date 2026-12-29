@@ -1154,7 +1154,6 @@
         <ComposerSurface
           :class="{
             'composer-surface--question': questionCardVisible,
-            'composer-surface--voice': voiceDockOpen,
             'voice-dock': voiceDockOpen,
           }"
           :role="voiceDockOpen ? 'group' : undefined"
@@ -1283,7 +1282,6 @@
                 @dictate="handleComposerDictate"
                 @start-voice="voice.start()"
                 :in-voice="voiceDockOpen"
-                @voice-settings="voiceSettingsOpen = true"
               />
               <DropdownMenuTrigger as-child>
                 <button
@@ -1416,6 +1414,7 @@
                 :dictating="voice.inline"
                 :cancel-only="voice.preparing"
                 :available="!voiceState.loading && !voice.micBusy"
+                :can-start-voice="voice.voiceModeAvailable"
                 @dictate="voice.inline ? voice.submit() : startDictation()"
                 :paused="voice.dictationPaused" @resume="voice.resumeDictation"
                 @cancel="voice.requestEnd"
@@ -1440,37 +1439,18 @@
         <ChatVoiceDock
           v-if="voiceDockOpen"
           :mac="voice.supportsManual ? voice : undefined"
-          @hands-free="voice.handsFree = !voice.handsFree"
-          @hold="voice.hold"
-          v-model:follow="voice.follow"
-          v-model:language="voice.language"
-          v-model:output="voice.output"
-          :editing="voice.editing"
-          :reviewing="voice.reviewing"
-          :follow-up="voice.followUp"
-          @follow-up="voice.dictateFollowUp"
-          v-model:rate="voice.rate"
           :phase="voice.phase"
           :levels="voice.levels"
           :caption="voice.caption"
-          :countdown="voice.countdown"
           :marking="voice.marking || (view.isStreaming && isNearBottom)"
-          :compact="compactComposerBar"
-          v-model:settings="voiceSettingsOpen"
           :muted="voice.muted"
-          :sound="voice.sound"
-          embedded
           :text-target="voiceTextTarget"
           :actions-target="voiceActionsTarget"
-          @edit="voice.edit"
-          @update:caption="voice.updateTranscript"
-          @resume="voice.resumeDictation"
+          @hold="voice.hold"
+          @follow-up="voice.dictateFollowUp"
           @mute="voice.mute"
-          @sound="voice.toggleSound"
           @end="voice.requestEnd"
-          @send="voice.sendDictation"
           @submit="voice.submit"
-          @extend="voice.extend"
           @interrupt="voice.interrupt"
         />
       </template>
@@ -5031,9 +5011,6 @@ watch(voiceDockOpen, open => { if (!open) voiceAttachmentFailed = false }, { flu
 const router = useRouter()
 const composerOptionsBtn = ref<HTMLButtonElement | null>(null)
 const compactComposerBar = ref(false)
-const voiceSettingsOpen = ref(false)
-/** Below this, voice mode keeps the model, attach and voice settings in the options menu. */
-const VOICE_ROW_MIN = 560
 const chatLoops = computed(() => (chat.value?.archived
   ? []
   : loopsForChat(taskStore.schedules, chat.value?.chat_id || '')))
@@ -5045,7 +5022,7 @@ const loopMenuLabel = computed(() => {
 })
 const modelMenuDetail = computed(() => [chipModelLabel.value, chipThinkingLabel.value]
   .filter(Boolean).join(' · ') || chipProviderLabel.value || t('Loading model…'))
-const showStartVoiceMenu = computed(() => showVoiceButtons.value && !hasMessageText.value
+const showStartVoiceMenu = computed(() => showVoiceButtons.value && voice.voiceModeAvailable && !hasMessageText.value
   && !view.isStreaming && !voice.inline && !voice.preparing)
 const hiddenComposerState = computed(() => chatLoops.value.length > 0
   || runningWork.value.agents.length > 0 || runningWork.value.shells.length > 0
@@ -5123,11 +5100,7 @@ function fullComposerBarFits(bar: HTMLElement): boolean {
 function syncComposerBarFit() {
   const bar = composerBarEl.value
   if (!bar || showModelPicker.value) return
-  // Voice mode is one row with its status, so the width of the whole composer
-  // decides, not the bar's own.
-  const next = voiceDockOpen.value
-    ? (bar.parentElement?.clientWidth || VOICE_ROW_MIN) < VOICE_ROW_MIN
-    : !fullComposerBarFits(bar)
+  const next = !fullComposerBarFits(bar)
   if (compactComposerBar.value !== next) compactComposerBar.value = next
 }
 
@@ -7805,31 +7778,9 @@ onMounted(() => {
      reserve ~34px for the home indicator, which iOS already reserves. */
   padding: 4px 0 16px;
 }
-/* Conversational voice shares the text composer shell, model chip and attach
-   control. Close, status, tools and the microphone share one row. Live words
-   and the transcript editor take a full line above it, as typed text does. */
-.composer-surface--voice {
-  margin-block-start: 20px;
-  position: relative;
-  container: voice / inline-size;
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto auto;
-  grid-auto-flow: row dense;
-  align-items: center;
-}
-.composer-surface--voice > * { grid-column: 1 / -1; }
-.composer-surface--voice :deep(.voice-text) { grid-column: 2; }
-.composer-surface--voice :deep(.voice-text--stacked) { grid-column: 1 / -1; }
-.composer-surface--voice :deep(.end) { grid-column: 1; }
-.composer-surface--voice :deep(.voice-settings) { grid-column: 3; }
-.composer-surface .composer-bar--voice.input-actions {
-  grid-column: 4;
-  flex-wrap: nowrap;
-  container-type: normal;
-  column-gap: 2px;
-  padding: 0;
-  border-top: 0;
-}
+/* Voice mode is the normal chat composer: a text-sized status field above the
+   same toolbar, with the model, attach and other controls in their usual place. */
+.composer-surface.voice-dock { position: relative; }
 .voice-text-target,
 .voice-actions-target { display: contents; }
 /* Extra actions (recording, background work, attachments with secondary

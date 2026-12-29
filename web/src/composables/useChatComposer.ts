@@ -46,7 +46,7 @@ export interface ComposerAttachmentStore {
 export interface ChatComposerOptions {
   /** While dictating, the caret belongs to the live transcript, not the saved draft. */
   liveEditor?: () => Ref<string> | undefined
-  /** Prevent hands-free submission of a message missing a requested attachment. */
+  /** Prevent voice submission of a message missing a requested attachment. */
   onAttachmentFailure?: () => void
   /** Draft key. `ChatLayout` keys the panel by chat id, so one panel
    *  instance owns exactly one draft and this never changes for its life. */

@@ -82,18 +82,7 @@
             </span>
           </div>
 
-          <template v-if="inVoice">
-            <div class="composer-option-divider" role="separator"></div>
-            <DropdownMenuItem class="composer-option" @select="emit('voice-settings')">
-              <span class="composer-option-icon" aria-hidden="true">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M3 12h18M3 18h18M9 3v6m8 0v6M6 15v6" /></svg>
-              </span>
-              <span class="composer-option-text">
-                <span class="composer-option-title">{{ t('Voice settings') }}</span>
-              </span>
-            </DropdownMenuItem>
-          </template>
-          <template v-else-if="voiceAvailable || canStartVoice">
+          <template v-if="!inVoice && (voiceAvailable || canStartVoice)">
             <div class="composer-option-divider" role="separator"></div>
             <DropdownMenuItem v-if="voiceAvailable" class="composer-option" :disabled="!dictating && !preparing && voiceBusy" @select="emit('dictate')">
               <span class="composer-option-icon" aria-hidden="true">
@@ -166,7 +155,6 @@ const emit = defineEmits<{
   'stop-loop': []
   dictate: []
   'start-voice': []
-  'voice-settings': []
 }>()
 
 // Opening the model picker from this menu hands focus to the picker's search

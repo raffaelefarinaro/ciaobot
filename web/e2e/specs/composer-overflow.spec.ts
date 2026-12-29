@@ -18,6 +18,7 @@ test.describe('compact chat composer', () => {
     await isolate(page, `composer-overflow-${info.workerIndex}-${info.parallelIndex}`)
     await page.addInitScript(() => {
       const w = window as unknown as { webkit: unknown }
+      Object.assign(w, { ciaoManualVoice: true })
       w.webkit = { messageHandlers: { ciaoVoice: { postMessage: () => {} } } }
       localStorage.setItem('ciao-theme', 'dark')
     })

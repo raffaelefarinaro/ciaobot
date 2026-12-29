@@ -121,6 +121,7 @@
         </p>
         <SettingsVoiceModels v-if="hasVoiceModels()" :id="dictation ? 'voice-output-models' : 'voice-models'" />
         <p v-else-if="!dictation" class="hint">{{ t('Voice models are available in Ciaobot for Mac.') }}</p>
+        <SettingsVoicePreferences />
       </template>
       <template v-if="selected === 'appearance'">
         <div id="appearance" class="card">
@@ -1249,6 +1250,7 @@ import {
 import SettingsDevices from './settings/SettingsDevices.vue'
 import SettingsServer from './settings/SettingsServer.vue'
 import SettingsVoiceModels from './settings/SettingsVoiceModels.vue'
+import SettingsVoicePreferences from './settings/SettingsVoicePreferences.vue'
 import SettingsDictationModel from './settings/SettingsDictationModel.vue'
 import SettingsAppInstall from './settings/SettingsAppInstall.vue'
 import SettingsNotifications from './settings/SettingsNotifications.vue'

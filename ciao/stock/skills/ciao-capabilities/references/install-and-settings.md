@@ -6,12 +6,13 @@ In the native Mac or iPhone app, open **Settings → Voice**.
 
 - **Dictation** turns speech into a draft. Apple is the default. Choose **Fluid Speech Pro** for offline dictation in supported languages (about 652 MB). Audio stays on the device. Apple still handles unsupported languages and voice mode input.
 - **Voice models** controls spoken output. Choose Apple or a **Phonon** model for the language. For additional Phonon downloads on Mac, follow the Hugging Face setup shown there. Enter a read token only at the Terminal prompt, review the model terms with the same account, then choose **Recheck** and **Download and use**.
+- **Voice settings** holds **Spoken replies**, **Listen after replies** (when the app supports it), **Language** and **Speech rate**. These persistent preferences live in **Settings → Voice**, not in the chat composer; the composer keeps only session controls such as mute and Send.
 - **Transfer to iPhone**: download the Fluid Speech Pro or Phonon model in Ciaobot on the Mac first. Connect the iPhone to that Mac over HTTPS, for example through Tailscale. On iPhone, open the corresponding section, select the same model and tap **Recheck** if it was missing. Confirm the download from that Mac. The phone keeps its own copy and can run it offline. If the app asks for an update, update Ciaobot on iPhone first.
 - **Floating voice controls on Mac**: switch to another app during dictation or Read Aloud. The floating panel lets you return to Ciaobot, pause or resume when available, or stop.
 
 ## Widgets
 
-Open the widget gallery on the Mac desktop or iPhone Home Screen and search for Ciaobot. **Ciaobot Usage** shows today's workspace activity in small, medium or large sizes. **Ciaobot Tasks** puts reviews first, **Ciaobot Chats** shows conversations needing attention and **Quick Actions** starts a chat, hands-free conversation or dictated draft. On Mac, open **Settings** from the Ciaobot menu bar icon and choose **Widget Workspace**.
+Open the widget gallery on the Mac desktop or iPhone Home Screen and search for Ciaobot. **Ciaobot Usage** shows today's workspace activity in small, medium or large sizes. **Ciaobot Tasks** puts reviews first, **Ciaobot Chats** shows conversations needing attention and **Quick Actions** starts a chat, voice conversation or dictated draft. On Mac, open **Settings** from the Ciaobot menu bar icon and choose **Widget Workspace**.
 
 ## App and system surface
 
