@@ -2486,6 +2486,8 @@ export const useProjectStore = defineStore('projects', () => {
   // would not do: two events in the same millisecond would compare equal, and
   // the read that raced them would be taken as fresh.
   let chatReadClock = 0
+  // A list already in flight when a chat arrives cannot establish its deletion.
+  const chatAddedClock = new Map<string, number>()
   // The clock value at which the live stream last mirrored an AskUserQuestion
   // onto a chat's `pending_question`. A chat-list read that started before it
   // carries the pre-question snapshot and must not erase the mirror.
@@ -2697,6 +2699,9 @@ export const useProjectStore = defineStore('projects', () => {
 
     // Prune messages for deleted chats.
     const validIds = new Set(nextChats.map(ch => ch.chat_id))
+    for (const id of chatAddedClock.keys()) {
+      if (!validIds.has(id)) chatAddedClock.delete(id)
+    }
 
     for (const key of Object.keys(messages.value)) {
       if (!validIds.has(key)) delete messages.value[key]
@@ -2751,10 +2756,16 @@ export const useProjectStore = defineStore('projects', () => {
       } else if (activeById.has(existing.chat_id)) {
         merged.push(keepLivePendingQuestion(activeById.get(existing.chat_id)!, readStartedAt))
         activeById.delete(existing.chat_id)
+      } else if (readStartedAt < (chatAddedClock.get(existing.chat_id) ?? 0)) {
+        merged.push(existing)
       }
       // else: an active row that vanished server-side is dropped.
     }
-    for (const c of activeById.values()) merged.push(c)
+    for (const c of activeById.values()) {
+      // Order overlapping lists by request start, regardless of arrival order.
+      chatAddedClock.set(c.chat_id, readStartedAt)
+      merged.push(c)
+    }
     chats.value = merged
     // Reuse reconcileChatList's side effects (message pruning, unread, overlay).
     reconcileChatList(merged, readStartedAt)
@@ -3862,10 +3873,7 @@ export const useProjectStore = defineStore('projects', () => {
   async function continueArchivedChat(chatId: string) {
     const readStart = chatReadStart()
     const c = await api.post<ChatInfo>(`/api/chats/${chatId}/continue`)
-    chats.value.push(c)
-    // A continued chat starts with no needs-you actions: they belonged to the
-    // archived conversation, and are not copied into the new one.
-    applyChatActionsFromChatInfo(c, readStart)
+    replaceChat(c, readStart)
     messages.value[c.chat_id] = []
     switchChat(c.chat_id)
     return c
@@ -4063,7 +4071,10 @@ export const useProjectStore = defineStore('projects', () => {
     const chat = isArchiving(live.chat_id) && !live.archived ? { ...live, archived: true } : live
     const idx = chats.value.findIndex(x => x.chat_id === chat.chat_id)
     if (idx >= 0) chats.value[idx] = chat
-    else chats.value.push(chat)
+    else {
+      chatAddedClock.set(chat.chat_id, nextChatReadClock())
+      chats.value.push(chat)
+    }
     applyChatPinFromChatInfo(chat)
     applyChatActionsFromChatInfo(chat, readStartedAt)
     hydrateParkedQueues([chat])
