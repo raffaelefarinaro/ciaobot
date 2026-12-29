@@ -131,6 +131,20 @@ describe('SettingsNotifications in the iOS app', () => {
   })
 })
 
+describe('SettingsNotifications in the Android app', () => {
+  it('uses Android-native notifications without browser push state', async () => {
+    vi.stubGlobal('ciaobotNative', { platform: 'android' })
+    const view = await mountCard()
+    expect(view.text()).toContain('Handled by the Android app')
+    expect(view.text()).toContain('Android Settings → Apps → Ciaobot → Notifications')
+    expect(view.text()).not.toContain('Notifications on other devices need HTTPS')
+    expect(view.find('[role="switch"]').exists()).toBe(false)
+    expect(view.find('button').exists()).toBe(false)
+    expect(api.get).not.toHaveBeenCalled()
+    expect(api.post).not.toHaveBeenCalled()
+  })
+})
+
 function snapshot(over: Record<string, unknown> = {}) {
   return {
     v: 1,

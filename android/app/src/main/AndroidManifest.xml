@@ -10,7 +10,8 @@
         <intent><action android:name="android.speech.RecognitionService"/></intent>
     </queries>
     <application android:name=".CompanionApp" android:label="Ciaobot"
-        android:allowBackup="false" android:networkSecurityConfig="@xml/network_security"
+        android:allowBackup="false" android:dataExtractionRules="@xml/data_extraction_rules"
+        android:networkSecurityConfig="@xml/network_security"
         android:icon="@drawable/ciaobot" android:theme="@android:style/Theme.Material.Light.NoActionBar">
         <receiver android:name=".ChatsWidget" android:label="Ciaobot chats" android:exported="false">
             <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>

@@ -17,6 +17,9 @@ import org.json.JSONObject
 class CompanionApp : Application() {
     override fun onCreate() {
         super.onCreate()
+        // The OS can kill a share task before its ViewModel runs onCleared.
+        cacheDir.listFiles()?.filter { it.name.startsWith("share-") && it.isDirectory }
+            ?.forEach { it.deleteRecursively() }
         Servers.initialize(this)
         if (Servers.supported) Updates.start(this)
     }

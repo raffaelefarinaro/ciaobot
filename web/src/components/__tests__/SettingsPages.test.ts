@@ -11,6 +11,7 @@ import SettingsView from '../SettingsView.vue'
 
 afterEach(() => {
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
   delete (globalThis as Record<string, unknown>).__CIAOBOT_DESKTOP__
 })
 
@@ -104,6 +105,24 @@ describe('Settings pages', () => {
       expect(general.wrapper.text()).not.toContain('menu-bar Settings')
     } finally {
       general.wrapper.unmount()
+    }
+  })
+
+  it('hides browser install and Mac voice models in the Android app', async () => {
+    vi.stubGlobal('ciaobotNative', { platform: 'android' })
+    const devices = await mountSettings('/settings/devices')
+    try {
+      expect(devices.wrapper.find('#install-app').exists()).toBe(false)
+      const voice = await mountSettings('/settings/advanced#voice-models')
+      try {
+        expect(voice.wrapper.find('[data-android-voice]').exists()).toBe(true)
+        expect(voice.wrapper.text()).not.toContain('Download models from your connected Mac')
+      } finally {
+        voice.wrapper.unmount()
+      }
+    } finally {
+      devices.wrapper.unmount()
+      vi.unstubAllGlobals()
     }
   })
 

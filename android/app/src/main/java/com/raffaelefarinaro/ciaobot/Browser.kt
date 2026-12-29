@@ -257,6 +257,7 @@ private class Uploads {
     }
 
     fun cancel() {
+        pending = false
         callback?.onReceiveValue(null)
         callback = null
     }
