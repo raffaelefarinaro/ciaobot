@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { computed, effectScope, ref } from 'vue'
 import { useFileComments } from '../useFileComments'
+import { useProjectStore } from '../../stores/projects'
 
 // A read-only CSV body: each cell is a td.csv-cell-wrap wrapping a span.csv-cell,
 // the way CsvViewer renders it. A paragraph outside the table stands in for
@@ -80,6 +81,32 @@ afterEach(() => {
 it('counts formatted phrases when mapping repeated rendered text back to source lines', () => {
   const { comments } = setup('**foo** bar\n\nfoo bar\n\nfoo bar')
   expect(comments.computeSelectionLines(document.createRange(), 'foo bar', 1)).toEqual({ start: 3, end: 3 })
+})
+
+it('keeps image changes local until save and discards them on cancel', () => {
+  const { comments } = setup()
+  const store = useProjectStore()
+  store.activeChatId = 'chat'
+  const id = store.addPendingComment({ path: 'data.csv', selection: 'alpha', comment: 'old', images: ['old-ref'] })
+  const saved = store.fileCommentsFor('data.csv')[0]!
+  comments.startEditComment(saved)
+  expect(comments.editingCommentImageNames.value).toEqual([''])
+  comments.editingCommentImages.value.splice(0, 1, 'discarded')
+  comments.editingCommentImageNames.value = ['discarded.png']
+  comments.cancelEditComment()
+  expect(saved.images).toEqual(['old-ref'])
+  expect(store.pendingComments[0]?.images).toEqual(['old-ref'])
+  comments.startEditComment(saved)
+  comments.editDraftText.value = '[image: new.png]'
+  comments.editingCommentImages.value = ['new-ref']
+  comments.editingCommentImageNames.value = ['new.png']
+  comments.saveEditComment(id)
+  expect(store.pendingComments[0]).toMatchObject({ comment: '[image: new.png]', images: ['new-ref'], imageNames: ['new.png'] })
+  expect(store.fileCommentsFor('data.csv')[0]?.images).toEqual(['new-ref'])
+  comments.startEditComment(store.fileCommentsFor('data.csv')[0]!)
+  comments.editingCommentImageNames.value[0] = 'discarded.png'
+  comments.cancelEditComment()
+  expect(store.fileCommentsFor('data.csv')[0]?.imageNames).toEqual(['new.png'])
 })
 
 describe('useFileComments CSV cell anchor', () => {

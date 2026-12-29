@@ -307,6 +307,7 @@ export function renderPinnedFilePanel(note: string, render: PanelRender) {
 // ── The compose popover host ──────────────────────────────────────────────
 
 export type ComposeRender = {
+  imageNames?: string[]
   anchor?: { top: number, left: number } | null
   modelValue?: string
   images?: string[]
@@ -326,6 +327,8 @@ export function renderComposeState(note: string, render: ComposeRender = {}) {
         name: 'CommentComposeOwner',
         setup() {
           const model = ref(render.modelValue ?? '')
+          const images = ref(render.images ?? [])
+          const imageNames = ref(render.imageNames ?? [])
           const log = ref<string[]>([])
           function record(entry: string): void { log.value = [...log.value, entry] }
           return () => [
@@ -333,11 +336,13 @@ export function renderComposeState(note: string, render: ComposeRender = {}) {
               'anchor': render.anchor ?? null,
               'modelValue': model.value,
               'onUpdate:modelValue': (value: string) => { model.value = value; record(`input:${value}`) },
-              'images': render.images,
+              'images': images.value,
+              'imageNames': imageNames.value,
+              'onUpdate:imageNames': (value: string[]) => { imageNames.value = value },
               'inline': render.inline ?? false,
               'onCancel': () => record('cancel'),
               'onSave': () => record('save'),
-              'onRemoveImage': (index: number) => record(`removeImage:${index}`),
+              'onUpdate:images': (value: string[]) => { images.value = value; record(`images:${value.join(',')}`) },
             }),
             h('p', { 'data-testid': 'story-events' }, `Events: ${log.value.join(' | ') || 'none'}`),
           ]
