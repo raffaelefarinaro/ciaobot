@@ -8,7 +8,7 @@ const g = globalThis as { ciaobotNative?: unknown, __ciaobotServer?: unknown }
 describe('NativeServerChip', () => {
   afterEach(() => { delete g.ciaobotNative; delete g.__ciaobotServer })
 
-  it('renders nothing outside the iOS app', () => {
+  it('renders nothing outside the mobile apps', () => {
     g.__ciaobotServer = { label: 'Studio', status: 'live' }
     expect(mount(NativeServerChip).find('button').exists()).toBe(false)
   })
@@ -23,9 +23,9 @@ describe('NativeServerChip', () => {
     wrapper.unmount()
   })
 
-  it('names the server, follows updates from the app and opens the switcher', async () => {
+  it.each(['ios', 'android'])('names the server, follows %s updates and opens the switcher', async platform => {
     const switchServer = vi.fn()
-    g.ciaobotNative = { platform: 'ios', switchServer }
+    g.ciaobotNative = { platform, switchServer }
     g.__ciaobotServer = { label: 'Studio', monogram: 'S', tint: '#8B6FE0', status: 'connecting', othersNeedYou: 0, serverCount: 2 }
     const wrapper = mount(NativeServerChip, { attachTo: document.body })
     const button = wrapper.get('button')

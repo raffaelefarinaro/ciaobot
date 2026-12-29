@@ -3,7 +3,7 @@ import { installTapHaptics, isIosClient, nativeHaptic, nativeServer, openNativeS
 
 const g = globalThis as { ciaobotNative?: unknown, __ciaobotServer?: unknown }
 
-describe('iOS app probes', () => {
+describe('mobile app probes', () => {
   afterEach(() => { delete g.ciaobotNative; delete g.__ciaobotServer; resetNativeHapticForTest(); vi.useRealTimers() })
 
   it('is true only when the iOS app declared itself', () => {
@@ -40,7 +40,7 @@ describe('iOS app probes', () => {
     expect(haptic.mock.calls).toEqual([['success'], ['error'], ['selection']])
   })
 
-  it('ticks on button presses in the iOS app only, skipping disabled and opted-out ones', () => {
+  it.each(['ios', 'android'])('ticks on %s app button presses, skipping disabled and opted-out ones', platform => {
     vi.useFakeTimers()
     let onClick: ((event: { target: unknown }) => void) | undefined
     const doc = { addEventListener: vi.fn((_type: string, fn: typeof onClick) => { onClick = fn }) } as unknown as Document
@@ -48,7 +48,7 @@ describe('iOS app probes', () => {
     expect(doc.addEventListener).not.toHaveBeenCalled()
 
     const haptic = vi.fn()
-    g.ciaobotNative = { platform: 'ios', haptic }
+    g.ciaobotNative = { platform, haptic }
     installTapHaptics(doc)
     const el = (attrs: Record<string, string> = {}, tappable = true, extra: object = {}) => {
       const node: Record<string, unknown> = {
@@ -70,10 +70,10 @@ describe('iOS app probes', () => {
     expect(haptic.mock.calls).toEqual([['selection']])
   })
 
-  it('reads the app server only inside the iOS app, and validates it', () => {
+  it.each(['ios', 'android'])('reads and validates the %s app server', platform => {
     g.__ciaobotServer = { label: 'Studio', monogram: 'S', tint: '#8B6FE0', status: 'live', othersNeedYou: 2, serverCount: 3 }
     expect(nativeServer()).toBeNull()
-    g.ciaobotNative = { platform: 'ios' }
+    g.ciaobotNative = { platform }
     expect(nativeServer()).toEqual({ label: 'Studio', monogram: 'S', tint: '#8B6FE0', status: 'live', othersNeedYou: 2, serverCount: 3 })
     g.__ciaobotServer = { label: 'studio', tint: 'red; background:url(x)', status: 'hacked', othersNeedYou: -4, serverCount: 'many' }
     expect(nativeServer()).toEqual({ label: 'studio', monogram: 'S', tint: '#FB923C', status: 'connecting', othersNeedYou: 0, serverCount: 1 })

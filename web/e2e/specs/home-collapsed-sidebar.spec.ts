@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 import { boot, isolate, settled, TOUCH_FLOOR } from '../support/app'
 
 test('Home has a 48px collapsed rail and no visible desktop header', async ({ page }) => {
@@ -223,24 +223,39 @@ test.describe('small touch drawer', () => {
   })
 })
 
-test('iOS Home centers the saved server name and keeps switching out of the sidebar', async ({ page }) => {
+for (const platform of ['ios', 'android']) {
+  test(`${platform} Home centers the saved server name and keeps switching out of the sidebar`, async ({ page }) => {
+    await checkHomeSwitcher(page, platform)
+  })
+}
+
+async function checkHomeSwitcher(page: Page, platform: string) {
   await page.setViewportSize({ width: 390, height: 844 })
-  await isolate(page, 'ios-sidebar-server')
+  await isolate(page, `${platform}-sidebar-server`)
   let switches = 0
   await page.exposeFunction('switchServerForTest', () => { switches++ })
-  await page.addInitScript(() => {
+  await page.addInitScript(platform => {
     Object.assign(window, {
+      ...(platform === 'android' && { __ciaobotServer: { label: 'Studio', status: 'connecting', serverCount: 2 } }),
       ciaobotNative: {
-        platform: 'ios', serverLabel: async () => 'Studio',
+        platform, serverLabel: async () => 'Studio',
         switchServer: () => Reflect.get(window, 'switchServerForTest')(),
       },
     })
-  })
+  }, platform)
   await boot(page)
-  const chip = page.locator('[data-ios-home-switcher] .header-center .server-chip')
+  const chip = page.locator('[data-ios-home-switcher][data-native-home-switcher] .header-center .server-chip')
   await expect(chip.locator('.server-name')).toHaveText('Studio')
   await expect(chip.locator('.server-tile')).toHaveCount(0)
   await expect(chip.locator('.server-chevron')).toBeVisible()
+  if (platform === 'android') {
+    await expect(chip.locator('.server-dot--connecting')).toBeVisible()
+    await page.evaluate(() => {
+      Object.assign(window, { __ciaobotServer: { label: 'Studio', status: 'live', serverCount: 2 } })
+      window.dispatchEvent(new Event('ciaobot-native-server'))
+    })
+    await expect(chip.locator('.server-dot--live')).toBeVisible()
+  }
   await expect.poll(() => chip.evaluate(el => {
     const box = el.getBoundingClientRect()
     return Math.abs(box.x + box.width / 2 - innerWidth / 2)
@@ -250,4 +265,4 @@ test('iOS Home centers the saved server name and keeps switching out of the side
   await page.getByRole('button', { name: 'Open sidebar', exact: true }).filter({ visible: true }).click()
   await expect(page.getByRole('button', { name: 'Collapse sidebar', exact: true })).toBeVisible()
   await expect(page.locator('[data-ios-server-slot]')).toBeHidden()
-})
+}

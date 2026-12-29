@@ -227,6 +227,10 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
 
 ## Layout
 
+- In the iOS and Android apps, centre the connected server’s name and chevron
+  in the Home header. Open the native server picker from that button. Keep
+  browser installation and Web Push reminders off Home in both apps.
+
 - During **Listen**, highlight a continuous passage in the rendered answer. Keep short sentences together and advance through a table one cell at a time, including headers. Playback must leave formatting and layout intact.
 - Hovering another passage in that answer previews it with a lighter tint. Click or tap to continue from there, even within a long paragraph or while paused. Preserve links, comments and text selection.
 - Keep **Reading**, **Pause** and **Stop** above the reply field throughout standalone playback. While paused, show **Paused** and **Play** in the same positions and keep the highlighted passage visible. Play resumes the same audio. Stop clears the highlight and the playback row. The reply field remains editable.

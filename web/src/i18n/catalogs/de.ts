@@ -4527,4 +4527,7 @@ export default {
   "Discard dictation?": "Diktat verwerfen?",
   "Stop dictation and leave?": "Diktat stoppen und verlassen?",
   "Stop and leave": "Stoppen und verlassen",
+  "Handled by the Android app": "Von der Android-App verwaltet",
+  "Ciaobot for Android sends notifications itself. Manage them from Servers in the app or in Android Settings → Apps → Ciaobot → Notifications.": "Ciaobot für Android sendet Benachrichtigungen selbst. Verwalte sie unter Server in der App oder in den Android-Einstellungen → Apps → Ciaobot → Benachrichtigungen.",
+  "Dictation and playback use Android’s on-device speech services and installed voices. Change the default voice in Android Settings → Text-to-speech output.": "Diktat und Wiedergabe verwenden die Sprachdienste auf dem Gerät und die installierten Stimmen von Android. Ändere die Standardstimme unter Android-Einstellungen → Text-to-Speech-Ausgabe.",
 }

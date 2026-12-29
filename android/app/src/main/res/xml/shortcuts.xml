@@ -1,0 +1,12 @@
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="tasks" android:shortcutShortLabel="@string/tasks">
+        <intent android:action="com.raffaelefarinaro.ciaobot.TASKS"
+            android:targetPackage="com.raffaelefarinaro.ciaobot"
+            android:targetClass="com.raffaelefarinaro.ciaobot.LauncherActivity"/>
+    </shortcut>
+    <shortcut android:shortcutId="servers" android:shortcutShortLabel="@string/servers">
+        <intent android:action="com.raffaelefarinaro.ciaobot.SERVERS"
+            android:targetPackage="com.raffaelefarinaro.ciaobot"
+            android:targetClass="com.raffaelefarinaro.ciaobot.LauncherActivity"/>
+    </shortcut>
+</shortcuts>

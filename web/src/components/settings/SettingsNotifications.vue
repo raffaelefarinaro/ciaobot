@@ -5,11 +5,11 @@
       <p class="hint">
         {{ desktop
           ? t('Ciaobot for Mac shows a macOS notification when a chat replies.')
-          : iosApp
+          : mobileApp
             ? t('The Ciaobot app notifies you when a chat replies or needs your answer.')
             : t('Ciaobot notifies you when a chat replies and the browser tab is in the background.') }}
         <a
-          v-if="!iosApp"
+          v-if="!mobileApp"
           class="settings-help-link"
           href="https://www.raffaelefarinaro.com/ciaobot/remote.html#browser"
           target="_blank"
@@ -93,7 +93,7 @@ import {
   type MacNotificationSettings,
 } from '../../lib/macAppSettings'
 import SettingsSwitch from './SettingsSwitch.vue'
-import { isDesktopClient, isIos, isIosClient, isMacDesktop, isStandalone } from '../../lib/pwaPlatform'
+import { isDesktopClient, isIos, isIosClient, isMacDesktop, isNativeMobileClient, isStandalone } from '../../lib/pwaPlatform'
 import { iosNotificationBridge, type IosNotificationAction, type IosNotificationState } from '../../lib/iosNotifications'
 import { IOS_APP_STORE_URL, MAC_DOWNLOAD_URL } from '../../lib/nativeApps'
 
@@ -102,6 +102,8 @@ import { IOS_APP_STORE_URL, MAC_DOWNLOAD_URL } from '../../lib/nativeApps'
 const desktop = isDesktopClient()
 /** The iOS app delivers its own notifications too; WKWebView has no Web Push. */
 const iosApp = isIosClient()
+const mobileApp = isNativeMobileClient()
+const androidApp = mobileApp && !iosApp
 const iosBridge = iosApp && !desktop ? iosNotificationBridge() : null
 const iosState = ref<IosNotificationState | null>(null)
 const iosBusy = ref(false)
@@ -185,7 +187,7 @@ onBeforeUnmount(() => {
 })
 
 const showToggle = computed(
-  () => !desktop && !iosApp && !needsIosInstall.value && !permissionDenied.value && pushSupportedFlag.value,
+  () => !desktop && !mobileApp && !needsIosInstall.value && !permissionDenied.value && pushSupportedFlag.value,
 )
 
 type Tone = 'ok' | 'warn' | 'off'
@@ -216,6 +218,13 @@ const status = computed<{ label: string; tone: Tone; detail: string }>(() => {
       case 'unavailable': return { label: t('Unavailable'), tone: 'warn', detail: '' }
       case 'on': return { label: t('On for this device'), tone: 'ok', detail: '' }
       default: return { label: t('Off on this device'), tone: 'off', detail: '' }
+    }
+  }
+  if (androidApp) {
+    return {
+      label: t('Handled by the Android app'),
+      tone: 'off',
+      detail: t('Ciaobot for Android sends notifications itself. Manage them from Servers in the app or in Android Settings → Apps → Ciaobot → Notifications.'),
     }
   }
   if (iosApp) {
@@ -261,7 +270,7 @@ onMounted(async () => {
     }
     return
   }
-  if (iosApp) {
+  if (mobileApp) {
     if (iosBridge) {
       window.addEventListener('focus', refreshIos)
       document.addEventListener('visibilitychange', refreshIos)
