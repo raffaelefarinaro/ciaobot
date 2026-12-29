@@ -747,7 +747,7 @@ Staged comments already contain a written reply, so the chat toolbar shows Send 
 
 The **Voice** picker lists the selected installed Phonon model’s speakers. A single voice stays visible with selection disabled. Mac Preview uses the saved choice. Show this control only when `supportsVoicePicker` is true. The trusted change on `select#voice-speaker-picker` uses the selected option’s `data-model` and optional `data-voice` to authorize the same `choose` request.
 
-The Fluid dictation card sends `download` when missing and `fluid` when installed. Its `data-dictation-op` must match the request at click time. `TransferFill` shares the attachment animation and reduced-motion behavior. Progress comes from native status replies.
+The Dictation model dropdown uses real buttons so existing native clients can verify trusted clicks. The Fluid option sends `download` when missing and `fluid` when installed. Its `data-dictation-op` must match the request at click time. `TransferFill` shares the attachment animation and reduced-motion behavior. Progress comes from native status replies.
 
 On Mac and iOS with the `ciaobotVoiceModels` bridge, **Settings → Voice** selects Apple or one local model for spoken replies and **Listen**. Installed choices apply immediately. **Download and use** activates a model after verification. Apple reads languages the selected model does not support. Only the Mac app accesses Hugging Face credentials. A new choice clears the previous chat output override. Each `speak` request carries `output: 'phonon'` or `'apple'`. English defaults to Toby (about 65 MB); other languages default to Apple. Native `loading` updates appear in the voice status field or beside **Stop**. `ready` restores the current chunk’s caption; `fallback` explains the switch to Apple in a toast.
 
@@ -804,7 +804,8 @@ Keep composing/IME input out of both paths.
 
 Desktop `chat-pane` widths under 386px keep Close and show a two-line title
 beside the same ⋯ menu phones use for Chat details and Archive. Open the title
-to read the full name and project above recent chats.
+to read the full name and project above recent chats. On phones the menu starts
+with Recently opened, without repeating the current chat and project.
 
 Option/Alt+R (Command+R in the Mac app) opens Recently opened on the focused
 chat's title, also from the composer except with the Option default on Apple. The recents popover is the only open

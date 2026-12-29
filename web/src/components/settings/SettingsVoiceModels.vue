@@ -1,7 +1,7 @@
 <template>
   <section v-if="available" id="voice-models" class="card" aria-labelledby="voice-models-title">
     <div class="settings-card-header settings-card-header--split">
-      <h2 id="voice-models-title" class="section-title">{{ t('Voice models') }}</h2>
+      <h2 id="voice-models-title" class="section-title">{{ t('Text-to-speech') }}</h2>
       <button v-if="!library" class="set-link set-link--quiet" :disabled="!!busy" @click="run({ action: 'list' })">
         {{ busy === 'list' ? t('Checking…') : t('Recheck') }}
       </button>
@@ -10,7 +10,7 @@
     <template v-else-if="library">
       <div class="setting-row">
         <p v-if="mobile" class="hint source-info">{{ t('Download models from your connected Mac. They run on this device even when disconnected.') }}</p>
-        <div class="picker">
+        <div class="voice-picker">
           <label for="voice-model-picker">{{ t('Model') }}</label>
           <select id="voice-model-picker" v-model="chosen" :aria-label="t('Model')" class="routine-select" :disabled="!!busy" @change="choose">
             <option v-if="active === 'legacy'" disabled value="legacy">{{ t('Phonon · by language') }}</option>
@@ -20,7 +20,7 @@
             </option>
           </select>
         </div>
-        <div v-if="model?.installed && (library.supportsVoicePicker || !mobile)" class="picker">
+        <div v-if="model?.installed && (library.supportsVoicePicker || !mobile)" class="voice-picker">
           <template v-if="library.supportsVoicePicker">
             <label for="voice-speaker-picker">{{ t('Voice') }}</label>
             <select id="voice-speaker-picker" class="routine-select" :value="selectedVoice" :disabled="!!busy || voices.length < 2" @change="chooseVoice">
@@ -197,16 +197,6 @@ onUnmounted(onVoiceDownload(fraction => {
 
 <style scoped>
 [aria-labelledby="voice-models-title"] :deep(button) { scroll-margin-block: var(--space-2); }
-.picker {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-}
-.picker + .picker { margin-top: var(--space-3); }
-.picker label { flex: 0 0 5rem; font-weight: 500; }
-.picker select { flex: 1 1 16rem; min-width: 0; max-width: 100%; min-height: var(--touch); }
-.picker button.btn-secondary.btn-small { min-height: var(--touch); }
 .source-info { margin-bottom: var(--space-2); }
 /* Same card as the Fluid Speech Pro download above it. */
 .transfer {

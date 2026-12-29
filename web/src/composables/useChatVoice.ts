@@ -14,6 +14,7 @@ export type MacVoiceControls = Pick<ReturnType<typeof useChatVoice>, 'turns' | '
 type Phase = 'listening' | 'dictating' | 'thinking' | 'speaking' | 'paused' | 'error'
 export type VoiceState = {
   dictationOnly?: boolean
+  archived?: boolean
   active: boolean
   blocked: boolean
   hasDraft: boolean
@@ -1156,6 +1157,13 @@ export function useChatVoice(
     if (!sessions.has(key) && takeArmedVoice(key)) sessions.set(key, newSession())
     return sessions.get(key)
   }
+  // Archive can unmount the panel before post-render watchers run. Unlike
+  // navigation, it must not leave a resumable conversation behind.
+  watch(() => state.archived, archived => {
+    if (!archived) return
+    sessions.delete(key)
+    leave()
+  }, { flush: 'sync' })
   // Pane deactivation must still trigger cleanup while the document is hidden.
   watch([() => state.active, visible, () => state.blocked, () => state.loading, () => state.hasDraft, () => state.streaming, () => state.queued, latest, armedVoice], () => {
     if (standaloneMac() && state.active && !state.blocked) return

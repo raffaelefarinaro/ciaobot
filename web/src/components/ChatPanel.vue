@@ -4988,6 +4988,7 @@ const voiceModeBlocked = computed(() =>
 const composerActionBlocked = computed(() => reviewImages.value || voiceModeBlocked.value || uploadsInFlight.value)
 let voiceAttachmentFailed = false
 const voiceState = {
+  get archived() { return !!chat.value?.archived },
   get active() { return !props.inactive && !!chat.value },
   // Staged attachments ride on the spoken message; only typed text is an
   // unsent draft that keeps voice mode from opening or sending over it.
@@ -8747,6 +8748,9 @@ onMounted(() => {
 .chat-more { display: none; }
 .current-chat-name { padding: var(--space-2); overflow-wrap: anywhere; }
 .current-chat-name div { color: var(--fg2); font-size: var(--text-sm); }
+@media (max-width: 767px) {
+  .current-chat-name { display: none; }
+}
 @media (min-width: 768px) {
   @container chat-pane (width < 386px) {
     .chat-panel :deep(.pane-header) { padding-inline: var(--space-2); column-gap: 2px; }
