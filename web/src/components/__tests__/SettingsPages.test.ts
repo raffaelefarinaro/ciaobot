@@ -185,7 +185,7 @@ describe('Settings pages', () => {
       expect(router.currentRoute.value.fullPath).toBe('/settings/advanced#voice-models')
       expect(titles(wrapper).includes('Dictation')).toBe(dictation)
       expect(wrapper.find('[data-dictation-upgrade]').exists()).toBe(library && !dictation)
-      expect(titles(wrapper).includes('Voice models')).toBe(library)
+      expect(titles(wrapper).includes('Text-to-speech')).toBe(library)
       if (dictation) expect(wrapper.get('#voice-models').find('#dictation-title').exists()).toBe(true)
       expect(wrapper.findAll('#voice-models')).toHaveLength(dictation || library ? 1 : 0)
       expect(postMessage).toHaveBeenCalledTimes(dictation ? 1 : 0)

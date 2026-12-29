@@ -187,6 +187,17 @@
   background-size: 12px 12px;
 }
 
+.settings-pane .voice-picker {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.settings-pane .voice-picker + .voice-picker { margin-top: var(--space-3); }
+.settings-pane .voice-picker label { flex: 0 0 5rem; font-weight: 500; }
+.settings-pane .voice-picker select { flex: 1 1 16rem; min-width: 0; max-width: 100%; min-height: var(--touch); text-overflow: ellipsis; }
+.settings-pane .voice-picker button.btn-secondary.btn-small { min-height: var(--touch); }
+
 .settings-pane .routine-select::-ms-expand {
   display: none;
 }
