@@ -1907,12 +1907,15 @@ class ChatStreaming:
         chat.agent_turn_starts = chat.agent_creates = 0
         if typed:
             chat.agent_retries = 0
+        self._save_after_prompt_write(chat.chat_id)
+
+    def _save_after_prompt_write(self, chat_id: str) -> None:
         try:
             self._host._save()
         except Exception:
             # The prompt is already written. The next save persists the
-            # in-memory reset; never turn a storage failure into a replay.
-            logger.exception("Could not persist run budgets for chat %s", chat.chat_id)
+            # in-memory change; never turn a storage failure into a replay.
+            logger.exception("Could not persist prompt state for chat %s", chat_id)
 
     async def drive_stream(
         self,
@@ -1942,17 +1945,36 @@ class ChatStreaming:
                 return check()
 
             request.prompt_entry_check = check_opening_provider
-        if stream is not None and stream.pending_budget_reset is not None:
+        if stream is not None and (stream.pending_budget_reset is not None or stream.opening_scope):
             execution = stream.execution
 
-            def commit_run_budget() -> None:
+            def commit_prompt_write() -> None:
                 if (
-                    self._host._providers.get(chat_id) is provider and stream.execution is execution
-                    and stream.managed_mcp is request.managed_mcp
+                    self._host._providers.get(chat_id) is not provider or stream.execution is not execution
+                    or stream.managed_mcp is not request.managed_mcp
                 ):
+                    return
+                if stream.pending_budget_reset is not None:
                     self.commit_run_budget(chat, stream)
+                # A same-workspace move can happen before the first streamed
+                # event. Bind the session at the guarded write, while the
+                # original project still owns it. Keep that project in the
+                # scope so the move still fences off stale follow-ups.
+                opening = stream.opening_scope
+                if opening is None or opening.session_id or request.resume_session:
+                    return
+                sid = provider.current_session_id
+                if (
+                    sid and self._host._chats.get(chat_id) is chat
+                    and self._host._broker.get(chat_id) is stream
+                    and opening == self._host._background_followup_scope(chat, opening=True)
+                ):
+                    self._host._rotate_session_id(chat, sid)
+                    stream.followup_scope = opening._replace(session_id=sid)
+                    stream.opening_scope = None
+                    self._save_after_prompt_write(chat_id)
 
-            request.on_prompt_written = commit_run_budget
+            request.on_prompt_written = commit_prompt_write
         # Top-level (non-subagent) text seen so far, so an explicit stop that
         # ends on an empty provider terminal still persists what the user saw.
         # Steps are joined with a paragraph break where a tool call or thinking
@@ -2052,7 +2074,9 @@ class ChatStreaming:
             expected = (stream.opening_scope or stream.followup_scope) if stream is not None else None
             if stream is not None and expected is not None and (
                 stream.opening_scope or resolved_model or sdk_sid != chat.session_id
-                or (result_sid and result_sid != chat.session_id)
+                # Even a matching session can be finishing under the old
+                # project. Only its owner may commit the context marker.
+                or result_sid
             ):
                 # Check the original snapshot before writing either field. A
                 # terminal result may resolve both, or just the model after a
