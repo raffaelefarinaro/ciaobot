@@ -1544,9 +1544,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "status":
         if sys.platform == "linux":
-            from ciao.linux_updates import LinuxUpdates, service_root
+            from ciao.linux_update_status import service_root, update_status
 
-            status = LinuxUpdates(None, service_root()).status()
+            status = update_status(service_root())
             if status["phase"] != "idle":
                 print(json.dumps(status) if args.json else f"{status['version']}: {status['phase']}")
                 return 0

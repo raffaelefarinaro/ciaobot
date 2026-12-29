@@ -190,10 +190,10 @@ async def test_trial_blocks_work_until_matching_commit(updates, monkeypatch):
 
 
 def test_cli_reports_supervisor_result(updates, monkeypatch, capsys):
-    from ciao import engine_update
+    from ciao import engine_update, linux_update_status
 
     monkeypatch.setattr(lu.sys, "platform", "linux")
-    monkeypatch.setattr(lu, "service_root", lambda: updates.root)
+    monkeypatch.setattr(linux_update_status, "service_root", lambda: updates.root)
     updates._write("result", version=TARGET, owner="private", phase="rolled_back")
     assert engine_update.main(["status", "--json"]) == 0
     output = capsys.readouterr().out

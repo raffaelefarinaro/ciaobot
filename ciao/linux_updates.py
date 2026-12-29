@@ -16,16 +16,13 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from ciao import __version__, linux_release
 from ciao.file_kernel import queue_lock, write_queue_atomically
+from ciao.linux_update_status import read_record, service_root, update_status
 from ciao.package_version import detect_install_mode
 
 log = logging.getLogger(__name__)
 CHECK_INTERVAL = 6 * 3600
 IDLE_POLL = 5
 HANDOFF_TIMEOUT = 90
-
-
-def service_root() -> Path:
-    return Path.home() / ".local/state/ciaobot/linux-updates"
 
 
 class TrialGate:
@@ -91,11 +88,7 @@ class LinuxUpdates:
         self.scheduled = False
 
     def _read(self, name: str) -> dict[str, Any]:
-        try:
-            data = json.loads((self.root / f"{name}.json").read_text(encoding="utf-8"))
-            return data if isinstance(data, dict) else {}
-        except (OSError, ValueError):
-            return {}
+        return read_record(self.root, name)
 
     def _write(self, name: str, **data: object) -> None:
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -104,15 +97,7 @@ class LinuxUpdates:
             write_queue_atomically(path, json.dumps(data))
 
     def status(self) -> dict[str, object]:
-        result = self._read("result")
-        phase = result.get("phase")
-        if phase not in ("updated", "failed", "rolled_back", "restarting"):
-            phase = "idle"
-        return {
-            "automatic": self.automatic,
-            "phase": self.phase or phase,
-            "version": self.version or str(result.get("version", "")),
-        }
+        return update_status(self.root, automatic=self.automatic, phase=self.phase, version=self.version)
 
     def configure(self, automatic: bool) -> None:
         self._write("settings", automatic=automatic)
