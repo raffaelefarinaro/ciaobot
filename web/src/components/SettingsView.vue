@@ -1156,16 +1156,11 @@
   </div>
 </template>
 
-<script lang="ts">
+<script setup lang="ts">
+import { t } from '../i18n'
 // First import: the shared Settings sheet must precede every panel's own
 // scoped styles in the chunk's CSS (settingsPanels.css explains why).
 import './settings/settingsPanels.css'
-// Desktop and mobile navigation share the Settings page download.
-export { default as SettingsSidebarNav } from './SettingsSidebarNav.vue'
-</script>
-
-<script setup lang="ts">
-import { t } from '../i18n'
 import CiaoMark from './CiaoMark.vue'
 import AppIcon from './AppIcon.vue'
 import SkeletonLoader from './SkeletonLoader.vue'
