@@ -276,5 +276,12 @@ watch(() => props.open, (open) => {
 .chat-search-more { min-height: 44px; padding: 0 var(--space-3); color: inherit; background: var(--bg2); border: 1px solid var(--border); border-radius: var(--radius); }
 .chat-search-ask { margin: var(--space-2) var(--space-2) 0 0; }
 .chat-search :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-@media (max-width: 600px) { .chat-search { inset: auto 0 0; transform: none; width: auto; max-height: 90dvh; border-radius: var(--radius) var(--radius) 0 0; padding: var(--space-4) max(var(--space-4), var(--safe-left)) max(var(--space-4), env(safe-area-inset-bottom)) max(var(--space-4), var(--safe-right)); } }
+@media (max-width: 600px) {
+  .chat-search {
+    top: calc(var(--app-h, 100dvh) / 2);
+    max-height: calc(var(--app-h, 100dvh) - 2 * max(var(--space-4), var(--safe-top), var(--safe-bottom)));
+    width: calc(100vw - 2 * max(var(--space-2), var(--safe-left), var(--safe-right)));
+    padding: var(--space-4);
+  }
+}
 </style>

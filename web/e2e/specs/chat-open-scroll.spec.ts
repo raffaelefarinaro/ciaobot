@@ -2,6 +2,26 @@ import { sentRun, snapshot, toolCall } from '../../src/test/agUiFixtures'
 import { devices, expect, test, type Locator, type Page } from '@playwright/test'
 import { attachComposerFile, boot, COMPOSER, isolate } from '../support/app'
 
+test.describe('phone keyboard', () => {
+  test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
+  test('a single Send tap activates before the keyboard can dismiss', async ({ page }, info) => {
+    await isolate(page, `keyboard-send-${info.testId}`)
+    await boot(page, '/chat/alpha-chat-1', COMPOSER)
+    const editor = page.locator(COMPOSER)
+    await editor.tap()
+    await editor.fill('Take the early train')
+    const events = await editor.evaluateHandle(input => {
+      const order: string[] = []
+      input.addEventListener('blur', () => order.push('blur'), { once: true })
+      document.querySelector('.chat-panel .send-btn')!.addEventListener('click', () => order.push('send'), { capture: true })
+      return order
+    })
+    await page.locator('.chat-panel .send-btn').tap()
+    await expect(page.locator('.messages .message.user').last()).toContainText('Take the early train')
+    expect((await events.jsonValue())[0]).toBe('send')
+  })
+})
+
 for (const scenario of ['reduced motion', 'clipped tray', 'normal', 'reader scroll']) {
   test(`direct send lifts only visible drafts: ${scenario}`, async ({ page }, info) => {
     await isolate(page, `lift-${info.testId}`)

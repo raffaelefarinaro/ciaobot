@@ -469,7 +469,12 @@ a:not(.btn-small, .btn-primary, .btn-chip, .btn-icon, .confirm-action):hover {
   cursor: pointer;
   transition: background 120ms var(--ease), transform 120ms var(--ease);
 }
-.btn-icon:hover { background: var(--bg3); }
+/* Touch WebViews latch :hover onto the last tapped control; only devices with
+   a real hover should paint the hover fill. Keyboard focus and press feedback
+   stay available on every device. */
+@media (hover: hover) {
+  .btn-icon:hover { background: var(--bg3); }
+}
 .btn-icon:active { transform: scale(0.94); background: var(--bg2); }
 .btn-icon[aria-pressed="true"] { background: var(--bg3); border-color: var(--border); }
 

@@ -13,6 +13,8 @@
 
 ## Models and providers
 
+- **Could not switch model** means the provider reported a failed model change. Tap the warning for the original message. The turn can continue on another model, so check the model shown under the reply before sending the request again.
+
 - Backends: **Claude Code** (Claude account), **Codex** (`codex login`), **Antigravity** (`agy acp --login` for a personal Google Account) and **OpenCode**. Install and sign in from Settings → Providers.
 - **Antigravity CLI** (`agy`) offers the Gemini models available to your account. Check `agy models` on the host. Thinking levels are `low`, `medium`, `high` and `xhigh`. Auto can ask for permission. Bypass approves tool requests automatically. Switching into or out of Bypass reopens the session in a fresh process on the next turn.
 - A message sent while a turn is still running appears in the queued-messages list above the composer, where each entry can be edited, reordered and removed. Messages sent during a reply queue and run in order after it; there is no Queue/Steer choice and no Settings option for it. After an error, they go out once the retry or the next reply finishes. After Stop, they are held as *Waiting* until your next message, then follow its reply in order. *Send now* starts them sooner.

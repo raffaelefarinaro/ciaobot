@@ -195,6 +195,27 @@ describe('ChatPanel turn footer placement', () => {
     expect(footer.text()).not.toContain('13.2%')
   })
 
+  for (const warning of [
+    'opencode could not set model.',
+    "opencode does not offer the model 'openai/gpt-5.6-luna'.",
+  ]) {
+    it(`discloses a model switch failure without offering to resend a running turn: ${warning}`, async () => {
+      const { wrapper, store } = await mountPanel()
+      store.streaming['chat-1'] = true
+      store.messages['chat-1'] = [
+        { role: 'user', content: 'Continue', timestamp: '2026-08-30T13:23:10Z' },
+        { role: 'system', content: warning, timestamp: '2026-08-30T13:23:11Z' },
+      ]
+      await flushPromises()
+      const notice = wrapper.get('details.reply-warning')
+      expect(notice.get('summary').text()).toContain('Could not switch model')
+      expect(notice.get('summary').text()).toContain('OpenCode')
+      expect(notice.get('p').text()).toBe(warning)
+      expect(wrapper.find('.trace-block.live').exists()).toBe(true)
+      expect(wrapper.find('.retry-btn').exists()).toBe(false)
+    })
+  }
+
   it('keeps the reply and discloses the exact late error as plain text', async () => {
     const { wrapper, store } = await mountPanel()
     const warning = 'Warning: claude reported an error after the answer had finished streaming. The answer is kept. The provider reported a server error. <b>details</b>'
