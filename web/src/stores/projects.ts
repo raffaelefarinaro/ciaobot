@@ -5528,9 +5528,7 @@ export const useProjectStore = defineStore('projects', () => {
           })
         }
         if (msg.appearance) applyAppearanceSettings(msg.appearance)
-        // Reset broker-streaming state to match server truth. Keep the viewed
-        // chats that were streaming before the reset, so a stream that ended
-        // while the events socket was down still reconciles below.
+        // Keep viewed streams for history recovery if we missed their completion.
         const wasStreaming = new Set(viewedChatIds().filter(id => projectStreaming.value[id]))
         projectStreaming.value = {}
         wakeStreaming.value = {}
@@ -5552,6 +5550,15 @@ export const useProjectStore = defineStore('projects', () => {
         awaitingActivitySnapshot.value = false
         if (msg.restarting) {
           beginServerRestart()
+        }
+        // Inactive chats have no chat socket to clear their local Working flag.
+        // As on chat_streaming_done, leave history fetching until next open.
+        for (const [id, active] of Object.entries(streaming.value)) {
+          if (!active || isViewedChat(id) || projectStreaming.value[id]) continue
+          // A fresh send can still be on the wire when the snapshot was taken.
+          const owner = optimisticStreamOwner[id]
+          if (owner && unackedSends[id]?.id === owner) continue
+          clearStreamingState(id)
         }
         // Recovery: if a viewed chat was streaming (locally, or before this
         // snapshot) but the snapshot shows no stream running for it, the turn
