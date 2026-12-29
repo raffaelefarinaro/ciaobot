@@ -27,8 +27,8 @@ async function mountSettingsSidebar(path: string) {
     global: { plugins: [router] },
   })
   await flushPromises()
-  await vi.waitFor(() => expect(wrapper.find('nav[aria-label="Settings sections"]').exists()).toBe(true))
   await vi.dynamicImportSettled()
+  expect(wrapper.find('nav[aria-label="Settings sections"]').exists()).toBe(true)
   return wrapper
 }
 

@@ -973,7 +973,6 @@ import { AUTOMATIONS_PAGES, automationsPageFor, automationsPagePath, type Automa
 import type { useWebhookStore } from '../stores/webhooks'
 import SidebarRow from './SidebarRow.vue'
 import SidebarListSkeleton from './SidebarListSkeleton.vue'
-import SettingsSidebarNav from './SettingsSidebarNav.vue'
 import { useWindowSize } from '@vueuse/core'
 import { listAnchor, roamFocus } from '../lib/listRoaming'
 import { activeWorkspaceAccent, workspaceAccent } from '../lib/workspaceColors'
@@ -988,6 +987,10 @@ import ChatHomePinItem from './ChatHomePinItem.vue'
 import { homeNewChatProjectId, openNewChatPicker } from '../lib/newChat'
 
 const ChatSearchDialog = defineAsyncComponent(() => import('./ChatSearchDialog.vue'))
+const SettingsSidebarNav = defineAsyncComponent({
+  loader: () => import('./SettingsView.vue').then(view => view.SettingsSidebarNav),
+  errorComponent: chunkError('Settings navigation', 'settings-nav-list'),
+})
 const props = defineProps<{
   collapsed: boolean
   taskBoardUnavailable?: boolean
