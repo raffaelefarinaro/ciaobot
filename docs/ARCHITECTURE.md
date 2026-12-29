@@ -627,7 +627,10 @@ If Claude times out or disconnects during discovery, the provider can replace an
 
 `chat {action:'suggest_archive'}` attaches advice to the caller's verified
 interactive execution. Only its successful, unchanged completion records the
-activity timestamp on the chat. The next send clears that marker and carries
+activity timestamp on the chat. Chats with pinned files and Unsure discussions
+can receive this explicit offer but stay out of age-based review, including
+when an active Unsure finding has been unpinned.
+The next send clears that marker and carries
 the previous offer on the stream so `chat {action:'dismiss_archive_suggestion'}`
 can record a direct refusal. An explicit “never ask again” uses `permanent:true`
 even with no previous offer or after intervening turns. A temporary keep-open

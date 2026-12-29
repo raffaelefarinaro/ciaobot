@@ -3,7 +3,7 @@
  * note:
  *
  * - Approve opens a new chat in General with the proposal pinned and
- *   `approveDraft` as an unsent draft; the change is made in that attended
+ *   sends `approveDraft` after navigation; the change is made in that attended
  *   chat, with the person.
  * - Reject and Undo use the engine's workspace-confined decision operation.
  */
@@ -39,7 +39,7 @@ export function decideQueueProposal(input: {
 /** Prepare the attended chat that makes the change; null on failure (a toast says why). */
 export function approveProposal(
   store: ProjectStore,
-  { openPath, proposal, title, workspace, stillCurrent, deferOpen }: { openPath: string; proposal: Proposal; title: string; workspace: string; stillCurrent?: () => boolean; deferOpen?: boolean },
+  { openPath, proposal, title, workspace, stillCurrent, navigate }: { openPath: string; proposal: Proposal; title: string; workspace: string; stillCurrent: () => boolean; navigate: (id: string) => Promise<boolean> },
 ): Promise<ChatInfo | null> {
   return startFileDiscussion(store, {
     path: openPath,
@@ -47,6 +47,6 @@ export function approveProposal(
     title: `${proposal.kind === 'automation' ? 'Review' : 'Approve'}: ${title.slice(0, 60)}`,
     workspace,
     stillCurrent,
-    ...(deferOpen ? { deferOpen } : {}),
+    sendNow: navigate,
   })
 }
