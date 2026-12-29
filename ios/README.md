@@ -80,13 +80,13 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
 - **Background playback.** With `window.ciaoBackgroundPlayback`, an audible
   Listen or voice reply can finish while the app is backgrounded or locked.
   The microphone, interruption monitoring and follow-up grants stop on background.
-  A paused or still-preparing message ends without starting audio. Include the
+   A message that has never started ends without starting audio. Include the
   rest of the message in `speak` as `remaining: string[]` (up to 2,000 UTF-16
   units per chunk), optionally with matching `remainingPhrases: string[][]`.
   A finalized streaming tail can use `{op: "appendSpeech", id, remaining}`
   while the same request is playing in the foreground. Each transition emits
   `chunk`, resets phrase indices, and keeps the original ID. The batch emits
-  one `end` or `error`. Hidden pages receive pending transitions and completion
+   one `end`, `stopped` or `error`. Hidden pages receive pending transitions and completion
   when the same document becomes visible again.
 - **Listen highlighting.** When `window.ciaoVoicePhrases` is true, standalone
   `speak` can include `phrases`, nonempty
@@ -97,7 +97,16 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
 - **Listen controls.** With `window.ciaoVoicePause` set to true, send
   `{op: "pause", id}` or `{op: "resume", id}` using the current standalone
   `speak` ID (omit `monitor`). Pause holds the player and phrase highlights
-  even while audio loads. Stop discards the queue.
+   even while audio loads. Stop discards the queue.
+   When `window.ciaoIOSPlaybackControls` is true, add `standalone: true` to
+   `speak` for Listen only, outside a conversation and without `monitor`.
+   Listen then follows chat switches within the paired document. Once playback
+   starts, pausing preserves the queue through screen lock. Lock Screen and
+   Control Center use Now Playing with the title **Ciaobot** and playback rate
+   only. The app handles play, pause, toggle and stop; iOS chooses which
+   buttons to show. `ciao-voice` reports `paused`, `resumed` and `stopped` with
+   the original `id`. Stop never advances the queue. Reloading the document,
+   changing servers or signing out clears playback and its controls.
 - **Standalone dictation.** Add `continuous: true` to `listen` to record across
   pauses and recognition segments without a silence deadline or 60-second cap.
   Wait for `recording` after `preparing` before speaking.
