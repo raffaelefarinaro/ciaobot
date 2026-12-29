@@ -8226,6 +8226,22 @@ onMounted(() => {
 .question-form-card > .question-card-header,
 .question-form-card > .question-card-actions { flex-shrink: 0; }
 :global(:root.keyboard-open .question-form-card) { max-height: calc(var(--app-h) * 0.6); }
+/* Leave room for scaled, multiline options above a growing draft in landscape.
+   Keep the header's touch target clear of the scrolling options. */
+@media (max-height: 500px) and (min-width: 769px) {
+  .question-form-card {
+    padding-block: 10px var(--space-1);
+    row-gap: var(--space-1);
+  }
+  @media (pointer: coarse) {
+    .question-form-card .question-card-dismiss { margin-bottom: calc(-1 * var(--space-1)); }
+  }
+  .question-form-card .question-option {
+    padding-block: var(--space-1);
+    line-height: 1.3;
+  }
+  .question-form-card .question-option-desc { line-height: 1.3; }
+}
 /* A short pane (a phone in landscape) cannot hold an open question card and
    the two-row composer (#2774). While the question waits, the composer folds
    to one row: the prompt and the send/stop action. The model picker, attach
