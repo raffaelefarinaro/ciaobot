@@ -85,7 +85,9 @@ They are excellent agents. Ciaobot gives them a persistent personal workspace: s
 
 ### See what it remembered. Decide what stays.
 
-Eligible archived chats, completed tasks and closed projects can leave excerpts in **Memory → Queue → Captured activity**. Review an excerpt, draft a statement and confirm the note before saving it, or discard the excerpt. Every change to a note is in the workspace's Git history, so it can be reverted. Daily curation consolidates existing core memory. Old or unused notes are never deleted automatically.
+Eligible archived chats, completed tasks and closed projects can leave excerpts in **Memory → Captured activity**. Review an excerpt there and draft a proposal or discard it. Proposals and questions that need your attention also appear in **Memory → Queue**. After approving a proposal, confirm the exact note before saving it.
+
+Every change to a note is in the workspace's Git history, so it can be reverted. Daily curation consolidates existing core memory. Old or unused notes are never deleted automatically.
 
 The user-facing product is **Ciaobot**. The CLI is installed as both `ciaobot` and `ciao`; the Python package and many environment variables still use `ciao`/`CIAO_*` for compatibility.
 

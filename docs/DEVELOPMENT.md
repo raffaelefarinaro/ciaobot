@@ -986,6 +986,10 @@ accepts a code-verified route registry for tests or a future integration.
 Production supplies no transport. Ordinary Care chats have general writing
 tools, so they are not given raw managed Queue evidence for automatic drafting.
 
+**Memory → Captured activity** (`/memory/activity`) is where people review
+excerpts and draft proposals. Managed proposals and questions that need a
+decision also appear in **Memory → Queue** (`/memory/queue`).
+
 In Captured activity, **Draft in chat** opens a fresh, editable draft in the
 owning workspace's General project using its normal provider settings. Only
 the person sends it. The engine supplies the starter text and keeps the

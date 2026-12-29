@@ -6,7 +6,7 @@ import { useProjectStore } from '../stores/projects'
 import type { FixtureConfig } from './fixtureBoundary'
 import { mountConnected, type ConnectedFixture } from './mountConnected'
 
-// Memory · Queue · Captured activity over one declared read: three extracted
+// Memory · Captured activity over one declared read: three extracted
 // proposals from one synthetic chat, each with a different evidence basis.
 // Only the inferred one carries the Inferred tag.
 const WORKSPACE = 'storybook-alpha'

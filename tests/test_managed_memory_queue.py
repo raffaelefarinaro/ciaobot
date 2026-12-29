@@ -1189,6 +1189,7 @@ async def test_attended_draft_uses_normal_provider_and_reply_has_no_queue_author
     assert opened.status_code == 201, opened.text
     assert "memory_draft" not in opened.json()
     assert opened.json()["draft_prompt"] == QUEUE_DRAFT_STARTER
+    assert "Memory → Captured activity" in opened.json()["draft_prompt"]
     chat = manager.get_chat(opened.json()["chat_id"])
     assert chat is not None
     received = []

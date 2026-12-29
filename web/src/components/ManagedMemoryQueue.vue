@@ -1,17 +1,26 @@
 <template>
-  <section class="managed-queue" aria-labelledby="managed-queue-heading" :aria-busy="busy">
-    <header class="managed-queue-header">
+  <section :class="unified ? 'managed-unified' : 'managed-queue'" :aria-label="t('Captured activity')" :aria-busy="busy">
+    <header v-if="!unified" class="managed-queue-header">
       <div>
         <h2 id="managed-queue-heading">{{ t('Captured activity') }}</h2>
         <p>{{ t('Open an item to draft a memory proposal yourself or with Ciaobot.') }}</p>
       </div>
-      <button type="button" class="rq-btn" :disabled="busy" @click="refresh()">{{ t('Refresh') }}</button>
+      <button type="button" class="rq-btn" :disabled="busy" @click="home.invalidate(store.activeWorkspace)">{{ t('Refresh') }}</button>
     </header>
 
-    <p v-if="error" role="alert" class="managed-queue-error">{{ error }}</p>
-    <p v-if="notice" role="status">{{ notice }}</p>
+    <p v-if="error" role="alert" class="managed-queue-error">
+      {{ error }}
+      <button v-if="unified" type="button" class="rq-link" :disabled="busy" @click="refresh()">{{ t('Refresh') }}</button>
+    </p>
+    <p v-if="notice" role="status" :class="{ 'rq-notice': unified }">{{ notice }}</p>
     <SkeletonLoader v-if="busy && !page" variant="custom" :label="t('Reading the Queue…').replace(/…$/, '')">
-      <div class="managed-queue-group">
+      <ul v-if="unified" class="rq-skeleton">
+        <li v-for="n in 3" :key="n" class="rq-skeleton-row">
+          <span class="rq-skeleton-bar rq-skeleton-bar--title"></span>
+          <span class="rq-skeleton-bar rq-skeleton-bar--sub"></span>
+        </li>
+      </ul>
+      <div v-else class="managed-queue-group">
         <h3><span class="sk-line sk-line--title"></span></h3>
         <ul class="managed-queue-list">
           <li v-for="width in ['76%', '58%', '68%']" :key="width">
@@ -22,12 +31,24 @@
         </ul>
       </div>
     </SkeletonLoader>
-    <p v-else-if="page && !page.captures.length && !page.proposals.length">{{ t('No managed proposals or captured activity to review.') }}</p>
+    <p v-else-if="!unified && page && !page.captures.length && !page.proposals.length">{{ t('No managed proposals or captured activity to review.') }}</p>
     <template v-if="page">
       <div v-for="[groupId, proposals] in proposalGroups" :key="groupId" class="managed-queue-group">
-        <h3>{{ t(sourceLabel[proposals[0].kind]) }} <span v-if="proposals.length > 1">· {{ proposals.length }} {{ t('proposals') }}</span></h3>
-        <ul class="managed-queue-list">
-          <li v-for="proposal in proposals" :key="proposal.id">
+        <h3 v-if="!unified">{{ t(sourceLabel[proposals[0].kind]) }} <span v-if="proposals.length > 1">· {{ proposals.length }} {{ t('proposals') }}</span></h3>
+        <component :is="unified ? 'div' : 'ul'" class="managed-queue-list">
+          <component :is="unified ? 'article' : 'li'" v-for="proposal in proposals" :key="proposal.id">
+            <button
+              v-if="unified" type="button" class="rq-row" :aria-expanded="expandedId === proposal.id"
+              @click="toggle(proposal.id)"
+            >
+              <span class="rq-kind">{{ t('Proposal') }}</span>
+              <span>
+                <span class="rq-row-title">{{ proposal.statement }}</span>
+                <span class="rq-row-sub">{{ t(sourceLabel[proposal.kind]) }}</span>
+              </span>
+              <AppIcon name="chevron" :size="16" />
+            </button>
+            <div v-if="!unified || expandedId === proposal.id" :class="{ 'mq-detail': unified }">
             <p class="managed-queue-text">{{ proposal.statement }}</p>
             <p class="managed-queue-source">
               <span v-if="proposal.basis === 'inferred'" class="rq-kind managed-queue-tag">{{ t('Inferred') }}</span>
@@ -66,8 +87,9 @@
               <button v-else type="button" class="btn-small" :disabled="busy" @click="decide(proposal, 'reopen')">{{ t('Reopen') }}</button>
               <button type="button" class="btn-small" :disabled="busy" @click="decide(proposal, 'dismiss')">{{ t('Dismiss') }}</button>
             </div>
-          </li>
-        </ul>
+            </div>
+          </component>
+        </component>
       </div>
       <details v-for="capture in page.captures" :key="capture.id" class="managed-queue-capture" @toggle="closeLinkedOnCollapse(capture, $event)">
         <summary>
@@ -107,7 +129,7 @@
           <button type="button" class="rq-btn rq-btn--ghost managed-queue-discard" :disabled="busy" @click="discard(capture)">{{ t('Discard evidence') }}</button>
         </div>
       </details>
-      <button v-if="page.next_after" type="button" class="btn-small" :disabled="busy" @click="refresh(page.next_after)">{{ t('Load more') }}</button>
+      <button v-if="page.next_after" type="button" class="rq-btn" :disabled="busy" @click="refresh(page.next_after)">{{ t('Load more') }}</button>
     </template>
   </section>
 </template>
@@ -118,6 +140,7 @@ import DictationField from './DictationField.vue'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { api } from '../lib/api'
 import { useProjectStore } from '../stores/projects'
+import { useHomeQueueStore } from '../stores/homeQueue'
 import AppIcon from './AppIcon.vue'
 import SkeletonLoader from './SkeletonLoader.vue'
 
@@ -140,6 +163,7 @@ type Change = { action: 'stage'; capture_id: string; statement: string }
 
 const MAX_STATEMENT = 1500
 const MAX_TITLE = 100
+const PAGES_PER_LOAD = 3
 const sourceLabel: Record<SourceKind, string> = {
   chat_archive: 'Archived chat', task_completion: 'Completed task', project_closure: 'Closed project',
   external_care: 'Linked note · Workspace Care',
@@ -148,14 +172,23 @@ const statusLabel: Record<Status, string> = {
   pending: 'Needs review', approved_unapplied: 'Approved · not applied', snoozed: 'Snoozed',
   reviewed: 'Dismissed', archived: 'Archived by Care',
 }
+const props = withDefaults(defineProps<{ unified?: boolean; active?: boolean }>(), { unified: false, active: false })
+const expandedId = ref('')
+const emit = defineEmits<{
+  summary: [value: { count: number; ready: boolean; partial: boolean }]
+  activate: []
+  collapse: []
+}>()
 const store = useProjectStore()
+const home = useHomeQueueStore()
 const page = ref<Page | null>(null)
 const proposalGroups = computed(() => {
   const groups = new Map<string, Proposal[]>()
   for (const proposal of page.value?.proposals ?? []) {
-    const group = groups.get(proposal.group_id)
+    const key = props.unified ? 'all' : proposal.group_id
+    const group = groups.get(key)
     if (group) group.push(proposal)
-    else groups.set(proposal.group_id, [proposal])
+    else groups.set(key, [proposal])
   }
   return groups
 })
@@ -170,6 +203,48 @@ const draft = ref('')
 const noteId = ref('')
 const noteTitle = ref('')
 let generation = 0
+let loadedPages = 0
+let refreshPending = false
+
+// A visibility or Care update during a read/write needs one fresh read
+// after that operation settles. Never interrupt the operation in progress.
+watch(() => home.managedRevision, () => {
+  if (busy.value) refreshPending = true
+  else void refresh()
+}, { flush: 'sync' })
+watch(busy, value => {
+  if (!value && refreshPending) void refresh()
+})
+
+function toggle(id: string) {
+  if (expandedId.value === id) {
+    expandedId.value = ''
+    emit('collapse')
+  } else {
+    expandedId.value = id
+    emit('activate')
+  }
+}
+
+function first() {
+  const proposal = page.value?.proposals[0]
+  if (!proposal) return false
+  expandedId.value = proposal.id
+  return true
+}
+defineExpose({ first })
+
+watch(() => props.active, active => {
+  if (!active) expandedId.value = ''
+  else if (!expandedId.value) first()
+})
+watch(() => ({
+  count: page.value?.proposals.length ?? 0,
+  ready: Boolean(page.value || error.value) && !busy.value,
+  partial: Boolean(page.value?.next_after || error.value),
+}), summary => {
+  if (props.unified) emit('summary', summary)
+}, { immediate: true })
 
 function queuePath(workspace: string, after?: string | null) {
   const query = new URLSearchParams({ workspace })
@@ -179,23 +254,56 @@ function queuePath(workspace: string, after?: string | null) {
 
 async function refresh(after?: string | null) {
   if (busy.value || !store.activeWorkspace) return
+  refreshPending = false
   const current = generation
   const workspace = store.activeWorkspace
   busy.value = true
   linkedExcerpt.value = null
   error.value = ''
   try {
-    const next = await api.get<Page>(queuePath(workspace, after))
-    if (current !== generation || next.workspace !== workspace) return
-    const prior = after ? page.value : null
-    if (!prior) noteId.value = ''
-    page.value = prior ? {
-      ...next, captures: [...prior.captures, ...next.captures], proposals: [...prior.proposals, ...next.proposals],
-    } : next
+    // A receipt page may contain only history. Scan a bounded batch and keep
+    // the same depth when refreshing after a decision on a later page.
+    const limit = props.unified ? Math.max(after ? 0 : loadedPages, PAGES_PER_LOAD) : 1
+    const seen = new Set<string>()
+    for (let i = 0; i < limit; i++) {
+      if (after) seen.add(after)
+      const path = queuePath(workspace, after)
+      const next = await (after ? api.get<Page>(path) : home.firstPage<Page>(path))
+      if (current !== generation) return
+      if (next.workspace !== workspace || (next.next_after && seen.has(next.next_after))) {
+        throw new Error(t('Could not read the Queue.'))
+      }
+      const prior: Page | null = after ? page.value : null
+      if (!prior) {
+        loadedPages = 0
+      }
+      if (props.unified) {
+        const rows = new Map(prior?.proposals.map(row => [row.id, row]))
+        for (const row of next.proposals) {
+          if (row.status === 'pending' || (row.status === 'approved_unapplied' && row.kind !== 'external_care')) {
+            rows.set(row.id, row)
+          } else rows.delete(row.id)
+        }
+        page.value = { ...next, captures: [], proposals: [...rows.values()] }
+      } else {
+        page.value = prior ? {
+          ...next, captures: [...prior.captures, ...next.captures], proposals: [...prior.proposals, ...next.proposals],
+        } : next
+      }
+      loadedPages++
+      after = next.next_after
+      if (!after) break
+    }
   } catch (failure) {
     if (current === generation) error.value = failure instanceof Error ? failure.message : t('Could not read the Queue.')
   } finally {
-    if (current === generation) busy.value = false
+    if (current === generation) {
+      busy.value = false
+      if (props.unified && props.active && !expandedId.value) first()
+      if (expandedId.value && !page.value?.proposals.some(row => row.id === expandedId.value)) {
+        toggle(expandedId.value)
+      }
+    }
   }
 }
 
@@ -207,9 +315,13 @@ async function submit(change: Change, success: string) {
   error.value = ''
   notice.value = ''
   try {
-    await api.post(queuePath(page.value.workspace), change)
+    const workspace = page.value.workspace
+    await api.post(queuePath(workspace), change)
+    home.invalidate(workspace)
     if (current !== generation) return
-    page.value = null
+    if (props.unified && 'proposal_id' in change) {
+      page.value.proposals = page.value.proposals.filter(row => row.id !== change.proposal_id)
+    } else page.value = null
     draftId.value = ''
     noteId.value = ''
     notice.value = success
@@ -220,7 +332,6 @@ async function submit(change: Change, success: string) {
   } finally {
     if (current === generation) busy.value = false
   }
-  await refresh()
 }
 
 function startDraft(capture: Capture) {
@@ -304,8 +415,11 @@ function createNote(proposal: Proposal, title: string) {
   }, t('Note publication confirmed.'))
 }
 
-watch(() => store.activeWorkspace, () => {
+watch([() => store.activeWorkspace, () => props.unified], () => {
   generation++
+  refreshPending = false
+  loadedPages = 0
+  expandedId.value = ''
   page.value = null
   busy.value = false
   error.value = ''
@@ -383,5 +497,9 @@ onBeforeUnmount(() => { generation++ })
   font: inherit;
   font-size: max(16px, var(--text-base));
 }
-.managed-queue button, .managed-queue-form input { min-height: var(--touch); }
+.managed-queue button, .managed-unified button, .managed-queue-form input { min-height: var(--touch); }
+.managed-unified { min-width: 0; overflow-wrap: anywhere; }
+.managed-unified:empty { display: none; }
+.managed-unified > :is(.managed-queue-error, .rq-btn) { margin: var(--space-3) var(--space-4); }
+.managed-unified .mq-detail > * { margin: 0; }
 </style>

@@ -893,11 +893,11 @@ const GET_ROUTES = {
   },
   '/api/memory/managed-queue': (_req, url) => ({
     workspace: url.searchParams.get('workspace') || WORKSPACES[0].name,
-    questions: [], next_questions_after: null, captures: [], proposals: [], next_after: null,
+    questions: [], next_questions_after: null, captures: [], proposals: [], next_after: null, note_creation_on_host: false,
   }),
   '/api/memory/proposals': (req, url) => {
     const workspace = url.searchParams.get('workspace') || WORKSPACES[0].name
-    return { workspace, found: true, items: [], counts: { waiting: 0 }, skipped: 0, truncated: false }
+    return { workspace, found: true, folder_state: 'available', items: [], counts: { waiting: 0 }, skipped: 0, truncated: false }
   },
   '/api/models': () => ({
     // A realistic picker needs enough options to exercise its own scroll

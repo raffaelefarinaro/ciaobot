@@ -5,6 +5,18 @@ import { isDesktopClient } from './lib/pwaPlatform'
 
 export const routes: RouteRecordRaw[] = [
   {
+    path: '/memory/queue',
+    redirect: to => {
+      const { section, ...query } = to.query
+      // Old captured-activity bookmarks may also carry a specific review target.
+      const activity = section === 'managed' && query.proposal === undefined && query.question === undefined
+      return {
+        name: 'memory', params: { section: activity ? 'activity' : 'queue' },
+        query: section === 'managed' ? query : to.query, hash: to.hash,
+      }
+    },
+  },
+  {
     path: '/proposals',
     redirect: to => ({ path: '/memory/queue', query: { ...to.query, section: 'skills' }, hash: to.hash }),
   },
@@ -82,7 +94,7 @@ export const routes: RouteRecordRaw[] = [
   {
     // One route per memory section, listed in the sidebar like Settings'
     // tabs. Bare /memory lands on the last section visited (MemoryMapView).
-    path: '/memory/:section(map|categories|queue|changes|care|review)?',
+    path: '/memory/:section(map|categories|queue|activity|changes|care|review)?',
     name: 'memory',
     component: () => import('./components/ChatLayout.vue'),
     meta: { requiresAuth: true },

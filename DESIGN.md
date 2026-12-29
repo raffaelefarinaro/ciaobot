@@ -117,11 +117,13 @@ components:
 
 # Ciaobot Design System
 
-Memory → Queue is the canonical review destination. It has Unsure, Proposals and
-Captured activity sections. Unsure and Proposals stay mounted to retain undo;
-only the visible section handles review shortcuts. Old Unsure, Skills and proposal
-bookmarks redirect to Queue without dropping their query or fragment. Exact 1.10
-proposal links have a separate read-only view.
+Memory → Queue shows questions, Unsure findings and actionable proposals together.
+Use one **Waiting for you** count and a labelled row for every decision. Expand
+one row inline at any width. Only that row owns review shortcuts. Keep checked
+history and **Always loaded** below the list. Preserve undo across row changes.
+**Captured activity** is a separate Memory destination for source excerpts and
+review history. Excerpts alone never raise the Queue count. Preserve old links,
+including the query and fragment, and keep exact 1.10 proposals read-only.
 
 Memory → Changes shows **Learning & improvement** below **This week** in the
 rail. Use the workspace’s reported time window, retain measured zeros and omit

@@ -363,7 +363,7 @@ export default {
   "Choose Keep chatting and we’ll never suggest archiving this chat again.": "“Sohbete devam et” seçeneğini seçersen bu sohbeti arşivlemeyi bir daha önermeyiz.",
   "What does Ciaobot keep?": "Ciaobot neleri saklar?",
   "Text stays in your vault. Archiving removes attached images. Only chats without images are suggested.": "Metin kasanda kalır. Arşivleme, ekli resimleri kaldırır. Yalnızca resim içermeyen sohbetler önerilir.",
-  "Eligible chats appear in Memory → Queue → Captured activity. You choose what becomes a lasting note.": "Uygun sohbetler Bellek → Kuyruk → Kaydedilen etkinlik bölümünde görünür. Neyin kalıcı nota dönüşeceğine sen karar verirsin.",
+  "Eligible chats appear in Memory → Captured activity. You choose what becomes a lasting note.": "Uygun sohbetler Bellek → Kaydedilen etkinlik bölümünde görünür. Neyin kalıcı nota dönüşeceğine sen karar verirsin.",
   "Inactive chats": "Etkin olmayan sohbetler",
   "Empty chats": "Boş sohbetler",
   "Delete 1 empty chat": "1 boş sohbeti sil",

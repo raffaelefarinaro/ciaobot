@@ -1,17 +1,10 @@
 import { expect, test, type Page, type Route } from '@playwright/test'
-import { activeWorkspaceButton, boot, horizontalOverflow, isolate } from '../support/app'
+import { activeWorkspaceButton, boot, horizontalOverflow, isolate, TOUCH_FLOOR } from '../support/app'
 import { skillFixtureItems } from '../../src/stories/skillsFixture'
 import { UNSURE_FIXTURE_ITEMS } from '../../src/stories/unsureFixture'
 import type { SkillProposalItem } from '../../src/lib/skillProposals'
 
-/**
- * Memory → Skills: the open skill-edit proposals as a review queue. The list
- * route and the proposal files (`/api/workspace-file`, the file viewer's own
- * read and save) are answered here, statefully, from the stories' three
- * synthetic proposals, so the two panes, the keys, Reject writing only the
- * status line, Undo, the sidebar count and the phone card are checked in a
- * real layout.
- */
+// Model conditional saves and receipt-based undo over the stories' proposals.
 type State = { items: SkillProposalItem[]; statuses: Record<string, string>; saves: Array<{ path: string; content: string; expected_content?: string }> }
 
 const ITEMS = skillFixtureItems('alpha')
@@ -67,6 +60,15 @@ async function answer(page: Page, items: SkillProposalItem[] = ITEMS): Promise<S
 }
 
 const detailTitle = (page: Page) => page.locator('#msk-detail-title')
+
+// Vue Router canonicalizes the trailing slash and can serialize %2F as /.
+// Compare the complete binding, including unrelated query values and the hash.
+async function expectQueueLink(page: Page, link: string) {
+  const expected = new URL(link, page.url())
+  await expect(page).toHaveURL(url => url.origin === expected.origin
+    && url.pathname === expected.pathname.replace(/\/$/, '') && url.hash === expected.hash
+    && url.searchParams.toString() === expected.searchParams.toString())
+}
 
 test.describe('Memory › Skills', () => {
   test.beforeEach(async ({ page }, testInfo) => {
@@ -126,9 +128,8 @@ test.describe('Memory › Skills', () => {
     }
     const scope = activeWorkspaceButton(page)
     await expect(scope).toContainText('Alpha')
-    const bound = new URL(link, page.url()).href
     await expect(page.getByText('Proposal in alpha')).toHaveCount(0)
-    await expect(page).toHaveURL(bound)
+    await expectQueueLink(page, link)
     await page.keyboard.press('a')
     await page.keyboard.press('d')
     expect(reads).toEqual([])
@@ -138,7 +139,7 @@ test.describe('Memory › Skills', () => {
     await page.getByRole('menu', { name: 'Choose workspace' }).getByRole('menuitem', { name: /Beta/ }).click()
     await expect(scope).toContainText('Beta')
     await expect(detailTitle(page)).toHaveText('Proposal in beta')
-    await expect(page).toHaveURL(bound)
+    await expectQueueLink(page, link)
     expect(reads).toContain(`beta:${FIRST.path}`)
     expect(reads.every(read => read.startsWith('beta:'))).toBe(true)
     expect(writes).toEqual([])
@@ -197,7 +198,7 @@ test.describe('Memory › Skills', () => {
     }
     await expect(activeWorkspaceButton(page)).toContainText('Alpha')
     await expect(page.locator('[data-skills-missing]')).toBeVisible()
-    await expect(page).toHaveURL(new URL(link, page.url()).href)
+    await expectQueueLink(page, link)
     expect(reads).toEqual([])
     expect(writes).toEqual([])
   }
@@ -239,7 +240,7 @@ test.describe('Memory › Skills', () => {
       await activeWorkspaceButton(page).click()
       await page.getByRole('menu', { name: 'Choose workspace' }).getByRole('menuitem', { name: /Gamma/ }).click()
       await expect(activeWorkspaceButton(page)).toContainText('Gamma')
-      await expect(page).toHaveURL(new URL(original, page.url()).href)
+      await expectQueueLink(page, original)
 
       if (replaceLink) {
         // Replace the deep link without remounting the Queue or releasing the pending read.
@@ -258,9 +259,7 @@ test.describe('Memory › Skills', () => {
     }
     if (replaceLink) {
       await expect(page.locator('[data-skills-missing]')).toBeVisible()
-      const expected = new URL(replacement, page.url())
-      await expect(page).toHaveURL(url => url.pathname === expected.pathname && url.hash === expected.hash
-        && url.searchParams.toString() === expected.searchParams.toString())
+      await expectQueueLink(page, replacement)
       expect(reads).toEqual([])
     } else {
       await expect(page).toHaveURL(new URL('/memory/queue?section=skills&source=care#top', page.url()).href)
@@ -270,7 +269,7 @@ test.describe('Memory › Skills', () => {
     }
   }
 
-  test('legacy selection survives reload and selector navigation without firing review shortcuts', async ({ page }) => {
+  test('legacy links expand the right source in a mixed queue and shortcuts stay local', async ({ page }) => {
     const state = await answer(page)
     let unsureWrites = 0
     await page.route(/\/api\/memory\/unsure(\?.*)?$/, async route => {
@@ -282,19 +281,20 @@ test.describe('Memory › Skills', () => {
     })
     await boot(page, '/memory/skills?x=1#top', '[data-skills-row]')
     await expect(page).toHaveURL(/\/memory\/queue\?.*section=skills.*#top/)
-    const selector = page.getByRole('button', { name: 'Unsure', exact: true })
-    await selector.focus()
-    await page.keyboard.press('d')
-    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+    const skill = page.locator('[data-skills-row]').first()
+    const finding = page.locator('[data-unsure-row]').first()
+    await expect(skill).toHaveAttribute('aria-expanded', 'true')
+    await expect(finding).toHaveAttribute('aria-expanded', 'false')
     await expect(page.locator('[data-skills-row]')).toHaveCount(3)
-    expect(state.saves).toHaveLength(0)
-    expect(unsureWrites).toBe(0)
-    await selector.click()
-    await expect(page).toHaveURL(/section=unsure/)
+    await expect(page.locator('[data-unsure-row]')).toHaveCount(12)
     await page.reload()
-    await expect(page.getByRole('button', { name: 'Unsure', exact: true })).toHaveAttribute('aria-pressed', 'true')
+    await expect(skill).toHaveAttribute('aria-expanded', 'true')
+    await page.goto('/memory/unsure')
+    await expect(page).toHaveURL(/section=unsure/)
+    await expect(finding).toHaveAttribute('aria-expanded', 'true')
+    await expect(skill).toHaveAttribute('aria-expanded', 'false')
     await page.goBack()
-    await expect(page.getByRole('button', { name: 'Proposals', exact: true })).toHaveAttribute('aria-pressed', 'true')
+    await expect(skill).toHaveAttribute('aria-expanded', 'true')
     expect(state.saves).toHaveLength(0)
     expect(unsureWrites).toBe(0)
     await page.locator('[data-skills-row]').first().focus()
@@ -303,21 +303,18 @@ test.describe('Memory › Skills', () => {
     expect(unsureWrites).toBe(0)
   })
 
-  test('shows the suggestions beside the open one, its change as a diff', async ({ page }) => {
+  test('opens a proposal inline with its diff and source chat', async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 960 })
     await answer(page)
     await boot(page, '/memory/skills', '[data-skills-row]')
 
     await expect(page.locator('.page-tag')).toContainText('Queue')
     await expect(page.locator('[data-skills-row]')).toHaveCount(3)
-    await expect(page.locator('[data-skills-count]')).toHaveText('1 of 3')
     await expect(detailTitle(page)).toHaveText(FIRST.title)
-    await expect(page.locator('.pd-change-count')).toHaveText('+2 −1')
     await expect(page.locator('.pd-diff-row--add')).toHaveCount(2)
     await expect(page.getByRole('link', { name: 'Open the chat chat-a290cb48' })).toHaveAttribute('href', '/chat/chat-a290cb48')
-    const list = await page.locator('.rq-list-pane').boundingBox()
-    const detail = await page.locator('.rq-detail').boundingBox()
-    expect(detail!.x).toBeGreaterThan(list!.x + list!.width - 2)
+    const article = page.locator('article').filter({ has: page.locator('[data-skills-row][aria-expanded="true"]') })
+    await expect(article.locator('.mq-detail .pd-change-count')).toHaveText('+2 −1')
     await expect(page.locator('a[href="/memory/queue"] .memory-nav-count')).toHaveText('3')
     await page.screenshot({ path: 'test-results/memory-skills-desktop.png', fullPage: true })
   })
@@ -327,7 +324,7 @@ test.describe('Memory › Skills', () => {
     const state = await answer(page)
     await boot(page, '/memory/skills', '[data-skills-row]')
 
-    await page.keyboard.press('d')
+    await page.locator('[data-skills-row]').first().press('d')
     await expect(detailTitle(page)).toHaveText(SECOND.title)
     expect(state.saves).toHaveLength(1)
     expect(state.saves[0].path).toBe(FIRST.open_path)
@@ -340,10 +337,10 @@ test.describe('Memory › Skills', () => {
     expect(state.saves[1].content).toBe(fileText(FIRST, 'ready'))
     await expect(page.locator('a[href="/memory/queue"] .memory-nav-count')).toHaveText('3')
 
-    await page.locator('[data-skills-row][aria-selected="true"]').focus()
+    await page.locator('[data-skills-row][aria-expanded="true"]').focus()
     await page.keyboard.press('ArrowDown')
     await expect(detailTitle(page)).toHaveText(SECOND.title)
-    await expect(page.locator('[data-skills-row][aria-selected="true"]')).toBeFocused()
+    await expect(page.locator('[data-skills-row][aria-expanded="true"]')).toBeFocused()
   })
 
   test('Approve opens a new chat in the General project and writes no file', async ({ page }) => {
@@ -369,31 +366,29 @@ test.describe('Memory › Skills on a phone', () => {
     await isolate(page, `memory-skills-phone-${testInfo.workerIndex}`)
   })
 
-  test('one card at a time, no sideways scroll, every control 44px, swipe left rejects', async ({ page }) => {
+  test('tap to inspect and reject a proposal, no sideways scroll, 44px controls', async ({ page }) => {
     const state = await answer(page)
-    await boot(page, '/memory/skills', '[data-review-card]')
+    await boot(page, '/memory/skills', '[data-skills-row]')
 
-    await expect(page.locator('[data-skills-count]')).toHaveText('1 of 3')
     const { overflow, culprits } = await horizontalOverflow(page)
     expect(overflow, `scrolls ${overflow}px sideways; widest: ${JSON.stringify(culprits)}`).toBeLessThanOrEqual(0)
     for (const name of [`Approve in a chat: ${FIRST.title}`, `Reject: ${FIRST.title}`, `Skip: ${FIRST.title}`]) {
       const box = await page.getByRole('button', { name }).boundingBox()
       expect(box, name).not.toBeNull()
-      expect(box!.height, name).toBeGreaterThanOrEqual(44)
-      expect(box!.width, name).toBeGreaterThanOrEqual(44)
+      expect(box!.height, name).toBeGreaterThanOrEqual(TOUCH_FLOOR)
+      expect(box!.width, name).toBeGreaterThanOrEqual(TOUCH_FLOOR)
     }
     await page.screenshot({ path: 'test-results/memory-skills-phone.png' })
 
-    const card = page.locator('[data-review-card]')
-    const box = (await card.boundingBox())!
-    const x = box.x + box.width / 2
-    const y = box.y + 120
-    await page.mouse.move(x, y)
-    await page.mouse.down()
-    for (let step = 1; step <= 8; step++) await page.mouse.move(x - (180 * step) / 8, y + step)
-    await expect(page.locator('.rvd-stamp--dismiss')).toHaveText('REJECT')
-    await page.mouse.up()
-    await expect(card).toContainText(SECOND.title)
+    const first = page.locator('[data-skills-row]').first()
+    expect((await first.boundingBox())!.height).toBeGreaterThanOrEqual(TOUCH_FLOOR)
+    await first.tap()
+    await expect(first).toHaveAttribute('aria-expanded', 'false')
+    await first.tap()
+    await expect(first).toHaveAttribute('aria-expanded', 'true')
+    expect(state.saves).toHaveLength(0)
+    await page.getByRole('button', { name: `Reject: ${FIRST.title}` }).tap()
+    await expect(detailTitle(page)).toHaveText(SECOND.title)
     expect(state.saves[0].content).toBe(fileText(FIRST, 'rejected'))
   })
 })

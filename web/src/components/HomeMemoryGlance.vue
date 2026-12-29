@@ -29,7 +29,7 @@
 
 <script setup lang="ts">
 import { t } from '@/i18n'
-import { computed, watch } from 'vue'
+import { computed, onScopeDispose, watch } from 'vue'
 import { changesDayWords } from '../lib/changesFeed'
 import { memorySectionPath } from '../stores/memoryMap'
 import { useChangesStore } from '../stores/changes'
@@ -48,6 +48,7 @@ const unsure = useUnsureStore()
 const changes = useChangesStore()
 const proposals = useMemoryProposalsStore()
 const managed = useHomeQueueStore()
+onScopeDispose(managed.attachHome())
 
 watch(() => projects.activeWorkspace, ws => {
   if (!ws) return void managed.refresh('')
@@ -60,18 +61,8 @@ watch(() => projects.activeWorkspace, ws => {
   void managed.refresh(ws)
 }, { immediate: true })
 
-// Home may have loaded the queue before the archive captured its evidence.
-watch([() => projects.activeWorkspace, () => projects.recentArchiveCount], ([ws, count], [previous, before]) => {
-  if (ws && ws === previous && count > before) void managed.refresh(ws, { afterArchive: true })
-})
-
 const proposalList = computed(() => proposals.list?.workspace === projects.activeWorkspace ? proposals.list : null)
-const queuePath = computed(() => {
-  const path = memorySectionPath('queue')
-  if (unsureList.value?.counts.waiting || managed.counts?.questions) return path
-  if (proposalList.value?.counts.waiting) return `${path}?section=skills`
-  return managed.counts?.proposals ? `${path}?section=managed` : path
-})
+const queuePath = memorySectionPath('queue')
 const changesPath = memorySectionPath('changes')
 
 const unsureList = computed(() => (
@@ -88,7 +79,7 @@ function withRefresh(words: string, error: string): string {
 const queueWords = computed(() => {
   const waiting = unsureList.value?.counts.waiting
   const list = proposalList.value
-  const counts = managed.counts
+  const counts = managed.workspace === projects.activeWorkspace ? managed.counts : undefined
   const n = (list?.counts.waiting ?? 0) + (counts?.proposals ?? 0)
   const moreProposals = list?.truncated || counts?.moreProposals
   const parts: string[] = []
