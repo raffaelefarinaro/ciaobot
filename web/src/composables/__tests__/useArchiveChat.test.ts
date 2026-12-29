@@ -108,37 +108,32 @@ describe('useArchiveChat', () => {
     expect(store.chatById('other')?.archived).toBe(false)
   })
 
-  it.each([true, false])('undoes manual read changes (initially unread: %s)', async unread => {
+  it.each([true, false])('saves manual read changes silently (initially unread: %s)', async unread => {
     const store = useProjectStore()
     if (!unread) store.chatById('other')!.last_read_at = '2025-02-01'
     const post = vi.spyOn(api, 'post').mockResolvedValue({})
-    await useArchiveChat().toggleReadWithUndo(other)
+    await useArchiveChat().toggleChatRead(other)
     expect(store.chatUnread('other')).toBe(Number(!unread))
-    store.toasts[0].onAction!()
-    await flushPromises()
-    expect(store.chatUnread('other')).toBe(Number(unread))
-    expect(post.mock.calls.map(([url]) => url)).toEqual(unread
-      ? ['/api/chats/other/read', '/api/chats/other/unread']
-      : ['/api/chats/other/unread', '/api/chats/other/read'])
+    expect(store.toasts).toHaveLength(0)
+    expect(post).toHaveBeenCalledExactlyOnceWith(`/api/chats/other/${unread ? 'read' : 'unread'}`, {})
   })
 
   it('restores a failed manual read and reports it without offering Undo', async () => {
     const store = useProjectStore()
     vi.spyOn(api, 'post').mockRejectedValue(new Error('offline'))
-    await useArchiveChat().toggleReadWithUndo(other)
+    await useArchiveChat().toggleChatRead(other)
     expect(store.chatUnread('other')).toBe(1)
     expect(store.toasts.map(t => t.variant)).toEqual(['error'])
   })
 
-  it('an old Undo cannot clear a new reply', async () => {
+  it('a failed save cannot clear a new reply', async () => {
     const store = useProjectStore()
     store.chatById('other')!.last_read_at = '2025-02-01'
-    const post = vi.spyOn(api, 'post').mockResolvedValue({})
-    await useArchiveChat().toggleReadWithUndo(other)
+    vi.spyOn(api, 'post').mockRejectedValue(new Error('offline'))
+    const pending = useArchiveChat().toggleChatRead(other)
     store.chatById('other')!.last_activity_at = '2025-03-01'
-    store.toasts[0].onAction!()
-    await flushPromises()
-    expect(post).toHaveBeenCalledExactlyOnceWith('/api/chats/other/unread', {})
+    await pending
+    expect(store.chatById('other')!.last_read_at).toBe('')
     expect(store.chatUnread('other')).toBe(1)
   })
 

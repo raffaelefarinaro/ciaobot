@@ -69,23 +69,14 @@ export function useArchiveChat() {
     return true
   }
 
-  async function toggleReadWithUndo(chat: ChatInfo): Promise<void> {
+  async function toggleChatRead(chat: ChatInfo): Promise<void> {
     const id = chat.chat_id
-    const origin = store.activeWorkspace
-    const read = store.chatUnread(id) > 0
     try {
-      const change = await store.changeChatRead(id, read)
-      if (origin !== store.activeWorkspace) return change?.commit()
-      if (change) offerUndo({
-        key: `chat:read:${id}`,
-        title: read ? t('Mark read') : t('Mark unread'),
-        body: chat.title,
-        ...change,
-      })
+      await store.changeChatRead(id, store.chatUnread(id) > 0)
     } catch (error) {
       store.pushErrorToast(t('Could not save your choice.'), apiErrorMessage(error), { source: { chatId: id } })
     }
   }
 
-  return { archiveChatWithTaskCheck, toggleReadWithUndo }
+  return { archiveChatWithTaskCheck, toggleChatRead }
 }

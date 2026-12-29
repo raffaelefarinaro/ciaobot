@@ -47,12 +47,15 @@ test('Home swipes change read state and archive without opening the chat', async
   const writes = async () => (await fixtureWrites(page)).filter(w => w.path.startsWith('/api/chats/alpha-chat-1/'))
   await swipe(row, 'right', 'Mark unread')
   await expect(unread).toBeVisible()
-  await undoSwipe(page)
+  await expect.poll(writes).toHaveLength(1)
+  await expect(page.locator('.toast')).toHaveCount(0)
+  await swipe(row, 'right', 'Mark read')
   await expect(unread).toHaveCount(0)
   await expect.poll(writes).toEqual([
     { method: 'POST', path: '/api/chats/alpha-chat-1/unread' },
     { method: 'POST', path: '/api/chats/alpha-chat-1/read' },
   ])
+  await expect(page.locator('.toast')).toHaveCount(0)
   await swipe(row, 'left', 'Archive')
   await expect(row).toHaveCount(0)
   await undoSwipe(page)

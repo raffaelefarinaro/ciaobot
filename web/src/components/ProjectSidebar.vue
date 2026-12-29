@@ -1088,7 +1088,7 @@ async function openSearchedChat(chatId: string) {
   await store.openChatFromDeepLink(chatId)
   emit('chat-selected')
 }
-const { archiveChatWithTaskCheck, toggleReadWithUndo } = useArchiveChat()
+const { archiveChatWithTaskCheck, toggleChatRead } = useArchiveChat()
 const taskStore = useTaskStore()
 const housekeeping = useHousekeepingStore()
 const fileViewer = useFileViewerStore()
@@ -2067,7 +2067,7 @@ async function copyChatId(chatId: string) {
 
 async function doToggleRead(chat: ChatInfo) {
   closeChatMenus()
-  await toggleReadWithUndo(chat)
+  await toggleChatRead(chat)
 }
 
 // Both optimistic archives and socket events set archived. Moving, deleting
