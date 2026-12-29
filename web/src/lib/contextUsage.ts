@@ -67,10 +67,16 @@ function tokenCount(value: unknown): number | null {
 export function fromUsage(usage: Record<string, unknown>): ContextUsage | null {
   const used = tokenCount(usage.context_used ?? usage.contextUsed)
   const size = tokenCount(usage.context_size ?? usage.contextSize) || null
+  // ACP preserves over-limit counts. Check before rounding: even 100.0%
+  // can come from a report that exceeds the window.
+  if (used != null && size != null && used > size) return null
   const raw = String(usage.context_pct ?? usage.contextPct ?? '').trim()
-  const pct = /^\d+(\.\d+)?%?$/.test(raw) ? parseFloat(raw)
-    : used != null && size ? Math.round(1000 * used / size) / 10 : NaN
-  return Number.isFinite(pct) ? { pct, compacted: false, used, size } : null
+  let pct = /^\d+(\.\d+)?%?$/.test(raw) ? parseFloat(raw) : NaN
+  if (!Number.isFinite(pct) || pct > 100) {
+    if (used == null || size == null) return null
+    pct = Math.round(1000 * used / size) / 10
+  }
+  return { pct, compacted: false, used, size }
 }
 
 function itemTime(item: ContextUsageItem): number {
