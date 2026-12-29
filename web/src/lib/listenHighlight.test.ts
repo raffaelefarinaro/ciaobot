@@ -49,6 +49,36 @@ test('tracks inline emphasis and ignores rendered code controls across requests'
   expect(highlights.size).toBe(0)
 })
 
+test('rebinds the playing phrase and seeking to the remounted answer', ({ onTestFinished }) => {
+  const highlights = new Map<string, Set<Range>>()
+  vi.stubGlobal('CSS', { highlights })
+  vi.stubGlobal('Highlight', class extends Set<Range> {
+    constructor(...ranges: Range[]) { super(ranges) }
+  })
+  const body = document.createElement('div')
+  body.innerHTML = '<p>First.</p><p>Second.</p>'
+  const next = body.cloneNode(true) as HTMLElement
+  document.body.append(body)
+  const tracker = listenHighlight(body)
+  onTestFinished(() => { tracker.clear(); next.remove(); vi.unstubAllGlobals() })
+  const restart = vi.fn()
+  tracker.enableSeeking(restart, () => next)
+  tracker.prepare().show(1)
+  body.replaceWith(next)
+  tracker.refresh()
+  expect([...highlights.get('ciao-listen')!][0].startContainer.parentElement).toBe(next.lastElementChild)
+  const ranges = Object.getOwnPropertyDescriptor(Range.prototype, 'getClientRects')
+  Object.defineProperty(Range.prototype, 'getClientRects', {
+    configurable: true, value: () => [{ left: 0, top: 0, right: 5, bottom: 5 }],
+  })
+  onTestFinished(() => {
+    if (ranges) Object.defineProperty(Range.prototype, 'getClientRects', ranges)
+    else Reflect.deleteProperty(Range.prototype, 'getClientRects')
+  })
+  next.click()
+  expect(restart).toHaveBeenCalledOnce()
+})
+
 test('starts at the unread text and refuses an answer that does not match', () => {
   const body = document.createElement('div')
   body.innerHTML = '<p>It costs <b>4.200</b> euros (net).</p><p>-5 degrees outside.</p>'

@@ -1127,7 +1127,7 @@
         <!-- Sits where the composer was, in the composer's shape, so the
              footer keeps its place and the way forward reads as the next step. -->
         <div class="archived-notice">
-          <ListenControls v-if="voice.playing" :paused="voice.readingPaused" :can-pause="voice.canPauseReading"
+          <ListenControls v-if="voice.inlinePlayback" :paused="voice.readingPaused" :can-pause="voice.canPauseReading"
             @toggle="voice.toggleReading" @stop="voice.interrupt" />
           <p class="archived-notice-text">{{ t('This chat is archived.') }}</p>
           <div class="archived-notice-actions">
@@ -1159,7 +1159,7 @@
           :role="voiceDockOpen ? 'group' : undefined"
           :aria-label="voiceDockOpen ? (voice.phase === 'dictating' ? t('Dictation') : t('Voice mode')) : undefined"
         >
-          <ListenControls v-if="voice.playing" :paused="voice.readingPaused" :can-pause="voice.canPauseReading"
+          <ListenControls v-if="voice.inlinePlayback" :paused="voice.readingPaused" :can-pause="voice.canPauseReading"
             @toggle="voice.toggleReading" @stop="voice.interrupt" />
           <div v-if="voice.inline && voice.preparing" class="dictation-preparing" role="status">{{ t('Preparing dictation…') }}</div>
           <DictationWave v-else-if="voice.inlineRecording" :levels="voice.levels.mic" />

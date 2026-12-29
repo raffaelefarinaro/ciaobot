@@ -6,12 +6,14 @@ import { mount } from '@vue/test-utils'
 import { useChatVoice } from './useChatVoice'
 import { pendingConfirm } from '../lib/confirm'
 import { armVoiceMode, listenForVoiceHandoff, takeArmedVoice, VOICE_START_EVENT } from '../lib/voiceHandoff'
+import { voiceSource } from '../lib/voiceSource'
 
 const post = vi.fn()
 const conversation = vi.fn()
 const send = vi.fn(() => true)
 const draft = vi.fn()
-function pane(key: string, native = true, dictationOnly = false) {
+const mountedPanes = new Set<() => void>()
+function pane(key: string, native = true, dictationOnly = false, source?: { show(): void; persist(text: string): void }) {
   if (native) vi.stubGlobal('webkit', { messageHandlers: { ciaoVoice: {
     postMessage: (message: { op: string }) => (message.op === 'conversation' ? conversation : post)(message),
   } } })
@@ -19,16 +21,29 @@ function pane(key: string, native = true, dictationOnly = false) {
     queued: false, liveText: '', commentary: false, reply: { key: 'old', text: 'Old reply' } })
   let voice!: ReturnType<typeof useChatVoice>
   const wrapper = mount(defineComponent({ setup() {
-    voice = useChatVoice(key, state, send, draft)
+    voice = useChatVoice(key, state, send, draft, undefined, source)
     return () => h('div')
   } }))
-  return { voice, state, close: () => wrapper.unmount() }
+  function close() {
+    if (mountedPanes.delete(close)) wrapper.unmount()
+  }
+  mountedPanes.add(close)
+  return { voice, state, close }
 }
 function last() { return post.mock.calls.at(-1)![0] }
 function event(type: string, text = '', id = last().id) {
   window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id, type, text } }))
 }
-afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.clearAllMocks(); localStorage.clear() })
+afterEach(() => {
+  // A failed assertion can leave the window's microphone claimed even after
+  // the source pane unmounts. End that request before removing the bridge.
+  voiceSource.value?.stop()
+  for (const close of mountedPanes) close()
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+  vi.clearAllMocks()
+  localStorage.clear()
+})
 
 function key(key: string, options: KeyboardEventInit = {}) {
   const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...options })
@@ -1139,6 +1154,73 @@ test('Mac Listen chains each hidden request and native Stop discards the tail', 
   expect(last().op).toBe('stop')
 })
 
+test('Mac Listen follows focus across panes, chunks and remounts without replaying', async () => {
+  vi.stubGlobal('ciaoBackgroundVoice', true)
+  vi.stubGlobal('ciaoVoiceSourceFocus', true)
+  const source = { show: vi.fn(), persist: vi.fn() }
+  const p = pane('source', true, false, source)
+  await p.voice.read('long', 'a'.repeat(6100))
+  const first = last().id
+  p.state.active = false
+  expect(last()).toEqual({ op: 'sourceFocus', focused: false, id: first })
+  await nextTick()
+  p.close()
+  const other = pane('elsewhere', true, false, source)
+  other.voice.start(true)
+  expect(other.voice.inline).toBe(false)
+  event('end', '', first)
+  const second = last().id
+  expect(second).not.toBe(first)
+  expect(post.mock.calls.at(-2)![0]).toMatchObject({ op: 'speak', id: second, previousId: first })
+  expect(last()).toEqual({ op: 'sourceFocus', focused: false, id: second })
+  event('showSource', '', first)
+  expect(source.show).not.toHaveBeenCalled()
+  event('showSource', '', second)
+  expect(source.show).toHaveBeenCalledOnce()
+  event('paused', '', second)
+  other.close()
+  const back = pane('source', true, false, source)
+  expect(last()).toEqual({ op: 'sourceFocus', focused: true, id: second })
+  expect(back.voice.playing).toBe('long')
+  expect(back.voice.readingPaused).toBe(true)
+  event('stopped', '', second)
+  expect(back.voice.playing).toBe('')
+  back.close()
+})
+
+test('leaving during a pending Mac Send downgrades the final to a draft even after return', async () => {
+  vi.stubGlobal('ciaoBackgroundVoice', true)
+  vi.stubGlobal('ciaoVoiceSourceFocus', true)
+  const source = { show: vi.fn(), persist: vi.fn() }
+  const p = pane('pending', true, false, source)
+  p.voice.start(true)
+  const id = last().id
+  p.voice.sendDictation()
+  expect(last()).toEqual({ op: 'finish', id })
+  p.close()
+  expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(false)
+  const back = pane('pending', true, false, source)
+  event('final', 'Still private', id)
+  expect(draft).toHaveBeenCalledWith('Still private', undefined, undefined)
+  expect(send).not.toHaveBeenCalled()
+  expect(source.persist).not.toHaveBeenCalled()
+  expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(true)
+  back.close()
+})
+
+test('Mac conversation stays foreground-only even with source focus support', async () => {
+  vi.stubGlobal('ciaoBackgroundVoice', true)
+  vi.stubGlobal('ciaoVoiceSourceFocus', true)
+  const p = pane('conversation', true, false, { show: vi.fn(), persist: vi.fn() })
+  p.voice.start()
+  const id = last().id
+  p.state.active = false
+  await nextTick()
+  expect(last()).toEqual({ op: 'cancel', id })
+  expect(post.mock.calls.some(([m]) => m.op === 'sourceFocus')).toBe(false)
+  p.close()
+})
+
 test.for(['pagehide', 'navigation'])('Mac hidden capture cancels on %s', async (mode, { onTestFinished }) => {
   const p = backgroundPane(mode, 'mac')
   onTestFinished(p.close)
@@ -1258,6 +1340,96 @@ test.for(['Listen', 'voice mode'])('iOS app switch keeps a short message playing
   event('end', '', playback)
   expect(last().op).toBe('speak')
   p.voice.end()
+})
+
+function iosSource() {
+  vi.stubGlobal('ciaobotNative', { platform: 'ios' })
+  vi.stubGlobal('ciaoBackgroundPlayback', true)
+  vi.stubGlobal('ciaoIOSPlaybackControls', true)
+  return { show: vi.fn(), persist: vi.fn(), title: 'Research notes' }
+}
+
+test('iOS Listen shares one queue between inline, mini and Lock Screen controls', async ({ onTestFinished }) => {
+  const source = iosSource()
+  const hidden = vi.spyOn(document, 'hidden', 'get')
+  onTestFinished(() => hidden.mockRestore())
+  const p = pane('ios-source', true, false, source)
+  await p.voice.read('long', 'a'.repeat(4600))
+  const { id } = last()
+  expect(last()).toMatchObject({ op: 'speak', standalone: true, remaining: [expect.any(String), expect.any(String)] })
+  expect(last()).not.toHaveProperty('monitor')
+  expect(voiceSource.value?.player).toBeUndefined()
+  expect(p.voice.inlinePlayback).toBe(true)
+  p.state.active = false
+  await nextTick()
+  expect(p.voice.inlinePlayback).toBe(false)
+  expect(voiceSource.value?.player?.paused).toBe(false)
+  p.close()
+  const other = pane('ios-other', true, false, source)
+  voiceSource.value!.player!.toggle()
+  expect(last()).toEqual({ op: 'pause', id })
+  hidden.mockReturnValue(true)
+  document.dispatchEvent(new Event('visibilitychange'))
+  await nextTick()
+  event('resumed', '', id)
+  expect(voiceSource.value?.player?.paused).toBe(false)
+  event('chunk', '', id)
+  event('paused', '', id)
+  event('stopped', '', 'stale')
+  hidden.mockReturnValue(false)
+  document.dispatchEvent(new Event('visibilitychange'))
+  await nextTick()
+  expect(voiceSource.value?.player?.paused).toBe(true)
+  voiceSource.value!.player!.toggle()
+  expect(last()).toEqual({ op: 'resume', id })
+  voiceSource.value!.player!.show()
+  expect(source.show).toHaveBeenCalledOnce()
+  other.close()
+  const back = pane('ios-source', true, false, source)
+  expect(back.voice.inlinePlayback).toBe(true)
+  expect(voiceSource.value?.player).toBeUndefined()
+  expect(post.mock.calls.map(([m]) => m.op)).toEqual(['speak', 'pause', 'resume'])
+  back.close()
+  hidden.mockReturnValue(true)
+  document.dispatchEvent(new Event('visibilitychange'))
+  event('stopped', '', id)
+  event('end', '', id)
+  expect(voiceSource.value).toBeUndefined()
+  expect(post).toHaveBeenCalledTimes(3)
+})
+
+test.each(['stop', 'end', 'pagehide'])('iOS detached Listen releases its queue on %s', async reason => {
+  const source = iosSource()
+  const p = pane('ios-away', true, false, source)
+  await p.voice.read('message', 'Read this once.')
+  const { id } = last()
+  p.close()
+  if (reason === 'stop') voiceSource.value!.stop()
+  else if (reason === 'pagehide') window.dispatchEvent(new Event('pagehide'))
+  else event('end', '', id)
+  expect(voiceSource.value).toBeUndefined()
+  expect(post.mock.calls.map(([m]) => m.op)).toEqual(reason === 'end' ? ['speak'] : ['speak', 'stop'])
+  if (reason !== 'end') expect(last().id).toBe(id)
+})
+
+test('iOS player capability keeps dictation and conversation tied to their pane', async () => {
+  const source = iosSource()
+  const p = pane('ios-dictate', true, false, source)
+  p.voice.start(true)
+  expect(last()).toMatchObject({ op: 'listen', continuous: true })
+  expect(voiceSource.value).toBeUndefined()
+  p.close()
+  expect(post.mock.calls.map(([m]) => m.op)).toEqual(['listen', 'cancel'])
+  const turn = pane('ios-turn', true, false, source)
+  turn.voice.start()
+  event('final', 'Hello')
+  turn.state.reply = { key: 'new', text: 'Good morning' }
+  await nextTick()
+  expect(last().op).toBe('speak')
+  expect(last()).not.toHaveProperty('standalone')
+  expect(voiceSource.value).toBeUndefined()
+  turn.close()
+  expect(last().op).toBe('stop')
 })
 
 test('iOS queues long Listen audio once and accepts completion while locked', async ({ onTestFinished }) => {

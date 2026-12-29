@@ -34,6 +34,7 @@ import { notificationOnScreen, type ForegroundNotice } from '../lib/notification
 import { applyKeyboardSettings } from '../composables/useKeyboardSettings'
 import { applyAppearanceSettings } from '../composables/useAppearanceSettings'
 import { clearChatDraft, needsImageReview, readChatDraft, readOrphanCandidates, writeChatDraft, type OrphanDraft } from '../lib/chatDrafts'
+import { voiceSource } from '../lib/voiceSource'
 import { t } from '../i18n'
 import { isMemoryProject, isMemoryPassChat, memoryPassNeedsAttention as memoryPassNeedsAttentionFor } from '../lib/memoryPass'
 import { memoryInsights, type MemoryInsight } from '../lib/memoryInsights'
@@ -3214,8 +3215,13 @@ export const useProjectStore = defineStore('projects', () => {
 
   // Deliberate delete: drop any draft riding along with these chats now, so
   // a later reload never mistakes it for a sweep-orphaned one.
+  function clearDeletedChatDraft(chatId: string) {
+    if (voiceSource.value?.chatId === chatId) voiceSource.value.stop()
+    clearChatDraft(chatId)
+  }
+
   function clearDraftsForProject(projectId: string) {
-    chats.value.filter(c => c.project_id === projectId).forEach(c => clearChatDraft(c.chat_id))
+    chats.value.filter(c => c.project_id === projectId).forEach(c => clearDeletedChatDraft(c.chat_id))
   }
 
   // `?delete_vault=1`: a vault-backed project is deleted with its vault
@@ -3541,7 +3547,7 @@ export const useProjectStore = defineStore('projects', () => {
     setChatActions(chatId, [])
     // Deliberate delete: the chat is really gone, so any draft riding along
     // with it is by construction never a sweep casualty — clear it now.
-    clearChatDraft(chatId)
+    clearDeletedChatDraft(chatId)
     chats.value = chats.value.filter(c => c.chat_id !== chatId)
     delete messages.value[chatId]
     conversations.delete(chatId)
@@ -3561,6 +3567,8 @@ export const useProjectStore = defineStore('projects', () => {
   // is undefined for a chat that was never opened, and reading that as "no
   // user turns" made a real conversation look like a discarded draft.
   function isEmptyDraft(chatId: string): boolean {
+    // A recording can finish after closing a still-empty New Chat.
+    if (voiceSource.value?.chatId === chatId) return false
     const chat = chats.value.find(c => c.chat_id === chatId)
     if (!chat || chat.archived || chat.session_id) return false
     // A renamed chat is a deliberate act, not an abandoned draft.

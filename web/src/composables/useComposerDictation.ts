@@ -1,5 +1,7 @@
 import { t } from '../i18n'
-import { computed, nextTick, ref, shallowRef, watch, type Ref } from 'vue'
+import { computed, inject, nextTick, ref, shallowRef, watch, type Ref } from 'vue'
+import { showVoiceSource } from '../lib/voiceSource'
+import { writeChatDraft } from '../lib/chatDrafts'
 import { useProjectStore } from '../stores/projects'
 import type { LiveDictation } from '../lib/liveDictation'
 import { useChatVoice, type VoiceState } from './useChatVoice'
@@ -135,6 +137,11 @@ export function useComposerDictation(
   /** Start the composer's voice session. Call once, during setup. */
   function connect(connected: ComposerDictationOptions) {
     options = connected
+    const chatId = options.chatId
+    const show = inject(showVoiceSource, (id: string) => { void store.switchChat(id) })
+    const chat = chatId ? store.chats.find(c => c.chat_id === chatId) : undefined
+    const projectId = chat?.project_id
+    const workspace = store.activeWorkspace
     voice = useChatVoice(options.key, options.state, options.send, (text, action, heard) => {
       if (!dictation.value) {
         if (action === 'recover') {
@@ -157,7 +164,15 @@ export function useComposerDictation(
         : { text, start: voice.selectionEnd, end: voice.selectionEnd }
       if (action === 'recover') options.persist?.()
       if (action === 'send' && !options.state.blocked) options.submit()
-    }, options.start)
+    }, options.start, chatId ? {
+      title: chat?.title,
+      show: () => show(chatId),
+      persist: text => writeChatDraft(chatId, text, undefined, { projectId, workspace }),
+    } : undefined)
+    if (voice.inline) {
+      speechSelection = { start: voice.speechCaret, end: voice.selectionEnd }
+      dictation.value = { text: voice.caption, ...speechSelection }
+    }
     watch(dictating, (active, _, cleanup) => {
       if (!active) return
       const unregister = store.registerWorkspaceSwitchGuard(async () => confirmDictationExit() ?? true)
@@ -172,7 +187,7 @@ export function useComposerDictation(
         window.removeEventListener('beforeunload', warn)
         window.removeEventListener('pagehide', voice.saveDictation)
       })
-    }, { flush: 'sync' })
+    }, { flush: 'sync', immediate: true })
     // Programmatic edits (e.g. attachment tokens) can replace the native
     // value. Preserve the keyboard selection independently of the marker.
     let restoreSelection: (() => void) | undefined

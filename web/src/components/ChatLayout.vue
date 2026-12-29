@@ -43,9 +43,11 @@
           'chat-body--window': besideInTile,
         }"
         :style="chatColumnStyle"
-        @pointerdown.capture="focusPane('main')"
-        @focusin="focusPane('main')"
+        @pointerdown.capture="focusMainPane"
+        @focusin="focusMainPane"
       >
+        <ListenMiniPlayer v-if="miniPlayer" :title="sourceTitle" :paused="miniPlayer.paused"
+          @show="miniPlayer.show()" @toggle="miniPlayer.toggle()" @stop="voiceSource?.stop()" />
         <!-- Behind an item being pulled down by its title: where letting go leads. -->
         <div v-if="pullY > 0" class="chat-pull-home" :style="{ opacity: String(Math.min(1, pullY / PULL_CLOSE_PX)) }" aria-hidden="true">
           <svg v-if="pullTarget === 'schedule'" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"><rect x="3" y="3" width="18" height="18" /><polyline points="12 8 12 12 15 14" /></svg>
@@ -206,7 +208,8 @@
 <script setup lang="ts">
 import { t } from '../i18n'
 import { automationsPageFor, automationsPagePath, isAutomationsPath } from '../lib/automationsNav'
-import { computed, defineAsyncComponent, h, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, defineAsyncComponent, h, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from 'vue'
+import { showVoiceSource, voiceSource } from '../lib/voiceSource'
 import { useRoute, useRouter, type RouteLocationNormalized } from 'vue-router'
 import { useProjectStore } from '../stores/projects'
 import { terminalPanelWanted } from '../lib/terminalPanel'
@@ -320,6 +323,15 @@ import { useAppearanceSettings } from '../composables/useAppearanceSettings'
 import { currentShortcutProfile, isMacAppProfile, matchesConfiguredShortcut, type ShortcutId } from '../lib/keyboardShortcuts'
 
 const store = useProjectStore()
+const ListenMiniPlayer = defineAsyncComponent(() => import('./ListenMiniPlayer.vue'))
+const miniPlayer = computed(() => voiceSource.value?.player)
+const sourceTitle = computed(() => store.chats.find(chat => chat.chat_id === voiceSource.value?.chatId)?.title
+  || miniPlayer.value?.title || t('Chat'))
+function focusMainPane(event: Event) {
+  // On iPad, using playback controls must not switch the keyboard between panes.
+  if (event.target instanceof Element && event.target.closest('.listen-mini-player')) return
+  void focusPane('main')
+}
 useReleaseNotes(() => store.serverRestarting ? null : store.packageStatus)
 const fileViewer = useFileViewerStore()
 const fileViewerMounted = ref(fileViewer.isOpen)
@@ -941,6 +953,13 @@ async function closeBeside(): Promise<void> {
   setBeside('')
   void nextTick(() => chatPanelRef.value?.focusComposer?.())
 }
+provide(showVoiceSource, id => {
+  if (besideInTile.value && id === besideChat.value?.chat_id) void focusPane('beside', true)
+  else if (besideInTile.value && id === activePinKey.value) void focusPane('main', true)
+  else void store.switchChat(id)
+})
+onBeforeUnmount(() => voiceSource.value?.stop())
+
 async function focusPane(pane: 'main' | 'beside', moveFocus = false): Promise<void> {
   if (!besideInTile.value) return
   if (focusedPane.value !== pane) {
@@ -1915,6 +1934,8 @@ onBeforeUnmount(() => {
   container-type: inline-size;
   container-name: chat-pane;
 }
+/* The player already cleared the status bar above this pane. */
+.chat-body > .listen-mini-player ~ * { --safe-top: 0px; }
 /* While the slot is on screen the chat column is the split's left half: it
    keeps the shared ratio, and the split's own container queries answer to
    it — the same box the file panel's split used to measure. */
