@@ -352,7 +352,7 @@ With Spoken replies enabled in voice mode, automatically read the main assistant
   transcript retention, image removal and the separate Memory Queue decision.
 
 - Above Recent chats, offer one confirmed deletion for unused **New Chat** entries
-  at least 24 hours old in this workspace. Skip pinned chats and local drafts,
+  as soon as Home loads this workspace. Skip open chats, pins and local drafts,
   warn about other devices, and let **Next week** pause this prompt independently.
 
 - In Ciaobot for Mac, **Settings…** opens **Preferences → This Mac**. Show **Hide Dock icon** and **Keep this Mac awake** only when the app reports each preference. Keep the window and menu bar conditions beside the Dock switch and the battery and sleep limits beside the awake switch. When the app offers widget workspaces, show **Follow Ciaobot** alongside the named choices.

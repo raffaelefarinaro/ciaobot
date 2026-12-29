@@ -369,7 +369,7 @@ export default {
   "Delete 1 empty chat": "1 boş sohbeti sil",
   "Delete {n} empty chats": "{n} boş sohbeti sil",
   "Some chats could not be deleted.": "Bazı sohbetler silinemedi.",
-  "These chats are at least a day old and have no messages. Drafts on other devices aren’t visible here.": "Bu sohbetler en az bir gün önce oluşturuldu ve hiç mesaj içermiyor. Diğer cihazlardaki taslaklar burada görünmez.",
+  "These chats appear empty. Drafts on other devices aren’t visible here.": "Bu sohbetler boş görünüyor. Diğer cihazlardaki taslaklar burada görünmez.",
   "No activity for at least 30 days. Archive finished chats and keep their transcripts.": "En az 30 gündür etkinlik yok. Tamamlanan sohbetleri arşivle ve yazışmalarını sakla.",
   "Review 1 chat": "1 sohbeti incele",
   "Review {n} chats": "{n} sohbeti incele",

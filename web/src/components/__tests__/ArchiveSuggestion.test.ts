@@ -84,8 +84,19 @@ it('requires current task data from the selected workspace before suggesting del
   expect(home.find('.empty-chat-suggestion').exists()).toBe(true)
 })
 
+it('offers cleanup on Home reload for a minute-old chat without reading history or deleting', async () => {
+  emptyChats(60_000 / day, 0)
+  writeChatDraft('c1', 'still writing')
+  const del = vi.spyOn(api, 'del')
+  const home = await mountCleanup()
+  expect(home.get('.empty-chat-suggestion .btn-danger').text()).toBe('Delete 1 empty chat')
+  expect(api.get).not.toHaveBeenCalled()
+  expect(del).not.toHaveBeenCalled()
+})
+
 it('offers one cleanup across all recents, excluding drafts, pins, activity and renamed chats', async () => {
   const store = emptyChats(1, 0.99, 2, 2, 2, 2, 2, 2, 2, 2, 35)
+  store.activeChatId = 'c1'
   store.chats[2].title = 'Fix error'
   store.chats[3].session_id = 'used'
   store.chats[4].user_turn_count = 1

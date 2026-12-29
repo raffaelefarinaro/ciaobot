@@ -146,13 +146,20 @@ The operator confirms. A defect here stops the submission and becomes an issue.
 
 ## 5. App Store version
 
+Use the [shared release coverage table](../ciao-upkeep/SKILL.md#release-coverage)
+for the tested build, including app, widgets, Share, Siri and permission prompts.
+Before running `prepare-version`, inspect the enabled App Store locales and
+existing translations in App Store Connect. The helper writes **one text to
+every locale**. Its dry run cannot verify language coverage. If locales need
+different text, skip that command and prepare the version in App Store Connect,
+preserving each translation and completing the same build and review fields.
+
 ```bash
 asc prepare-version <version> <build> \
   --whats-new-file <repo>/ios/AppStore/metadata/en-US/release_notes.txt \
   --review-notes-file <repo>/ios/AppStore/review_notes.txt \
   --release-type MANUAL            # or AFTER_APPROVAL, see step 6
 asc state                          # the version lists the new build
-asc submit <version>
 ```
 
 `prepare-version` creates the version (or renames the one editable version
@@ -161,6 +168,11 @@ sets the release type, and fills the review notes, replacing
 `{{REVIEW_PASSWORD}}` with `IOS_REVIEW_SERVER_PASSWORD` from the environment.
 The contact on a new version's review details is copied from the previous
 version. Run it with `--dry-run` first and read the requests.
+
+Before `asc submit <version>`, read back every locale's What's New in App Store
+Connect and compare it with the reviewed copy. Record locale and result in the
+release table. Stop for missing, overwritten or unreviewed translations unless
+the maintainer explicitly defers the gap. `asc state` alone checks no copy.
 
 `submit` creates a review submission, adds the version and submits it. The
 release is **submitted** when `asc state` shows a submission in

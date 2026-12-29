@@ -366,7 +366,7 @@ export default {
   "Delete 1 empty chat": "Supprimer 1 discussion vide",
   "Delete {n} empty chats": "Supprimer {n} discussions vides",
   "Some chats could not be deleted.": "Certaines discussions n’ont pas pu être supprimées.",
-  "These chats are at least a day old and have no messages. Drafts on other devices aren’t visible here.": "Ces discussions ont au moins un jour et ne contiennent aucun message. Les brouillons sur d’autres appareils ne sont pas visibles ici.",
+  "These chats appear empty. Drafts on other devices aren’t visible here.": "Ces discussions semblent vides. Les brouillons sur d’autres appareils ne sont pas visibles ici.",
   "No activity for at least 30 days. Archive finished chats and keep their transcripts.": "Aucune activité depuis au moins 30 jours. Archivez les discussions terminées et gardez leur transcription.",
   "Review 1 chat": "Examiner 1 discussion",
   "Review {n} chats": "Examiner {n} discussions",
