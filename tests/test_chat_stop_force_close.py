@@ -868,6 +868,47 @@ async def test_clean_claude_stop_persists_partial_to_archive(
     release.set()
 
 
+async def test_move_after_first_prompt_write_keeps_session_for_continue(tmp_path: Path):
+    release = asyncio.Event()
+    written = asyncio.Event()
+    resumes = []
+
+    async def script(request):
+        resumes.append(request.resume_session)
+        assert request.prompt_entry_check() is None
+        if request.on_prompt_written:
+            request.on_prompt_written()
+        if len(resumes) == 1:
+            request.context_digest = "source-project"
+            written.set()
+            await release.wait()
+            yield ResultEvent(type="result", stopped=True, session_id="sess-native")
+        else:
+            yield ResultEvent(type="result", result="continued", session_id="sess-native")
+
+    pcm, chat, stream, consumer, _ = await _start_real_path_stream(
+        tmp_path, provider="opencode", user_text="review these images", release=release,
+        script=script, project_name="general-source",
+    )
+    try:
+        await _wait_for(written.is_set)
+        assert _make_manager(tmp_path).get_chat(chat.chat_id).session_id == "sess-native"
+        target = pcm.create_project("destination", workspace="work")
+        pcm.update_chat(chat.chat_id, project_id=target.project_id)
+        assert pcm._followup_refusal(chat, stream) is not None
+        assert await asyncio.wait_for(pcm.stop_chat(chat.chat_id), timeout=3)
+        await _wait_for(lambda: stream.done)
+        assert chat.context_digest != "source-project"
+        following = pcm.start_stream(chat.chat_id, "continue")
+        await _wait_for(lambda: following.done)
+        assert resumes == [None, "sess-native"]
+        assert chat.project_id == target.project_id
+        assert not chat.previous_session_ids
+    finally:
+        consumer.cancel()
+        release.set()
+
+
 @pytest.mark.parametrize("change", ["session_id", "model", "conflicting_result", "unsent"])
 async def test_stop_before_text_does_not_adopt_an_unowned_session(tmp_path: Path, change: str):
     release = asyncio.Event()
