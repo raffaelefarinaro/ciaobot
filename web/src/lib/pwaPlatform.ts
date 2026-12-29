@@ -93,6 +93,16 @@ export function isIosClient(): boolean {
   return native?.platform === 'ios'
 }
 
+interface BiometricBridge {
+  biometricLogin?: (labelOnly?: boolean) => Promise<string>
+  offerBiometrics?: (password: string) => Promise<void>
+}
+
+export function biometricBridge(): BiometricBridge | undefined {
+  if (!isIosClient()) return
+  return (window as Window & { ciaobotNative?: BiometricBridge }).ciaobotNative
+}
+
 /** send: a message left. success: something you asked for happened (confirm,
  *  archive). warning/error: needs you / failed. selection: a button tick.
  *  tap: a notice appeared on screen. */

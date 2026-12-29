@@ -160,8 +160,18 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
   clears the temporary copy. The app rechecks the session before opening Files.
 - **One sign-in, shared.** Each server has its own website data store. When the
   web view gets the `ciao_session` cookie, the app copies it into the App Group
-  keychain, so widgets, the share extension and intents use the same session. No
-  password or other credential is stored. A 401 clears it.
+  keychain, so widgets, the share extension and intents use the same session.
+  A 401 clears it.
+- **Biometric sign-in.** After password sign-in over HTTPS, opt in to Face ID
+  or Touch ID for this pairing. A separate app-only Keychain item requires
+  the current biometric set and never syncs. After 90 days the grant expires;
+  the next sign-in requires the password again. Only the session cookie enters
+  WebKit. The app never saves the password. Removing the server or disabling
+  sign-in deletes the item locally and attempts server revocation. Change the
+  server password to invalidate credentials across devices.
+- **Servers → App security** also offers a separate app lock. Unlock with
+  device authentication on launch and after the chosen time in the background.
+  This covers the app window, not widgets, notifications or extensions.
 - **Events.** While the app is active it keeps `/ws/events` open per server
   (cookie + same-origin `Origin`), like the Mac tray: it refreshes widgets, posts
   notifications for chats you are not looking at (Reply from the banner sends a

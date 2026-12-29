@@ -14,7 +14,7 @@ settings:
     DEVELOPMENT_TEAM: AXBFS96Y9F
     CODE_SIGN_STYLE: Automatic
     MARKETING_VERSION: "1.4.0"
-    CURRENT_PROJECT_VERSION: "15"
+    CURRENT_PROJECT_VERSION: "16"
     CIAOBOT_APP_GROUP: group.com.raffaelefarinaro.ciaobot
 targets:
   Ciaobot:
@@ -83,6 +83,7 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CiaobotAppGroup: $(CIAOBOT_APP_GROUP)
         UILaunchScreen: {}
+        NSFaceIDUsageDescription: Use Face ID to sign in to your server or unlock Ciaobot.
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight, UIInterfaceOrientationPortraitUpsideDown]
         NSCameraUsageDescription: Ciaobot uses the camera to scan the QR code shown in Settings → Devices on your Ciaobot server.
         NSMicrophoneUsageDescription: Ciaobot uses the microphone for voice conversations and dictating chat messages.

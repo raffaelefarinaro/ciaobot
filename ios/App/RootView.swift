@@ -17,6 +17,8 @@ struct RootView: View {
         .fullScreenCover(isPresented: $model.showingServers) { ServerSwitcherView() }
         // Casing and formats follow the text's language; `model.language` redraws this.
         .environment(\.locale, NativeLanguage.locale)
+        .background(AppLockAnchor())
+        .environmentObject(AppLock.shared)
     }
 
     @ViewBuilder private var content: some View {

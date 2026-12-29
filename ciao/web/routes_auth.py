@@ -7,6 +7,7 @@ import hmac
 import html
 import logging
 import os
+import re
 import secrets
 import subprocess
 import sys
@@ -19,8 +20,9 @@ from starlette.responses import JSONResponse
 
 from ciao.setup_marker import RUNTIME_DIR_NAME, clear_welcome_pending
 from ciao.terminal_auth import TERMINAL_COOKIE, TerminalGrantStore
-from ciao.web.auth import SESSION_COOKIE, session_cookie_kwargs
-from ciao.web.routes_terminal import _scheme_of
+from ciao.web import biometric
+from ciao.web.auth import SESSION_COOKIE, session_cookie_kwargs, verify_session
+from ciao.web.routes_terminal import _scheme_of, _transport_refusal
 
 logger = logging.getLogger(__name__)
 
@@ -128,10 +130,80 @@ async def auth_login(request: Request) -> JSONResponse:
 
     if not _token_matches(token, app.state.config.pwa_auth_token):
         return JSONResponse({"error": "invalid token"}, status_code=401)
-    signed = app.state.serializer.dumps({"user": "owner"})
-    response = JSONResponse({"ok": True})
+    return _login_response(request)
+
+
+def _login_response(request: Request) -> JSONResponse:
+    signed = request.app.state.serializer.dumps({"user": "owner"})
+    response = JSONResponse({"ok": True}, headers={"Cache-Control": "no-store"})
     response.set_cookie(SESSION_COOKIE, signed, **session_cookie_kwargs(request))
     return response
+
+
+async def biometric_register(request: Request) -> JSONResponse:
+    return await _biometric_request(request, "token")
+
+
+async def biometric_login(request: Request) -> JSONResponse:
+    return await _biometric_request(request, "credential")
+
+
+async def biometric_revoke(request: Request) -> JSONResponse:
+    return await _biometric_request(request, "revocation")
+
+
+async def _biometric_request(request: Request, field: str) -> JSONResponse:
+    headers = {"Cache-Control": "no-store"}
+
+    def error(status: int, code: str) -> JSONResponse:
+        return JSONResponse({"error": code}, status_code=status, headers=headers)
+
+    if _transport_refusal(request):
+        return error(403, "https_required")
+    ip = request.client.host if request.client else "unknown"
+    # Revocation must still work after failed sign-ins exhaust their budget.
+    if not _check_login_rate_limit(f"revoke:{ip}" if field == "revocation" else ip):
+        return error(429, "rate_limited")
+    try:
+        body = await request.json()
+    except (ValueError, RecursionError):
+        return error(400, "bad_request")
+    if not isinstance(body, dict) or set(body) != {field}:
+        return error(400, "bad_request")
+    value = body[field]
+    if not isinstance(value, str) or not value or re.search(r"[\ud800-\udfff]", value):
+        return error(400, "bad_request")
+
+    config = request.app.state.config
+    password = config.pwa_auth_token
+    if getattr(config, "bootstrap_mode", False) or not password:
+        return error(409, "setup_required")
+    path = biometric.store_path(Path(config.workspace_root))
+    try:
+        if field == "token":
+            # The signer may have rotated while reading the body.
+            if not verify_session(request, request.app.state.serializer):
+                return error(401, "unauthorized")
+            recent = _recent_password_change_failures(ip)
+            if len(recent) >= _MAX_PASSWORD_CHANGE_FAILURES:
+                return error(429, "rate_limited")
+            if not _token_matches(value, password):
+                _password_change_failures[ip] = [*recent, datetime.now(UTC).timestamp()]
+                return error(403, "wrong_current_password")
+            pair = biometric.register(path, password)
+            if pair is None:
+                return error(409, "device_limit")
+            return JSONResponse(pair, headers=headers)
+        valid_shape = re.fullmatch(r"[A-Za-z0-9_-]{43}", value)
+        if field == "revocation":
+            if valid_shape:
+                biometric.revoke(path, value)
+            return JSONResponse({"ok": True}, headers=headers)
+        if not valid_shape or not biometric.accepts(path, password, value):
+            return error(401, "invalid_credential")
+        return _login_response(request)
+    except (OSError, ValueError, RecursionError):
+        return error(503, "store_unavailable")
 
 
 async def auth_logout(request: Request) -> JSONResponse:
@@ -174,8 +246,6 @@ async def auth_check(request: Request) -> JSONResponse:
     # /api/auth/check must actually verify the session. Returning ok
     # unconditionally let the SPA mount chats while /api/chats and /ws/*
     # correctly 401/403'd — causing a reconnect storm.
-    from ciao.web.auth import verify_session
-
     serializer = getattr(request.app.state, "serializer", None)
     if serializer is None or not verify_session(request, serializer):
         return JSONResponse({"error": "unauthorized"}, status_code=401)
@@ -282,7 +352,10 @@ async def auth_settings_update(request: Request) -> JSONResponse:
             status_code=400,
         )
 
-    _write_env_values(_env_path(config), {"PWA_AUTH_TOKEN": token_to_store})
+    # Remove old grants even on same-password rewrites or later password reuse.
+    # Fail closed before committing a new password if removal is impossible.
+    with biometric.rotating_password(Path(config.workspace_root)):
+        _write_env_values(_env_path(config), {"PWA_AUTH_TOKEN": token_to_store})
     # The generated password the welcome card would show is no longer the password.
     clear_welcome_pending(Path(config.workspace_root) / RUNTIME_DIR_NAME)
     config.pwa_auth_token = token_to_store
