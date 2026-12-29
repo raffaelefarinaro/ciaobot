@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <script>try{var t=localStorage.getItem("ciao-site-theme");if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Ciaobot for Android · Ciaobot</title>
+  <meta name="description" content="The Ciaobot app for Android, currently in closed testing: what it does, how to join the test, support and privacy.">
+  <link rel="canonical" href="https://www.raffaelefarinaro.com/ciaobot/android.html">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Ciaobot">
+  <meta property="og:title" content="Ciaobot for Android · Ciaobot">
+  <meta property="og:description" content="The Ciaobot app for Android, currently in closed testing: what it does, how to join the test, support and privacy.">
+  <meta property="og:url" content="https://www.raffaelefarinaro.com/ciaobot/android.html">
+  <meta property="og:image" content="https://www.raffaelefarinaro.com/ciaobot/assets/img/og.png">
+  <meta property="og:image:type" content="image/png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Ciaobot — a personal assistant that remembers.">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Ciaobot for Android · Ciaobot">
+  <meta name="twitter:description" content="The Ciaobot app for Android, currently in closed testing: what it does, how to join the test, support and privacy.">
+  <meta name="twitter:image" content="https://www.raffaelefarinaro.com/ciaobot/assets/img/og.png">
+  <link rel="icon" href="assets/img/favicon.png">
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="inner">
+      <a class="brand" href="./" aria-label="Ciaobot home">
+        <img class="wm-on-dark" src="assets/img/ciaobot-wordmark-light.png" alt="" width="112" height="26">
+        <img class="wm-on-light" src="assets/img/ciaobot-wordmark.png" alt="" width="112" height="26">
+      </a>
+      <nav class="site-nav" id="site-nav" aria-label="Main">
+        <a href="memory.html">Memory</a>
+        <a href="features.html">Features</a>
+        <a href="releases.html">What’s new</a>
+        <a href="ios.html">iPhone app</a>
+        <a href="android.html" aria-current="page">Android app</a>
+        <a href="https://github.com/raffaelefarinaro/ciaobot">GitHub</a>
+      </nav>
+      <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch colour theme"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10 3a7 7 0 0 1 0 14z" fill="currentColor"/></svg></button>
+      <button class="menu-toggle" type="button" data-menu-toggle aria-controls="site-nav" aria-expanded="false" aria-label="Open menu"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path d="M3 5.5h14M3 10h14M3 14.5h14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></button>
+    </div>
+  </header>
+
+  <main class="narrow">
+    <section>
+      <h1>Ciaobot for Android</h1>
+      <p class="lead">The Ciaobot app puts the Ciaobot you already run on your Mac or Linux server in your pocket. It connects to your own server; it is not a service of its own and has no account with us.</p>
+      <ul class="toc" aria-label="On this page">
+        <li><a href="#start">Getting started</a></li>
+        <li><a href="#support">Support</a></li>
+        <li><a href="#privacy">Privacy policy</a></li>
+      </ul>
+    </section>
+
+    <section id="start">
+      <h2>Getting started</h2>
+      <p><strong>Ciaobot for Android is in closed testing before its public Google Play release.</strong></p>
+      <p>
+        <a class="btn btn-primary" href="https://groups.google.com/g/ciaobot-android-app-testers">Join the testers group</a>
+        <a class="btn" href="https://play.google.com/apps/testing/com.raffaelefarinaro.ciaobot">Accept the Play test</a>
+      </p>
+      <ol>
+        <li><strong>Join the testers group.</strong> Use the same Google account you use on Google Play. The group is public to join; only the maintainer can post.</li>
+        <li><strong>Accept the Play test.</strong> Open the test link on your Android device with that same account and install Ciaobot for Android (Android 9 or newer).</li>
+        <li><strong>Run Ciaobot on a computer.</strong> Install it on a Mac or Linux machine first (see the <a href="./">home page</a>). The app is a front end for that engine and does nothing without one.</li>
+        <li><strong>Make it reachable over HTTPS.</strong> To use the app away from home, put HTTPS in front of the engine, for example with Tailscale; <a href="remote.html">Reach Ciaobot from another device</a> walks through it.</li>
+        <li><strong>Pair.</strong> On the computer open Settings → Devices &amp; access and scan the QR code with the app, or enter the address. Sign in with your Ciaobot password.</li>
+      </ol>
+      <p>The Android app adds notifications when a chat finishes, Home screen widgets for chats, tasks and usage, a share sheet target to send text, links and files to a new chat, on-device dictation and offline speech playback from voices installed on your device, and switching between several servers from the Home header.</p>
+    </section>
+
+    <section id="support">
+      <h2>Support</h2>
+      <p>Questions, bugs and ideas go to <a href="https://github.com/raffaelefarinaro/ciaobot/issues">GitHub issues</a>, which the maintainer reads. Please say which Android device and Android version you use, and which Ciaobot version your server runs (Settings → Updates).</p>
+      <p>If the app cannot connect, check that the server is running, that the address opens in a browser on the same device, and that it uses HTTPS when you are away from your home network.</p>
+    </section>
+
+    <section id="privacy">
+      <h2>Privacy policy</h2>
+      <p>Effective 5 December 2026. Updated 29 December 2026. This policy covers the Ciaobot apps for iPhone, iPad and Android, published by Raffaele Farinaro.</p>
+      <ul>
+        <li><strong>We collect nothing.</strong> The app has no analytics, no advertising, no tracking and no crash reporting, and it sends nothing to the developer or to any third party.</li>
+        <li><strong>Your data goes only to your server.</strong> Everything you type, share or attach is sent directly to the Ciaobot server whose address you entered. That server is yours: what it stores and which AI providers it forwards your messages to is set up by you on that machine, under those providers' own terms.</li>
+        <li><strong>What stays on the device.</strong> The server addresses and names you added, your sign-in session cookie for each, app preferences, and a cached list of recent chats for the widgets. They stay in the app's storage on your device and are removed when you delete the server or the app. Shared text and files are copied on Android only for the share screen you confirm, and temporary copies are cleared when you leave it or restart the app.</li>
+        <li><strong>Speech and voice.</strong> Dictation uses on-device recognition where available, and replies are read with voices installed on your device. Audio is not stored by the app or sent to the developer.</li>
+        <li><strong>Camera.</strong> Used only to scan the pairing QR code when you choose to. Images are not stored or sent anywhere.</li>
+        <li><strong>Notifications.</strong> Generated on your device from your server's updates or scheduled checks. No push service of ours is involved.</li>
+        <li><strong>Children.</strong> The app is not directed at children.</li>
+      </ul>
+      <p>If this policy changes, this page will show the new version and its date. Questions: open an issue on <a href="https://github.com/raffaelefarinaro/ciaobot/issues">GitHub</a>.</p>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="inner">
+      <span>Ciaobot is open source under the MIT License. No telemetry, and this site runs no analytics.</span>
+      <span>Last updated 29 December 2026</span>
+      <span><a href="https://github.com/raffaelefarinaro/ciaobot">GitHub</a> · <a href="releases.html">Release notes</a> · <a href="https://github.com/raffaelefarinaro/ciaobot/issues">Report an issue</a></span>
+    </div>
+  </footer>
+  <script src="assets/site.js" defer></script>
+</body>
+</html>
