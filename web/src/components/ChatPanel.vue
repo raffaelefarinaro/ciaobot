@@ -747,10 +747,25 @@
 
       <ChatStalledTurn v-if="store.chatStalled(chat.chat_id) || restartingStalled" :key="`stalled-${chat.chat_id}`" :chat-id="chat.chat_id" @busy="restartingStalled = $event" />
 
+      <div v-if="replyChoices.length" class="question-options reply-choices" role="group" :aria-label="t('Suggested replies')">
+        <div v-for="choice in replyChoices" :key="`${choice.revision}:${choice.index}`" class="reply-choice">
+          <button type="button" class="question-option" :aria-keyshortcuts="choice.key"
+            :title="t('Send')" @click="useReply(choice, false)">
+            <span class="question-option-main">
+              <span class="question-option-key" aria-hidden="true">{{ choice.key }}</span>
+              <span class="question-option-text">
+                <span class="question-option-label" :class="{ command: choice.description }">{{ choice.text }}</span>
+                <span v-if="choice.description" class="question-option-desc">{{ choice.description }}</span>
+              </span>
+              <span class="reply-send">{{ t('Send') }}</span>
+            </span>
+          </button>
+          <button type="button" class="reply-edit" :title="t('Edit')" :aria-label="`${t('Edit')}: ${choice.text}`"
+            @click="useReply(choice, true)"><AppIcon name="edit" /></button>
+        </div>
+      </div>
       <ArchiveSuggestion
-        v-if="chat.archive_suggested && !blockingHistoryLoad && !view.isStreaming && !hasRunningWork
-          && !hasMessageOrRecording && !uploadsInFlight && !reviewImages && !view.currentQueued.length
-          && renderItems.at(-1)?.kind === 'assistant'"
+        v-else-if="chat.archive_suggested && afterAnswer"
         :key="chat.chat_id" :chat="chat" />
       <div ref="scrollAnchor"></div>
 
@@ -957,7 +972,7 @@
          strip below. -->
     <div v-if="pendingApprovals.length" class="permission-requests">
       <div
-        v-for="p in visibleApprovals"
+        v-for="(p, pi) in visibleApprovals"
         :key="p.request_id"
         class="permission-card"
       >
@@ -982,16 +997,16 @@
         <div class="permission-actions">
           <button
             class="btn-deny"
-            :aria-keyshortcuts="permissionShortcut('deny') || undefined"
+            :aria-keyshortcuts="permissionShortcut('deny', pi) || undefined"
              :disabled="permissionSubmittingFor(p.request_id, p.session_id)"
             @click="store.respondPermission(chat.chat_id, p.request_id, false, 'User denied', p.session_id || '')"
-          ><span v-if="permissionShortcut('deny')" class="permission-key" aria-hidden="true">{{ permissionShortcut('deny') }}</span>{{ t('Deny') }}</button>
+          ><span v-if="permissionShortcut('deny', pi)" class="permission-key" aria-hidden="true">{{ permissionShortcut('deny', pi) }}</span>{{ t('Deny') }}</button>
           <button
             class="btn-approve"
-            :aria-keyshortcuts="permissionShortcut('approve') || undefined"
+            :aria-keyshortcuts="permissionShortcut('approve', pi) || undefined"
              :disabled="permissionSubmittingFor(p.request_id, p.session_id)"
             @click="store.respondPermission(chat.chat_id, p.request_id, true, '', p.session_id || '')"
-          ><span v-if="permissionShortcut('approve')" class="permission-key" aria-hidden="true">{{ permissionShortcut('approve') }}</span>{{ t('Approve') }}</button>
+          ><span v-if="permissionShortcut('approve', pi)" class="permission-key" aria-hidden="true">{{ permissionShortcut('approve', pi) }}</span>{{ t('Approve') }}</button>
         </div>
         <div v-if="permissionErrorFor(p.request_id, p.session_id)" class="question-card-error">{{ permissionErrorFor(p.request_id, p.session_id) }}</div>
       </div>
@@ -1000,7 +1015,7 @@
     <!-- Needs-you cards: generic actions this chat is waiting on the user for.
          Kept above the queue and composer, keyed by action id so a replaced
          action becomes a new card. MCP recovery remains in Chat details. -->
-    <NeedsYouStack :chat-id="chat.chat_id" :actions="needsYouActions" />
+    <NeedsYouStack :chat-id="chat.chat_id" :actions="needsYouActions" :numbered-id="numberedRequest?.id" />
 
     <div v-for="draft in store.unsentFor(chat.chat_id)" :key="draft.send_id" class="queued-chip">
       <div class="queued-body">
@@ -1241,8 +1256,8 @@
             class="chat-input"
             :placeholder="voice.inlineRecording ? t('Dictating…') : inputPlaceholder"
             rows="1"
-            @compositionstart="startComposition"
-            @compositionend.capture="finishComposition"
+            @compositionstart="composing = true; startComposition()"
+            @compositionend.capture="composing = false; finishComposition()"
             @keydown="handleKeydown"
             @input="handleInput"
             @paste="handlePaste"
@@ -3237,8 +3252,9 @@ function questionOptionShortcut(qi: number, oi: number): string {
 // 1 and 2 approve/deny the first pending permission card, matching the
 // question-picker digits. Keys are shown on the buttons so the hint can never
 // claim a key that does nothing; the badge is drawn from the same function.
-function permissionShortcut(action: 'approve' | 'deny'): string {
-  if (!pendingApprovals.value.length) return ''
+function permissionShortcut(action: 'approve' | 'deny', index: number): string {
+  if (index || !pendingApprovals.value.length) return ''
+  if (questionCardVisible.value && activeQuestions.value[0].options[action === 'approve' ? 1 : 0]) return ''
   return action === 'approve' ? '2' : '1'
 }
 
@@ -4126,7 +4142,7 @@ function cancelStartupFocus(event?: Event): void {
 function focusComposerOnOpen(): void {
   if (props.inactive) return
   if (window.innerWidth < COMPOSER_FOCUS_MIN_WIDTH) return
-  if (questionCardVisible.value || pendingApprovals.value.length) return
+  if (questionCardVisible.value || pendingApprovals.value.length || numberedRequest.value || replyChoices.value.length) return
   focusComposer()
 }
 
@@ -5431,8 +5447,62 @@ function handleInputFocus() {
   }
 }
 
+const composing = ref(false)
+const afterAnswer = computed(() => !blockingHistoryLoad.value && !view.isStreaming && !hasRunningWork.value
+  && !inputText.value && !composing.value && !hasMessageOrRecording.value && !voice.open && !voice.preparing
+  && !uploadsInFlight.value && !reviewImages.value && !view.currentQueued.length
+  && renderItems.value.at(-1)?.kind === 'assistant')
+const numberedRequest = computed(() => !questionCardVisible.value && !pendingApprovals.value.length
+  ? needsYouActions.value.find(a => a.kind === 'request_input' && a.state === 'open' && a.input?.fields[0]?.choices?.length)
+  : undefined)
+const sentRevision = ref<string>()
+let editingSuggestion = false
+watch(inputText, text => { if (!text) editingSuggestion = false }, { flush: 'sync' })
+const replyChoices = computed(() => {
+  const current = chat.value
+  const set = current?.reply_suggestions
+  if (!set?.revision || set.revision === sentRevision.value || !afterAnswer.value || current.archived
+    || modeWritePending.value || store.chatNeedsYou(current.chat_id) || activeCapabilityQuestions.value.length
+    || activeQuestions.value.length || pendingApprovals.value.length || store.pendingQueueTakes[current.chat_id]?.length
+    || commentDraft.value || editingChatCommentId.value || !set.items.length || set.items.length > 3) return []
+  return set.items.map((item, index) => ({
+    revision: set.revision, index, key: String(index + 1),
+    text: 'reply' in item ? item.reply : `/${item.command}`,
+    description: 'description' in item ? item.description : '',
+  }))
+})
+type ReplyChoice = typeof replyChoices.value[number]
+function useReply(choice: ReplyChoice, edit: boolean) {
+  // A poll may have replaced the choices before Vue has patched the buttons.
+  if (replyChoices.value[choice.index] !== choice) return
+  if (edit) {
+    editingSuggestion = true
+    inputText.value = choice.text
+    focusComposer() // Keep the iOS focus request inside this tap.
+    nextTick(() => { autoResize(); focusComposer() })
+  } else if (send(false, choice)) {
+    sentRevision.value = choice.revision
+  }
+}
+
+// ChatLayout has already offered this digit to native questions and permissions.
+// Activate the rendered control so a stale revision can't send a newer choice.
+function handleChoiceShortcut(e: KeyboardEvent): boolean {
+  if (e.repeat || !/^[1-9]$/.test(e.key)) return false
+  const selector = numberedRequest.value ? '.input-request input' : '.reply-choices button'
+  const control = panelEl.value?.querySelector<HTMLElement>(`${selector}[aria-keyshortcuts="${e.key}"]:enabled`)
+  if (!control) return false
+  if (!numberedRequest.value) {
+    const bounds = messagesEl.value?.getBoundingClientRect()
+    const row = control.getBoundingClientRect()
+    if (!bounds || row.top < bounds.top || row.bottom > bounds.bottom) return false
+  }
+  control.click()
+  return true
+}
+
 /** `spoken`: voice mode sends it and reads the reply aloud. */
-function send(spoken = false) {
+function send(spoken = false, choice?: ReplyChoice) {
   if (chat.value.archived) return
   if (modeWritePending.value) return
   if (uploadsInFlight.value || reviewImages.value) return
@@ -5440,11 +5510,11 @@ function send(spoken = false) {
     voice.sendDictation()
     return
   }
-  const text = trimPrompt(inputText.value)
+  const text = choice?.text ?? trimPrompt(inputText.value)
   const hasAttachments = view.pendingImages.length > 0 || view.pendingFiles.length > 0
     || view.pendingComments.length > 0 || view.pendingChatComments.length > 0
   if (!text && !hasAttachments) return
-  if (text) recordSentPrompt(chat.value.chat_id, inputText.value)
+  if (text) recordSentPrompt(chat.value.chat_id, choice?.text ?? inputText.value)
   // Always "queue": when a response is in flight the backend buffers and
   // flushes on turn end; for a fresh turn this starts it.
   let sendText = text
@@ -5460,10 +5530,13 @@ function send(spoken = false) {
   const clear = () => composer.clearDraft(chatId)
   const corrections = composerDictation.corrections()
   const previous = view.activeMessages.at(-1)
-  const lift = !spoken && !view.isStreaming && inputEl.value && !view.pendingComments.length
+  const lift = !choice && !spoken && !view.isStreaming && inputEl.value && !view.pendingComments.length
     && !view.pendingChatComments.length ? captureSendLift(inputEl.value) : undefined
-  const sent = spoken || corrections.length
-    ? store.sendMessage(chatId, sendText, undefined, clear, corrections, spoken)
+  const interaction = choice
+    ? { reply_suggestion_revision: choice.revision, reply_suggestion_index: choice.index }
+    : hasAttachments ? undefined : editingSuggestion ? 'edited' : 'typed'
+  const sent = interaction || corrections.length || spoken
+    ? store.sendMessage(chatId, sendText, undefined, clear, corrections.length ? corrections : undefined, spoken, interaction)
     : store.sendMessage(chatId, sendText, undefined, clear)
   // If the send was deferred (chat WS is down), keep the text in the composer
   // and draft so the user doesn't lose it when the page updates/reloads.
@@ -6314,7 +6387,7 @@ function archiveActiveChat() {
 }
 
 // Expose app-level shortcuts to the layout, which owns the global keydown.
-defineExpose({ confirmDictationExit, toggleModelPicker, archiveActiveChat, handleQuestionShortcut, handlePermissionShortcut, handleSendShortcut, selectAdjacentChat, openRecentChats, focusComposer })
+defineExpose({ confirmDictationExit, toggleModelPicker, archiveActiveChat, handleQuestionShortcut, handlePermissionShortcut, handleChoiceShortcut, handleSendShortcut, selectAdjacentChat, openRecentChats, focusComposer })
 
 // Keep the focused draft or question field visible after layout changes.
 let composerFrame = 0
@@ -8243,24 +8316,28 @@ onMounted(() => {
   flex-direction: column;
   gap: 4px;
 }
+.question-option, :deep(.input-request .input-choice) {
+  min-width: 0;
+  min-height: 44px;
+  overflow-wrap: anywhere;
+  padding: var(--space-2);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  color: var(--fg);
+  font: var(--text-base)/1.4 var(--font);
+  cursor: pointer;
+}
 .question-option {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: 2px;
   text-align: left;
-  padding: 8px 10px;
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  cursor: pointer;
-  font-family: var(--font);
-  font-size: 13px;
-  color: var(--fg);
   transition: background 120ms var(--ease), border-color 120ms var(--ease);
 }
-.question-option:hover { background: var(--bg2); }
-.question-option.selected {
+.question-option:hover, :deep(.input-request .input-choice:hover) { background: var(--bg2); }
+.question-option.selected, :deep(.input-request .input-choice:has(:checked)) {
   background: var(--bg2);
   border-color: var(--accent);
   box-shadow: inset 2px 0 0 var(--accent);
@@ -8279,7 +8356,7 @@ onMounted(() => {
 }
 /* Keyboard chip: low-emphasis on purpose so it reads as a hint next to the
    label rather than as numbering the model wrote. */
-.question-option-key {
+.question-option-key, :deep(.input-request .question-option-key) {
   flex: none;
   min-width: 18px;
   padding: 1px 5px;
@@ -8298,7 +8375,19 @@ onMounted(() => {
   border-color: var(--accent);
 }
 .question-option-label { font-weight: 600; }
-.question-option-desc { font-size: 12px; color: var(--fg2); line-height: 1.3; }
+.question-option-desc { font-size: var(--text-sm); color: var(--fg2); line-height: 1.4; }
+.reply-choices { flex: none; min-width: 0; margin-block: var(--space-3); }
+.reply-choice { display: grid; grid-template-columns: minmax(0, 1fr) 44px; gap: var(--space-1); }
+.reply-choice .question-option { justify-content: center; }
+.reply-choice .question-option-main { width: 100%; flex-wrap: wrap; }
+.reply-choice .question-option-text { flex: 1 1 8rem; min-width: 0; white-space: pre-wrap; }
+.reply-choice .command { font-family: var(--font-mono); }
+.reply-send { margin-inline-start: auto; color: var(--accent); font-weight: 600; }
+.reply-edit {
+  display: grid; place-items: center; align-self: center; min-height: 44px;
+  color: var(--fg2); background: none; border: 0; border-radius: var(--radius); cursor: pointer;
+}
+.reply-edit:hover { color: var(--fg); background: var(--bg2); }
 .question-other {
   width: 100%;
   padding: 6px 8px;

@@ -96,10 +96,10 @@
                   type="button"
                   class="rq-btn rq-btn--primary"
                   :disabled="approveLocked"
-                  :aria-label="`${t('Approve in a chat')}: ${skillTitle(item)}`"
+                  :aria-label="`${approveLabel}: ${skillTitle(item)}`"
                   aria-keyshortcuts="A"
                   @click="approve(item)"
-                ><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>{{ t('Approve in a chat') }} <kbd aria-hidden="true">A</kbd></button>
+                ><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>{{ approveLabel }} <kbd aria-hidden="true">A</kbd></button>
                 <button
                   type="button"
                   class="rq-btn"
@@ -153,8 +153,8 @@ import { useProjectStore } from '../stores/projects'
 import { useMemoryProposalsStore } from '../stores/skillProposals'
 
 /**
- * Memory · Queue · Proposals: the open skill-edit proposals
- * (`Workspace/Proposals/`, type `skill-edit`, status `draft` or `ready`) as
+ * Memory · Queue · Proposals: the open proposals
+ * (`Workspace/Proposals/`, status `draft` or `ready`) as
  * inline expandable rows inside the unified Memory Queue. The parent provides
  * the queue wrapper and row styles and owns which source may keep a row open;
  * this source emits `activate` when a row opens and `collapse` when it closes.
@@ -372,9 +372,13 @@ watch([items, wantedPath, incomplete], ([all, path]) => {
 const acting = ref(false)
 const rejectLocked = computed(() => acting.value || careRunning.value)
 const approveLocked = computed(() => acting.value || !!selected.value?.withheld)
-const how = computed(() => selected.value?.type === 'automation'
-  ? t('Approve opens a chat for review. New automations stay inactive drafts. Pausing or retiring an automation requires separate confirmation. Reject only marks the proposal rejected.')
-  : t(HOW))
+const preference = computed(() => selected.value?.type === 'interaction-preference')
+const approveLabel = computed(() => preference.value ? t('Review in a chat') : t('Approve in a chat'))
+const how = computed(() => {
+  if (preference.value) return t('Review the wording and when it applies in a chat. Nothing is saved to memory until you confirm there.')
+  if (selected.value?.type === 'automation') return t('Approve opens a chat for review. New automations stay inactive drafts. Pausing or retiring an automation requires separate confirmation. Reject only marks the proposal rejected.')
+  return t(HOW)
+})
 
 // ── Saying what happened ────────────────────────────────────────────────────
 const notice = ref<{ text: string; undo: boolean } | null>(null)

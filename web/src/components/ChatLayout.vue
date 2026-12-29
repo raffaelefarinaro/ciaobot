@@ -1421,8 +1421,15 @@ function onUnreservedKeydown(e: KeyboardEvent) {
   const canNavigateByKey = viewShortcutsActive.value && !e.defaultPrevented
     && !document.querySelector('[data-dismissable-layer]')
   const promptDigit = nativeMacShortcuts ? /^Digit[1-9]$/.test(e.code) : workspaceSlot !== undefined
+  // A held key must not activate a second choice or switch workspaces after
+  // the first keydown has removed the prompt.
+  if (canNavigateByKey && bare && !editing && promptDigit && e.repeat) {
+    e.preventDefault()
+    return
+  }
   if (canNavigateByKey && bare && !editing && promptDigit
-    && (focusedPanel.value?.handleQuestionShortcut?.(e) || focusedPanel.value?.handlePermissionShortcut?.(e))) {
+    && (focusedPanel.value?.handleQuestionShortcut?.(e) || focusedPanel.value?.handlePermissionShortcut?.(e)
+      || focusedPanel.value?.handleChoiceShortcut?.(e))) {
     e.preventDefault()
     return
   }

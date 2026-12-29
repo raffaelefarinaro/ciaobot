@@ -43,6 +43,8 @@ def test_a_complete_proposal_is_valid() -> None:
         ("guide-edit", "AGENTS.md"),
         ("note-retire", "People/Old-Note.md"),
         ("automation", "analytics-weekly-funnel"),
+        ("command-edit", "weekly-summary"),
+        ("interaction-preference", "reviews-summary-first"),
     ],
 )
 def test_every_type_accepts_its_own_target_shape(kind: str, target: str) -> None:
@@ -63,6 +65,12 @@ def test_every_type_accepts_its_own_target_shape(kind: str, target: str) -> None
         ("automation", "analytics/weekly"),
         ("automation", "analytics_weekly"),
         ("automation", "analytics-weekly.md"),
+        ("command-edit", "/weekly-summary"),
+        ("command-edit", "commands/weekly.md"),
+        ("command-edit", ".opencode/commands/prompt.md"),
+        ("command-edit", "weekly.summary"),
+        ("interaction-preference", "AGENTS.md"),
+        ("interaction-preference", "review/summary"),
     ],
 )
 def test_a_target_of_the_wrong_shape_names_the_rule(kind: str, target: str) -> None:

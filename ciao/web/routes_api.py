@@ -2654,13 +2654,15 @@ async def chat_detail(request: Request) -> Response:
         return JSONResponse({"error": "invalid JSON body"}, status_code=400)
     if not isinstance(body, dict):
         return JSONResponse({"error": "body must be a JSON object"}, status_code=400)
-    if "archive_suggestion_dismissed" in body:
-        if len(body) != 1 or body["archive_suggestion_dismissed"] is not True:
+    if "archive_suggestion_dismissed" in body or "temporary" in body:
+        if (body.keys() - {"archive_suggestion_dismissed", "temporary"}
+                or body.get("archive_suggestion_dismissed") is not True
+                or not isinstance(body.get("temporary", False), bool)):
             return JSONResponse({"error": "expected archive_suggestion_dismissed: true"}, status_code=400)
         chat = pcm.get_chat(chat_id)
         if chat is None:
             return JSONResponse({"error": "not found"}, status_code=404)
-        pcm.dismiss_archive_suggestion(chat)
+        pcm.dismiss_archive_suggestion(chat, temporary=body.get("temporary", False))
         return JSONResponse(chat.to_dict(local=pcm.is_session_local(chat)))
     # A pin write is its own body shape, not another `update_chat` field
     # (#1118). It never falls through to `update_chat`, so `path: ""` cannot be
@@ -3221,6 +3223,12 @@ async def chat_archive(request: Request) -> JSONResponse:
     project_meta = (
         pcm.get_project(chat_meta.project_id) if chat_meta is not None else None
     )
+    from ciao.interaction_learning import archive_request
+
+    attribution = "manual"
+    if expected is not None:
+        attribution = "accepted" if getattr(chat_meta, "archive_suggested_at", "") == expected else "age_review"
+    token = archive_request.set((chat_id, attribution))
     try:
         if expected is not None:
             outcome = await pcm.archive_if_unchanged(chat_meta, expected) if chat_meta else None
@@ -3230,6 +3238,8 @@ async def chat_archive(request: Request) -> JSONResponse:
             outcome = await pcm.archive_chat(chat_id)
     except RecoveryLifecycleConflict as exc:
         return JSONResponse({"error": str(exc)}, status_code=409)
+    finally:
+        archive_request.reset(token)
     if outcome is not None:
         await pcm.run_archive_postprocess(chat_id, outcome, chat_meta, project_meta)
     return JSONResponse({

@@ -49,6 +49,22 @@ async def _call(pcm, chat, method="GET", body=None):
 
 
 @pytest.mark.parametrize("suggested", [True, False])
+async def test_temporary_defer_survives_reload_until_new_activity(tmp_path, suggested):
+    pcm, chat = _ready(tmp_path, suggested=suggested)
+    body = {"archive_suggestion_dismissed": True, "temporary": True}
+    for invalid in ({"temporary": True}, {**body, "temporary": 1}, {**body, "title": "ignored"}):
+        assert (await _call(pcm, chat, "PATCH", invalid))[0] == 400
+    assert (await _call(pcm, chat, "PATCH", body))[0] == 200
+    pcm = _make_manager(tmp_path)
+    pcm.schedule_store = ScheduleStore(pcm._config.state_path.parent)
+    chat = pcm.get_chat(chat.chat_id)
+    _, row = await _call(pcm, chat)
+    assert not row["archive_suggestion_dismissed"] and not row["archive_eligible"]
+    chat.last_activity_at = chat.archive_suggested_at = "2021-01-01T00:00:00Z"
+    assert (await _call(pcm, chat))[1]["archive_suggested"]
+
+
+@pytest.mark.parametrize("suggested", [True, False])
 async def test_keep_chatting_is_permanent_for_both_surfaces(tmp_path, suggested):
     pcm, chat = _ready(tmp_path, suggested=suggested)
     for method in ("GET", "LIST"):
@@ -175,6 +191,7 @@ async def test_change_during_final_ownership_scan_refuses_commit(tmp_path, monke
 @pytest.mark.parametrize("case", ["suggested", "inactive", "dismiss", "new_activity", "background"])
 async def test_archive_confirmation_rechecks_after_render(tmp_path, monkeypatch, case):
     pcm, chat = _ready(tmp_path, suggested=case == "suggested")
+    monkeypatch.setattr(pcm._config.workspace("personal"), "_lifetime_persisted", True)
     ctx = ChatContext.for_web(chat.chat_id)
     pcm._transcripts.record_turn(
         AgentRequest(prompt="Work", model="sonnet", mode="auto", resume_session=None, images=[]),
@@ -209,7 +226,9 @@ async def test_archive_confirmation_rechecks_after_render(tmp_path, monkeypatch,
     status, data = await _call(pcm, chat, "POST", {"archive_if_unchanged": chat.last_activity_at})
     if case in {"suggested", "inactive"}:
         assert status == 200 and data["archived_to"] and chat.archived
+        assert chat.interactions["events"][-1][2] == ("accepted" if case == "suggested" else "age_review")
         postprocess.assert_awaited_once()
     else:
         assert status == 409 and not chat.archived and pcm._transcripts.has_current(ctx, chat.provider)
+        assert not any(e[2] in {"accepted", "manual", "age_review"} for e in chat.interactions.get("events", []))
         postprocess.assert_not_awaited()

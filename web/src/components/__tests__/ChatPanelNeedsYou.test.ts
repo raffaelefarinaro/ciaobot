@@ -129,6 +129,24 @@ const ACTION = {
 } as const
 
 describe('ChatPanel needs-you card', () => {
+  it('numbers only the first choice field and leaves form submission explicit', async () => {
+    const { wrapper: panel, store } = await mountPanel()
+    const choices = [{ id: 'one', label: 'First' }, { id: 'two', label: 'Second' }]
+    store.chatActions = { [CHAT_ID]: [{ ...ACTION, kind: 'request_input', params: {}, revision: 'rev', input: {
+      question: 'Which route?', fields: [
+        { id: 'route', label: 'Route', kind: 'multi', choices },
+        { id: 'return', label: 'Return', kind: 'single', choices },
+      ],
+    } } as never] }
+    await flushPromises()
+    expect(panel.findAll('.input-choice .question-option-key').map(k => k.text())).toEqual(['1', '2'])
+    const vm = panel.vm as InstanceType<typeof ChatPanel>
+    expect(vm.handleChoiceShortcut(new KeyboardEvent('keydown', { key: '2' }))).toBe(true)
+    await nextTick()
+    expect(panel.get('input:checked').attributes('value')).toBe('two')
+    expect(apiPost).not.toHaveBeenCalled()
+  })
+
   it('renders input requests arriving through the action store and preserves the draft on dismiss', async () => {
     const { wrapper: panel, store } = await mountPanel()
     await panel.get('.chat-input').setValue('Keep this draft')

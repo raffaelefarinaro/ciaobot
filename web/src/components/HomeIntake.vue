@@ -873,7 +873,7 @@ async function startWork(options: { workspace?: string; projectId?: string; reme
         : await store.newChatInProject(projectId)
       if (!chat) return
       if (options.voice) armVoiceMode(chat.chat_id)
-      if (message && !sendFirst(chat.chat_id, message, lift)) return
+      if (message && !sendFirst(chat.chat_id, message, lift, 'typed')) return
     }
 
     if (submitted.prompt === text) submitted.prompt = ''
@@ -894,11 +894,11 @@ async function startWork(options: { workspace?: string; projectId?: string; reme
 }
 
 /** Send the first message with any spelling corrections dictation heard in it. */
-function sendFirst(chatId: string, message: string, lift: ReturnType<typeof captureSendLift>): boolean {
+function sendFirst(chatId: string, message: string, lift: ReturnType<typeof captureSendLift>, source?: 'typed'): boolean {
   const corrections = voiceControls.value?.corrections() ?? []
   const previous = lift && store.messagesFor(chatId).at(-1)
-  const sent = corrections.length
-    ? store.sendMessage(chatId, message, undefined, undefined, corrections)
+  const sent = source || corrections.length
+    ? store.sendMessage(chatId, message, undefined, undefined, corrections.length ? corrections : undefined, false, source)
     : store.sendMessage(chatId, message)
   if (sent) voiceControls.value?.clearCorrections()
   if (sent && lift) {

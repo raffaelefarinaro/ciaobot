@@ -75,11 +75,11 @@ function pause() {
   pausedUntil.value = Date.now() + 7 * day
   review(false)
 }
-async function keep(item: ChatInfo) {
+async function keep(item: ChatInfo, temporary = false) {
   if (busy.value) return
   busy.value = true
   try {
-    await store.updateChat(item.chat_id, { archive_suggestion_dismissed: true })
+    await store.updateChat(item.chat_id, { archive_suggestion_dismissed: true, ...(temporary && { temporary: true as const }) })
     if (!props.chat) await nextTick(() => heading.value?.focus())
   } catch (error) {
     store.pushErrorToast(t('Could not save your choice.'), String(error))
@@ -154,10 +154,12 @@ async function confirm() {
     </details>
     <div class="actions">
       <button type="button" class="btn-primary" :disabled="busy || (reviewing && !chosen.length)" @click="confirm">{{ primary }}</button>
-      <button v-if="chat" type="button" class="btn-small" :disabled="busy" @click="keep(chat)">{{ t('Keep chatting') }}</button>
+      <template v-if="chat">
+        <button type="button" class="btn-small" :disabled="busy" @click="keep(chat, true)">{{ t('Keep open for now') }}</button>
+        <button type="button" class="dismiss" :disabled="busy" @click="keep(chat)">{{ t('Never suggest again') }}</button>
+      </template>
       <button v-else type="button" class="btn-small" :disabled="busy" @click="reviewing ? review(false) : pause()">{{ reviewing ? t('Back') : t('Next week') }}</button>
     </div>
-    <p v-if="chat" class="hint">{{ t('Choose Keep chatting and we’ll never suggest archiving this chat again.') }}</p>
   </section>
 </template>
 

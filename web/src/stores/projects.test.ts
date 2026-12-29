@@ -2472,6 +2472,36 @@ describe('unacknowledged send recovery', () => {
     expect(sessionStorage.getItem('ciao-unconfirmed-messages') ?? '').not.toContain('Moonbin')
   })
 
+  test('sends the visible slash command as an ordinary message with its selection only once', () => {
+    const store = useProjectStore()
+    const id = 'choices'
+    store.activeChatId = id
+    store.connectWs(id)
+    const selection = { reply_suggestion_revision: 'rev2', reply_suggestion_index: 0 }
+    store.sendMessage(id, '/review', undefined, undefined, undefined, false, selection)
+    store.sendMessage(id, 'Typed')
+    const frames = sentMessageFrames().map(raw => sentRun(JSON.parse(raw)))
+    expect(frames[0]).toMatchObject({ text: '/review', ...selection })
+    expect(frames[1]).not.toHaveProperty('reply_suggestion_index')
+    expect(frames[1]).not.toHaveProperty('reply_suggestion_revision')
+  })
+
+  test('keeps explicit composer sources off attachments, generated messages and persisted sends', () => {
+    const store = useProjectStore()
+    const id = 'sources'
+    store.activeChatId = id
+    store.connectWs(id)
+    store.sendMessage(id, 'Hello', undefined, undefined, undefined, false, 'typed')
+    store.sendMessage(id, 'Edited', undefined, undefined, undefined, false, 'edited')
+    store.sendMessage(id, 'Generated')
+    store.addPendingImageRefs(id, ['photo.png'])
+    store.sendMessage(id, 'Photo', undefined, undefined, undefined, false, 'typed')
+    const frames = sentMessageFrames().map(raw => sentRun(JSON.parse(raw)))
+    expect(frames.map(frame => frame.interaction_source)).toEqual(['typed', 'edited', undefined, undefined])
+    expect(JSON.stringify(localStorageData)).not.toContain('interaction_source')
+    expect(sessionStorage.getItem('ciao-unconfirmed-messages') ?? '').not.toContain('interaction_source')
+  })
+
   test('marks messages sent by voice mode, sent or queued', () => {
     const store = useProjectStore()
     const chatId = 'spoken'

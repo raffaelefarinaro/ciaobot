@@ -164,6 +164,54 @@ describe('ChatPanel sent-prompt history', () => {
     wrapper.unmount()
   })
 
+  it('shows literal replies and command scope and sends a current selection only once', async () => {
+    const { wrapper, sendMessage } = await mountPanel()
+    sendMessage.mockReturnValue(true)
+    const store = useProjectStore()
+    const items = [{ reply: 'Only check <staging>.' }, { command: 'review', description: 'Review this branch without posting comments.' }]
+    store.chats[0].reply_suggestions = { revision: 'old', items }
+    store.messages['chat-1'] = [{ role: 'assistant', content: 'Ready.' }] as never
+    await flushPromises()
+    expect(wrapper.get('.reply-choices .question-option-label').text()).toBe(items[0].reply)
+    expect(wrapper.get('.reply-choices .command').text()).toBe('/review')
+    expect(wrapper.get('.reply-choices .question-option-desc').text()).toBe(items[1].description)
+    const old = wrapper.get('.reply-choice button')
+    store.chats[0].reply_suggestions = { revision: 'new', items }
+    await old.trigger('click')
+    expect(sendMessage).not.toHaveBeenCalled()
+    const vm = wrapper.vm as InstanceType<typeof ChatPanel>
+    const key = new KeyboardEvent('keydown', { key: '2' })
+    expect(vm.handleChoiceShortcut(key)).toBe(true)
+    vm.handleChoiceShortcut(key)
+    expect(sendMessage).toHaveBeenCalledOnce()
+    expect(sendMessage).toHaveBeenCalledWith('chat-1', '/review', undefined, expect.any(Function), undefined, false,
+      { reply_suggestion_revision: 'new', reply_suggestion_index: 1 })
+    wrapper.unmount()
+  })
+
+  it('keeps composing and drafts private and edits without sending or claiming a selection', async () => {
+    const { wrapper, sendMessage } = await mountPanel()
+    const store = useProjectStore()
+    store.chats[0].reply_suggestions = { revision: 'rev', items: [{ reply: 'Review only.' }] }
+    store.messages['chat-1'] = [{ role: 'assistant', content: 'Ready.' }] as never
+    await flushPromises()
+    const input = wrapper.get('textarea.chat-input')
+    await input.trigger('compositionstart')
+    expect(wrapper.find('.reply-choice').exists()).toBe(false)
+    await input.trigger('compositionend')
+    await input.setValue('Draft')
+    expect(wrapper.find('.reply-choice').exists()).toBe(false)
+    await input.setValue('')
+    await wrapper.get('.reply-edit').trigger('click')
+    expect(textareaValue(wrapper)).toBe('Review only.')
+    expect(sendMessage).not.toHaveBeenCalled()
+    sendMessage.mockReturnValue(true)
+    await input.setValue('Review only the diff.')
+    await input.trigger('keydown', { key: 'Enter', ctrlKey: true })
+    expect(sendMessage.mock.calls[0][6]).toBe('edited')
+    wrapper.unmount()
+  })
+
   it('walks older and newer prompts, then restores the pre-recall draft', async () => {
     recordSentPrompt('chat-1', 'first prompt')
     recordSentPrompt('chat-1', 'latest prompt')

@@ -1,4 +1,4 @@
-"""The open skill-edit proposals of one workspace, for Memory · Skills.
+"""Proposal review and learning history for one workspace's Memory Queue.
 
 A skill edit is a proposal file, `<vault>/Workspace/Proposals/<slug>.md`, that an
 agent writes and `ciao proposal-check` validates (:mod:`ciao.proposal_files`).
@@ -240,7 +240,7 @@ def learning_history(vault_root: Path, *, today: _dt.date | None = None) -> dict
         if item["withheld"] or item["problems"]:
             reason = "credential-shaped text" if item["withheld"] else "invalid proposal"
             diagnostics.append({"path": item["path"], "reason": reason})
-        elif item["type"] in (SKILL_EDIT, "automation"):
+        elif item["type"] in proposal_files.LEARNING_TYPES:
             if _dt.date.fromisoformat(item["created"]) > today:
                 diagnostics.append({"path": item["path"], "reason": "future creation date"})
             else:

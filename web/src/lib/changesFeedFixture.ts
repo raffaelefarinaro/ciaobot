@@ -21,6 +21,8 @@ export const changesFeed: ChangesFeed = {
   learning: {
     window_days: 30, tasks_examined: 42, repeated_patterns: 6,
     skill_proposed: 3, skill_applied: 2, skill_rejected: 0,
+    command_proposed: 4, command_applied: 2, command_rejected: 1,
+    preference_proposed: 2, preference_applied: 1, preference_rejected: 0,
     automation_proposed: 2, automation_applied: 1, automation_dismissed: 1, reuse_confirmed: null,
   },
   workspace: CHANGES_WORKSPACE,

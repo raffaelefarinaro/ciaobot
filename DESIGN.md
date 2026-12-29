@@ -358,8 +358,14 @@ With Spoken replies enabled in voice mode, automatically read the main assistant
 - Chat details **Files** and turn **Outputs** share compact rows for documents, images, explicit file handoffs and managed artifacts. Hide empty lists. Show the filename, action and folder, newest change first. Keep same-named files in different folders separate. Include explicit local deliverable links in final answers. Show managed artifacts by title with an **Artifact** badge and open them in the same chat, like any other file; Files lists each artifact once across revisions. For older chats, use the workspace library’s origin chat when no turn recorded the save. Plain mentions stay in the answer; scratch files, ordinary previews and routine source edits stay in Activity even without repository metadata.
 - In Chat details, **uncommitted changes** opens the checkout diff directly. Use **View changes** when the worktree status is unknown. Keep clean and archived status labels static.
 
+- Below a completed answer, show up to three suggested replies when the composer
+  is empty. Show the exact text or slash command and wrap its full description.
+  **Send** uses that text immediately. The separate **Edit** button puts it in
+  the composer. Keep questions and approvals ahead of optional replies. Number
+  only one set of choices for a given key; form choices still require submission.
 - Offer **Archive chat** below a completed answer only when suggested by the engine.
-  **Keep chatting** permanently excludes that chat from both suggestions. Home groups
+  **Keep open for now** dismisses the current suggestion. **Never suggest again**
+  permanently excludes that chat from both archive suggestions. Home groups
   eligible chats quiet for at least 30 days in one review above Recent chats.
   Start unchecked, skip pinned chats and drafts, and offer **Never suggest again**
   per chat with the same permanent effect. Pause for seven days per
@@ -463,7 +469,7 @@ With Spoken replies enabled in voice mode, automatically read the main assistant
 - On Home, **Today** keeps all five labels visible and shows a small skeleton in each count’s place while the workspace’s usage loads. Show `0` for zero and a dash only for unavailable counts.
 - First-load skeletons mirror the loaded layout and preserve its dimensions. Announce the load once; keep decorative shapes quiet, avoid a second loading message, and keep existing data visible on refresh. Opening a chat is not a refresh: a cached transcript that may be out of date (its turn ended while the chat was closed) stays behind the skeleton until the fresh history lands, while an unchanged one paints at once. See [loading placeholders](web/README.md#loading-placeholders).
 - A disabled button looks unavailable, not just inert: `--fg3` text, no fill, `not-allowed` cursor, and no hover or press feedback (`.btn-primary:disabled`, the chat error card's actions). Say why next to it when the reason is not obvious.
-- Prefer visible, named controls. Every drag, swipe or hover action has a keyboard/touch path. Scope gesture capture to the surface that owns it. On Apple, a default shortcut never takes a key that types or edits text in a text field; a shortcut the user recorded may, and Settings says so. A shortcut has one owner; a blocking prompt can claim workspace digits only while showing them on its own choices.
+- Prefer visible, named controls. Every drag, swipe or hover action has a keyboard/touch path. Scope gesture capture to the surface that owns it. On Apple, a default shortcut never takes a key that types or edits text in a text field; a shortcut the user recorded may, and Settings says so. A shortcut has one owner; chat choices can claim workspace digits only while showing them on their own controls.
 - A rightward swipe from the mobile left edge follows the visible page Back arrow. On the Settings overview and other pages without a Back arrow it opens the sidebar. Preserve the Settings filter, scroll position and drafts on return.
 
 ## Do's and Don'ts
