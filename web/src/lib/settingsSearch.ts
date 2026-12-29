@@ -91,7 +91,7 @@ export function settingsControls(mac: MacAppSettings | null): SearchIndex {
   const androidClient = mobileClient && !isIosClient()
   if (!isDesktopClient() && !mobileClient) {
     const app = nativeAppForDevice()
-    index.devices.push([app === 'mac' ? 'Get Ciaobot for Mac' : app === 'ios' ? 'Get the iPhone app' : 'Use Ciaobot as an app',
+    index.devices.push([app === 'mac' ? 'Get Ciaobot for Mac' : app === 'ios' ? 'Get the iPhone app' : app === 'android' ? 'Get Ciaobot for Android' : 'Use Ciaobot as an app',
       app ? '#install-app' : '.install-platforms', 'Install app'])
   }
   if (!androidClient && hasVoiceModels()) index.voice.push(['Text-to-speech', '[aria-labelledby="voice-models-title"]', 'Download Apple Voice models'])

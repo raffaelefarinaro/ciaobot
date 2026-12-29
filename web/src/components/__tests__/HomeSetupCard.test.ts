@@ -5,7 +5,7 @@ import { flushPromises, mount, RouterLinkStub, type VueWrapper } from '@vue/test
 import HomeSetupCard from '../HomeSetupCard.vue'
 import { enablePush } from '../../lib/push'
 import { SETUP_CARD_DISMISSED_KEY } from '../../lib/pwaPlatform'
-import { IOS_APP_STORE_URL, MAC_DOWNLOAD_URL } from '../../lib/nativeApps'
+import { ANDROID_APP_GROUP_URL, IOS_APP_STORE_URL, MAC_DOWNLOAD_URL } from '../../lib/nativeApps'
 import { resetHomeNoticeWindows } from '../../composables/useHomeNoticeWindows'
 import {
   _resetInstallPromptForTests,
@@ -30,6 +30,8 @@ const IPHONE_UA =
   'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1'
 const MAC_CHROME_UA =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+const ANDROID_CHROME_UA =
+  'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36'
 
 let wrapper: VueWrapper | null = null
 
@@ -350,6 +352,17 @@ describe('HomeSetupCard', () => {
     expect(hasButton(view, 'Enable')).toBe(false)
   })
 
+  it('points Android browsers at the Ciaobot Android closed test', async () => {
+    Object.defineProperty(navigator, 'userAgent', { value: ANDROID_CHROME_UA, configurable: true })
+    const view = await mountCard()
+
+    expect(view.text()).toContain('Get Ciaobot for Android')
+    expect(view.text()).toContain('closed testing')
+    const join = view.findAll('a').find(a => a.attributes('href') === ANDROID_APP_GROUP_URL)
+    expect(join?.text()).toBe('Join testers group')
+    expect(join?.attributes('target')).toBe('_blank')
+  })
+
   it('points Mac browsers at Ciaobot for Mac instead of the install prompt', async () => {
     Object.defineProperty(navigator, 'userAgent', { value: MAC_CHROME_UA, configurable: true })
     const view = await mountCard()
@@ -365,7 +378,7 @@ describe('HomeSetupCard', () => {
     const view = await mountCard()
 
     expect(view.text()).toContain('Use on your phone')
-    expect(view.text()).toContain('Ciaobot iPhone app')
+    expect(view.text()).toContain('Ciaobot iPhone or Android app')
     expect(linkTo(view, '/settings/devices#other-devices').text()).toBe('Connect')
   })
 

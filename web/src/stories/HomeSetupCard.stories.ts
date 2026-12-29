@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from '@storybook/vue3-vite'
 import { expect, waitFor } from 'storybook/test'
 import HomeSetupCard from '../components/HomeSetupCard.vue'
 import { SETUP_CARD_DISMISSED_KEY } from '../lib/pwaPlatform'
-import { IOS_APP_STORE_URL, MAC_DOWNLOAD_URL } from '../lib/nativeApps'
+import { ANDROID_APP_GROUP_URL, IOS_APP_STORE_URL, MAC_DOWNLOAD_URL } from '../lib/nativeApps'
 import { listenForInstallPrompt, probeInstalledApp } from '../lib/installPrompt'
 import type { FixtureRoute } from './fixtureBoundary'
 import { assertFenceQuiet, json, renderHome } from './homeWindowsFixture'
@@ -15,6 +15,7 @@ type SetupFixture = {
   denyOnRequest?: boolean
   relatedApps?: boolean
   iphone?: boolean
+  android?: boolean
   mac?: boolean
   dismissed?: boolean
   installPrompt?: boolean
@@ -67,9 +68,11 @@ function stubEnvironment(fixture: SetupFixture): () => void {
   define(window, 'isSecureContext', defaultEnvironment.secure, restores)
   define(navigator, 'userAgent', fixture.iphone
     ? 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Version/17.0 Mobile Safari/604.1'
-    : fixture.mac
-      ? 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36'
-      : defaultEnvironment.ua, restores)
+    : fixture.android
+      ? 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36'
+      : fixture.mac
+        ? 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36'
+        : defaultEnvironment.ua, restores)
   define(navigator, 'maxTouchPoints', defaultEnvironment.maxTouchPoints, restores)
 
   const hadDismissal = localStorage.getItem(SETUP_CARD_DISMISSED_KEY)
@@ -267,6 +270,19 @@ export const NativeAppIphone: Story = {
   },
 }
 
+export const NativeAppAndroid: Story = {
+  parameters: { fixture: { routes: setupRoutes({ push: true, android: true }) } },
+  render: () => render({ push: true, android: true }),
+  play: async ({ canvas }) => {
+    const card = await cardOf(canvas)
+    await assertFenceQuiet(canvas, 0)
+    expect(card.textContent).toContain('Get Ciaobot for Android')
+    expect(card.textContent).toContain('closed testing')
+    expect(canvas.getByRole('link', { name: 'Join testers group' }).getAttribute('href')).toBe(ANDROID_APP_GROUP_URL)
+    expect(canvas.queryByText('Use on your phone')).toBeNull()
+  },
+}
+
 export const NativeAppMac: Story = {
   parameters: { fixture: { routes: setupRoutes({ mac: true }) } },
   render: () => render({ mac: true }),
@@ -325,7 +341,7 @@ export const PhoneStep: Story = {
   play: async ({ canvas }) => {
     const card = await cardOf(canvas)
     await assertFenceQuiet(canvas, 0)
-    expect(card.textContent).toContain('Scan a QR code with the Ciaobot iPhone app.')
+    expect(card.textContent).toContain('Scan a QR code with the Ciaobot iPhone or Android app.')
     expect(canvas.getByRole('link', { name: 'Connect' }).getAttribute('href')).toBe('/settings/devices#other-devices')
     expect(card.querySelector('details')).toBeNull()
   },

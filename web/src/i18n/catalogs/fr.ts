@@ -4706,4 +4706,10 @@ export default {
   "Handled by the Android app": "Géré par l’application Android",
   "Ciaobot for Android sends notifications itself. Manage them from Servers in the app or in Android Settings → Apps → Ciaobot → Notifications.": "Ciaobot pour Android envoie lui-même les notifications. Gérez-les depuis Serveurs dans l’application ou dans Paramètres Android → Applications → Ciaobot → Notifications.",
   "Dictation and playback use Android’s on-device speech services and installed voices. Change the default voice in Android Settings → Text-to-speech output.": "La dictée et la lecture utilisent les services vocaux sur l’appareil et les voix installées d’Android. Modifiez la voix par défaut dans Paramètres Android → Synthèse vocale.",
+  "Get Ciaobot for Android": "Obtenir Ciaobot pour Android",
+  "Ciaobot for Android is in closed testing before its Google Play release. Join the testers group, then accept the Play test with the same Google account.": "Ciaobot pour Android est en test fermé avant sa sortie sur Google Play. Rejoignez le groupe de testeurs, puis acceptez le test Play avec le même compte Google.",
+  "Join testers group": "Rejoindre les testeurs",
+  "Accept Play test": "Accepter le test Play",
+  "Android app": "Application Android",
+  "Scan a QR code with the Ciaobot iPhone or Android app.": "Scannez un code QR avec l’application Ciaobot pour iPhone ou Android.",
 }
