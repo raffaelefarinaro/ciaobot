@@ -1461,20 +1461,19 @@ describe('setListIndex guard', () => {
   })
 })
 
-describe('pending comment updates through the guarded write', () => {
+describe('pending comment updates', () => {
   test('updates text and images on a chat comment', () => {
     const store = useProjectStore()
     const chatId = 'chat-guarded-chat-comments'
     store.activeChatId = chatId
     const id = store.addPendingChatComment(store.activeChatId!, { messageId: 'msg-123', selection: 'quote', comment: 'note' })
 
-    store.updatePendingChatComment(id, 'edited')
+    store.updatePendingChatComment(id, 'edited', ['a.png'])
     expect(store.pendingChatComments[0].comment).toBe('edited')
 
-    store.addPendingChatCommentImage(id, 'a.png')
     expect(store.pendingChatComments[0].images).toEqual(['a.png'])
 
-    store.removePendingChatCommentImage(id, 'a.png')
+    store.updatePendingChatComment(id, 'edited', [])
     expect(store.pendingChatComments[0].images).toBeUndefined()
   })
 
@@ -1484,11 +1483,11 @@ describe('pending comment updates through the guarded write', () => {
     const id = store.addPendingComment({ path: 'notes/a.md', selection: 'sel', comment: 'note' })
     expect(store.fileComments['notes/a.md']?.map(c => c.id)).toContain(id)
 
-    store.addFileCommentImage('notes/a.md', id, 'a.png')
+    store.updateFileComment('notes/a.md', id, 'note', ['a.png'])
     expect(store.pendingComments.find(c => c.id === id)?.images).toEqual(['a.png'])
     expect(store.fileComments['notes/a.md']?.find(c => c.id === id)?.images).toEqual(['a.png'])
 
-    store.removeFileCommentImage('notes/a.md', id, 'a.png')
+    store.updateFileComment('notes/a.md', id, 'note', [])
     expect(store.pendingComments.find(c => c.id === id)?.images).toBeUndefined()
     expect(store.fileComments['notes/a.md']?.find(c => c.id === id)?.images).toBeUndefined()
   })

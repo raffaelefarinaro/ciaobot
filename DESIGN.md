@@ -233,6 +233,7 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
 - The message’s own **Stop** appears with its other actions on hover or keyboard focus. On touch screens, keep the actions visible.
 - With a mouse, the **Comment** button sits beside the end of the selection. On touch screens it is centred at the bottom of the reading area, or at the top when the selection is near the bottom, so the system's Copy menu never covers it.
 - While composing a comment on selected text, keep the box beside the selection as it scrolls. Clamp the box to the visible viewport and preserve the draft, focus and caret.
+- Drop, paste or pick images in the open comment. Pair each thumbnail with `[image: filename]` at the caret. Removing either removes both. Keep uploads local to the draft until Add comment; block submission while uploading or awaiting Retry or Dismiss. Cancel leaves the saved comment intact.
 
 - In a sent message, separate the last chat or document comment from the
   user's new text with one thin rule. Omit it when comments stand alone.
@@ -343,7 +344,7 @@ Reuse production spacing and radius roles. Squared tags label attributes; pills 
 
 ## Components
 
-- On a direct chat send, lift the text and image/file chips from the composer into the new user bubble over 230 ms. Fade the bubble in as they land. A queued message lifts from its own visible row only when the turn starts. Leave the current draft, focus and scroll position alone. Skip travel for ambiguous sources, deferred sends, spoken input, comment blocks, clipping and incompatible wrapping.
+- On direct sends from Home and chat, lift the text and image/file chips from the composer into the new user bubble over 230 ms. Fade the bubble in as they land. Home's first optimistic bubble takes the place of the panel rise, even while connecting. For standalone dictation Send, reveal the merged final text in place for 170 ms and hold for 240 ms before lifting. Editing during this pause keeps a draft. Reduced motion skips the pause and travel. A queued message lifts from its own visible row only when the turn starts. Leave the current draft, focus and scroll position alone. Skip travel for ambiguous sources, deferred in-chat sends, conversational voice, comment blocks, clipping and incompatible wrapping.
 - Open an attached image from its chip and return to the visible chip on close (310 ms). Keep the viewer modal throughout. An early close reverses the entrance.
 - At the end of a live reply, fold the visible Working preview into Activity over 260 ms. Show the answer immediately. Preserve an expanded trace and never replay the handoff on a history refresh.
 - On archive, fade and collapse the sidebar chat row over 210 ms so the rows below move up with it. Moving or filtering chats must not suggest an archive.
@@ -354,7 +355,8 @@ On iPhone, switching apps or locking the screen lets the current spoken message 
 
 With Spoken replies enabled in voice mode, automatically read the main assistant’s updates under Working and continue into the final answer without replaying spoken sentences. Keep Listen available for manual replay.
 
-- Chat details **Files** and turn **Outputs** share compact rows, newest change first. Show the filename, action and folder. Keep same-named files in different folders separate. Include explicit local deliverable links in final answers. Show managed artifacts by title with an **Artifact** badge and open them in the same chat, like any other file; Files lists each artifact once across revisions. For older chats, use the workspace library’s origin chat when no turn recorded the save. Plain mentions stay in the answer; scratch files, ordinary preview-only actions and Code mode checkout edits stay in Activity.
+- Chat details **Files** and turn **Outputs** share compact rows for documents, images, explicit file handoffs and managed artifacts. Hide empty lists. Show the filename, action and folder, newest change first. Keep same-named files in different folders separate. Include explicit local deliverable links in final answers. Show managed artifacts by title with an **Artifact** badge and open them in the same chat, like any other file; Files lists each artifact once across revisions. For older chats, use the workspace library’s origin chat when no turn recorded the save. Plain mentions stay in the answer; scratch files, ordinary previews and routine source edits stay in Activity even without repository metadata.
+- In Chat details, **uncommitted changes** opens the checkout diff directly. Use **View changes** when the worktree status is unknown. Keep clean and archived status labels static.
 
 - Offer **Archive chat** below a completed answer only when suggested by the engine.
   **Keep chatting** permanently excludes that chat from both suggestions. Home groups

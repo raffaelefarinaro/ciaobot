@@ -755,7 +755,7 @@ describe('composer focus on opening a chat', () => {
     expect(drawer.find('[role="tab"]').exists()).toBe(false)
     expect(drawer.get('.context-info').text()).toBe('Context')
     expect(drawer.text()).not.toContain('Always loaded')
-    expect(drawer.text()).toContain('Files')
+    expect(drawer.find('.chat-rail-files').exists()).toBe(false)
 
     pressKey('Escape')
     await flushPromises()

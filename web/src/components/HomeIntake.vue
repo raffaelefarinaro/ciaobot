@@ -243,6 +243,7 @@ function homeDraftFor(store: ReturnType<typeof useProjectStore>, workspace: stri
 
 <script setup lang="ts">
 import { t } from '@/i18n'
+import { captureSendLift, rememberHomeLift } from '../lib/sendLift'
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, toRefs, watch } from 'vue'
 import { useProjectStore, type NewChatRuntime } from '../stores/projects'
 import { useTaskStore } from '../stores/tasks'
@@ -842,6 +843,8 @@ async function startWork(options: { workspace?: string; projectId?: string; reme
       return
     }
 
+    const lift = !options.voice && promptEl.value && promptEl.value.value === text
+      ? captureSendLift(promptEl.value) : undefined
     if (items.length) {
       const project = store.projects.find(project => project.project_id === projectId)
       if (project?.workspace !== workspace) return
@@ -854,7 +857,7 @@ async function startWork(options: { workspace?: string; projectId?: string; reme
       store.addPendingFiles(chatId, uploads.flatMap(upload => upload.files))
       submitted.quickRetry = null
       submitted.staged = submitted.staged.filter(item => !items.includes(item))
-      if (!attached || !stillHere() || !sendFirst(chatId, message)) {
+      if (!attached || !stillHere() || !sendFirst(chatId, message, lift)) {
         // The recovery tray contains only successes. Remove missing numbers
         // from the end so the remaining references still name the right image.
         const images = draftImages(items)
@@ -870,7 +873,7 @@ async function startWork(options: { workspace?: string; projectId?: string; reme
         : await store.newChatInProject(projectId)
       if (!chat) return
       if (options.voice) armVoiceMode(chat.chat_id)
-      if (message && !sendFirst(chat.chat_id, message)) return
+      if (message && !sendFirst(chat.chat_id, message, lift)) return
     }
 
     if (submitted.prompt === text) submitted.prompt = ''
@@ -891,12 +894,19 @@ async function startWork(options: { workspace?: string; projectId?: string; reme
 }
 
 /** Send the first message with any spelling corrections dictation heard in it. */
-function sendFirst(chatId: string, message: string): boolean {
+function sendFirst(chatId: string, message: string, lift: ReturnType<typeof captureSendLift>): boolean {
   const corrections = voiceControls.value?.corrections() ?? []
+  const previous = lift && store.messagesFor(chatId).at(-1)
   const sent = corrections.length
     ? store.sendMessage(chatId, message, undefined, undefined, corrections)
     : store.sendMessage(chatId, message)
   if (sent) voiceControls.value?.clearCorrections()
+  if (sent && lift) {
+    const added = store.messagesFor(chatId).at(-1)
+    if (added && added !== previous && added.role === 'user') {
+      rememberHomeLift(added, lift, () => store.activeChatId === chatId)
+    }
+  }
   return sent
 }
 

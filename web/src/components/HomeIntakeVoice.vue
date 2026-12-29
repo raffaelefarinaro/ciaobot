@@ -49,6 +49,7 @@ const dictation = useComposerDictation(input, draft)
 // creates the chat, which opens in voice mode.
 const voice = dictation.connect({
   key: `composer:${props.variant}`,
+  liftOnSend: props.variant !== 'quick',
   state: {
     active: true,
     get blocked() { return props.blocked },
