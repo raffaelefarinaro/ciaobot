@@ -24,6 +24,11 @@ final class QuickActionLaunch {
     private var routeObservation: NSKeyValueObservation?
     private weak var authorized: VoiceBridge?
 
+    private func canAct(in page: WKWebView) -> Bool {
+        !cancelled && !Task.isCancelled && AppLock.shared.allowsActions
+            && page.window?.windowScene?.activationState == .foregroundActive
+    }
+
     private func watchRoute(_ page: WKWebView, allowing target: URL? = nil) {
         let source = page.url
         routeObservation = page.observe(\.url, options: [.old, .new]) { [weak self] _, change in
@@ -62,8 +67,7 @@ final class QuickActionLaunch {
     /// can precede Vue installing the router. Wait without retrying a push.
     private func waitForRouter(in page: WKWebView, source: URL, until limit: ContinuousClock.Instant) async -> Bool {
         watchRoute(page)
-        while !cancelled, !Task.isCancelled, ContinuousClock.now < limit,
-              page.url == source, page.window?.windowScene?.activationState == .foregroundActive {
+        while canAct(in: page), ContinuousClock.now < limit, page.url == source {
             if !page.isLoading {
                 let ready = await ForegroundPageReceipt.timelyReply(timeout: min(.milliseconds(500), limit - .now)) { reply in
                     page.evaluateJavaScript("!document.hidden && typeof window.__ciaobotOpenQuickChat === 'function'") {
@@ -71,8 +75,7 @@ final class QuickActionLaunch {
                     }
                 }
                 if ready {
-                    return !cancelled && !Task.isCancelled && !page.isLoading && page.url == source
-                        && page.window?.windowScene?.activationState == .foregroundActive
+                    return canAct(in: page) && !page.isLoading && page.url == source
                 }
             }
             do { try await Task.sleep(for: .milliseconds(100)) } catch { return false }
@@ -84,7 +87,8 @@ final class QuickActionLaunch {
     /// including when an older app lacks the hook or the router declines.
     /// Late creations still navigate but cannot grant microphone access.
     func openCreatedChat(_ target: URL, in page: WKWebView, deadline: ContinuousClock.Instant) async -> Bool {
-        guard !cancelled, !Task.isCancelled, let chatID = WebViewPool.chatID(in: target) else { return false }
+        guard !cancelled, !Task.isCancelled, AppLock.shared.allowsActions,
+              let chatID = WebViewPool.chatID(in: target) else { return false }
         watching = true
         if page.url == nil || (page.isLoading && page.backForwardList.currentItem == nil) {
             routeObservation = nil
@@ -126,22 +130,23 @@ final class QuickActionLaunch {
                     guard ContinuousClock.now < deadline else { return }
                     try await Task.sleep(for: .milliseconds(100))
                 }
-                try Task.checkCancellation()
+                guard canAct(in: page), ContinuousClock.now < deadline else { return }
                 watching = !page.isLoading && page.url != nil
                 if watching { watchRoute(page) }
                 let client = CiaoClient(server: server)
                 // The pool already loads the origin for a cold start. On
                 // creation failure leave that page or the warm app intact.
                 guard let project = try await client.defaultProject() else { return }
-                try Task.checkCancellation()
+                guard canAct(in: page) else { return }
                 let chat = try await client.createChat(projectID: project.id, title: "New Chat")
+                guard canAct(in: page) else { return }
                 let target = server.origin.url(path: "/chat/\(chat)")
                 guard await openCreatedChat(target, in: page, deadline: deadline) else { return }
-                while !Task.isCancelled && ContinuousClock.now < deadline {
+                while canAct(in: page) && ContinuousClock.now < deadline {
                     if loaded {
                         guard page.url == target, !page.isLoading else { return }
                         if try await page.evaluateJavaScript("!document.hidden && window.__ciaobotQuickActionsReady === true") as? Bool == true {
-                            guard !Task.isCancelled, ContinuousClock.now < deadline else { return }
+                            guard canAct(in: page), ContinuousClock.now < deadline else { return }
                             if voice.authorize(action, on: page, target: target) {
                                 authorized = voice
                                 if try await !action.dispatch(to: page, target: target) { cancel() }

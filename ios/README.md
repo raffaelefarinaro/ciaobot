@@ -81,14 +81,15 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
 - **Background playback.** With `window.ciaoBackgroundPlayback`, an audible
   Listen or voice reply can finish while the app is backgrounded or locked.
   Microphone capture and follow-up grants stop on background.
-  A paused or still-preparing message ends without starting audio. Include the
+  A message that has never started ends without starting audio. Paused playback
+  ends too, except for standalone Listen with system controls. Include the
   rest of the message in `speak` as `remaining: string[]` (up to 2,000 UTF-16
   units per chunk), optionally with matching `remainingPhrases: string[][]`.
   A finalized streaming tail can use `{op: "appendSpeech", id, remaining}`
   while the same request is playing in the foreground. Each transition emits
   `chunk`, resets phrase indices, and keeps the original ID. The batch emits
-  one `end` or `error`. Hidden pages receive pending transitions and completion
-  when the same document becomes visible again.
+  one `end`, `stopped` or `error`. Hidden pages receive pending transitions
+  and completion when the same document becomes visible again.
 - **Listen highlighting.** When `window.ciaoVoicePhrases` is true, standalone
   `speak` can include `phrases`, nonempty
   strings joined by one space to reproduce `text` exactly (up to 2,000 UTF-16
@@ -99,6 +100,15 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
   `{op: "pause", id}` or `{op: "resume", id}` using the current `speak` ID.
   Pause holds the player and phrase highlights even while audio loads. Stop
   discards the queue.
+  When `window.ciaoIOSPlaybackControls` is true, add `standalone: true` to
+  `speak` for Listen only, outside a conversation and without `monitor`.
+  Listen then follows chat switches within the paired document. Once playback
+  starts, pausing preserves the queue through screen lock. Lock Screen and
+  Control Center use Now Playing with the title **Ciaobot** and playback rate
+  only. The app handles play, pause, toggle and stop; iOS chooses which
+  buttons to show. `ciao-voice` reports `paused`, `resumed` and `stopped` with
+  the original `id`. Stop never advances the queue. Reloading the document,
+  changing servers or signing out clears playback and its controls.
 - **Standalone dictation.** Add `continuous: true` to `listen` to record across
   pauses and recognition segments without a silence deadline or 60-second cap.
   Wait for `recording` after `preparing` before speaking.
@@ -160,8 +170,18 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
   clears the temporary copy. The app rechecks the session before opening Files.
 - **One sign-in, shared.** Each server has its own website data store. When the
   web view gets the `ciao_session` cookie, the app copies it into the App Group
-  keychain, so widgets, the share extension and intents use the same session. No
-  password or other credential is stored. A 401 clears it.
+  keychain, so widgets, the share extension and intents use the same session.
+  A 401 clears it.
+- **Biometric sign-in.** After password sign-in over HTTPS, opt in to Face ID
+  or Touch ID for this pairing. A separate app-only Keychain item requires
+  the current biometric set and never syncs. After 90 days the grant expires;
+  the next sign-in requires the password again. Only the session cookie enters
+  WebKit. The app never saves the password. Removing the server or disabling
+  sign-in deletes the item locally and attempts server revocation. Change the
+  server password to invalidate credentials across devices.
+- **Servers → App security** also offers a separate app lock. Unlock with
+  device authentication on launch and after the chosen time in the background.
+  This covers the app window, not widgets, notifications or extensions.
 - **Events.** While the app is active it keeps `/ws/events` open per server
   (cookie + same-origin `Origin`), like the Mac tray: it refreshes widgets, posts
   notifications for chats you are not looking at (Reply from the banner sends a

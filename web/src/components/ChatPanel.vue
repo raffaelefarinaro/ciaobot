@@ -1143,7 +1143,7 @@
         <!-- Sits where the composer was, in the composer's shape, so the
              footer keeps its place and the way forward reads as the next step. -->
         <div class="archived-notice">
-          <ListenControls v-if="voice.playing" :paused="voice.readingPaused" :can-pause="voice.canPauseReading"
+          <ListenControls v-if="voice.inlinePlayback" :paused="voice.readingPaused" :can-pause="voice.canPauseReading"
             @toggle="voice.toggleReading" @stop="voice.interrupt" />
           <p class="archived-notice-text">{{ t('This chat is archived.') }}</p>
           <div class="archived-notice-actions">
@@ -1174,7 +1174,7 @@
           :role="voiceDockOpen ? 'group' : undefined"
           :aria-label="voiceDockOpen ? (voice.phase === 'dictating' ? t('Dictation') : t('Voice mode')) : undefined"
         >
-          <ListenControls v-if="voice.playing" :paused="voice.readingPaused" :can-pause="voice.canPauseReading"
+          <ListenControls v-if="voice.inlinePlayback" :paused="voice.readingPaused" :can-pause="voice.canPauseReading"
             @toggle="voice.toggleReading" @stop="voice.interrupt" />
           <div v-if="voice.inline && voice.preparing" class="dictation-preparing" role="status">{{ t('Preparing dictation…') }}</div>
           <DictationWave v-else-if="voice.inlineRecording" :levels="voice.levels.mic" />
@@ -1695,6 +1695,7 @@ import { inCodeMode } from '../lib/repo'
 import DictationField from './DictationField.vue'
 import DictationWave from './DictationWave.vue'
 import { useComposerDictation } from '../composables/useComposerDictation'
+import { useWindowVoice } from '../composables/useWindowVoice'
 import { vLiveInk } from '../lib/liveInk'
 import { markChatRailArrival, takeChatRailArrival, useChatRail } from '../composables/useChatRail'
 import { chatDetailsClosed, rememberChatDetails } from '../lib/chatDetailsPref'
@@ -1933,7 +1934,7 @@ const composer = useChatComposer({
 // Native dictation writes into this composer; only its final result lands in
 // composer.draft, whose changes are saved synchronously. Its voice session
 // connects below, once the state it watches exists.
-const composerDictation = useComposerDictation(composer.input, composer.draft)
+const composerDictation = useComposerDictation(composer.input, composer.draft, useWindowVoice)
 const { inputText, liveInk, startDictation, startComposition, finishComposition, confirmDictationExit } = composerDictation
 const inputEl = composer.input
 const dragOver = composer.dragOver

@@ -1,8 +1,11 @@
 import { t } from '../i18n'
-import { computed, nextTick, onScopeDispose, ref, shallowRef, watch, type Ref } from 'vue'
+import { computed, inject, nextTick, onScopeDispose, ref, shallowRef, watch, type Ref } from 'vue'
+import { showVoiceSource } from '../lib/voiceSource'
+import { writeChatDraft } from '../lib/chatDrafts'
 import { useProjectStore } from '../stores/projects'
 import type { LiveDictation } from '../lib/liveDictation'
 import { useChatVoice, type VoiceState } from './useChatVoice'
+import type { useWindowVoice } from './useWindowVoice'
 
 /** Below this width the on-screen keyboard would cover the page on refocus. */
 const REFOCUS_MIN_WIDTH = 768
@@ -44,6 +47,7 @@ export function useComposerDictation(
   input: Ref<WritingField | null | undefined>,
   /** The composer's own draft. Only the final result of a dictation lands here. */
   draft: Ref<string>,
+  createVoice: typeof useWindowVoice = useChatVoice,
 ) {
   const store = useProjectStore()
   // Assigned by connect(). A chat panel binds its text early, before the
@@ -180,7 +184,12 @@ export function useComposerDictation(
   /** Start the composer's voice session. Call once, during setup. */
   function connect(connected: ComposerDictationOptions) {
     options = connected
-    voice = useChatVoice(options.key, options.state, options.send, (text, action, heard) => {
+    const chatId = options.chatId
+    const show = inject(showVoiceSource, (id: string) => { void store.switchChat(id) })
+    const chat = chatId ? store.chats.find(c => c.chat_id === chatId) : undefined
+    const projectId = chat?.project_id
+    const workspace = store.activeWorkspace
+    voice = createVoice(options.key, options.state, options.send, (text, action, heard) => {
       if (!dictation.value) {
         if (action === 'recover') {
           inputText.value = [inputText.value, text].filter(Boolean).join(' ')
@@ -202,7 +211,15 @@ export function useComposerDictation(
         : { text, start: voice.selectionEnd, end: voice.selectionEnd }
       if (action === 'recover') options.persist?.()
       if (action === 'send' && !options.state.blocked) void submitFinal(text)
-    }, options.start)
+    }, options.start, chatId ? {
+      title: chat?.title,
+      show: () => show(chatId),
+      persist: text => writeChatDraft(chatId, text, undefined, { projectId, workspace }),
+    } : undefined)
+    if (voice.inline) {
+      speechSelection = { start: voice.speechCaret, end: voice.selectionEnd }
+      dictation.value = { text: voice.caption, ...speechSelection }
+    }
     watch(dictating, (active, _, cleanup) => {
       if (!active) return
       const unregister = store.registerWorkspaceSwitchGuard(async () => confirmDictationExit() ?? true)
@@ -217,7 +234,7 @@ export function useComposerDictation(
         window.removeEventListener('beforeunload', warn)
         window.removeEventListener('pagehide', voice.saveDictation)
       })
-    }, { flush: 'sync' })
+    }, { flush: 'sync', immediate: true })
     // Programmatic edits (e.g. attachment tokens) can replace the native
     // value. Preserve the keyboard selection independently of the marker.
     let restoreSelection: (() => void) | undefined

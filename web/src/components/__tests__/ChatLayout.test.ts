@@ -19,6 +19,7 @@ import { applyKeyboardSettings } from '../../composables/useKeyboardSettings'
 import { homeNewChatProjectId, pendingNewChat } from '../../lib/newChat'
 import { setDesktopClientForStory } from '../../lib/pwaPlatform'
 import { terminalPanelWanted } from '../../lib/terminalPanel'
+import { voiceSource } from '../../lib/voiceSource'
 
 const toggleModelPicker = vi.fn()
 const handleSendShortcut = vi.fn(() => true)
@@ -89,6 +90,42 @@ describe('ChatLayout', () => {
     handlePermissionShortcut.mockReset().mockReturnValue(false)
     handleChoiceShortcut.mockReset().mockReturnValue(false)
     vi.restoreAllMocks()
+  })
+
+  it('exposes only the active iOS mini player and connects its three accessible actions', async ({ onTestFinished }) => {
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: EmptyStub }] })
+    await router.push('/')
+    const store = useProjectStore()
+    store.bootstrapped = true
+    vi.spyOn(store, 'fetchAll').mockResolvedValue()
+    vi.spyOn(useTaskStore(), 'fetchSchedules').mockResolvedValue()
+    const { default: ChatLayout } = await import('../ChatLayout.vue')
+    const wrapper = mount(ChatLayout, {
+      global: { plugins: [router], stubs: { ProjectSidebar: EmptyStub, HomeSurface: EmptyStub } },
+    })
+    onTestFinished(() => { voiceSource.value = undefined; wrapper.unmount() })
+    const selector = '[data-testid="ios-mini-player"]'
+    expect(wrapper.find(selector).exists()).toBe(false)
+    const paused = ref(false)
+    const show = vi.fn()
+    const stop = vi.fn(() => { voiceSource.value = undefined })
+    voiceSource.value = {
+      chatId: 'source', stop, editDetached: vi.fn(),
+      player: { title: 'Budget $& travel', show, toggle: () => { paused.value = !paused.value }, get paused() { return paused.value } },
+    }
+    await nextTick()
+    await vi.dynamicImportSettled()
+    const player = wrapper.get(selector)
+    expect(player.get('[role="status"]').text()).toBe('Reading')
+    await player.get('[aria-label="Pause"]').trigger('click')
+    expect(player.get('[role="status"]').text()).toBe('Paused')
+    await player.get('[aria-label="Play"]').trigger('click')
+    expect(paused.value).toBe(false)
+    await player.get('[aria-label="Open chat Budget $& travel"]').trigger('click')
+    expect(show).toHaveBeenCalledOnce()
+    await player.get('[aria-label="Stop reading"]').trigger('click')
+    expect(stop).toHaveBeenCalledOnce()
+    expect(wrapper.find(selector).exists()).toBe(false)
   })
 
   it('counts unread chats in the home attention summary', async () => {

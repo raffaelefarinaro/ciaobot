@@ -103,6 +103,9 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler, VoiceSessionOwner {
     private var voice: NativeVoice?
     private var panel: BackgroundVoicePanel?
     private var backgroundID: String?
+    // Only the page knows which chat owns the request. Keep its return action
+    // while another chat is selected, without passing chat metadata to AppKit.
+    private(set) var returnToSource: (() -> Void)?
     private var readingID: String?
     private var continuationID: String?
     private var continuationExpiry: Task<Void, Never>?
@@ -123,7 +126,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler, VoiceSessionOwner {
         self.makeVoice = makeVoice ?? { NativeVoice(emit: $0) }
         super.init()
         controller.add(self, name: "ciaoVoice")
-        controller.addUserScript(WKUserScript(source: "window.ciaoVoicePhrases = true; window.ciaoManualVoice = true; window.ciaoVoiceTurns = true; window.ciaoVoicePause = true; window.ciaoBackgroundVoice = true",
+        controller.addUserScript(WKUserScript(source: "window.ciaoVoicePhrases = true; window.ciaoManualVoice = true; window.ciaoVoiceTurns = true; window.ciaoVoicePause = true; window.ciaoBackgroundVoice = true; window.ciaoVoiceSourceFocus = true",
                                               injectionTime: .atDocumentStart, forMainFrameOnly: true))
         // Page scripts cannot manufacture activation by posting to the intent
         // handler. Record only actual clicks and the PWA's voice shortcut.
@@ -188,6 +191,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler, VoiceSessionOwner {
         continuationExpiry = nil
         continuationID = nil
         backgroundID = nil
+        returnToSource = nil
         readingID = nil
         panel?.orderOut(nil)
         panel = nil
@@ -216,6 +220,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler, VoiceSessionOwner {
             // Mac speech is chunked by the page. Only the immediate successor
             // of a completed chunk may start in a hidden window.
             backgroundID = nil
+            returnToSource = nil
             readingID = nil
             continuationID = id
             panel?.orderOut(nil)
@@ -233,7 +238,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler, VoiceSessionOwner {
     private func refreshPanel() {
         guard let voice, let id = backgroundID, voice.backgroundID == id,
               let window = coordinator?.webView?.window,
-              !window.isKeyWindow || (!NSApp.isActive && !(window is QuickEntryPanel)) ||
+              returnToSource != nil || !window.isKeyWindow || (!NSApp.isActive && !(window is QuickEntryPanel)) ||
                 !window.isVisible || window.isMiniaturized ||
                 NSApp.isHidden || !window.occlusionState.contains(.visible) else {
             panel?.orderOut(nil)
@@ -250,6 +255,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler, VoiceSessionOwner {
                 NSApp.activate(ignoringOtherApps: true)
                 if window.isMiniaturized { window.deminiaturize(nil) }
                 window.makeKeyAndOrderFront(nil)
+                self.returnToSource?()
             }, toggle: { [weak self] in
                 guard let self, self.backgroundID == id else { return }
                 self.voice?.backgroundToggle()
@@ -263,7 +269,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler, VoiceSessionOwner {
         else {
             let floating = BackgroundVoicePanel(controls: controls)
             panel = floating
-            floating.present(on: window.screen ?? NSScreen.main)
+            floating.present()
         }
     }
 
@@ -341,6 +347,13 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler, VoiceSessionOwner {
     /// `ciao-voice` detail to that page; it is captured by the first request.
     func handle(_ messageBody: Any, visible: Bool, deliver: @escaping ([String: String]) -> Void) {
         guard var body = messageBody as? [String: Any], let op = body["op"] as? String else { return }
+        if op == "sourceFocus" {
+            guard let id = backgroundID, body["id"] as? String == id,
+                  let focused = body["focused"] as? Bool else { return }
+            returnToSource = focused ? nil : { deliver(["id": id, "type": "showSource"]) }
+            refreshPanel()
+            return
+        }
         if op == "conversation" {
             if body["active"] as? Bool == false {
                 voice?.leaveConversation()

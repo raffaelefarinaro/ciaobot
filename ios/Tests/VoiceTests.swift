@@ -1,11 +1,99 @@
 import AVFoundation
+import MediaPlayer
 import XCTest
 import WebKit
 @testable import Ciaobot
 
 final class VoiceTests: XCTestCase {
     private final class ReadingPage: WKWebView {
-        override var url: URL? { URL(string: "https://mac.local/chat") }
+        var route = URL(string: "https://mac.local/chat")
+        override var url: URL? { route }
+    }
+
+    @MainActor
+    func testSystemListenControlsFollowRoutesAndQueueBackgroundCommands() throws {
+        let bridge = VoiceBridge(server: Server(origin: ServerOrigin("https://mac.local")!))
+        defer { bridge.stop() }
+        let page = ReadingPage()
+        let body: [String: Any] = ["op": "speak", "id": "read", "text": "Private text.",
+                                   "standalone": true, "output": "apple", "remaining": ["Next."]]
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 24000, channels: 1))
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 2400))
+        buffer.frameLength = 2400
+        let center = MPNowPlayingInfoCenter.default()
+        bridge.handle(body, from: page, foreground: true)
+        bridge.enqueue(buffer)
+        let reading = try XCTUnwrap(bridge.playbackEvents.reading)
+        let info = try XCTUnwrap(center.nowPlayingInfo)
+        XCTAssertEqual(info[MPMediaItemPropertyTitle] as? String, "Ciaobot")
+        XCTAssertEqual(Set(info.keys), [MPMediaItemPropertyTitle, MPNowPlayingInfoPropertyPlaybackRate])
+        bridge.recordActivation()
+        page.route = URL(string: "https://mac.local/chat/another")
+        bridge.locationChanged(to: page.url)
+        XCTAssertTrue(bridge.isRequestActive)
+        bridge.handle(["op": "listen", "id": "capture", "continuous": true], from: page, foreground: true)
+        XCTAssertEqual(bridge.playbackEvents.reading, reading)
+        bridge.handle(["op": "pause", "id": "read"], from: page, foreground: true)
+        XCTAssertEqual(center.nowPlayingInfo?[MPNowPlayingInfoPropertyPlaybackRate] as? Double, 0)
+        bridge.background()
+        let controls = ListenControls.shared
+        controls.send(.play, reading: reading)
+        XCTAssertFalse(bridge.queue.paused)
+        XCTAssertEqual(center.nowPlayingInfo?[MPNowPlayingInfoPropertyPlaybackRate] as? Double, 1)
+        bridge.chunkFinished()
+        controls.send(.pause, reading: reading)
+        controls.send(.pause, reading: reading)
+        XCTAssertTrue(bridge.queue.paused)
+        controls.send(.toggle, reading: reading)
+        controls.send(.stop, reading: reading)
+        XCTAssertFalse(bridge.isRequestActive)
+        XCTAssertNil(center.nowPlayingInfo)
+        page.route = URL(string: "https://mac.local/")
+        bridge.locationChanged(to: page.url)
+        XCTAssertEqual(bridge.playbackEvents.pending.map { $0["type"] },
+                       ["paused", "resumed", "chunk", "paused", "resumed", "stopped"])
+        XCTAssertTrue(bridge.playbackEvents.pending.allSatisfy { $0["id"] == "read" })
+        bridge.handle(body, from: page, foreground: true)
+        bridge.enqueue(buffer)
+        controls.send(.stop, reading: reading)
+        XCTAssertTrue(bridge.isRequestActive)
+        bridge.chunkFinished()
+        bridge.chunkFinished()
+        XCTAssertNil(center.nowPlayingInfo)
+        XCTAssertEqual(bridge.playbackEvents.pending.last?["type"], "end")
+        bridge.handle(body, from: page, foreground: true)
+        bridge.enqueue(buffer)
+        let replaced = try XCTUnwrap(bridge.playbackEvents.reading)
+        bridge.stop() // A full navigation can reload the same URL.
+        XCTAssertNil(center.nowPlayingInfo)
+        XCTAssertTrue(bridge.playbackEvents.pending.isEmpty)
+        bridge.setConversation(true, at: page.url)
+        bridge.handle(body, from: page, foreground: true)
+        bridge.enqueue(buffer)
+        XCTAssertNil(bridge.playbackEvents.reading)
+        XCTAssertNil(center.nowPlayingInfo)
+        controls.send(.pause, reading: replaced)
+        XCTAssertFalse(bridge.queue.paused)
+    }
+
+    @MainActor
+    func testOnlyExplicitUnmonitoredListenSurvivesPairedRouteChange() {
+        for extra in [[:], ["standalone": false], ["standalone": true, "monitor": false],
+                      ["standalone": true, "monitor": true], ["standalone": true]] {
+            let bridge = VoiceBridge(server: Server(origin: ServerOrigin("https://mac.local")!))
+            defer { bridge.stop() }
+            let page = ReadingPage()
+            var body: [String: Any] = ["op": "speak", "id": "read", "text": "One.", "output": "apple"]
+            for (key, value) in extra { body[key] = value }
+            bridge.handle(body, from: page, foreground: true)
+            page.route = URL(string: "https://mac.local/chat/b")
+            bridge.locationChanged(to: page.url)
+            XCTAssertEqual(bridge.isRequestActive, extra == ["standalone": true])
+            page.route = URL(string: "https://other.local/chat/b")
+            bridge.locationChanged(to: page.url)
+            XCTAssertFalse(bridge.isRequestActive)
+            XCTAssertTrue(bridge.playbackEvents.pending.isEmpty)
+        }
     }
 
     @MainActor

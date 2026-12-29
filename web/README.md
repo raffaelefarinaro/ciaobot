@@ -472,6 +472,8 @@ web/
 
 ## iOS PWA gotchas
 
+In the iOS app, the password form calls `ciaobotNative.biometricLogin()` once when mounted. Native sets the session cookie before returning `authenticated`; the PWA then follows the same checked destination as password login. Cancellation returns the retry label (Face ID or Touch ID); an empty reply leaves just the usual sign-in choices. Explicit logout lands on `/login?signedOut=1`, where `biometricLogin(true)` requests the label without prompting until tapped. After a successful password POST, the auth store waits for `offerBiometrics(password)` before navigating. Enrollment failure leaves the successful login intact. Neither bridge method is required by browsers or older app clients.
+
 Installed-app integration: the manifest uses the indigo shell colors, has
 shortcuts for New chat, Memory and Automations, and advertises an optional
 POST share target on browsers that support it. The service worker intercepts
@@ -709,11 +711,15 @@ states and emitted actions.
 
 ### Native chat voice
 
-When the Mac bridge advertises `window.ciaoBackgroundVoice === true`, standalone **Dictate** adds `background: true` to `listen` alongside `continuous: true`. Standalone **Listen** adds `background: true` to each `speak` and, after the first chunk, `previousId` equal to the preceding native request ID. Native speech never carries `monitor`. Conversation requests never opt in. Only an existing standalone request can continue through blur, hiding or a history refresh; pane deactivation, navigation and `pagehide` still cancel it.
+When the Mac bridge advertises `window.ciaoBackgroundVoice === true`, standalone **Dictate** adds `background: true` to `listen` alongside `continuous: true`. Standalone **Listen** adds `background: true` to each `speak` and, after the first chunk, `previousId` equal to the preceding native request ID. Native speech never carries `monitor`. Conversation requests never opt in. Only an existing standalone request can continue through blur, hiding or a history refresh. `pagehide` ends it.
+
+With `window.ciaoVoiceSourceFocus === true` as well, the chat composer keeps that request across pane and chat changes in the same window. It posts `{op: 'sourceFocus', id, focused}` on focus changes and repeats `focused: false` for each new chunk while away. A matching `showSource` event focuses the original pane or opens its chat. Returning reconnects the controls without restarting audio. Leaving during a pending Send keeps the result as an unsent draft in the source chat. Older bridges and fields outside the chat composer retain their navigation guards and teardown behavior.
 
 The Mac overlay controls audio directly. Matching `ciao-voice` events `paused` and `resumed` update the controls. A click on **Resume** posts `{op: 'resume', id}` for that same recording. `finishDraft` commits dictation once as editable text, even when `final` arrives first or the page stays hidden. Hiding during a pending dictation Send also keeps a draft. Playback `stopped` clears the highlight and all unread chunks.
 
 On iOS, `window.ciaoBackgroundPlayback` lets native speech finish the current read while WebKit is suspended. `speak` carries the remaining chunks and optional phrase lists; `appendSpeech` adds a finalized reply tail to the current request. Native sends `chunk` at transitions and one `end`. Backgrounding revokes the microphone grant. Returning during playback keeps the controls attached; completion waits for a gesture before recording again.
+
+When `window.ciaoIOSPlaybackControls === true`, explicit **Listen** outside voice mode adds `standalone: true` to `speak` and omits `monitor`. The same native queue follows chat and pane switches. Away from its source, `ListenMiniPlayer` sits above the current pane. Tap the chat title to return to the inline controls, or use **Pause**, **Play** or **Stop reading** there. Lock Screen and Control Center changes arrive as `paused`, `resumed` and `stopped` events for the original ID, including on return from suspension. `stopped` drops the entire queue. Neither dictation nor conversational replies opt into these controls.
 
 A progress update does not satisfy a manual voice turn. Preserve the pending answer during a same-chat history refresh. If the final answer arrives while hidden, read the unspoken portion once when the same chat is visible and ready. Skip, End and leaving the chat cancel that automatic read.
 

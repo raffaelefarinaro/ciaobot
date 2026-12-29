@@ -40,7 +40,9 @@ _PROXY_HEADERS = frozenset(
 _PROXY_HEADER_PREFIXES = ("x-forwarded-", "tailscale-")
 
 # Endpoints reachable with no session at all, from anywhere.
+_BIOMETRIC_PUBLIC = {"/api/auth/biometric/login", "/api/auth/biometric/revoke"}
 _PUBLIC_API = {
+    *_BIOMETRIC_PUBLIC,
     "/api/auth",
     "/api/auth/check",
     "/api/startup-status",
@@ -430,6 +432,8 @@ class AuthMiddleware(BaseHTTPMiddleware):
             path.startswith("/api/") and path not in _PUBLIC_API
         ) or path.startswith("/ws/")
         if not protected:
+            if path in _BIOMETRIC_PUBLIC and not _state_change_origin_allowed(request):
+                return JSONResponse({"error": "forbidden origin"}, status_code=403)
             return await call_next(request)
         if (
             path in _LOOPBACK_ONLY_API

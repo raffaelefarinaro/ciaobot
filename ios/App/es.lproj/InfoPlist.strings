@@ -1,3 +1,4 @@
 NSCameraUsageDescription = "Ciaobot usa la cámara para escanear el código QR de Ajustes → Dispositivos en tu servidor de Ciaobot.";
 NSMicrophoneUsageDescription = "Ciaobot usa el micrófono para las conversaciones de voz y para dictar mensajes.";
 NSSpeechRecognitionUsageDescription = "Ciaobot convierte tu voz en texto en este dispositivo.";
+NSFaceIDUsageDescription = "Usa Face ID para iniciar sesión en el servidor o desbloquear Ciaobot.";

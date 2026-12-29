@@ -130,8 +130,9 @@ async function request<T>(method: string, path: string, body?: unknown, signal?:
   if (res.status === 401) {
     // Never hard-reload while already on /login: that turns a 401 into a
     // refresh loop instead of the login form the user can act on.
-    const isAuthProbe = path === '/api/auth/check' || path === '/api/auth'
-    if (!onLoginPage() && !isAuthProbe) {
+    // The auth store owns the signed-out redirect even if the session expired.
+    const handlesAuth = path === '/api/auth/check' || path === '/api/auth' || path === '/api/auth/logout'
+    if (!onLoginPage() && !handlesAuth) {
       toLogin()
     }
     const payload = await res.json().catch(() => ({}))

@@ -48,6 +48,9 @@ from ciao.web.agent_assets import (
 )
 from ciao.web.commands import list_commands_endpoint
 from ciao.web.routes_auth import (
+    biometric_login,
+    biometric_register,
+    biometric_revoke,
     auth_check,
     auth_host_sign_in,
     auth_login,
@@ -354,6 +357,9 @@ def create_app(config, app_settings=None, mcp_service=None) -> Starlette:
     routes = [
         # Auth
         Route("/api/auth", auth_login, methods=["POST"]),
+        Route("/api/auth/biometric/register", biometric_register, methods=["POST"]),
+        Route("/api/auth/biometric/login", biometric_login, methods=["POST"]),
+        Route("/api/auth/biometric/revoke", biometric_revoke, methods=["POST"]),
         Route("/api/auth/logout", auth_logout, methods=["POST"]),
         Route("/api/auth/check", auth_check, methods=["GET"]),
         Route("/api/auth/settings", auth_settings_get, methods=["GET"]),
