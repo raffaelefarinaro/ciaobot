@@ -258,6 +258,29 @@ def test_only_run_with_external_child_tool_needs_full_replay(parent_field):
     assert b"local.md" not in response.body and b"last.md" not in response.body
 
 
+@pytest.mark.parametrize("finished", [True, False])
+def test_intact_run_drops_child_prose_and_joins_deltas(finished):
+    """A run kept whole for its tools must not ship text history never renders."""
+    stream = Conversation("chat")
+    payloads = [
+        {"type": "tool_use", "tool_name": "Read", "tool_use_id": "child", "parent_tool_use_id": "earlier",
+         "tool_input": "child.md"},
+        *({"type": "thinking", "text": f"child-{n} ", "parent_tool_use_id": "earlier"} for n in range(5)),
+        *({"type": "thinking", "text": f"main-{n} "} for n in range(5)),
+        *({"type": "text_delta", "text": f"word-{n} "} for n in range(5)),
+    ]
+    if finished:
+        payloads.append({"type": "result", "text": "Done."})
+    run = [event for payload in payloads for event in stream.publish(payload)]
+    before = json.dumps(run)
+    response = _messages_json_response(QueryParams("limit=1"), [], chat_id="chat", runs=[run], history_key="key")
+    events = json.loads(response.body)["events"]
+    assert b"child-" not in response.body and b"child.md" in response.body
+    assert [e["delta"] for e in events if e["type"] == "REASONING_MESSAGE_CONTENT"] == ["main-0 main-1 main-2 main-3 main-4 "]
+    assert [e["delta"] for e in events if e["type"] == "TEXT_MESSAGE_CONTENT"] == ["word-0 word-1 word-2 word-3 word-4 "]
+    assert json.dumps(run) == before
+
+
 @pytest.mark.parametrize("local_wrapper", [True, False])
 def test_workflow_child_replay_needs_its_wrapper(local_wrapper):
     stream = Conversation("chat")

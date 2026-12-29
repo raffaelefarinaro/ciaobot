@@ -160,7 +160,7 @@ import { useMemoryProposalsStore } from '../stores/skillProposals'
  * this source emits `activate` when a row opens and `collapse` when it closes.
  *
  * Approve is the care page's Approve: a new chat in General with the proposal
- * pinned and the request drafted, which the person sends; the skill changes
+ * pinned and the request sent after navigation; the skill changes
  * there, with them, and nothing is written from this page. Reject is the care
  * page's Reject: re-read the open proposal and send its exact snapshot to the
  * guarded decision endpoint. Undo restores the receipt's before-image. Reject
@@ -180,7 +180,7 @@ const care = useCareReportStore()
 const route = useRoute()
 const router = useRouter()
 
-const HOW = 'Approve opens a chat with the request drafted; the change is made there, with you. An upstream issue is filed only after you confirm. Reject only marks the proposal rejected.'
+const HOW = 'Approve sends the request in a new chat. An upstream issue is filed only after you confirm. Reject only marks the proposal rejected.'
 const WITHHELD = 'This proposal holds text shaped like a credential, so the app does not show it and approval is blocked. The workspace owner can open the file, remove the secret value or rewrite a false-positive example as a placeholder, then refresh the proposals list. You can also reject it.'
 
 const mountedOnWorkspace = skills.workspace === store.activeWorkspace
@@ -456,15 +456,8 @@ async function approve(item: SkillProposalItem): Promise<void> {
       say(t('The proposal changed or could not be verified; nothing was opened.'))
       return
     }
-    const chat = await approveProposal(store, {
-      openPath: fresh.open_path,
-      proposal: skillProposal(fresh),
-      title: skillTitle(fresh),
-      workspace,
-      stillCurrent,
-      deferOpen: true,
-    })
-    if (chat && stillCurrent()) {
+    async function navigate(id: string): Promise<boolean> {
+      if (!stillCurrent()) return false
       if (keepLinkUntilDone) {
         const query = { ...route.query }
         delete query.proposal
@@ -473,12 +466,12 @@ async function approve(item: SkillProposalItem): Promise<void> {
         const destination = router.resolve({ query, hash: route.hash }).fullPath
         await forgetProposalPath()
         if (!props.active || view !== visibilityEpoch || epoch !== workspaceEpoch
-          || !authorized(false) || router.currentRoute.value.fullPath !== destination) return
+          || !authorized(false) || router.currentRoute.value.fullPath !== destination) return false
       }
       // Activate via the committed route, not switchChat's fire-and-forget
       // push: a refused navigation must leave the previous chat connected.
       const source = router.currentRoute.value
-      const destination = router.resolve(`/chat/${encodeURIComponent(chat.chat_id)}`)
+      const destination = router.resolve(`/chat/${encodeURIComponent(id)}`)
       const removeGuard = router.beforeResolve((to, from) => {
         if (to.fullPath !== destination.fullPath) return
         if (!props.active || view !== visibilityEpoch || epoch !== workspaceEpoch
@@ -486,11 +479,20 @@ async function approve(item: SkillProposalItem): Promise<void> {
           || from.fullPath !== source.fullPath || router.currentRoute.value !== source) return false
       })
       try {
-        await router.push(destination)
+        if (await router.push(destination)) return false
       } finally {
         removeGuard()
       }
+      const onChat = () => router.currentRoute.value.fullPath === destination.fullPath
+        && store.activeWorkspace === workspace && store.workspaceScopeReady
+      if (!onChat()) return false
+      if (store.activeChatId !== id) await store.switchChat(id, { skipHistory: true, shouldOpen: onChat })
+      return onChat()
     }
+    await approveProposal(store, {
+      openPath: fresh.open_path, proposal: skillProposal(fresh), title: skillTitle(fresh),
+      workspace, stillCurrent, navigate,
+    })
   } catch {
     if (stillCurrent()) {
       say(t('The proposal changed or could not be verified; nothing was opened.'))

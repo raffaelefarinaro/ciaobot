@@ -240,7 +240,7 @@ async def test_sdk_archive_another_chat(tmp_path, monkeypatch, case):
 
 @pytest.mark.parametrize("case", ["success", "error", "stopped", "queue_removed", "automation", "refusal",
                                   "opt_out", "later_opt_out", "temporary", "broken_schedule", "mode_change", "plan",
-                                  "learned"])
+                                  "learned", "pinned", "unsure"])
 async def test_sdk_archive_suggestion(tmp_path, monkeypatch, case):
     from ciao.models import ResultEvent
     from ciao.schedules import ScheduleStore
@@ -264,6 +264,10 @@ async def test_sdk_archive_suggestion(tmp_path, monkeypatch, case):
     monkeypatch.setattr(TaskBoardStore, "list", read_board)
     config.persist_workspace_registry()
     project, chat = _chat(pcm)
+    if case == "pinned":
+        chat.pinned_file_path = str(tmp_path / "proposal.md")
+    elif case == "unsure":
+        chat.unsure_discussion = True
     other = pcm.create_chat(project.project_id, title="Untouched")
     service = pcm._mcp_service
     plane = CiaoControlPlane(config, project_chat_manager=pcm, schedule_manager=None)
@@ -408,7 +412,7 @@ async def test_sdk_archive_suggestion(tmp_path, monkeypatch, case):
             assert chat.interactions["events"][0][3] == "intent:prepare-patch"
             assert "interactions" not in chat.to_dict()
             return
-        if case in {"success", "refusal", "later_opt_out", "broken_schedule"}:
+        if case in {"success", "refusal", "later_opt_out", "broken_schedule", "pinned", "unsure"}:
             expected = [{"reply": "Show the tests"}]
             if case == "success":
                 expected.append({"command": "review", "description": "Inspect changes"})
@@ -416,10 +420,13 @@ async def test_sdk_archive_suggestion(tmp_path, monkeypatch, case):
             assert _make_manager(tmp_path).get_chat(chat.chat_id).reply_suggestions == chat.reply_suggestions
         else:
             assert chat.reply_suggestions is None
-        offered = case in {"success", "refusal", "later_opt_out"}
+        offered = case in {"success", "refusal", "later_opt_out", "pinned", "unsure"}
         if offered:
             assert scans and owner not in scans
         assert (await flags())[0] is offered
+        if case in {"pinned", "unsure"}:
+            await run("One more thing", skip=True)
+            assert await flags() == (False, False)
         if case == "later_opt_out":
             await run("One more thing", skip=True)
             await run("Never ask me to archive this chat again", permanent=True)

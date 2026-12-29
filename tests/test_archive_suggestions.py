@@ -31,6 +31,16 @@ def _ready(tmp_path, *, suggested=False):
     return pcm, chat
 
 
+def _record_turn(pcm, chat):
+    ctx = ChatContext.for_web(chat.chat_id)
+    pcm._transcripts.record_turn(
+        AgentRequest(prompt="Work", model="sonnet", mode="auto", resume_session=None, images=[]),
+        ctx=ctx, response_text="Done", effective_model="sonnet", session_id="session",
+        usage={}, quota={}, input_kind="text", provider=chat.provider,
+    )
+    return ctx
+
+
 async def _call(pcm, chat, method="GET", body=None):
     raw = json.dumps(body).encode() if body is not None else b""
 
@@ -104,6 +114,31 @@ async def test_ineligible_skips_task_board(tmp_path, monkeypatch, key, value):
     assert not row["archive_eligible"] and not row["archive_suggested"]
 
 
+@pytest.mark.parametrize(("key", "value"), [
+    ("pinned_file_path", "/proposal.md"), ("unsure_discussion", True), ("unsure_finding_key", "finding"),
+])
+async def test_context_chats_require_current_offer_for_archive_review(tmp_path, monkeypatch, key, value):
+    pcm, chat = _ready(tmp_path)
+    _record_turn(pcm, chat)
+    setattr(chat, key, value)
+    chat.archive_suggested_at = "2019-01-01T00:00:00Z"
+    body = {"archive_if_unchanged": chat.last_activity_at}
+    assert not (await _call(pcm, chat))[1]["archive_eligible"]
+    assert (await _call(pcm, chat, "POST", body))[0] == 409
+    chat.archive_suggested_at = chat.last_activity_at
+    pcm._save()
+    pcm = _make_manager(tmp_path)
+    pcm.schedule_store = ScheduleStore(pcm._config.state_path.parent)
+    monkeypatch.setattr(pcm, "run_archive_postprocess", AsyncMock())
+    chat = pcm.get_chat(chat.chat_id)
+    for method in ("GET", "LIST"):
+        status, data = await _call(pcm, chat, method)
+        row = data[0] if method == "LIST" else data
+        assert status == 200 and row["archive_eligible"] and row["archive_suggested"]
+    assert (await _call(pcm, chat, "POST", body))[0] == 200
+    assert chat.archived
+
+
 async def test_linked_work_blocks_review_and_confirmation(tmp_path):
     pcm, chat = _ready(tmp_path)
     plane = CiaoControlPlane(pcm._config, project_chat_manager=pcm, schedule_manager=None)
@@ -147,12 +182,7 @@ async def test_unavailable_schedule_ownership_blocks_review(tmp_path, raw):
 @pytest.mark.parametrize("case", ["task", "schedule", "new_turn"])
 async def test_change_during_final_ownership_scan_refuses_commit(tmp_path, monkeypatch, case):
     pcm, chat = _ready(tmp_path, suggested=True)
-    ctx = ChatContext.for_web(chat.chat_id)
-    pcm._transcripts.record_turn(
-        AgentRequest(prompt="Work", model="sonnet", mode="auto", resume_session=None, images=[]),
-        ctx=ctx, response_text="Done", effective_model="sonnet", session_id="session",
-        usage={}, quota={}, input_kind="text", provider=chat.provider,
-    )
+    ctx = _record_turn(pcm, chat)
     plane = CiaoControlPlane(pcm._config, project_chat_manager=pcm, schedule_manager=None)
     store = plane._task_store("personal")
     task = store.create(title="New work")
@@ -192,12 +222,7 @@ async def test_change_during_final_ownership_scan_refuses_commit(tmp_path, monke
 async def test_archive_confirmation_rechecks_after_render(tmp_path, monkeypatch, case):
     pcm, chat = _ready(tmp_path, suggested=case == "suggested")
     monkeypatch.setattr(pcm._config.workspace("personal"), "_lifetime_persisted", True)
-    ctx = ChatContext.for_web(chat.chat_id)
-    pcm._transcripts.record_turn(
-        AgentRequest(prompt="Work", model="sonnet", mode="auto", resume_session=None, images=[]),
-        ctx=ctx, response_text="Done", effective_model="sonnet", session_id="session",
-        usage={}, quota={}, input_kind="text", provider=chat.provider,
-    )
+    ctx = _record_turn(pcm, chat)
     postprocess = AsyncMock()
     monkeypatch.setattr(pcm, "run_archive_postprocess", postprocess)
     for value in (True, None, ""):
