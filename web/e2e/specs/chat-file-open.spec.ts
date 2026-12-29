@@ -311,7 +311,11 @@ test('Home loads chat and file code only when the user needs it', async ({ page 
   // its cards and restart code are lazy. Node 26.15.1: 313,167 on 8289ad39e,
   // 313,482 with it (+315). CI measured 313,852 on that base, so the budget
   // moves to 315,000.
-  checkBundleBudget('Home', compressedHomeBytes, 315_000)
+  // Shared swipe handling, scoped search triggers and Undo add 2,038 bytes
+  // on Node 26.15.1 (318,246 on 9848eee18 vs 320,284; Linux CI: 321,339).
+  // The search dialog, archive review and touch menu load on demand. Add
+  // only the measured feature cost, keeping the existing overage visible.
+  checkBundleBudget('Home', compressedHomeBytes, 317_100)
   await page.screenshot({ path: testInfo.outputPath('home.png'), fullPage: true })
 
   await page.getByRole('button', { name: /^Notifications,/ }).first().click()

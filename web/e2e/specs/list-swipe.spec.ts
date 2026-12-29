@@ -28,6 +28,14 @@ async function swipe(row: Locator, direction: 'left' | 'right', label: string) {
 
 const undo = (page: Page) => page.locator('.toast').getByRole('button', { name: 'Undo', exact: true })
 
+// Chromium on Linux can consume the first touch after a CDP fling to stop
+// momentum. Use a real pointer click after those gestures. The menu journey
+// below exercises touch activation of Undo without a preceding fling.
+async function undoSwipe(page: Page) {
+  await undo(page).click()
+  await expect(undo(page)).toBeHidden()
+}
+
 test('Home swipes change read state and archive without opening the chat', async ({ page }, info) => {
   await isolate(page, `swipe-chat-${info.testId}`)
   const title = 'Shipping forecast'
@@ -39,7 +47,7 @@ test('Home swipes change read state and archive without opening the chat', async
   const writes = async () => (await fixtureWrites(page)).filter(w => w.path.startsWith('/api/chats/alpha-chat-1/'))
   await swipe(row, 'right', 'Mark unread')
   await expect(unread).toBeVisible()
-  await undo(page).tap()
+  await undoSwipe(page)
   await expect(unread).toHaveCount(0)
   await expect.poll(writes).toEqual([
     { method: 'POST', path: '/api/chats/alpha-chat-1/unread' },
@@ -47,16 +55,26 @@ test('Home swipes change read state and archive without opening the chat', async
   ])
   await swipe(row, 'left', 'Archive')
   await expect(row).toHaveCount(0)
-  await undo(page).tap()
+  await undoSwipe(page)
   await expect(row).toBeVisible()
   await expect(page).toHaveURL(/\/$/)
+  expect((await writes()).some(w => w.path.endsWith('/archive'))).toBe(false)
+})
+
+test('touch menus and Undo work without a swipe', async ({ page }, info) => {
+  await isolate(page, `menu-chat-${info.testId}`)
+  const title = 'Shipping forecast'
+  const now = new Date().toISOString()
+  await seedInbox(page, { chats: { 'alpha-chat-1': { title, last_activity_at: now, last_read_at: now } } })
+  await boot(page, '/', '.home-chat-row')
+  const row = page.locator('.home-chat-item', { hasText: title })
   await page.getByRole('button', { name: `More actions for ${title}` }).tap()
   await expect(page.getByRole('menuitem', { name: 'Mark unread' })).toBeVisible()
   await page.getByRole('menuitem', { name: 'Archive' }).tap()
   await expect(row).toHaveCount(0)
   await undo(page).tap()
   await expect(row).toBeVisible()
-  expect((await writes()).some(w => w.path.endsWith('/archive'))).toBe(false)
+  expect((await fixtureWrites(page)).some(w => w.path.endsWith('/archive'))).toBe(false)
 })
 
 test('automation swipes pause and delete; Undo resumes and restores the routine', async ({ page }, info) => {
@@ -67,11 +85,11 @@ test('automation swipes pause and delete; Undo resumes and restores the routine'
   const row = page.locator(selector)
   await swipe(row, 'right', 'Pause')
   await expect(row.getByText('paused', { exact: true })).toBeVisible()
-  await undo(page).tap()
+  await undoSwipe(page)
   await expect(row.getByText('paused', { exact: true })).toHaveCount(0)
   await swipe(row, 'left', 'Delete')
   await expect(row).toHaveCount(0)
-  await undo(page).tap()
+  await undoSwipe(page)
   await expect(row).toBeVisible()
   await expect(page).toHaveURL(/\/schedules$/)
   expect((await fixtureWrites(page)).filter(w => w.path === path)).toEqual([
@@ -96,7 +114,7 @@ test('artifact swipe offers Undo for eight seconds before archiving', async ({ p
   const row = page.locator('.art-gallery a.list-row', { hasText: item.title })
   await swipe(row, 'left', 'Archive')
   await expect(row).toHaveCount(0)
-  await undo(page).tap()
+  await undoSwipe(page)
   await expect(row).toBeVisible()
   await page.clock.fastForward(8_000)
   expect(patches).toEqual([])
