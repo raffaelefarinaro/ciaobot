@@ -5,7 +5,7 @@ description: Keep Ciaobot current between releases — check every dependency an
 
 # Ciaobot upkeep
 
-> Contributor/project skill — lives in the repo's workspace `skills/` folder, **not** `ciao/stock/skills/`. It is for people working *on* Ciaobot and is deliberately not packaged or shipped to end-user installs. `ciao sync-skills` mirrors it into the runtime-discovered `.claude/skills/` catalog. Don't move it into `ciao/stock/`.
+> Contributor skill. The project picker reads it directly from the linked checkout. Keep it out of stock skills and workspace sync.
 
 Run these checks between releases and whenever `/ciao-release` prepares a
 candidate. For a refresh, use the release PR's reviewed SHA to identify
@@ -209,11 +209,10 @@ driver (#3138 C2b), so this check is by hand.
 
 ## 2. Stock skills ↔ capabilities ↔ the marketing site
 
-Three places describe the same product to three different audiences, and
-nothing enforces that they agree. The sync tests cover `ciao/` modules
-(`test_architecture_doc.py`), `CIAO_*` env vars
-(`test_env_vars_documented.py`) and API routes (`test_pwa_api_docs.py`). They
-cover **none** of these three surfaces.
+Run `pytest tests/test_stock_frontmatter.py tests/test_stock_package.py` and, in `web/`,
+`npm test -- src/capabilities.test.ts`. They check the stock inventory,
+reference index, CLI and managed actions, selected triggers, Settings names and documented routes.
+Review the meaning and discoverability of the help separately.
 
 **Stock skills** — `ciao/stock/skills/`. A new bundled skill that nobody adds
 to the catalog is invisible to the two audiences that matter:
@@ -247,10 +246,58 @@ For each one, check it appears in:
   against the operator parser. The control plane and its trust boundaries
   are documented in `docs/AGENT_CONTROL_PLANE.md`.
 
-**Capabilities** — for a user-facing feature, `ciao-capabilities` is the answer
-to "can you…?". After any feature that adds one: add the entry to the right
-`references/` file, add the trigger words to the `SKILL.md` description, and skim the changelog since the last tag for features that
-shipped without one.
+### Release coverage
+
+Use one table in the upkeep report or release PR. Record the release tag,
+reviewed head SHA and platform builds. Inspect `git log --first-parent --oneline <base>..<head>`
+and `git diff --stat <base>..<head>` from the last release. Include direct
+commits, renames, removals and changes to defaults. Cross-check the changelog
+even if it is empty. Add one row per user-facing change; explain an empty range.
+
+| Change / PR | Help and docs | PWA | Mac | iOS | Widgets, Share, Siri, permissions | Website and media | Changelog, GitHub and PR | App Store | Language and layout review |
+|---|---|---|---|---|---|---|---|---|---|
+
+Use **Verified** with evidence, **N/A** with a reason, or **Deferred** with
+explicit maintainer approval, scope and follow-up. Blank, failed or unverified
+checks block the relevant release step. Split mixed results by surface or locale.
+Link shared test results or screenshots once and cite them by ID. Record
+unavailable devices and missing reviewers. Never infer approval from silence.
+
+1. **Help and docs.** Trace an example question through the capability trigger,
+   index and reference. Cite the implementation and matching instructions.
+   Check README, integration and platform guides for affected commands,
+   labels, defaults and limits. Search for former names after removals.
+2. **Apps.** Run `npm test -- src/i18n src/capabilities.test.ts` in `web/`
+   and `python -m pytest tests/test_native_strings.py` at the repo root.
+   Compare each app's supported locales with its catalogs and packaged resources.
+   Check English and every supported translation, including placeholders,
+   plurals, dynamic labels, accessibility text and unintended English fallbacks.
+   Include Mac and iOS widgets, Share extensions, Siri phrases and permission
+   prompts. Use the native release tests for each affected build, including
+   iOS app and extension bundle checks outside normal CI.
+3. **Website and media.** Follow §3 across all affected pages, including
+   installation, migration, memory, integrations and built-ins. Check navigation,
+   links, platform availability, screenshots, captions, alt text and demo playback.
+   Run `python -m pytest tests/test_site_i18n.py tests/test_documentation_navigation.py`.
+   List the page/locale pairs in `scripts/site_i18n.py`; identify English-only
+   pages separately. Check affected copy in every published language.
+4. **Notes.** Reconcile each change with `/ciao-release-notes`, the changelog,
+   GitHub release draft, PR body, Features and What's new. Explain intentional
+   omissions from highlights. Verify version, date, upgrade warnings, issue
+   links, demo anchors and actual platform availability. For iOS, review the
+   notes for every enabled App Store locale and verify the saved text per locale
+   before submission. Compare the published GitHub body and live site after deploy.
+5. **Language and layout.** Review the changed wording in context for meaning,
+   terminology and natural phrasing in each applicable language. Walk affected
+   screens at phone and desktop widths where supported, including small widgets
+   and large text. Check clipping, wrapping, overlap and reachable controls.
+   Record locale, device or viewport, reviewer and evidence. Catalog parity
+   alone cannot verify translation quality or layout.
+
+On refresh retain earlier rows, inspect the delta from the last reviewed SHA
+and repeat affected and incomplete checks. Reconcile the full range before
+merge. Keep outstanding checks visible until verified at their release stage.
+Route product fixes through `develop` and recheck the merged result.
 
 ## 3. The marketing site
 

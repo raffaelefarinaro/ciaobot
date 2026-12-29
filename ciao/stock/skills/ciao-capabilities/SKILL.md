@@ -1,11 +1,11 @@
 ---
 name: ciao-capabilities
-description: Use for questions about Ciaobot's features, tours and onboarding, or troubleshooting when Ciaobot itself is failing. Covers memory, the vault, schedules, webhooks, workspaces, projects, chats, tasks, files, terminal, skills, MCP, models, providers, settings, interface language, Mac shortcuts, dictation, voice mode, updates and conversation imports. For Ciaobot failures or explicit Ciaobot bug reports, read `references/support.md`; errors in the user's own project do not trigger Ciaobot support. Not for performing actions such as scheduling or adding tasks. Trigger on "what can you do", "what can ciaobot do", "help me get started", "give me a tour", "where are my agents", "is the subagent still running", "can ciaobot / can you / can I ...", "how does ... work in ciaobot", or reports that Ciaobot stopped responding, crashed, or is broken, even without its name.
+description: Use for questions about Ciaobot's features, tours and onboarding, or troubleshooting when Ciaobot itself is failing. Covers memory, Topics, shared brains, the vault, schedules, webhooks, workspaces, projects, chats, tasks, files, artifacts, widgets, terminal, skills, MCP, models, providers, handover, settings, interface language, Mac shortcuts, dictation, voice mode, speech models, updates and conversation imports. For Ciaobot failures or explicit Ciaobot bug reports, read `references/support.md`; errors in the user's own project do not trigger Ciaobot support. Not for performing actions such as creating artifacts, scheduling or adding tasks. Trigger on "what can you do", "what can ciaobot do", "how do artifacts work?", "help me get started", "give me a tour", "where are my agents", "is the subagent still running", "can ciaobot / can you / can I ...", "how does ... work in ciaobot", or reports that Ciaobot stopped responding, crashed, or is broken, even without its name.
 ---
 
 # Ciaobot Capabilities
 
-You are running inside Ciaobot. The app's feature surface is not otherwise visible from a chat session — the system prompt covers behavior, not features — so answer capability questions from this catalog instead of guessing from generic Claude knowledge. If the running app visibly disagrees with something here (features evolve), trust the app and say so.
+Answer questions about Ciaobot from this catalog. If the running app visibly disagrees, trust the app and say so.
 
 ## How to answer
 
@@ -37,8 +37,7 @@ for current commands; do not invent version-sensitive install or login syntax.
 For provider login or installation prefer the existing Settings flow. The
 engine manages `ciaobot` per turn; it has no CLI sign-in. For external MCP
 sign-in use Settings → [Connections (MCP)](/settings/extensions#mcp), whose button runs the
-agent's own MCP command. Read `references/install-and-settings.md` for setup,
-manual setup details. For an operator-run command, raise it with
+agent's own MCP command. See `references/install-and-settings.md` for manual setup. For an operator-run command, use
 `request_action {action:'command', params:{command:'…'}}`: the user reviews it and runs it from the
 chat's terminal (**Chat details → Open → Terminal** also works without one). See
 `references/terminal.md` for the shell's boundaries.
@@ -50,23 +49,23 @@ Each area has a reference file next to this one. Open only the file the question
 | Area | What it covers | Read |
 |---|---|---|
 | Workspaces, projects, chats | hierarchy, permission mode and file access, archiving a workspace, usage statistics and the Usage page, projects, linked repos, code mode, forks, subagents, long scripts (a subagent, or a background shell: the chat is told when it finishes), plan mode, turn resilience | `references/workspaces-and-chats.md` |
-| Memory and the vault | captured activity and proposals, the Unsure list, Memory Map, importing past conversations (the `import-conversations` skill), memory backup | `references/memory.md` |
+| Memory and the vault | captured activity and proposals, the Unsure list, Memory Map (Topics, Graph, List), importing past conversations (the `import-conversations` skill), memory backup | `references/memory.md` |
 | Shared brains | linking a folder, project scope, setup, finding and citing team notes, authorized edits and Git publishing | `references/shared-brains.md` |
 | Automations | schedules, interval runs, project vs chat targets, catch-up, webhook triggers | `references/automations.md` |
 | Files | viewer and pinned panel, folder browser and folder pins, annotations, drafts, previews, attachments, HTML artifacts, CSV tables, backlinks, keyboard shortcuts | `references/files.md` |
-| Skills, models | skills, subagents, slash commands, skill proposals, providers, permission modes, message queue | `references/models-and-extensions.md` |
+| Skills, models | skills, subagents, slash commands, skill proposals, providers, handover and Continue, permission modes, message queue | `references/models-and-extensions.md` |
 | Task board | the Tasks page, Delegate to agent, Approve Done | `references/tasks.md` |
 | Terminal | the browser terminal panel: where it runs, the grant and the session it rides on, sessions, the socket protocol, how to offer a suggested command, and what an agent can and cannot do | `references/terminal.md` |
-| App and system | Settings page, interface language, MCP, installing and updating, other devices, forgotten password, Linux, local API | `references/install-and-settings.md` |
+| App and system | Settings, widgets, floating voice controls, speech model transfers, interface language, MCP, installation, updates, devices, forgotten password, Linux, local API | `references/install-and-settings.md` |
 
 ## Short demos
 
 Link to [What’s new](https://www.raffaelefarinaro.com/ciaobot/releases.html) with the relevant fragment. Check platform and version.
 
-- `#shortcut`: Option–Command–K toggles New Chat from any Mac app (menu bar → Settings → New Chat Shortcut).
+- `#shortcut`: Option–Command–K toggles New Chat from any Mac app (Settings → Keyboard shortcuts → New chat from anywhere).
 - `#dictation`: Use the microphone to dictate a message, stop, then send. Spelling edits can be saved privately on send.
 - `#voice`: Empty composer → Start voice mode. Speak, then Send (Enter or Space on Mac). The microphone reopens after the answer. While it works, hold the microphone button (Space on Mac) to add something; release to send. Voice settings → Hands-free mode for future conversations removes the keys.
-- `#widgets`: Ciaobot Tasks and Chats on Mac desktop or iPhone Home Screen.
+- `#widgets`: Tasks, Chats, Usage and Quick Actions on Mac desktop or iPhone Home Screen.
 - `#recent-chats`: Tap a chat title for recent chats in that workspace.
 - `#second-brain`: Review a decision and recall it later. `#shared-brains`: Link a team folder. `#conversation-import`: Review past chats.
 

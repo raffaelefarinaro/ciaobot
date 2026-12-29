@@ -18,6 +18,11 @@ the script wins — fix this document in the same change.
 
 ## Before you start
 
+Use the [shared release coverage table](../ciao-upkeep/SKILL.md#release-coverage)
+for the exact Mac build. Check affected native screens, widget sizes, permission
+prompts, translations and release copy before promotion. Return the evidence to
+the release PR. Stop for unresolved Mac checks at promotion.
+
 You need, on one trusted Mac:
 
 - Xcode 24 or later with the command line tools selected
