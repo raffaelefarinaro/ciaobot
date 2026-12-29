@@ -115,8 +115,13 @@ export const Providers: Story = page('providers', 'Providers', [
   providers, workspaces, routines, hostTerminal,
   read(`/api/models?workspace=${WORKSPACE}`, { models: [], providers: [] }),
 ])
-const serverRoutes = [
+const serverBaseRoutes = [
   routines, assets, ...healthRoutes, ...generalRoutes,
+  read('/api/local/status', { git_repo: true, branch: 'develop', dirty: true, restart_only: false }),
+  read('/api/workspace-move', { workspace_root: '/storybook', operation: null }),
+]
+const serverRoutes = [
+  ...serverBaseRoutes,
   read('/api/server/health', {
     platform: 'linux', version: '2.3.1', cpu_percent: 12.5, uptime_seconds: 381600,
     memory: { used: 2113929216, total: 4294967296 }, disk: { used: 19327352832, total: 85899345920 },
@@ -130,15 +135,13 @@ const serverRoutes = [
     min_password_chars: 12, max_password_chars: 512, max_archive_bytes: 524288000,
     backup_suffix: '.ciaobak', scope: {},
   }),
-  read('/api/local/status', { git_repo: true, branch: 'develop', dirty: true, restart_only: false }),
-  read('/api/workspace-move', { workspace_root: '/storybook', operation: null }),
 ]
 export const Advanced: Story = page('advanced', 'Server', serverRoutes)
 export const ServerPhone: Story = page('advanced', 'Server', serverRoutes, 390)
 export const ServerLoading: Story = page('advanced', 'Server', [
   route('GET', '/api/server/health', held), route('GET', '/api/server/alerts', held),
   route('GET', '/api/local/server-recovery/status', held), route('GET', '/api/mac/management', held),
-  ...generalRoutes, routines, assets, ...healthRoutes,
+  ...serverBaseRoutes,
 ], 390)
 const workspaceRoutes = [
   ...healthRoutes, read('/api/local/backup', { state: 'not_configured', enabled: false }),
