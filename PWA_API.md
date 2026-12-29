@@ -1710,7 +1710,9 @@ to receive `{events, revision}` for just that run. The revision binds the
 workspace lifetime, chat generation, slot and run contents. A missing slot
 returns 404; changed content returns 409. Refresh history through the affected
 slot before retrying a stale revision, including older pages when needed.
-Live runs and migrated snapshots are never summarized.
+Live runs and migrated snapshots are never summarized. A live run, or one whose
+subagent was launched by an earlier run, keeps its tool detail but omits the
+subagent's own prose and joins adjacent text deltas.
 
 Replay keeps a completed compaction as `ciao.status` with just the message
 `Compacted context`. Discard earlier context readings at this boundary.
