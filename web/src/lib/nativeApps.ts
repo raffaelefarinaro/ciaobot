@@ -5,7 +5,7 @@ export const IOS_APP_STORE_URL = 'https://apps.apple.com/app/id6843299756'
 /** Ciaobot for Android closed testing. */
 export const ANDROID_APP_GROUP_URL = 'https://groups.google.com/g/ciaobot-android-app-testers'
 export const ANDROID_PLAY_TEST_URL = 'https://play.google.com/apps/testing/com.raffaelefarinaro.ciaobot'
-export const ANDROID_APP_PAGE_URL = 'https://www.raffaelefarinaro.com/ciaobot/android.html'
+export const ANDROID_APP_PAGE_URL = 'https://www.raffaelefarinaro.com/ciaobot/mobile.html#android'
 /** The latest Ciaobot for Mac release, where its DMG is attached. */
 export const MAC_DOWNLOAD_URL = 'https://github.com/raffaelefarinaro/ciaobot/releases/latest'
 /** The guide to an HTTPS address with Tailscale Serve, the one the iPhone app needs. */
