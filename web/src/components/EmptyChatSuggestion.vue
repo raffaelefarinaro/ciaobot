@@ -27,10 +27,10 @@ useEventListener('storage', event => {
   if (!event.key || event.key === CHAT_DRAFTS_STORAGE_KEY) revision.value++
 })
 
-function eligible(chat: ChatInfo, drafts: Set<string>, time: number) {
+function eligible(chat: ChatInfo, drafts: Set<string>) {
   const id = chat.chat_id
   return chat.title === DEFAULT_CHAT_TITLE && chat.user_turn_count === 0 && chat.session_id === ''
-    && chat.last_activity_at === '' && time - Date.parse(chat.created_at) >= day
+    && chat.last_activity_at === ''
     && chat.archived === false && chat.local !== false && !chat.last_snippet && !chat.last_error
     && !chat.forked_from_chat_id && !chat.schedule_id && !chat.helper?.kind && !chat.unsure_discussion
     && tasks.loadedWorkspace === workspace && tasks.health.status === 'ready'
@@ -45,10 +45,9 @@ function eligible(chat: ChatInfo, drafts: Set<string>, time: number) {
 
 const candidates = computed(() => {
   void revision.value
-  const time = now.value.getTime()
-  if (pausedUntil.value > time) return []
+  if (pausedUntil.value && pausedUntil.value > now.value.getTime()) return []
   const drafts = chatDraftIds()
-  return props.chats.filter(chat => eligible(chat, drafts, time))
+  return props.chats.filter(chat => eligible(chat, drafts))
 })
 const label = computed(() => candidates.value.length === 1 ? t('Delete 1 empty chat')
   : t('Delete {n} empty chats').replace('{n}', candidates.value.length.toLocaleString(formatLocale.value)))
@@ -69,7 +68,7 @@ async function remove() {
     let failed = false
     for (const id of batch) {
       const chat = store.chatById(id)
-      if (!chat || !eligible(chat, chatDraftIds(), Date.now())) continue
+      if (!chat || !eligible(chat, chatDraftIds())) continue
       try {
         // A zero turn count alone doesn't prove an unopened transcript is blank.
         const page = await api.get<HistoryPage>(`/api/chats/${encodeURIComponent(id)}/messages?limit=1`)
@@ -78,7 +77,7 @@ async function remove() {
           continue
         }
         const current = store.chatById(id)
-        if (!current || !eligible(current, chatDraftIds(), Date.now())) continue
+        if (!current || !eligible(current, chatDraftIds())) continue
         if (!await store.deleteChat(id, { onlyIfEmpty: true, selectNext: false })) failed = true
       } catch {
         failed = true
@@ -95,7 +94,7 @@ async function remove() {
 <template>
   <section v-if="candidates.length" class="card empty-chat-suggestion">
     <h3>{{ t('Empty chats') }}</h3>
-    <p>{{ t('These chats are at least a day old and have no messages. Drafts on other devices aren’t visible here.') }}</p>
+    <p>{{ t('These chats appear empty. Drafts on other devices aren’t visible here.') }}</p>
     <div class="actions">
       <button ref="trigger" type="button" class="btn-small btn-danger" :disabled="busy" @click="remove">{{ label }}</button>
       <button type="button" class="btn-small" :disabled="busy" @click="pausedUntil = Date.now() + 7 * day">{{ t('Next week') }}</button>

@@ -369,7 +369,7 @@ export default {
   "Delete 1 empty chat": "Elimina 1 chat vuota",
   "Delete {n} empty chats": "Elimina {n} chat vuote",
   "Some chats could not be deleted.": "Non è stato possibile eliminare alcune chat.",
-  "These chats are at least a day old and have no messages. Drafts on other devices aren’t visible here.": "Queste chat sono state create almeno un giorno fa e non contengono messaggi. Le bozze su altri dispositivi non sono visibili qui.",
+  "These chats appear empty. Drafts on other devices aren’t visible here.": "Queste chat sembrano vuote. Le bozze su altri dispositivi non sono visibili qui.",
   "No activity for at least 30 days. Archive finished chats and keep their transcripts.": "Nessuna attività da almeno 30 giorni. Archivia le chat concluse e conserva le trascrizioni.",
   "Review 1 chat": "Esamina 1 chat",
   "Review {n} chats": "Esamina {n} chat",
