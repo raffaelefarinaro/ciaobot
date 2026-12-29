@@ -2,9 +2,10 @@ import { expect, it, vi } from 'vitest'
 import { ref } from 'vue'
 import { rememberHomeLift, takeHomeLift } from './sendLift'
 
+const lift = { x: 0, y: 0, draft: 'Same prompt', width: 200, font: '', whiteSpace: '', fontSize: 16, chips: [] }
+
 it('hands the Home origin only to the original bubble and only once', () => {
   const pending = { content: 'Same prompt', send_id: '' }
-  const lift = vi.fn()
   rememberHomeLift(pending, lift, () => true)
   expect(takeHomeLift({ ...pending })).toBeUndefined()
   pending.send_id = 'connected'
@@ -16,11 +17,10 @@ it('drops a stale Home origin if the user opens the chat later', () => {
   vi.useFakeTimers()
   try {
     const message = {}
-    rememberHomeLift(message, vi.fn(), () => false)
+    rememberHomeLift(message, lift, () => false)
     vi.advanceTimersByTime(1000)
     expect(takeHomeLift(message)).toBeUndefined()
     const active = ref(true)
-    const lift = vi.fn()
     rememberHomeLift(message, lift, () => active.value)
     vi.advanceTimersByTime(2000)
     expect(takeHomeLift(message)).toBe(lift)

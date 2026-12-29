@@ -454,7 +454,9 @@ describe('chat rise lifecycle (#3086)', () => {
     const removeGuard = router.beforeEach(to => (refuse && to.path === '/chat/chat-1' ? false : undefined))
     store.messages['chat-1'] = [{ role: 'user', content: 'First prompt', timestamp: new Date().toISOString() }]
     const first = store.messagesFor('chat-1')[0]
-    rememberHomeLift(first, vi.fn(), () => store.activeChatId === 'chat-1')
+    rememberHomeLift(first, {
+      x: 0, y: 0, draft: first.content, width: 200, font: '', whiteSpace: '', fontSize: 16, chips: [],
+    }, () => store.activeChatId === 'chat-1')
     store.activeChatId = 'chat-1'
     await router.push('/chat/chat-1')
     await flushPromises()

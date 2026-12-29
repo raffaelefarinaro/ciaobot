@@ -1639,6 +1639,7 @@ import { readHistory, type HistoryPage, type ChatEvent } from '../lib/agUi'
 import { t } from '../i18n'
 import { ref, computed, defineAsyncComponent, h, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { captureSendLift, takeHomeLift } from '../lib/sendLift'
+import { playSendLift } from '../lib/playSendLift'
 import { useRouter } from 'vue-router'
 import { useQuickActions } from '../composables/useQuickActions'
 import { useResizeObserver } from '@vueuse/core'
@@ -1901,7 +1902,7 @@ function onUserBubbleMounted(message: ChatMessage, bubble: unknown) {
   if (!lift) return
   // The panel rise transforms the whole coordinate system under the copy.
   homeArrival.value = true
-  nextTick(() => { if (!bubble.isConnected || !lift(bubble)) homeArrival.value = false })
+  nextTick(() => { if (!bubble.isConnected || !playSendLift(lift, bubble)) homeArrival.value = false })
 }
 const paneIdentity = () => ({ chatId: props.chatId, instance: paneInstance, beside: !!props.beside })
 onMounted(() => emit('pane-mounted', paneIdentity()))
@@ -2669,7 +2670,7 @@ watch(() => store.lastQueueStart, start => {
   requestAnimationFrame(() => {
     if (start.chatId !== props.chatId || !isNearBottom.value || props.inactive) return
     const bubble = messagesEl.value?.querySelector<HTMLElement>(`.message.user[data-turn-index="${start.turnIndex}"]`)
-    if (bubble) lift(bubble)
+    if (bubble) playSendLift(lift, bubble)
   })
 })
 let messagesResizeObserver: ResizeObserver | null = null
@@ -5553,7 +5554,7 @@ function send(spoken = false) {
       scrollToBottom()
       if (lift && sendId && props.chatId === chatId) {
         const bubble = messagesEl.value?.querySelector<HTMLElement>(`[data-send-id="${CSS.escape(sendId)}"]`)
-        if (bubble) lift(bubble)
+        if (bubble) playSendLift(lift, bubble)
       }
       requestAnimationFrame(() => scrollToBottom())
     })
