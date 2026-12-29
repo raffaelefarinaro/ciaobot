@@ -241,6 +241,7 @@ ciao/                          Python backend (Starlette).
     routes_artifacts.py        Library, Home preview, dedicated chats and archive/restore coordination.
     app.py                     Starlette app factory: middleware, route table, SPA catch-all.
     auth.py                    Session-cookie auth middleware and serializer.
+    biometric.py               Private, password-bound native re-login hashes and independent revocation hashes.
     request_limits.py          HTTP /api body boundary installed inside auth: route-matched finite upload/write caps (and the 32 KiB file-mention batch cap), bounded spooled replay, and JSON syntax/depth validation before dispatch.
     loop_watchdog.py           Outermost HTTP timing middleware (logs requests of 1 s or more, path without query) and a lifespan event-loop watchdog that logs stalls of 250 ms or more with the requests in flight (#2349). Warnings go to the root logger: stderr (`.runtime/ciao.stderr.log` under the LaunchAgent) and `server_debug.log` at debug level.
     security.py                Security response headers middleware.

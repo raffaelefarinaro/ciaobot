@@ -28,6 +28,8 @@
 "Another copy of the app changed the saved sign-in list. Restart Ciaobot to reload it before forgetting." = "Otra copia de la app cambió la lista de inicios de sesión guardados. Reinicia Ciaobot para volver a cargarla antes de olvidar el inicio de sesión.";
 "Answer" = "Responder";
 "Any active chats will be interrupted." = "Los chats activos se interrumpirán.";
+"App lock" = "Bloqueo de la app";
+"App security" = "Seguridad de la app";
 "Approve the Q1 planning note" = "Aprobar la nota de planificación T1";
 "Approve the launch checklist" = "Aprobar la lista del lanzamiento";
 "Ask Ciaobot ${message}" = "Preguntar a Ciaobot ${message}";
@@ -35,6 +37,7 @@
 "Ask macOS for permission and show a banner when a chat finishes." = "Pedir permiso a macOS y mostrar un aviso cuando termine un chat.";
 "Asking Ciaobot for your projects…" = "Pidiendo tus proyectos a Ciaobot…";
 "Backing up and upgrading Ciaobot…" = "Haciendo copia de seguridad y actualizando Ciaobot…";
+"Biometric sign-in" = "Inicio de sesión biométrico";
 "Book the Lisbon flights" = "Reservar los vuelos a Lisboa";
 "CC BY-NC 4.0 · Noncommercial use only" = "CC BY-NC 4.0 · Solo para uso no comercial";
 "Camera viewfinder. Point it at the QR code in Ciaobot Settings." = "Visor de la cámara. Apunta al código QR en los Ajustes de Ciaobot.";
@@ -170,6 +173,8 @@
 "Dictation requires the Ciaobot app bundle." = "El dictado requiere la app Ciaobot completa.";
 "Dictation stopped before the microphone was ready. Please try again." = "El dictado se detuvo antes de que el micrófono estuviera listo. Inténtalo de nuevo.";
 "Dictation timed out." = "Se agotó el tiempo del dictado.";
+"Disable" = "Desactivar";
+"Disable app lock" = "Desactivar el bloqueo de la app";
 "Dismiss" = "Descartar";
 "Docs" = "Documentos";
 "Done" = "Listo";
@@ -188,6 +193,7 @@
 "Drag Ciaobot into the Open at Login list." = "Arrastra Ciaobot a la lista «Abrir al iniciar sesión».";
 "Each server keeps its own sign-in. Forgetting a server signs this phone out of it." = "Cada servidor tiene su propia sesión. Al olvidar un servidor, se cierra su sesión en este teléfono.";
 "Edit" = "Editar";
+"Enable app lock" = "Activar el bloqueo de la app";
 "Enter Address" = "Introducir dirección";
 "Enter an address like {https} or {http}." = "Introduce una dirección como {https} o {http}.";
 "Enter only an origin, such as https://example.com:8443. Do not include a path, query, fragment, or credentials. HTTP is allowed only for localhost, 127.0.0.1, or ::1; other hosts require HTTPS." = "Introduce solo un origen, como https://example.com:8443. No incluyas ruta, consulta, fragmento ni credenciales. HTTP solo se permite para localhost, 127.0.0.1 o ::1; los demás hosts requieren HTTPS.";
@@ -210,6 +216,7 @@
 "Hide the Dock icon while the main window is closed, but keep the Ciaobot menu-bar tray item. Opening the window restores the Dock icon until the window closes." = "Oculta el icono del Dock mientras la ventana principal está cerrada, pero mantiene Ciaobot en la barra de menús. Al abrir la ventana, el icono vuelve al Dock hasta que la cierres.";
 "How to upgrade to 1.10.0" = "Cómo actualizar a la versión 1.10.0";
 "Image" = "Imagen";
+"Immediately" = "De inmediato";
 "In progress" = "En curso";
 "In review" = "En revisión";
 "Inbox" = "Correo";
@@ -230,6 +237,7 @@
 "Link" = "Enlace";
 "Loading activity…" = "Cargando actividad…";
 "Loading chats…" = "Cargando chats…";
+"Lock after" = "Bloquear después de";
 "Make sure Tailscale is on and the computer is awake." = "Comprueba que Tailscale esté activado y que el equipo no esté en reposo.";
 "Make sure this phone is on the same network as the computer." = "Comprueba que el teléfono esté en la misma red que el equipo.";
 "Manage Servers" = "Gestionar servidores";
@@ -526,6 +534,8 @@
 "Turn off chat notifications?" = "¿Desactivar las notificaciones de chat?";
 "Turn on chat notifications?" = "¿Activar las notificaciones de chat?";
 "Unavailable workspace" = "Espacio de trabajo no disponible";
+"Unlock Ciaobot" = "Desbloquear Ciaobot";
+"Unlock Ciaobot with biometrics or your device passcode. The timer starts when you leave the app." = "Desbloquea Ciaobot con tus datos biométricos o el código del dispositivo. El tiempo empieza a contar cuando sales de la app.";
 "Unread chat" = "Chat sin leer";
 "Unsupported language." = "Idioma no compatible.";
 "Unsupported speech audio format." = "Formato de audio de voz no compatible.";
@@ -645,3 +655,8 @@
 "{server} answered, but it isn't a Ciaobot server." = "{server} respondió, pero no es un servidor de Ciaobot.";
 "{server} has a certificate this phone doesn't trust." = "Este teléfono no confía en el certificado de {server}.";
 "{server} has no project to start a chat in." = "{server} no tiene ningún proyecto donde iniciar un chat.";
+"Sign in to {server}" = "Iniciar sesión en {server}";
+"Use {method} for future sign-ins?" = "¿Usar {method} en los próximos inicios de sesión?";
+"Only on this device for {server}. Your password won’t be saved." = "Solo en este dispositivo para {server}. Tu contraseña no se guardará.";
+"Couldn’t enable {method}" = "No se pudo activar {method}";
+"Use your password next time." = "Usa tu contraseña la próxima vez.";

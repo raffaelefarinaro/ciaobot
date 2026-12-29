@@ -472,6 +472,8 @@ web/
 
 ## iOS PWA gotchas
 
+In the iOS app, the password form calls `ciaobotNative.biometricLogin()` once when mounted. Native sets the session cookie before returning `authenticated`; the PWA then follows the same checked destination as password login. Cancellation returns the retry label (Face ID or Touch ID); an empty reply leaves just the usual sign-in choices. Explicit logout lands on `/login?signedOut=1`, where `biometricLogin(true)` requests the label without prompting until tapped. After a successful password POST, the auth store waits for `offerBiometrics(password)` before navigating. Enrollment failure leaves the successful login intact. Neither bridge method is required by browsers or older app clients.
+
 Installed-app integration: the manifest uses the indigo shell colors, has
 shortcuts for New chat, Memory and Automations, and advertises an optional
 POST share target on browsers that support it. The service worker intercepts

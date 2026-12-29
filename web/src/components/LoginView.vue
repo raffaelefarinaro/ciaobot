@@ -255,7 +255,7 @@
       <!-- A plain labelled password field, not a terminal prompt: the old
            "$ auth_token: paste token ↵" line hid which field takes
            the password, and people could not tell where to type. -->
-      <form v-else class="login-body login-form" @submit.prevent="doLogin">
+      <form v-else class="login-body login-form" @vue:mounted="tryBiometrics(signedOut)" @submit.prevent="doLogin">
         <p class="line line--banner">
           <Wordmark size="md" />
         </p>
@@ -276,11 +276,19 @@
           />
           <button
             class="login-submit"
-            :disabled="!token || loading"
+            :disabled="!token || loading || biometricBusy"
             type="submit"
           >{{ loading ? t('Logging in…') : t('Log in') }}</button>
         </div>
         <p v-if="error" id="login-error" class="login-error" role="alert">{{ error }}</p>
+        <div v-if="biometricLabel" class="login-host">
+          <button
+            type="button"
+            class="login-host-signin"
+            :aria-disabled="biometricBusy || loading || undefined"
+            @click="tryBiometrics()"
+          >{{ t('Use {model}').replace('{model}', biometricLabel) }}</button>
+        </div>
         <div v-if="onHost" class="login-host">
           <button type="button" class="login-host-signin" :aria-disabled="hostSignInBusy ? 'true' : undefined" @click="hostSignIn">
             {{ hostSignInBusy ? t('Opening…') : t('Sign in on this computer') }}
@@ -313,7 +321,7 @@ import { isHostOrigin } from '../lib/hostOrigin'
 import { SETUP_WORKSPACE, inspectVaultUrl } from './onboarding/setupVault'
 import { useSetupFolderPicker } from './onboarding/useSetupFolderPicker'
 import InterfaceLanguageSelect from './InterfaceLanguageSelect.vue'
-import { isDesktopClient } from '../lib/pwaPlatform'
+import { biometricBridge, isDesktopClient } from '../lib/pwaPlatform'
 
 const auth = useAuthStore()
 const token = ref('')
@@ -616,7 +624,32 @@ async function hostSignIn() {
   }
 }
 
+const biometricLabel = ref('')
+const biometricBusy = ref(false)
+
+const signedOut = new URLSearchParams(window.location.search).get('signedOut') === '1'
+
+async function tryBiometrics(labelOnly = false) {
+  if (loading.value || biometricBusy.value) return
+  const bridge = biometricBridge()
+  if (!bridge?.biometricLogin) return
+  biometricBusy.value = true
+  try {
+    const result = labelOnly ? await bridge.biometricLogin(true) : await bridge.biometricLogin()
+    if (result === 'authenticated') {
+      auth.leaveLogin()
+      return
+    }
+    biometricLabel.value = result
+  } catch {
+    // Keep password sign-in available if the native prompt fails.
+  } finally {
+    biometricBusy.value = false
+  }
+}
+
 async function doLogin() {
+  if (loading.value || biometricBusy.value) return
   loading.value = true
   error.value = ''
   try {

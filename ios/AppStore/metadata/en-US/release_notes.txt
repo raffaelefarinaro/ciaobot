@@ -1,3 +1,7 @@
+With an updated Ciaobot server over HTTPS, sign in once with your password and choose Face ID or Touch ID for future sign-ins. Ciaobot does not save your password.
+
+In Servers, open App security to lock Ciaobot when you leave the app. Choose an immediate lock or a delay of 1, 5 or 15 minutes.
+
 With the matching Ciaobot update on your computer, you can keep listening to a message when you switch apps or lock your iPhone. The microphone stays off until you return and resume.
 
 Voice mode reads progress updates and continues into the final answer without repeating the parts you already heard.

@@ -7,7 +7,8 @@ import WebKit
 /// stream per server while the app is active.
 @MainActor
 final class AppModel: ObservableObject {
-    static let shared = AppModel()
+    static let shared = AppModel(lock: .shared)
+    private let lock: AppLock
 
     @Published private(set) var servers: [Server] = []
     @Published var selectedID: UUID? {
@@ -83,7 +84,8 @@ final class AppModel: ObservableObject {
         }
     }
 
-    init() {
+    init(lock: AppLock) {
+        self.lock = lock
         reload()
         #if DEBUG
         // Simulator checks: `-CiaobotDebugServer http://localhost:18600` saves a
@@ -225,6 +227,7 @@ final class AppModel: ObservableObject {
     }
 
     func remove(_ id: UUID) {
+        if let server = store.server(id: id) { BiometricLogin.disable(server) }
         streams[id]?.stop()
         streams[id] = nil
         webViews.discard(id)
@@ -247,6 +250,10 @@ final class AppModel: ObservableObject {
 
     func handle(_ url: URL) {
         guard let link = DeepLink(url: url) else { return }
+        lock.whenUnlocked { [weak self] in self?.open(link) }
+    }
+
+    private func open(_ link: DeepLink) {
         webViews.cancelQuickAction()
         switch link {
         case .open: break
@@ -265,6 +272,13 @@ final class AppModel: ObservableObject {
     }
 
     func start(_ action: QuickAction, server: UUID?, deadline: ContinuousClock.Instant) {
+        lock.whenUnlocked { [weak self] in
+            guard ContinuousClock.now < deadline else { return }
+            self?.launch(action, server: server, deadline: deadline)
+        }
+    }
+
+    private func launch(_ action: QuickAction, server: UUID?, deadline: ContinuousClock.Instant) {
         webViews.stopVoice()
         guard let target = store.linkTarget(server) else { return }
         showingAddServer = false
@@ -303,7 +317,7 @@ final class AppModel: ObservableObject {
             sceneIsActive: sceneIsActive,
             selectedServer: selected?.id,
             pageIsReady: selected.map { pageState[$0.id] == .ready } ?? false,
-            pageIsCovered: showingServers || showingAddServer
+            pageIsCovered: !lock.allowsActions || showingServers || showingAddServer
         )
     }
 

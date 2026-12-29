@@ -45,6 +45,9 @@ BROWSER_OR_INTERNAL_ROUTES: dict[str, str] = {
         "no file content/action or agent surface"
     ),
     "/api/auth": "browser login flow; the recipe's auth step covers this",
+    "/api/auth/biometric/register": "native enrollment with the user's current password",
+    "/api/auth/biometric/login": "native sign-in with a biometric-protected secret",
+    "/api/auth/biometric/revoke": "native removal with a device-held revoke-only secret",
     "/api/auth/host-sign-in": (
         "browser login page 'Sign in on this computer'; loopback-only, opens a one-time "
         "sign-in tab on the host, returns no credential"
