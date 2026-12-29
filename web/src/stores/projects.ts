@@ -4196,9 +4196,11 @@ export const useProjectStore = defineStore('projects', () => {
         confirmedEmptyHistory.value.add(chatId)
       }
       if (opts?.waitForSettledReply && messageLoadGenerations.get(chatId) === generation) {
-        // The current read has replaced the stale cache. If a stream starts
-        // during the wait, ChatPanel can now show its live turn immediately.
-        if (applied) delete staleHistoryHidden.value[chatId]
+        // Show what this read brought (or the cache, if it failed) now. The
+        // waits below only look for a late reply, which appends when it lands:
+        // a chat whose last turn ended without one must not hide its text.
+        delete staleHistoryHidden.value[chatId]
+        delete loadingMessages.value[chatId]
         if (isChatStreaming(chatId) || hasSettledHistory(chatId)) return
         // A direct chat link starts history and metadata in parallel. Wait for
         // the small catalog/detail response before deciding whether a missing

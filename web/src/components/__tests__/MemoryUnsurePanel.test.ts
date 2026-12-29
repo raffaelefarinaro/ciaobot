@@ -20,7 +20,9 @@ import { useFileViewerStore } from '../../stores/fileViewer'
 import type { UnsureItem, UnsureList } from '../../lib/unsureList'
 
 const startFileDiscussion = vi.hoisted(() => vi.fn())
-vi.mock('../../lib/fileDiscussion', () => ({ startFileDiscussion }))
+vi.mock('../../lib/fileDiscussion', async importOriginal => ({
+  ...await importOriginal<typeof import('../../lib/fileDiscussion')>(), startFileDiscussion,
+}))
 vi.mock('../../lib/api', () => ({
   api: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), del: vi.fn() },
 }))
@@ -105,6 +107,25 @@ describe('MemoryUnsurePanel', () => {
     vi.unstubAllGlobals()
     vi.useRealTimers()
     vi.restoreAllMocks()
+  })
+
+  it('sends the answered question reference once, without copying its answer or granting approval', async () => {
+    const store = useProjectStore()
+    store.workspaceRegistryStatus = 'ready'
+    vi.spyOn(store, 'generalProject').mockReturnValue({ project_id: 'general' } as NonNullable<ReturnType<typeof store.generalProject>>)
+    vi.spyOn(store, 'createChat').mockResolvedValue({ chat_id: 'answer-chat', project_id: 'general' } as import('../../lib/types').ChatInfo)
+    vi.spyOn(store, 'switchChat').mockImplementation(async id => { store.activeChatId = id })
+    const send = vi.spyOn(store, 'sendMessage').mockReturnValue(true)
+    answer(listOf([]), [{
+      id: 'q-example', revision: 2, status: 'answered', question: 'Which one?', choices: [], sources: [],
+      answer: { choice: '', comment: 'private answer' },
+    }])
+    const wrapper = await mountPanel({ questionId: 'q-example' })
+    await button(wrapper, 'Discuss answer in chat').trigger('click')
+    await flushPromises()
+    expect(send).toHaveBeenCalledExactlyOnceWith('answer-chat', expect.stringContaining('q-example'), expect.anything())
+    expect(send.mock.calls[0][1]).not.toContain('private answer')
+    expect(send.mock.calls[0][1]).toContain('Do not save anything until I explicitly approve')
   })
 
   it('offers discussion, not approval, for an incomplete legacy question', async () => {
@@ -481,7 +502,7 @@ describe('MemoryUnsurePanel', () => {
     expect(apiPost).not.toHaveBeenCalled()
   })
 
-  it('Discuss opens a draft with the finding, source and optional context', async () => {
+  it('Discuss sends the finding, source and optional context', async () => {
     answer(listOf([item('a', { proposal: '', destination: '', destination_ok: false })]))
     const wrapper = await mountPanel()
     await wrapper.get('textarea').setValue('The team confirmed the newer brief is current.')
@@ -489,6 +510,7 @@ describe('MemoryUnsurePanel', () => {
     expect(apiPost).not.toHaveBeenCalled()
     const [, options] = startFileDiscussion.mock.calls[0]
     expect(options.path).toBe(PATH)
+    expect(options.sendNow).toBe(true)
     expect(options.seed).toContain('Item a? More detail. — unsure because only one chat says it; source: chat-0123abcd')
     expect(options.seed).toContain('My context:\nThe team confirmed the newer brief is current.')
   })
@@ -716,7 +738,7 @@ describe('MemoryUnsurePanel', () => {
     expect(detailTitle(wrapper)).toBe('The checked linked finding')
   })
 
-  it('labels a durable conflict Discuss and opens a draft without ticking it', async () => {
+  it('labels a durable conflict Discuss and starts a chat without ticking it', async () => {
     const title = 'Which release rule applies?'
     answer(listOf([item('m', { malformed: true, kind: '', title, raw: `- Discuss: ${title}` })]))
     const wrapper = await mountPanel()

@@ -1097,19 +1097,26 @@ const mm = useMemoryMapStore()
 const taskSignals = useTaskSignalsStore()
 const unsure = useUnsureStore()
 const managed = useHomeQueueStore()
-watch(() => store.activeWorkspace, ws => void managed.refresh(ws), { immediate: true })
+const route = useRoute()
+// Opening straight into a chat: its messages go first. These counts would
+// otherwise fill the browser's few connections and hold the text back.
+const sideReadsReady = ref(!route.params?.chatId)
+watch(() => store.bootstrapped && !store.messageHistoryLoading, ready => {
+  if (ready) sideReadsReady.value = true
+}, { immediate: true })
+const sideReadsWorkspace = computed(() => sideReadsReady.value ? store.activeWorkspace : '')
+watch(sideReadsWorkspace, ws => { if (ws) void managed.refresh(ws) }, { immediate: true })
 // The Unsure list is one small file read per workspace switch (and after each
 // row action, which answers the list as written), so its count is live.
-watch(() => store.activeWorkspace, ws => unsure.show(ws), { immediate: true })
+watch(sideReadsWorkspace, ws => unsure.show(ws), { immediate: true })
 /** Unsure lines waiting for the person in the selected workspace; 0 while unknown. */
 const unsureWaiting = computed(() => (
   unsure.list && unsure.list.workspace === store.activeWorkspace ? unsure.list.counts.waiting : 0
 ))
 const skillProposals = useMemoryProposalsStore()
-const route = useRoute()
 const proposalReadsBlocked = computed(() => isMemoryQueueRoute(route)
   && proposalScopeBlocked(route.query.proposal, route.query.workspace, store.activeWorkspace, store.workspaceScopeReady))
-watch(() => proposalReadsBlocked.value ? '' : store.activeWorkspace,
+watch(() => proposalReadsBlocked.value ? '' : sideReadsWorkspace.value,
   ws => skillProposals.show(ws), { immediate: true })
 /** Skill suggestions waiting in the selected workspace; 0 while unknown. */
 const skillsWaiting = computed(() => (
@@ -1205,7 +1212,7 @@ const memoryNavSummary = computed(() => {
 })
 
 onMounted(() => {
-  housekeeping.init()
+  watch(sideReadsReady, ready => { if (ready) housekeeping.init() }, { immediate: true })
   document.addEventListener('click', closeWorkspaceMenuOnOutside)
 })
 

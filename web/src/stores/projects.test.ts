@@ -3640,10 +3640,10 @@ describe('trace-only history tails', () => {
     }
   })
 
-  test('opening an idle chat waits through a commentary tail for its final answer', async () => {
-    // The open path holds the loading card while it waits for a reply that has
-    // not landed yet. It only recognised a trailing user row as "pending", so
-    // a trace tail released the flag on a transcript still missing the answer.
+  test('opening an idle chat shows its text at once and still picks up a late final answer', async () => {
+    // The open path keeps looking for a reply that has not landed yet, a trace
+    // tail included, but the text it already has must not wait for that: a turn
+    // that ended without a reply held the loading card for over five seconds.
     vi.useFakeTimers()
     try {
       const store = useProjectStore()
@@ -3658,8 +3658,11 @@ describe('trace-only history tails', () => {
       ])
 
       const opening = store.loadMessages(chatId, { waitForSettledReply: true })
-      // The loading card stays up while the wait is still owed.
       expect(store.messageHistoryLoading).toBe(true)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(calls()).toBe(1)
+      expect(store.messageHistoryLoading).toBe(false)
+      expect(store.messagesFor(chatId).map(row => row.content)).toEqual([USER.content, COMMENTARY.content])
       await vi.advanceTimersByTimeAsync(12000)
       await opening
 
@@ -10416,7 +10419,7 @@ describe('older history pages', () => {
       apiGet.mockImplementation(pagedHistory(() => 21))
       const opening = store.loadMessages('live', { waitForSettledReply: true })
       await vi.advanceTimersByTimeAsync(100)
-      expect(store.isMessageHistoryLoading('live')).toBe(true)
+      expect(store.isMessageHistoryLoading('live')).toBe(false)
       store.streaming.live = true
       await vi.advanceTimersByTimeAsync(200)
       await opening

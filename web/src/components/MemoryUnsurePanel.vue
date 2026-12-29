@@ -254,7 +254,7 @@ import { useFileViewerStore } from '../stores/fileViewer'
 import { useUnsureStore } from '../stores/unsure'
 import { useCareReportStore } from '../stores/careReport'
 import { useMemoryQueueQuestions, type QueueQuestion } from '../composables/useMemoryQueueQuestions'
-import { startFileDiscussion } from '../lib/fileDiscussion'
+import { sendDiscussionRequest, startFileDiscussion } from '../lib/fileDiscussion'
 import AppIcon from './AppIcon.vue'
 import MemoryQueueQuestion, { type QuestionDraft } from './MemoryQueueQuestion.vue'
 import MemoryUnsureDetail from './MemoryUnsureDetail.vue'
@@ -356,13 +356,12 @@ async function discussAnswer(question: QueueQuestion) {
   if (!store.workspaceScopeReady || !project || !questions.value.some(row => row.id === question.id && row.answer)) {
     throw new Error(t('This answer is no longer available in the current workspace.'))
   }
-  await store.createChat(
-    project.project_id,
-    'Discuss a Memory Queue answer',
-    `Read Memory Queue question ${question.id} and my recorded answer with \`memory_queue_question_get\`. Tell me what you recommend and, if memory should change, show the exact proposed change and where it would go. Do not save anything until I explicitly approve it in Ciaobot.`,
-    undefined,
-    { requireNew: true, shouldOpen: () => props.active && root.value?.isConnected === true && store.activeWorkspace === workspace },
-  )
+  const stillCurrent = () => props.active && root.value?.isConnected === true && store.activeWorkspace === workspace
+    && store.workspaceScopeReady && questions.value.some(row => row.id === question.id && row.answer)
+  const chat = await store.createChat(project.project_id, 'Discuss a Memory Queue answer', undefined, undefined,
+    { deferOpen: true, shouldOpen: stillCurrent })
+  const seed = `Read Memory Queue question ${question.id} and my recorded answer with memory {action:'get_question', question_id:'${question.id}'}. Tell me what you recommend and, if memory should change, show the exact proposed change and where it would go. Do not save anything until I explicitly approve it in Ciaobot.`
+  await sendDiscussionRequest(store, chat, workspace, seed, { stillCurrent })
 }
 
 function openQuestionSource(path: string) {
@@ -912,8 +911,8 @@ async function discussItem(item: UnsureItem): Promise<void> {
       return
     }
     const linked = !item.checked && isDiscussionOnly(item)
-    const chat = await startFileDiscussion(store, { path, seed, title: `Settle: ${short}`,
-      ...(linked ? { workspace, unsureItemId: item.id, unsureSection: item.section, unsureToken: token, stillCurrent } : {}),
+    const chat = await startFileDiscussion(store, { path, seed, title: `Settle: ${short}`, sendNow: true, workspace, stillCurrent,
+      ...(linked ? { unsureItemId: item.id, unsureSection: item.section, unsureToken: token } : {}),
     })
     if (chat && linked && list.value?.workspace === workspace && list.value.path === path && list.value.discussion_token === token) {
       const current = list.value.items.find(row => row.id === item.id && row.section === item.section)

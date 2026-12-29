@@ -156,7 +156,7 @@ An Unsure question offers short suggested answers when provided and always
 allows a written answer. Source labels open the vault preview over the current
 item. Sending records the answer on that item without approving or applying
 anything. The answer stays visible on return; an optional discussion opens an
-editable, unsent draft. If the original finding changed, the old question
+ordinary chat and sends the question reference. If the original finding changed, the old question
 remains readable but cannot accept a new answer.
 Linked-note findings from Workspace Care appear in Captured activity. The
 Queue shows a source notice until the person chooses **Read linked evidence**.
@@ -462,7 +462,7 @@ With Spoken replies enabled in voice mode, automatically read the main assistant
 - A running turn the engine reports as silent never looks like work: its line reads **Not responding** with the alert glyph and no step, and a card below holds the decision, **Stop and continue** or **Stop**. Nothing stops by itself. When a step is still open the card says the chat *may* be stuck. While the disk is full, continuing is disabled and the card says why. On Home these chats sit under **Needs you** with the time they went silent; two or more share one **Stop and continue all**, which leaves out chats with an open step.
 - The agent's latest text stays readable under the collapsed Working line, drawn as the open trace's newest text step (the trace's gutter rule, message glyph and text style, never as reply prose, so it does not read as an answer), from its first streamed word until the next text replaces it or the turn ends. The Working line keeps naming the current step meanwhile. Keep Working visible until the reply can replace it in the same render or the turn ends without a reply. Draw the reply once and follow it to the bottom even when it is taller than the viewport. A reader who scrolled up stays put. Interim text folds into the finished trace. An open trace shows the text as its newest step, never twice. Text taller than ten lines is clipped with **Show more**; expanding keeps the reader's scroll position. A new text replaces the old one in place with only an opacity fade (none under reduced motion) and is announced politely once, when it is finished.
 - On Home, **Today** keeps all five labels visible and shows a small skeleton in each count’s place while the workspace’s usage loads. Show `0` for zero and a dash only for unavailable counts.
-- First-load skeletons mirror the loaded layout and preserve its dimensions. Announce the load once; keep decorative shapes quiet, avoid a second loading message, and keep existing data visible on refresh. Opening a chat is not a refresh: a cached transcript that may be out of date (its turn ended while the chat was closed) stays behind the skeleton until the fresh history lands, while an unchanged one paints at once. See [loading placeholders](web/README.md#loading-placeholders).
+- First-load skeletons mirror the loaded layout and preserve its dimensions. Announce the load once; keep decorative shapes quiet, avoid a second loading message, and keep existing data visible on refresh. Opening a chat is not a refresh: a cached transcript that may be out of date (its turn ended while the chat was closed) stays behind the skeleton until the fresh history lands, while an unchanged one paints at once. The first history response always replaces the skeleton, even when the last turn has no reply yet; a late reply appends. See [loading placeholders](web/README.md#loading-placeholders).
 - A disabled button looks unavailable, not just inert: `--fg3` text, no fill, `not-allowed` cursor, and no hover or press feedback (`.btn-primary:disabled`, the chat error card's actions). Say why next to it when the reason is not obvious.
 - Prefer visible, named controls. Every drag, swipe or hover action has a keyboard/touch path. Scope gesture capture to the surface that owns it. On Apple, a default shortcut never takes a key that types or edits text in a text field; a shortcut the user recorded may, and Settings says so. A shortcut has one owner; a blocking prompt can claim workspace digits only while showing them on its own choices.
 - A rightward swipe from the mobile left edge follows the visible page Back arrow. On the Settings overview and other pages without a Back arrow it opens the sidebar. Preserve the Settings filter, scroll position and drafts on return.
@@ -486,7 +486,9 @@ With Spoken replies enabled in voice mode, automatically read the main assistant
 - Use **Discuss** for an unresolved conflict with no proposed approval. After a discussion starts, **Open discussion** returns to that chat. Archiving it clears its active finding without approving a memory edit. Give the button, keyboard shortcut and swipe the same meaning.
 - Unsure distinguishes **Needs an answer** from **Proposed change**. Only a
   complete supported change names its exact text, destination and timing for
-  approval; incomplete legacy items open an unsent discussion draft. Sources
+  approval; incomplete legacy items start a discussion. New individual discussions
+  and proposal approvals send once after navigation. Reopening a linked chat
+  never sends again. Sources
   lead the detail on both widths. Previously checked ambiguous items must not
   be described as a specific approved change. Keep previously checked findings
   collapsed by default, even when nothing is waiting. Expanded history retains
