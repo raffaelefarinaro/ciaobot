@@ -27,7 +27,7 @@ import posixpath
 import re
 import sys
 import tempfile
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path, PurePath
@@ -1326,6 +1326,74 @@ def format_tsv(entries: list[Entry], include_hops: list[int] | None = None) -> s
     return "\n".join(lines) + "\n"
 
 
+_REVIEW_MIN_NOTES = 5
+_REVIEW_LIMIT = 12
+_REVIEW_BROAD_TYPES = {"note", "journal", "reference", "document", "resource"}
+_REVIEW_SKIP = {"the", "and", "for", "with", "from", "daily-log", "daily", "log", "readme"}
+
+
+def category_review(entries: Iterable[Entry]) -> list[dict[str, Any]]:
+    """Rank recurring filing patterns for human judgement, never infer a new type."""
+    groups: dict[tuple[str, str], dict[str, str]] = defaultdict(dict)
+    for entry in entries:
+        path = _strip_prefix(entry.path, VAULT_RENDER_PREFIX)
+        if (
+            not path.parts or path.is_absolute() or any(p.startswith(".") for p in path.parts)
+            or any(p.casefold() in {"workspace", "automations"} for p in path.parts[:-1])
+            or entry.type in {"workspace", "skill-proposal"}
+            or path.stem.casefold() in {"readme", "index", "log"}
+        ):
+            continue
+        if not entry.type.isprintable() or len(entry.type) > 64:
+            continue
+        words = set(re.findall(r"[^\W\d_]{3,}", path.stem.casefold()))
+        if not words and path.parent.name:
+            words.add(path.parent.name.casefold())
+        words.update(tag.casefold() for tag in entry.tags if tag and tag.isprintable())
+        for word in words - _REVIEW_SKIP:
+            if len(word) <= 48 and word.isprintable():
+                groups[entry.workspace, word][path.as_posix()] = entry.type or "note"
+
+    ranked: list[tuple[bool, int, int, tuple[str, str]]] = []
+    for key, notes in groups.items():
+        if len(notes) < _REVIEW_MIN_NOTES:
+            continue
+        counts = Counter(notes.values())
+        if len(counts) == 1 and (key[1] in counts or not counts.keys() & _REVIEW_BROAD_TYPES):
+            continue
+        ranked.append((len(counts) == 1, -counts["note"], -len(notes), key))
+
+    mixed: list[dict[str, Any]] = []
+    broad: list[dict[str, Any]] = []
+    covered: set[frozenset[str]] = set()
+    for single_type, _, _, group in sorted(ranked):
+        bucket = broad if single_type else mixed
+        if len(bucket) == _REVIEW_LIMIT:
+            continue
+        notes = groups[group]
+        paths = frozenset(notes)
+        if paths in covered:
+            continue
+        covered.add(paths)
+        examples: dict[str, str] = {}
+        eligible: list[str] = []
+        for name in sorted(notes):
+            if len(name) <= 240 and name.isprintable():
+                examples.setdefault(notes[name], name)
+                if len(eligible) < 3:
+                    eligible.append(name)
+        counts = Counter(notes.values())
+        bucket.append({
+            "term": group[1],
+            "count": len(notes),
+            "types": sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:5],
+            "examples": list(dict.fromkeys([*examples.values(), *eligible]))[:3],
+        })
+    # Reserve a quarter for patterns hidden inside a single catch-all category.
+    mixed_limit = _REVIEW_LIMIT - min(len(broad), _REVIEW_LIMIT // 4)
+    return (mixed[:mixed_limit] + broad)[:_REVIEW_LIMIT]
+
+
 def format_json(entries: list[Entry], hops: list[int] | None = None) -> str:
     def item(e: Entry, hop: int | None) -> dict:
         d: dict[str, Any] = {
@@ -1880,7 +1948,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--neighbors", default=None,
                    help="Walk the graph from the given entry up to --depth hops.")
     p.add_argument("--depth", type=int, default=2)
-    p.add_argument("--format", choices=["tsv", "md", "json"], default="tsv")
+    p.add_argument("--format", choices=["tsv", "md", "json", "category-review"], default="tsv")
     p.add_argument("--write", action="store_true",
                    help="Regenerate memory-vault/INDEX.md (ignores other filters).")
     ownership = p.add_mutually_exclusive_group()
@@ -1914,6 +1982,14 @@ def main(argv: list[str] | None = None) -> int:
         record_vault_index_ownership(runtime, vault_root, owner=owner)
         print(f"recorded {owner} ownership for {vault_root / 'INDEX.md'}", file=sys.stderr)
         return 0
+
+    def refresh_done(rows: list[Entry]) -> int:
+        if args.format == "category-review":
+            selected = filter_entries(rows, workspace=args.workspace, types=args.types,
+                                      tags=args.tags, name=args.name)
+            print(json.dumps(category_review(selected), ensure_ascii=False))
+        return 0
+
     connected = configured_connected_workspace(os.environ, vault_root)
     try:
         registration.verify()
@@ -1934,7 +2010,7 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         if args.write:
             print(f"Updated local index for {connected.name} ({len(entries)} entries)", file=sys.stderr)
-            return 0
+            return refresh_done(entries)
     else:
         registry = load_entity_types(vault_root)
         entries = scan_vault(vault_root, registry=registry, strict=args.write)
@@ -1980,7 +2056,7 @@ def main(argv: list[str] | None = None) -> int:
                 f"({len(entries)} entries); preserved {dest}",
                 file=sys.stderr,
             )
-            return 0
+            return refresh_done(entries)
 
         write_index_file(
             entries,
@@ -2001,7 +2077,7 @@ def main(argv: list[str] | None = None) -> int:
             f"{'' if len(drift) == 1 else 's'})",
             file=sys.stderr,
         )
-        return 0
+        return refresh_done(entries)
 
     reference = args.related_to or args.neighbors
     if reference:
@@ -2038,7 +2114,9 @@ def main(argv: list[str] | None = None) -> int:
         )
         hops = None
 
-    if args.format == "tsv":
+    if args.format == "category-review":
+        print(json.dumps(category_review(ents), ensure_ascii=False))
+    elif args.format == "tsv":
         sys.stdout.write(format_tsv(ents, include_hops=hops))
     elif args.format == "json":
         sys.stdout.write(format_json(ents, hops=hops))
