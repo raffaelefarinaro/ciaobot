@@ -171,7 +171,7 @@ describe('ItemPeekHost and the Back button', () => {
     opener.focus()
     const tasks = useTaskStore()
     tasks.schedules = [{
-      schedule_id: 'sched-test', workspace: 'personal', title: 'Routine',
+      schedule_id: 'sched-test', workspace: 'personal', title: 'Routine', revision: 'r1',
       frequency: 'daily', daily_time_utc: '09:00', timezone_name: 'UTC',
       prompt: 'Prompt', enabled: true, days_of_week: [], chat_id: 0,
     } as never]
@@ -184,7 +184,8 @@ describe('ItemPeekHost and the Back button', () => {
     await settle()
     const dialog = document.querySelector<HTMLElement>('[role="dialog"][aria-label="Automation"]')!
     expect(dialog).toBeTruthy()
-    await vi.waitFor(() => expect(dialog.querySelector('[aria-label="Edit schedule"]')).not.toBeNull())
+    await vi.dynamicImportSettled()
+    expect(dialog.querySelector('[aria-label="Edit schedule"]')).not.toBeNull()
     const edit = dialog.querySelector<HTMLButtonElement>('[aria-label="Edit schedule"]')!
     edit.click()
     await nextTick()

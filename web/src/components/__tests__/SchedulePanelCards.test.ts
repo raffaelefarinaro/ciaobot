@@ -10,6 +10,7 @@ import { api } from '../../lib/api'
 import { useTaskStore } from '../../stores/tasks'
 import { useProjectStore } from '../../stores/projects'
 import { useWebhookStore } from '../../stores/webhooks'
+import SwipeRow from '../SwipeRow.vue'
 
 const confirmMock = vi.fn(async (_message: string) => true)
 vi.mock('../../lib/confirm', () => ({ askConfirm: (message: string) => confirmMock(message), pendingConfirm: { value: null } }))
@@ -818,14 +819,14 @@ describe('SchedulePanel property cards', () => {
     expect(card(wrapper, 'Model').text()).not.toContain('override')
   })
 
-  it('says Stop rather than Disable for an interval entry', async () => {
+  it('uses Pause for an interval entry without a loop owner', async () => {
     const wrapper = await mountPanel(makeSchedule({
       frequency: 'interval',
       interval_minutes: 10,
       web_chat_id: 'chat-1',
       web_project_id: null,
     }))
-    expect(wrapper.text()).toContain('Stop')
+    expect(wrapper.text()).toContain('Pause')
     expect(wrapper.text()).not.toContain('Disable')
   })
 
@@ -893,7 +894,7 @@ describe('SchedulePanel property cards', () => {
   })
 
   it('keeps Delete out of the header and behind the actions menu', async () => {
-    const wrapper = await mountPanel()
+    const wrapper = await mountPanel(makeSchedule({ revision: 'r1' }))
     const store = useTaskStore()
     const push = vi.spyOn(wrapper.vm.$router, 'push')
     store.deleteSchedule = vi.fn(async () => {})
@@ -908,13 +909,22 @@ describe('SchedulePanel property cards', () => {
     del!.click()
     await flushPromises()
 
-    expect(confirmMock).toHaveBeenCalledWith('Delete this automation? It will stop running.')
-    expect(store.deleteSchedule).toHaveBeenCalledWith('sched-1', null)
+    expect(confirmMock).not.toHaveBeenCalled()
+    expect(store.deleteSchedule).not.toHaveBeenCalled()
     expect(push).toHaveBeenCalledWith('/schedules')
+    expect(wrapper.find('.automation-row').exists()).toBe(false)
+    const projects = useProjectStore()
+    const toast = projects.toasts[0]
+    expect(toast.undo?.duration).toBe(8000)
+    toast.onAction?.()
+    projects.dismissToast(toast.id)
+    await flushPromises()
+    expect(store.deleteSchedule).not.toHaveBeenCalled()
+    expect(wrapper.get('.automation-row').attributes('href')).toBe('/schedules/sched-1')
   })
 
   it('deletes a clean peek and closes it without routing away', async () => {
-    const wrapper = await mountPanel(makeSchedule(), true)
+    const wrapper = await mountPanel(makeSchedule({ revision: 'r1' }), true)
     const store = useTaskStore()
     store.deleteSchedule = vi.fn(async () => {})
     const push = vi.spyOn(wrapper.vm.$router, 'push')
@@ -924,25 +934,30 @@ describe('SchedulePanel property cards', () => {
       .find(button => button.textContent?.includes('Delete'))!
     del.click()
     await flushPromises()
-    expect(store.deleteSchedule).toHaveBeenCalledWith('sched-1', null)
+    expect(store.deleteSchedule).not.toHaveBeenCalled()
+    const projects = useProjectStore()
+    projects.dismissToast(projects.toasts[0].id)
+    await flushPromises()
+    expect(store.deleteSchedule).toHaveBeenCalledWith('sched-1', 'r1')
     expect(wrapper.emitted('close')).toHaveLength(1)
     expect(push).not.toHaveBeenCalled()
   })
 
   it('does not delete a dirty peek when discard is refused', async () => {
-    const wrapper = await mountPanel(makeSchedule(), true)
+    const wrapper = await mountPanel(makeSchedule({ revision: 'r1' }), true)
     const store = useTaskStore()
     store.deleteSchedule = vi.fn(async () => {})
     const push = vi.spyOn(wrapper.vm.$router, 'push')
     await card(wrapper, 'When').find('.card-edit').trigger('click')
     await card(wrapper, 'When').find('input[type="time"]').setValue('10:00')
-    confirmMock.mockResolvedValueOnce(true).mockResolvedValueOnce(false)
+    confirmMock.mockResolvedValueOnce(false)
     await wrapper.get('button[aria-label="More automation actions"]').trigger('click')
     await flushPromises()
     Array.from(document.body.querySelectorAll<HTMLButtonElement>('.item-header-menu button'))
       .find(button => button.textContent?.includes('Delete'))!.click()
     await flushPromises()
     expect(confirmMock).toHaveBeenCalledWith('Discard your unsaved changes?')
+    expect(useProjectStore().toasts).toHaveLength(0)
     expect(store.deleteSchedule).not.toHaveBeenCalled()
     expect(wrapper.emitted('close')).toBeUndefined()
     expect(card(wrapper, 'When').find<HTMLInputElement>('input[type="time"]').element.value).toBe('10:00')
@@ -950,7 +965,7 @@ describe('SchedulePanel property cards', () => {
   })
 
   it('deletes a dirty peek only after discard is accepted', async () => {
-    const wrapper = await mountPanel(makeSchedule(), true)
+    const wrapper = await mountPanel(makeSchedule({ revision: 'r1' }), true)
     const store = useTaskStore()
     store.deleteSchedule = vi.fn(async () => {})
     const push = vi.spyOn(wrapper.vm.$router, 'push')
@@ -962,25 +977,30 @@ describe('SchedulePanel property cards', () => {
       .find(button => button.textContent?.includes('Delete'))!.click()
     await flushPromises()
     expect(confirmMock).toHaveBeenCalledWith('Discard your unsaved changes?')
+    expect(store.deleteSchedule).not.toHaveBeenCalled()
+    const projects = useProjectStore()
+    projects.dismissToast(projects.toasts[0].id)
+    await flushPromises()
     expect(store.deleteSchedule).toHaveBeenCalledOnce()
     expect(wrapper.emitted('close')).toHaveLength(1)
     expect(push).not.toHaveBeenCalled()
   })
 
-  it('keeps a peek open while its deletion is in flight', async () => {
-    const wrapper = await mountPanel(makeSchedule(), true)
-    let finish!: () => void
-    useTaskStore().deleteSchedule = vi.fn(() => new Promise<void>(resolve => { finish = resolve }))
-    await wrapper.get('button[aria-label="More automation actions"]').trigger('click')
+  it('undoes a detail pause against the saved revision', async () => {
+    const wrapper = await mountPanel(makeSchedule({ revision: 'r1' }))
+    const store = useTaskStore()
+    const saved = makeSchedule({ revision: 'r2', enabled: false })
+    vi.mocked(store.updateSchedule).mockImplementationOnce(async () => {
+      store.schedules = [saved]
+      return saved
+    })
+    await wrapper.get('button.desktop-only').trigger('click')
     await flushPromises()
-    Array.from(document.body.querySelectorAll<HTMLButtonElement>('.item-header-menu button'))
-      .find(button => button.textContent?.includes('Delete'))!.click()
+    expect(store.updateSchedule).toHaveBeenCalledWith('sched-1', { enabled: false, revision: 'r1' })
+    expect(wrapper.get('button.desktop-only').text()).toBe('Resume')
+    useProjectStore().toasts[0].onAction?.()
     await flushPromises()
-    expect(await (wrapper.vm as unknown as { requestClose(): Promise<boolean> }).requestClose()).toBe(false)
-    expect(wrapper.emitted('close')).toBeUndefined()
-    finish()
-    await flushPromises()
-    expect(wrapper.emitted('close')).toHaveLength(1)
+    expect(store.updateSchedule).toHaveBeenLastCalledWith('sched-1', { enabled: true, revision: 'r2' })
   })
 
   it('keeps a dirty peek on a stale delete and retries only after review', async () => {
@@ -989,9 +1009,7 @@ describe('SchedulePanel property cards', () => {
     const push = vi.spyOn(wrapper.vm.$router, 'push')
     let confirmDelete!: (answer: boolean) => void
     confirmMock.mockImplementationOnce(() => new Promise(resolve => { confirmDelete = resolve }))
-    store.deleteSchedule = vi.fn()
-      .mockRejectedValueOnce(Object.assign(new Error('changed'), { status: 409 }))
-      .mockResolvedValueOnce(undefined)
+    store.deleteSchedule = vi.fn(async () => {})
     await card(wrapper, 'When').find('.card-edit').trigger('click')
     await card(wrapper, 'When').find('input[type="time"]').setValue('10:00')
     await wrapper.get('button[aria-label="More automation actions"]').trigger('click')
@@ -1002,8 +1020,9 @@ describe('SchedulePanel property cards', () => {
     store.schedules = [makeSchedule({ revision: 'r2', daily_time_utc: '11:00' })]
     confirmDelete(true)
     await flushPromises()
-    expect(store.deleteSchedule).toHaveBeenCalledWith('sched-1', 'r1')
-    expect(wrapper.text()).toContain('changed')
+    expect(store.deleteSchedule).not.toHaveBeenCalled()
+    const projects = useProjectStore()
+    expect(projects.toasts[0].body).toContain('changed')
     expect(card(wrapper, 'When').find<HTMLInputElement>('input[type="time"]').element.value).toBe('10:00')
     expect(wrapper.emitted('close')).toBeUndefined()
     expect(push).not.toHaveBeenCalled()
@@ -1011,6 +1030,8 @@ describe('SchedulePanel property cards', () => {
     await flushPromises()
     Array.from(document.body.querySelectorAll<HTMLButtonElement>('.item-header-menu button'))
       .find(button => button.textContent?.includes('Delete'))!.click()
+    await flushPromises()
+    projects.dismissToast(projects.toasts[1].id)
     await flushPromises()
     expect(store.deleteSchedule).toHaveBeenLastCalledWith('sched-1', 'r2')
     expect(wrapper.emitted('close')).toHaveLength(1)
@@ -1182,6 +1203,69 @@ describe('SchedulePanel Automations pages', () => {
 
   const rowTitles = (section: ReturnType<VueWrapper['get']>) =>
     section.findAll('.automation-row .list-row-title').map(t => t.text())
+
+  it('resumes from the list, keeps actions outside the link and refuses stale Undo', async () => {
+    const row = makeSchedule({ revision: 'r1', enabled: false })
+    const { wrapper, router } = await mountPage([row])
+    const store = useTaskStore()
+    store.updateSchedule = vi.fn(async () => {
+      const saved = { ...row, revision: 'r2', enabled: true }
+      store.schedules = [saved]
+      return saved
+    })
+    const swipe = wrapper.getComponent(SwipeRow)
+    expect(swipe.props('rightLabel')).toBe('Resume')
+    expect(swipe.find('a button').exists()).toBe(false)
+    expect(wrapper.find('[aria-label="Search automations"]').exists()).toBe(true)
+    swipe.vm.$emit('right')
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/schedules')
+    expect(store.updateSchedule).toHaveBeenCalledWith('sched-1', { revision: 'r1', enabled: true })
+    store.schedules = [{ ...row, revision: 'r3', enabled: true }]
+    const projects = useProjectStore()
+    projects.toasts[0].onAction?.()
+    await flushPromises()
+    expect(store.updateSchedule).toHaveBeenCalledOnce()
+    expect(projects.toasts.at(-1)?.variant).toBe('error')
+  })
+
+  it.each(['workspace', 'conflict'])('restores pending rows after a %s failure', async reason => {
+    const row = makeSchedule({ revision: 'r1' })
+    const { wrapper } = await mountPage([row])
+    const projects = useProjectStore()
+    const store = useTaskStore()
+    store.deleteSchedule = vi.fn().mockRejectedValue(Object.assign(new Error('changed'), { status: 409 }))
+    wrapper.getComponent(SwipeRow).vm.$emit('left')
+    store.schedules = [{ ...row }]
+    await flushPromises()
+    expect(wrapper.find('.automation-row').exists()).toBe(false)
+    expect(store.deleteSchedule).not.toHaveBeenCalled()
+    if (reason === 'workspace') projects.activeWorkspace = 'personal'
+    projects.dismissToast(projects.toasts[0].id)
+    await flushPromises()
+    if (reason === 'workspace') expect(store.deleteSchedule).not.toHaveBeenCalled()
+    else expect(store.deleteSchedule).toHaveBeenCalledWith('sched-1', 'r1')
+    projects.activeWorkspace = 'work'
+    await flushPromises()
+    expect(wrapper.find('.automation-row').exists()).toBe(true)
+    expect(store.updatingSchedules.size).toBe(0)
+    expect(projects.toasts[0].variant).toBe('error')
+  })
+
+  it('never offers system deletion or unguarded writes', async () => {
+    const { wrapper } = await mountPage([
+      makeSchedule({ scope: 'system', editable: false, revision: 'r1' }),
+      makeSchedule({ schedule_id: 'legacy' }),
+    ])
+    const [system, legacy] = wrapper.findAllComponents(SwipeRow)
+    expect(system.props('leftLabel')).toBe('')
+    expect(system.props('disabled')).toBe(false)
+    expect(legacy.props('disabled')).toBe(true)
+    system.vm.$emit('left')
+    legacy.vm.$emit('left')
+    await flushPromises()
+    expect(useProjectStore().toasts).toHaveLength(0)
+  })
 
   it('lists system routines first, then the user\'s by next run with one-offs among them and paused ones last; loops elsewhere', async () => {
     useProjectStore().chats = [{ chat_id: 'chat-a', title: 'Build chat' }] as never

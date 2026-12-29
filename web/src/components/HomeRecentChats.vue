@@ -7,7 +7,10 @@
       <SkeletonLoader :label="t('Loading chats')" variant="custom">
         <section class="home-lane">
           <div class="home-lane-body">
-            <div class="home-tier-label"><span class="sk-line sk-line--sub" style="width: 64px"></span></div>
+            <div class="home-tier-label">
+              <span class="sk-line sk-line--sub" style="width: 64px"></span>
+              <span class="home-list-search sk-line" style="width: 16px; height: 16px"></span>
+            </div>
             <ListRow
               v-for="n in 3"
               :key="n"
@@ -74,7 +77,7 @@
 
           <template v-for="entry in tierEntries(lane)" :key="entry.key">
             <slot v-if="entry.key === 'working' && isActiveLane(lane)" />
-            <ArchiveSuggestion v-if="entry.key === 'quiet' && isActiveLane(lane)"
+            <ArchiveSuggestion v-if="entry.key === 'quiet' && isActiveLane(lane) && entry.chats.some(chat => chat.archive_eligible)"
               :key="lane.key" :chats="entry.chats" />
             <EmptyChatSuggestion v-if="entry.key === 'quiet' && isActiveLane(lane) && entry.chats.some(mayBeEmpty)"
               :key="`empty:${lane.key}`" :chats="entry.chats" />
@@ -89,11 +92,12 @@
                   class="recent-toggle" :aria-expanded="showAll" @click="showAll = !showAll">
                   {{ showAll ? t('Show less') : t('Show more') }}
                 </button>
+                <ListSearch v-if="entry.key === searchTier && isActiveLane(lane)" class="home-list-search" scope="chats" />
               </div>
               <HomeStalledChats v-if="entry.key === 'needsYou' && isActiveLane(lane) && entry.chats.some(chat => store.chatStalled(chat.chat_id))" :chats="entry.chats" />
               <div v-for="chat in entry.key === 'quiet' && isActiveLane(lane) && !showAll
                 ? entry.chats.slice(0, RECENT_LIMIT) : entry.chats" :key="chat.chat_id" class="chat-line">
-                <div class="home-chat-row">
+                <HomeChatActions :chat="chat" :working="store.chatIsRunning(chat.chat_id)" @act="runRowAction">
                   <ListRow
                     class="home-chat-item"
                     :class="[`home-chat-item--${entry.key}`, { remote: chat.local === false }]"
@@ -169,8 +173,7 @@
                       <span class="list-row-when home-chat-time">{{ relativeActivity(chat) }}</span>
                     </template>
                   </ListRow>
-                  <HomeChatActions v-if="chat.local !== false" :chat="chat" :working="entry.key === 'working'" @act="runRowAction" />
-                </div>
+                </HomeChatActions>
                 <div v-if="entry.key === 'needsYou' && isActiveLane(lane) && chat.local !== false && !rowReview(chat)"
                   class="home-answer" @vue:before-unmount="rowReview(chat) && returnAnswerFocus($event)">
                   <HomeAnswer :chat-id="chat.chat_id" />
@@ -242,10 +245,11 @@ import CodeMark from './CodeMark.vue'
 import ChatSignals from './ChatSignals.vue'
 import HomeChatActions from './HomeChatActions.vue'
 import ListRow from './ListRow.vue'
+import ListSearch from './ListSearch.vue'
 import SkeletonLoader from './SkeletonLoader.vue'
 import { roamFocus } from '../lib/listRoaming'
 import TaskGlyph from './TaskGlyph.vue'
-import ArchiveSuggestion from './ArchiveSuggestion.vue'
+const ArchiveSuggestion = defineAsyncComponent(() => import('./ArchiveSuggestion.vue'))
 
 type NewWorkspaceChatAction = { workspace: string; projectId: string; isCreating: boolean }
 const HomeStalledChats = defineAsyncComponent(() => import('./HomeStalledChats.vue'))
@@ -368,6 +372,11 @@ const lanes = computed<HomeLane[]>(() => {
     result.push(makeLane('unknown', '', '—', DEFAULT_WORKSPACE_COLOR, unknown, null))
   }
   return result
+})
+
+const searchTier = computed(() => {
+  const lane = lanes.value.find(isActiveLane)
+  return lane && tierEntries(lane).find(entry => entry.chats.length)?.key
 })
 
 function makeLane(
@@ -641,11 +650,15 @@ function onArrow(key: string): boolean {
 
 // Marking read, marking unread and archiving all take the row out of its place.
 // From the keyboard, hand focus to the next row so a list can be worked through.
-async function runRowAction(event: MouseEvent, run: () => Promise<unknown>): Promise<void> {
-  const row = (event.currentTarget as HTMLElement).closest('.home-chat-row')?.querySelector<HTMLElement>('.home-chat-item')
+async function runRowAction(host: HTMLElement | null, run: () => Promise<unknown>): Promise<void> {
+  if (!host) {
+    await run()
+    return
+  }
+  const row = host.querySelector<HTMLElement>('.home-chat-item')
   const rows = focusableLanes().flat()
   const at = row ? rows.indexOf(row) : -1
-  const neighbours = event.detail === 0 && at >= 0 ? [...rows.slice(at + 1), ...rows.slice(0, at).reverse()] : []
+  const neighbours = at >= 0 ? [...rows.slice(at + 1), ...rows.slice(0, at).reverse()] : []
   await run()
   await nextTick()
   if (row?.isConnected || (document.activeElement && document.activeElement !== document.body)) return
@@ -705,6 +718,11 @@ defineExpose({ onArrow })
   container-type: inline-size;
 }
 
+.home-list-search {
+  margin-inline-start: auto;
+}
+.home-recent--loading .home-tier-label { min-height: var(--touch); }
+.recent-toggle + .home-list-search { margin-inline-start: 0; }
 .home-lanes {
   display: grid;
   /* One lane at a time: the grid holds the selected workspace only, so a
@@ -919,6 +937,7 @@ defineExpose({ onArrow })
 /* The label also carries the top rule of the row list. */
 .home-tier-label {
   display: flex;
+  align-items: center;
   gap: var(--space-2);
   padding-bottom: var(--space-1);
   border-bottom: 1px solid var(--border);
@@ -947,17 +966,6 @@ defineExpose({ onArrow })
   padding-inline: var(--space-3);
   border-bottom-color: transparent;
   border-radius: var(--radius);
-}
-/* Quick actions take the place of the time while the row is hovered or holds
-   keyboard focus. The end column always keeps their width, so nothing moves. */
-.home-chat-row { position: relative; min-width: 0; }
-.home-chat-row:has(:focus-visible) :deep(.home-chat-actions) { visibility: visible; opacity: 1; pointer-events: auto; }
-.home-chat-row:has(:focus-visible) .home-chat-item :deep(.list-row-end) { visibility: hidden; }
-@media (hover: hover) {
-  .home-chat-row .home-chat-item :deep(.list-row-end) { min-width: 68px; }
-  .home-chat-row:hover :deep(.home-chat-actions) { visibility: visible; opacity: 1; pointer-events: auto; }
-  .home-chat-row:hover .home-chat-item:not(:disabled) :deep(.list-row-end) { visibility: hidden; }
-  .home-chat-row:hover .home-chat-item:not(:disabled):not(:active) { background: var(--row-highlight, var(--bg3)); }
 }
 @media (hover: hover) {
   .home-chat-item:hover:not(:disabled):not(:active) {

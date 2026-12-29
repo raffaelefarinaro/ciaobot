@@ -135,6 +135,8 @@ export const useTaskStore = defineStore('tasks', () => {
   let activeScheduleRead: { promise: Promise<void>; supersede: () => void } | null = null
   const scheduleUpdateOwners = new Map<string, symbol>()
   const updatingSchedules = ref<Set<string>>(new Set())
+  // Keep the latest server snapshot during the Undo window, even through refreshes.
+  const pendingScheduleDeletes = ref(new Set<string>())
 
   function reserveScheduleUpdate(id: string): symbol | null {
     if (scheduleUpdateOwners.has(id)) return null
@@ -372,12 +374,13 @@ export const useTaskStore = defineStore('tasks', () => {
       await refetchOnScheduleConflict(error)
       throw error
     }
+    scheduleUpdateVersion++
     schedules.value = schedules.value.filter(s => s.schedule_id !== scheduleId)
   }
 
   return {
     schedules, schedulesByChat, status, models, loading, modelLoading, modelError, modelResult, modelStale, uncertainModelProviders, modelCatalogUncertain, modelEmpty, modelTransition, modelWorkspaceEligible, updatingSchedules,
-    scheduleLoading, scheduleLoadError, schedulesLoaded, scheduleEventVersion,
+    scheduleLoading, scheduleLoadError, schedulesLoaded, scheduleEventVersion, pendingScheduleDeletes,
     fetchSchedules, fetchStatus, fetchModels, fetchAll,
     markModelCatalogUncertain, clearModelCatalogUncertainty,
     createSchedule, createScheduleDraft, runScheduleNow, updateSchedule, reserveScheduleUpdate, releaseScheduleUpdate, deleteSchedule, updateStatus,

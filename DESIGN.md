@@ -262,13 +262,25 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
   Keep the picker modal, its search focused and the filter intact when the pane
   resizes. Escape closes it even with a query. Return focus to the visible
   Add button after saving or dismissing the picker.
-  The Artifacts library has its own grid/list preference and separates archived work.
-  Keep the last change summary and failed refresh warning together in either
-  view. Project pages open the library with their project filter selected.
+  Artifacts, Home chats and automations share a flat list, with the same
+  rounded hover fill, keyboard focus and stable time column. Keep archived
+  artifacts separate, and show the last change summary with any failed refresh
+  warning. Project pages open the library with their project filter selected.
+- Reuse the sidebar search dialog for Chats, Artifacts and Automations. Start
+  in the invoking section, retain the query when switching sections and
+  restrict results to the active workspace. Opening a result never runs it.
+- Swipe right to toggle read status, Home pin or schedule pause. Swipe left
+  to archive a chat or artifact, or delete a removable automation. Leave edge
+  navigation and vertical scrolling alone. Provide the same actions without
+  a gesture. Use the existing toast for eight seconds of **Undo**. Ordinary
+  archive and automation deletion hide the row immediately and defer the
+  request until dismissal or timeout. Keep task decisions, running-chat
+  safeguards and permanent artifact deletion separate.
 - Label the timestamp **Last updated** and link the folder badge to the
   project when one is assigned. **Create artifact** in chat saves a copy,
   replaces the pin in that conversation and leaves the source file intact.
-  Reopen in the source chat when available. Keep existing dedicated chats.
+  Open saved artifacts directly in preview. Only an explicit chat action
+  resolves the source or dedicated conversation or starts one if needed.
   Lead managed previews with the artifact title, hide the storage directory,
   and group **Preview** and **Code** beside **Manage**. Ordinary files retain
   their names and paths. Use the full-screen viewer on narrow screens.
@@ -394,7 +406,7 @@ With Spoken replies enabled in voice mode, automatically read the main assistant
 - Keep Home's drop hint visible as a file drag moves among composer controls. Clear it when the drag leaves or ends, without clearing the draft.
 - Grow the mint fill from left to right behind each stationary attachment label, with the percentage on the right. Use an hourglass for indeterminate processing and a check only for confirmed attachments. Keep the fill still under reduced motion. Update the same image chip in place through confirmation, preserving focus, thumbnail and the prompt's `Image N` label, including in progress announcements. Number images in selection order, skipping documents and compacting after removal or refusal.
 - Highlight the whole chat row on hover in Home and the sidebar, keeping selection distinct. The collapsed rail uses matching rounded 44px square targets with no overlap.
-- Home chat rows use the full column, share the same padded rounded hover fill across every tier, and keep their title on the same left edge as the tier labels and other tiers. Let the fill use the page gutter while keeping it clear of the dividers and the title and time stationary on hover and keyboard focus. Pin a chat through **Pinned → Add → Chat**. On hover or keyboard focus, **Mark read** or **Mark unread** and **Archive** replace the time without moving anything; Tab reaches them from the row, arrows continue to the next chat, and a keyboard action hands focus to the next row. Archive keeps its confirmation and is left out while the agent is working. Touch keeps the time.
+- Home chat rows use the full column, share the same padded rounded hover fill across every tier, and keep their title on the same left edge as the tier labels and other tiers. Let the fill use the page gutter while keeping it clear of the dividers and the title and time stationary on hover and keyboard focus. Pin a chat through **Pinned → Add → Chat**. On hover or keyboard focus, **Mark read** or **Mark unread** and **Archive** replace the time without moving anything; Tab reaches them from the row, arrows continue to the next chat, and a keyboard action hands focus to the next row. Omit Archive while the agent is working. Touch keeps the time and offers the actions in the ⋯ menu.
 - In Home’s **Needs you**, a single suggested command or macOS privacy request has one target: the chat row. Show **Review command →** or **Review Microphone →** on the right, below the project in narrow panes. Opening the row only reveals the request in chat.
 - Home and Quick Entry start uploading copies when attached. Keep the draft editable during upload, insert numbered image references at the caret and renumber them on removal. Send waits for the current uploads and reuses their references.
 - Home keeps its unsent prompt and staged files for the current app session, scoped to their workspace, when navigating to another chat and back.
@@ -412,7 +424,7 @@ With Spoken replies enabled in voice mode, automatically read the main assistant
 - Scrolling through the transcript or choosing **Show more** keeps the reader's place without opening Activity. When a turn ends, keep an explicitly opened Working trace open as Activity while the reader is away from the end of the transcript or the trace. Returning to the bottom collapses it. Respect an explicit close, and keep each disclosure with its turn when older history loads.
 - Clicking or tapping the open chat title shows up to five other active chats recently opened in the same workspace on this browser. Rows show the project and the shared live chat status glyphs. Keep title-rail swipe, arrow navigation and double-click rename available. Option/Alt+R (Command+R in the Mac app) opens it from anywhere in the chat with the first row focused, including from the composer except for the Option default on Apple; Up/Down move with wrap, Home/End jump, Enter opens, Esc returns to the title, and the chord again steps to the next row.
 - Lead the sidebar chat menu and the narrow chat header’s ⋯ menu with **Pin to Home** or **Unpin from Home** for chats available in Home’s picker. Update Pinned immediately, keep the draft and current page, and return focus to the menu trigger.
-- The phone chat header’s ⋯ menu carries the sidebar’s conversation actions for the open chat alongside Chat details, Notifications and Back. Move lists projects in the same workspace; Archive and Delete retain their confirmations.
+- The phone chat header’s ⋯ menu carries the sidebar’s conversation actions for the open chat alongside Chat details, Notifications and Back. Move lists projects in the same workspace. Archive offers Undo; Delete requires confirmation.
 - Chat details shows context occupancy from the provider’s percentage or used and available token counts. Label earlier readings and clear them after compaction. Explain missing readings. Context opens a dialog with the window size, compaction guidance and Always loaded instructions. Compact is a separate bordered action.
 - In desktop chat panes under 386px, keep Close and the title rail. Show up to two left-aligned lines between Close and ⋯, which holds Chat details and Archive. Opening the title reveals the full name and project above recent chats.
 - In chat, keep Model, active Loop, Attach, running work, Dictate and Start voice mode or Send on one row while they fit. Shrink Model and Loop before wrapping, collapse them to icons with full tooltips and accessible names when labels no longer fit, and keep every touch target at least 44px. Only wrap when even the icon row no longer fits (very narrow phones and narrow splits).

@@ -1621,7 +1621,10 @@ describe('ProjectSidebar accessible context menus', () => {
       await flushPromises()
       Array.from(document.body.querySelectorAll<HTMLButtonElement>('[data-reka-menu-content] button'))
         .find(button => button.textContent?.trim() === 'Rename')!.click()
-      await vi.waitFor(() => expect(wrapper.find('.edit-input ~ .field-mic button').exists()).toBe(true))
+      // FieldMicrophone is a lazy component; wait for its module, including on a cold build.
+      await flushPromises()
+      await vi.dynamicImportSettled()
+      expect(wrapper.find('.edit-input ~ .field-mic button').exists()).toBe(true)
       const input = wrapper.get<HTMLInputElement>('.edit-input')
       input.element.focus()
       input.element.select()

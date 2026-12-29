@@ -2,6 +2,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { useEventListener, useNow, useStorage } from '@vueuse/core'
 import { formatLocale, t } from '../i18n'
+import { useArchiveChat } from '../composables/useArchiveChat'
 import { CHAT_DRAFTS_STORAGE_KEY, chatDraftIds } from '../lib/chatDrafts'
 import type { ChatInfo } from '../lib/types'
 import { useHomePinOrderStore } from '../stores/homePinOrder'
@@ -10,6 +11,7 @@ import AppIcon from './AppIcon.vue'
 
 const props = defineProps<{ chat?: ChatInfo; chats?: ChatInfo[] }>()
 const store = useProjectStore()
+const { archiveChatWithTaskCheck } = useArchiveChat()
 const pins = useHomePinOrderStore()
 const workspace = store.activeWorkspace
 const day = 86_400_000
@@ -102,6 +104,16 @@ async function confirm() {
         continue
       }
       try {
+        if (props.chat) {
+          // The optimistic flag is ours. All other eligibility checks still
+          // apply when the undo window closes, including drafts in other tabs.
+          await archiveChatWithTaskCheck(current, {
+            archive_if_unchanged: last_activity_at,
+            eligible: latest => latest.last_activity_at === last_activity_at
+              && !!eligible({ ...latest, archived: false }, chatDraftIds(), Date.now()),
+          })
+          return
+        }
         await store.archiveChat(chat_id, { archive_if_unchanged: last_activity_at })
       } catch {
         // The store rolls back just this row and reports the failure.

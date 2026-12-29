@@ -237,11 +237,11 @@
       <!-- 'chat-selected' is a misnomer here: it is the event ChatLayout already
            maps to collapsing the mobile drawer. -->
       <NotificationBell class="sidebar-rail-bell" @navigate="emit('chat-selected')" />
-      <button type="button" class="sidebar-search-rail touch-hit" :aria-label="t('Search chats')" :title="t('Search chats')" @click="chatSearchOpen = true">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 5 5" /></svg>
-      </button>
+      <ListSearch class="sidebar-search-rail touch-hit" scope="chats" sidebar />
     </div>
-    <ChatSearchDialog v-if="chatSearchMounted" :open="chatSearchOpen" :workspace="store.activeWorkspace" :ask-busy="chatSearchAsking" :ask-error="chatSearchError" @close="chatSearchOpen = false" @select="openSearchedChat" @ask="askAboutSearch" />
+    <ChatSearchDialog v-if="chatSearchMounted" :open="chatSearchOpen" :initial-scope="searchScope" :workspace="store.activeWorkspace"
+      :is-archiving="store.isArchiving" :ask-busy="chatSearchAsking" :ask-error="chatSearchError"
+      @close="chatSearchOpen = false" @select="openSearchedChat" @navigate="openSearchResult" @ask="askAboutSearch" />
 
     <div v-if="!collapsed" ref="contextListEl" class="sidebar-context">
     <!-- Automations: the create action on the group label (as New sits on
@@ -451,15 +451,7 @@
         <!-- Project list -->
         <div class="sidebar-label-row project-list-heading">
           <h2 class="sidebar-list-label">{{ t('Projects') }}</h2>
-          <button
-            type="button"
-            class="sidebar-label-icon sidebar-search-item"
-            :aria-label="t('Search chats')"
-            :title="t('Search chats')"
-            @click="chatSearchOpen = true"
-          >
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 5 5" /></svg>
-          </button>
+          <ListSearch class="sidebar-label-icon sidebar-search-item" scope="chats" sidebar />
           <button
             type="button"
             class="sidebar-label-icon"
@@ -784,7 +776,7 @@
                         <button @click="setRetry(chatMenu!)">{{ t('Schedule literal rerun…') }}</button>
                       </DropdownMenuItem>
                       <DropdownMenuItem v-if="chatMenuChat && !chatMenuChat.archived" as-child>
-                        <button @click="doMarkUnread(chatMenu!)">{{ t('Mark unread') }}</button>
+                        <button @click="doToggleRead(chatMenuChat)">{{ store.chatUnread(chatMenuChat.chat_id) ? t('Mark read') : t('Mark unread') }}</button>
                       </DropdownMenuItem>
                       <DropdownMenuItem as-child>
                         <button @click="doArchiveChat(chatMenu!)">
@@ -944,6 +936,9 @@ import {
   DropdownMenuTrigger,
 } from 'reka-ui'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
+import { useEventBus } from '@vueuse/core'
+import { openListSearch, type SearchScope } from '../lib/listSearch'
+import ListSearch from './ListSearch.vue'
 import { useProjectStore } from '../stores/projects'
 import { useHistoryNav } from '../composables/useHistoryNav'
 import { errorMessage } from '../lib/errorMessage'
@@ -1022,11 +1017,24 @@ function canOpenChatBeside(chat: { chat_id: string; local?: boolean }): boolean 
 const store = useProjectStore()
 const chatActions = useChatActions()
 const chatSearchOpen = ref(false)
+const searchScope = ref<SearchScope>('chats')
+useEventBus(openListSearch).on(scope => {
+  searchScope.value = scope
+  chatSearchOpen.value = true
+})
+function openSearchResult(path: string) {
+  chatSearchOpen.value = false
+  void router.push(path)
+  emit('chat-selected')
+}
 const chatSearchMounted = ref(false)
 watch(chatSearchOpen, open => { if (open) chatSearchMounted.value = true }, { flush: 'sync' })
 const chatSearchAsking = ref(false)
 const chatSearchError = ref('')
-watch(chatSearchOpen, () => { chatSearchError.value = '' })
+watch(chatSearchOpen, open => {
+  chatSearchError.value = ''
+  if (!open) searchScope.value = 'chats'
+})
 async function askAboutSearch(query: string, workspace: string) {
   if (chatSearchAsking.value || workspace !== store.activeWorkspace) return
   chatSearchError.value = ''
@@ -1073,10 +1081,11 @@ async function askAboutSearch(query: string, workspace: string) {
 }
 async function openSearchedChat(chatId: string) {
   chatSearchOpen.value = false
+  if (store.isArchiving(chatId)) return
   await store.openChatFromDeepLink(chatId)
   emit('chat-selected')
 }
-const { archiveChatWithTaskCheck } = useArchiveChat()
+const { archiveChatWithTaskCheck, toggleReadWithUndo } = useArchiveChat()
 const taskStore = useTaskStore()
 const housekeeping = useHousekeepingStore()
 const fileViewer = useFileViewerStore()
@@ -2036,9 +2045,9 @@ async function copyChatId(chatId: string) {
   await chatActions.copyChatId(chatId)
 }
 
-async function doMarkUnread(chatId: string) {
+async function doToggleRead(chat: ChatInfo) {
   closeChatMenus()
-  await store.markUnread(chatId)
+  await toggleReadWithUndo(chat)
 }
 
 // Both optimistic archives and socket events set archived. Moving, deleting
@@ -2063,8 +2072,6 @@ function leaveChatRow(element: Element, done: () => void) {
 
 async function doArchiveChat(chatId: string) {
   closeChatMenus()
-  // This path never asked for confirmation, unlike the chat header's archive
-  // button, so archiving from the sidebar menu was a single misclick.
   const chat = store.chats.find(c => c.chat_id === chatId)
   if (!chat) return
   try {
