@@ -6,7 +6,7 @@ import ChatVoiceText from '../ChatVoiceText.vue'
 beforeEach(() => { vi.useFakeTimers() })
 afterEach(() => { vi.useRealTimers() })
 
-const mac = { manual: true, turns: false, holding: false, handsFree: false, preparing: false, finishing: false, idle: false }
+const mac = { turns: false, holding: false, preparing: false, finishing: false, idle: false }
 const base = { phase: 'listening' as const, caption: '', muted: false, levels: { mic: [], output: [] } }
 
 it('times a manual turn from recording until Send, and restarts for the next one', async () => {
@@ -30,9 +30,4 @@ it('times a manual turn from recording until Send, and restarts for the next one
   expect(pill().attributes('data-elapsed')).toBe('0:00')
   wrapper.unmount()
   expect(vi.getTimerCount()).toBe(0)
-})
-
-it('shows no timer in hands-free voice', () => {
-  const wrapper = mount(ChatVoiceText, { props: { ...base, mac: { ...mac, manual: false, recordingSince: 0 } } })
-  expect(wrapper.find('.recording-pill').exists()).toBe(false)
 })

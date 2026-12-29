@@ -121,13 +121,13 @@ async function dropWhileListening() {
   await wrapper.get('[aria-label="Start voice mode"]').trigger('click')
   await flushPromises()
   const id = listenId()
-  const speech = async (type: 'partial' | 'final', text: string) => {
+  const speech = async (type: 'recording' | 'partial' | 'final', text: string) => {
     window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id, type, text } }))
     await flushPromises()
   }
-  await speech('partial', 'Look at')
+  await speech('recording', '')
   const file = new File(['png'], 'shot.png', { type: 'image/png' })
-  const target = wrapper.get('.voice-dock .transcript')
+  const target = wrapper.get('.voice-dock .voice-text')
   await target.trigger('dragover', { dataTransfer: { types: ['Files'] } })
   await target.trigger('drop', { dataTransfer: {
     types: ['Files'], files: [file],
@@ -136,9 +136,8 @@ async function dropWhileListening() {
   expect(xhr.open).toHaveBeenCalledWith('POST', `/api/chats/${CHAT_ID}/images`)
   expect(xhr.send.mock.calls[0][0].get('image0')).toBe(file)
   expect(wrapper.get('.pending-attachments .is-uploading').text()).toContain('Image 1')
-  await speech('partial', 'Look at this')
   const stillListening = () => {
-    expect(wrapper.get('.voice-dock .transcript').text()).toContain('Look at this')
+    expect(wrapper.get('.voice-dock .voice-text').text()).toContain('Listening…')
     const ops = postMessage.mock.calls.map(([m]) => m.op)
     expect(ops).not.toContain('cancel')
     expect(ops).not.toContain('stop')
@@ -146,7 +145,12 @@ async function dropWhileListening() {
     expect(send).not.toHaveBeenCalled()
   }
   stillListening()
-  return { wrapper, store, xhr, speech, stillListening }
+  const finish = async (text: string) => {
+    await wrapper.get('.voice-dock [aria-label="Send"]').trigger('click')
+    expect(postMessage).toHaveBeenLastCalledWith({ op: 'finish', id })
+    await speech('final', text)
+  }
+  return { wrapper, store, xhr, speech, stillListening, finish }
 }
 
 beforeEach(() => {
@@ -154,6 +158,7 @@ beforeEach(() => {
   vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
   vi.clearAllMocks()
   vi.stubGlobal('webkit', { messageHandlers: { ciaoVoice: { postMessage } } })
+  vi.stubGlobal('ciaoManualVoice', true)
   localStorage.clear()
 })
 
@@ -318,12 +323,15 @@ describe('ChatPanel voice composer', () => {
     await wrapper.get('[aria-label="Start voice mode"]').trigger('click')
     await nextTick()
     await flushPromises()
+    window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id: listenId(), type: 'recording' } }))
+    await nextTick()
     const dock = wrapper.get('.voice-dock')
     expect(dock.classes()).toContain('composer-surface')
     expect(dock.get('.composer-bar .composer-model button').element).toBe(model.element)
     expect(dock.get('.composer-bar button.composer-attach-btn').element).toBe(attach.element)
-    expect(dock.get('.transcript .status').classes()).toContain('listening')
-    expect(dock.get('.transcript .status').text()).toContain('Listening')
+    expect(dock.get('.voice-text .status').classes()).toContain('listening')
+    expect(dock.get('.voice-text .status').text()).toContain('Listening')
+    expect(dock.find('.voice-text .chat-input').exists()).toBe(true)
     expect(dock.find('[aria-label="End voice mode"]').exists()).toBe(true)
     expect(wrapper.find('textarea.chat-input').exists()).toBe(false)
 
@@ -362,6 +370,8 @@ describe('ChatPanel voice composer', () => {
     await nextTick()
     await flushPromises()
     const id = listenId()
+    window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id, type: 'recording' } }))
+    await nextTick()
 
     expect(wrapper.find('.voice-dock').exists()).toBe(true)
     expect(wrapper.get('.voice-dock .pending-attachments').text()).toContain('brief.pdf')
@@ -369,6 +379,7 @@ describe('ChatPanel voice composer', () => {
     expect(wrapper.find('.voice-dock button.composer-attach-btn').exists()).toBe(true)
 
     openSocket(store)
+    await wrapper.get('.voice-dock [aria-label="Send"]').trigger('click')
     window.dispatchEvent(new CustomEvent('ciao-voice', {
       detail: { id, type: 'final', text: 'Summarize the attached brief' },
     }))
@@ -414,12 +425,12 @@ describe('ChatPanel voice composer', () => {
   })
 
   it('sends the dropped image once with the final words from the same recording', async () => {
-    const { wrapper, store, xhr, speech, stillListening } = await dropWhileListening()
+    const { wrapper, store, xhr, speech, stillListening, finish } = await dropWhileListening()
     await xhr.respond([{ ref: 'uploaded.png' }])
     stillListening()
     expect(store.pendingImagesFor(CHAT_ID)).toEqual(['uploaded.png'])
     expect(wrapper.find('.voice-dock .pending-attachments img').exists()).toBe(true)
-    await speech('final', 'Look at this screenshot')
+    await finish('Look at this screenshot')
     await speech('final', 'Look at this screenshot')
     expect(send).toHaveBeenCalledOnce()
     expect(sentRun(JSON.parse(send.mock.calls[0][0]))).toMatchObject({
@@ -431,8 +442,8 @@ describe('ChatPanel voice composer', () => {
   })
 
   it('keeps the final words editable if the drop finishes later, without inserting a token or sending', async () => {
-    const { wrapper, store, xhr, speech } = await dropWhileListening()
-    await speech('final', 'Look at this screenshot')
+    const { wrapper, store, xhr, finish } = await dropWhileListening()
+    await finish('Look at this screenshot')
     expect(send).not.toHaveBeenCalled()
     const input = wrapper.get<HTMLTextAreaElement>('textarea.chat-input')
     expect(input.element.value).toBe('Look at this screenshot')
@@ -444,7 +455,7 @@ describe('ChatPanel voice composer', () => {
   })
 
   it.each(['refusal', 'network error'])('recovers speech instead of sending without the image after a %s', async failure => {
-    const { wrapper, store, xhr, speech, stillListening } = await dropWhileListening()
+    const { wrapper, store, xhr, finish, stillListening } = await dropWhileListening()
     if (failure === 'refusal') await xhr.respond([{ filename: 'shot.png', error: 'Too large' }])
     else {
       xhr.onerror!()
@@ -452,7 +463,7 @@ describe('ChatPanel voice composer', () => {
     }
     stillListening()
     expect(store.pendingImagesFor(CHAT_ID)).toEqual([])
-    await speech('final', 'Look at this screenshot')
+    await finish('Look at this screenshot')
     expect(send).not.toHaveBeenCalled()
     expect(wrapper.get<HTMLTextAreaElement>('textarea.chat-input').element.value).toBe('Look at this screenshot')
     wrapper.unmount()
@@ -466,6 +477,7 @@ describe('ChatPanel voice composer', () => {
     await nextTick()
     await flushPromises()
     const id = listenId()
+    window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id, type: 'recording' } }))
     store.addPendingFiles(CHAT_ID, [{ ref: `drop_${'b'.repeat(32)}`, name: 'kept.pdf' }])
     await nextTick()
 
@@ -481,6 +493,7 @@ describe('ChatPanel voice composer', () => {
     expect(wrapper.find('.voice-dock').exists()).toBe(true)
     expect(wrapper.get('.voice-dock .pending-attachments').text()).toContain('kept.pdf')
 
+    await wrapper.get('.voice-dock [aria-label="Send"]').trigger('click')
     window.dispatchEvent(new CustomEvent('ciao-voice', {
       detail: { id, type: 'final', text: 'Hold this until the upload finishes' },
     }))

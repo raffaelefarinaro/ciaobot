@@ -143,7 +143,6 @@
 "Could not disable Start at Sign In." = "„Bei Anmeldung starten“ konnte nicht deaktiviert werden.";
 "Could not download file" = "Datei konnte nicht geladen werden";
 "Could not enable Start at Sign In." = "„Bei Anmeldung starten“ konnte nicht aktiviert werden.";
-"Could not extract microphone audio for voice monitoring." = "Das Mikrofonsignal konnte nicht für die Sprachüberwachung abgegriffen werden.";
 "Could not load the server’s interface. Check that the server is still running and try again." = "Die Oberfläche des Servers konnte nicht geladen werden. Prüfe, ob der Server noch läuft, und versuche es erneut.";
 "Could not open the chat" = "Der Chat konnte nicht geöffnet werden";
 "Could not process microphone audio. Check the input device and try again." = "Der Mikrofonton konnte nicht verarbeitet werden. Prüfe das Eingabegerät und versuche es erneut.";
@@ -308,7 +307,7 @@
 "Open Quick Action" = "Schnellaktion öffnen";
 "Open Settings" = "Einstellungen öffnen";
 "Open a blank chat ready to type." = "Öffne einen leeren Chat und schreib los.";
-"Open a blank chat, talk hands-free or dictate a draft." = "Öffne einen leeren Chat, sprich freihändig oder diktiere einen Entwurf.";
+"Open a blank chat, start a voice conversation or dictate a draft." = "Öffne einen leeren Chat, starte ein Sprachgespräch oder diktiere einen Entwurf.";
 "Open app" = "App öffnen";
 "Open iOS notification settings?" = "iOS-Mitteilungseinstellungen öffnen?";
 "Open in {workspace}" = "In {workspace} öffnen";
@@ -406,8 +405,8 @@
 "Signed out. Open Ciaobot and sign in to this server again." = "Abgemeldet. Öffne Ciaobot und melde dich erneut bei diesem Server an.";
 "Signed-in sessions are kept only for https addresses." = "Anmeldungen bleiben nur bei https-Adressen erhalten.";
 "Start Ciaobot on This Mac" = "Ciaobot auf diesem Mac starten";
-"Start a chat, talk hands-free or dictate a draft." = "Starte einen Chat, sprich freihändig oder diktiere einen Entwurf.";
-"Start a hands-free conversation with Ciaobot." = "Starte ein freihändiges Gespräch mit Ciaobot.";
+"Start a chat, talk to Ciaobot or dictate a draft." = "Starte einen Chat, sprich mit Ciaobot oder diktiere einen Entwurf.";
+"Start a voice conversation with Ciaobot." = "Starte ein Sprachgespräch mit Ciaobot.";
 "Start a new Ciaobot chat with a message. The agent runs on your computer." = "Starte einen neuen Ciaobot-Chat mit einer Nachricht. Der Agent läuft auf deinem Computer.";
 "Start at Login Failed" = "Bei Anmeldung starten — Fehlgeschlagen";
 "Start at Login Unavailable" = "Bei Anmeldung starten — Nicht verfügbar";

@@ -5,6 +5,7 @@
     :paused="voice.dictationPaused" @resume="voice.resumeDictation"
     :cancel-only="voice.preparing"
     :available="!blocked && !voice.micBusy"
+    :can-start-voice="voice.voiceModeAvailable"
     @dictate="voice.inline ? voice.submit() : startDictation()"
     @cancel="voice.requestEnd"
     @start="emit('start')"

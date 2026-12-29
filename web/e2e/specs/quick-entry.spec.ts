@@ -25,6 +25,7 @@ async function openQuick(page: Page, id: string, prompt: { status?: number; body
     const w = window as unknown as { __quick: unknown[]; __voice: unknown[]; webkit: unknown }
     w.__quick = []
     w.__voice = []
+    Object.assign(w, withVoice ? { ciaoManualVoice: true } : {})
     w.webkit = { messageHandlers: {
       ciaobotQuickPanel: { postMessage: (m: unknown) => w.__quick.push(m) },
       ...(withVoice ? { ciaoVoice: { postMessage: (m: unknown) => w.__voice.push(m) } } : {}),

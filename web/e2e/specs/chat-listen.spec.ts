@@ -115,10 +115,7 @@ test('Mac voice keeps keyboard control across recording and sending', async ({ p
   await expect(dock).toContainText('Enter or Space to speak')
   await page.keyboard.press('Space')
   await expect(dock).toContainText('Enter or Space to send')
-  await page.getByRole('button', { name: 'Voice settings' }).click()
-  const toggle = page.getByRole('switch', { name: 'Hands-free mode for future conversations' })
-  await toggle.click()
-  await expect(toggle).toHaveAttribute('aria-checked', 'true')
+  await expect(page.getByRole('button', { name: 'Voice settings' })).toHaveCount(0)
 })
 
 test.describe('iPhone voice mode', () => {

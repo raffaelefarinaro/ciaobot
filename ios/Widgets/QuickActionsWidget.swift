@@ -42,7 +42,7 @@ struct QuickActionsWidget: Widget {
             .containerBackground(for: .widget) { Color("CanvasColor") }
         }
         .configurationDisplayName("Quick Actions")
-        .description("Start a chat, talk hands-free or dictate a draft.")
+        .description("Start a chat, talk to Ciaobot or dictate a draft.")
         .supportedFamilies([.systemSmall])
         .disfavoredLocations([.iPhoneWidgetsOnMac], for: [.systemSmall])
         .contentMarginsDisabled()
