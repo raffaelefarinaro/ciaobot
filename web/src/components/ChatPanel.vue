@@ -267,7 +267,7 @@
         <!-- User message -->
         <div v-else-if="item.kind === 'user'" class="message-wrap user">
           <div class="message-row">
-            <div class="message user" :data-send-id="item.msg.send_id" :data-turn-index="item.msg.turn_index" :data-msg-id="item.msg.timestamp ? `msg-${item.msg.timestamp}` : `msg-user-${i}`" :data-msg-index="i" data-msg-role="user">
+            <div class="message user" @vue:mounted="onUserBubbleMounted(item.msg, $event.el)" :data-send-id="item.msg.send_id" :data-turn-index="item.msg.turn_index" :data-msg-id="item.msg.timestamp ? `msg-${item.msg.timestamp}` : `msg-user-${i}`" :data-msg-index="i" data-msg-role="user">
               <div class="message-content">
                 <!-- Sent images stay chips, as they were in the composer: a
                      thumbnail plus the "Image N" the prompt refers to. Click
@@ -1638,7 +1638,7 @@
 import { readHistory, type HistoryPage, type ChatEvent } from '../lib/agUi'
 import { t } from '../i18n'
 import { ref, computed, defineAsyncComponent, h, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
-import { captureSendLift } from '../lib/sendLift'
+import { captureSendLift, takeHomeLift } from '../lib/sendLift'
 import { useRouter } from 'vue-router'
 import { useQuickActions } from '../composables/useQuickActions'
 import { useResizeObserver } from '@vueuse/core'
@@ -1893,7 +1893,16 @@ const emit = defineEmits<{
   'pane-unmounted': [pane: { chatId: string; instance: symbol; beside: boolean }]
 }>()
 const paneInstance = Symbol('chat-pane')
-const riseOwned = computed(() => !props.beside && props.riseForInstance === paneInstance)
+const homeArrival = ref(false)
+const riseOwned = computed(() => !homeArrival.value && !props.beside && props.riseForInstance === paneInstance)
+function onUserBubbleMounted(message: ChatMessage, bubble: unknown) {
+  if (props.beside || !(bubble instanceof HTMLElement)) return
+  const lift = takeHomeLift(message)
+  if (!lift) return
+  // The panel rise transforms the whole coordinate system under the copy.
+  homeArrival.value = true
+  nextTick(() => { if (!bubble.isConnected || !lift(bubble)) homeArrival.value = false })
+}
 const paneIdentity = () => ({ chatId: props.chatId, instance: paneInstance, beside: !!props.beside })
 onMounted(() => emit('pane-mounted', paneIdentity()))
 onBeforeUnmount(() => emit('pane-unmounted', paneIdentity()))
@@ -5044,6 +5053,7 @@ const voiceState = {
 const voice = composerDictation.connect({
   key: props.chatId,
   state: voiceState,
+  liftOnSend: true,
   resize: () => autoResize(),
   focus: () => focusComposer(),
   send: text => {

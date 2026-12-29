@@ -17,6 +17,7 @@ import { defineComponent, getCurrentInstance, h, onBeforeUnmount, onMounted, ref
 import { useProjectStore } from '../../stores/projects'
 import { useTaskStore } from '../../stores/tasks'
 import { writeBesideChat } from '../../lib/chatSplit'
+import { rememberHomeLift, takeHomeLift } from '../../lib/sendLift'
 
 const neverResolvingLoad = vi.fn((): Promise<unknown> => new Promise(() => {}))
 
@@ -451,10 +452,14 @@ describe('chat rise lifecycle (#3086)', () => {
     const { store, wrapper } = await mountRise(undefined, router)
     let refuse = true
     const removeGuard = router.beforeEach(to => (refuse && to.path === '/chat/chat-1' ? false : undefined))
+    store.messages['chat-1'] = [{ role: 'user', content: 'First prompt', timestamp: new Date().toISOString() }]
+    const first = store.messagesFor('chat-1')[0]
+    rememberHomeLift(first, vi.fn(), () => store.activeChatId === 'chat-1')
     store.activeChatId = 'chat-1'
     await router.push('/chat/chat-1')
     await flushPromises()
     expect(router.currentRoute.value.path).toBe('/')
+    expect(takeHomeLift(first)).toBeUndefined()
     refuse = false
     removeGuard()
     await router.push('/chat/chat-1')

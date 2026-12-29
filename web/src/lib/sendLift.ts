@@ -1,14 +1,40 @@
+import { watch } from 'vue'
+
 const duration = 230
 const easing = 'cubic-bezier(.2,.8,.2,1)'
+
+// A new chat can render before its socket assigns a send_id. Match the
+// exact optimistic message once, even if another pane shows the same text.
+type Lift = NonNullable<ReturnType<typeof captureSendLift>>
+const homeLifts = new WeakMap<object, { lift: Lift; dispose: () => void }>()
+
+export function rememberHomeLift(message: object, lift: Lift, selected: () => boolean) {
+  // A workspace guard can prevent selection. Once selected, let the lazy
+  // panel finish loading; ChatLayout handles router refusals separately.
+  const timer = setTimeout(() => { if (!selected()) dispose() }, 1000)
+  const stop = watch(selected, active => { if (!active) dispose() }, { flush: 'sync' })
+  function dispose() {
+    clearTimeout(timer)
+    stop()
+    homeLifts.delete(message)
+  }
+  homeLifts.set(message, { lift, dispose })
+}
+
+export function takeHomeLift(message: object) {
+  const pending = homeLifts.get(message)
+  pending?.dispose()
+  return pending?.lift
+}
 
 // The transcript clips at the composer. Fly a non-interactive copy across
 // that boundary without moving Vue's nodes or changing the scroll height.
 export function captureSendLift(source: HTMLElement) {
   if (!source.animate || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return
-  const panel = source.closest<HTMLElement>('.chat-panel')
+  const origin = source.closest<HTMLElement>('.chat-panel,.home-intake')
   const queued = !(source instanceof HTMLTextAreaElement)
   const input = queued ? source.querySelector<HTMLElement>('.queued-text') ?? source : source
-  if (!panel || !input.offsetWidth || input.scrollTop || input.scrollHeight > input.clientHeight + 1) return
+  if (!origin || !input.offsetWidth || input.scrollTop || input.scrollHeight > input.clientHeight + 1) return
   if (queued) {
     const list = source.closest('.queued-list')?.getBoundingClientRect()
     const row = source.getBoundingClientRect()
@@ -24,7 +50,7 @@ export function captureSendLift(source: HTMLElement) {
   const font = style.font
   const whiteSpace = style.whiteSpace
   const fontSize = parseFloat(style.fontSize)
-  const tray = queued ? source : panel.querySelector('.pending-attachments')
+  const tray = queued ? source : origin.querySelector('.pending-attachments')
   const chips = tray ? Array.from(tray.querySelectorAll('.image-preview,.file-chip'), el => el.getBoundingClientRect()) : []
   if (tray) {
     const clip = tray.getBoundingClientRect()
@@ -32,6 +58,8 @@ export function captureSendLift(source: HTMLElement) {
   }
 
   return (bubble: HTMLElement) => {
+    const panel = bubble.closest<HTMLElement>('.chat-panel')
+    if (!panel) return
     const bounds = bubble.getBoundingClientRect()
     const viewport = bubble.closest('.messages')?.getBoundingClientRect()
     if (!viewport || !bounds.width || bounds.top < viewport.top || bounds.bottom > viewport.bottom + 1) return
@@ -105,5 +133,6 @@ export function captureSendLift(source: HTMLElement) {
       arrival.cancel()
     }
     requestAnimationFrame(checkPosition)
+    return true
   }
 }
