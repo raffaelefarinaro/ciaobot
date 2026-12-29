@@ -104,6 +104,7 @@ MAX_ARCHIVE_BYTES = 500 * 1024 * 1024
 # crafted archive cannot expand past what a produced backup can contain.
 MAX_RESTORE_TOTAL_BYTES = MAX_ARCHIVE_BYTES
 MAX_MANIFEST_EXTERNAL_VAULTS = 100
+MAX_MANIFEST_BYTES = 1024 * 1024
 
 RESTORE_DIR_NAME = "Ciaobot Restore"
 README_NAME = "RECOVERY-README.txt"
@@ -429,6 +430,7 @@ class _Collector:
             return
         resolved_root = _resolved(root)
         if resolved_root is None or not resolved_root.is_dir():
+            self.skipped_unsafe.append(_safe_display_path(root))
             return
         home = _resolved(Path.home())
         if (
@@ -499,6 +501,7 @@ class _Collector:
                 self.skipped_symlinks += 1
                 continue
             if stat.S_ISDIR(info.st_mode):
+                _validate_tar_name(archive_name)
                 try:
                     child_fd = os.open(name, dir_flags, dir_fd=directory_fd)
                 except OSError as exc:
@@ -640,8 +643,9 @@ class _Collector:
     def vault_candidates(self) -> list[tuple[Path, str]]:
         candidates: list[tuple[Path, str]] = []
         primary = _resolved(Path(self.config.vault_root))
-        if primary is not None:
-            candidates.append((primary, "primary"))
+        if primary is None:
+            raise RecoveryError("unreadable_source", "Cannot resolve the configured vault.")
+        candidates.append((primary, "primary"))
         for name in getattr(self.config, "workspace_names", lambda: [])():
             for resolver_name in ("workspace_vault_root", "agent_vault_root"):
                 resolver = getattr(self.config, resolver_name, None)
@@ -649,10 +653,13 @@ class _Collector:
                     continue
                 try:
                     path = _resolved(Path(resolver(name)))
-                except (ValueError, OSError):
+                except ValueError:
                     continue
-                if path is not None:
-                    candidates.append((path, name or "workspace"))
+                except OSError as exc:
+                    raise RecoveryError("unreadable_source", "Cannot access a workspace vault.") from exc
+                if path is None:
+                    raise RecoveryError("unreadable_source", "Cannot resolve a workspace vault.")
+                candidates.append((path, name or "workspace"))
         return candidates
 
     def _plan_vaults(self) -> None:
@@ -662,7 +669,9 @@ class _Collector:
             if vault in planned:
                 continue
             planned.add(vault)
-            if not vault.is_dir():
+            try:
+                vault.stat()
+            except FileNotFoundError:
                 continue
             home = _resolved(Path.home())
             if vault == Path("/") or (home is not None and vault == home):
@@ -708,8 +717,6 @@ class _Collector:
             prefix = "install/.runtime"
         for name in SAFE_STATE_FILES:
             path = runtime / name
-            if not path.exists():
-                continue
             self._plan_file(path, f"{prefix}/{name}", "state")
 
 
@@ -996,7 +1003,18 @@ def _build_archive(config, password: str, now: datetime, *, is_idle: Callable[[]
     if install is None:
         raise RecoveryError("internal", "The Ciaobot workspace path is not readable.")
     collector = _Collector(config, install=install)
-    collector.plan()
+    try:
+        collector.plan()
+    except OSError as exc:
+        raise RecoveryError("unreadable_source", "Cannot read all backup sources. Check file permissions.") from exc
+    if collector.skipped_unsafe:
+        raise RecoveryError("unreadable_source", "Cannot safely read all backup sources. Check paths and permissions.")
+    names: set[str] = set()
+    for planned in collector.files:
+        name = _validate_tar_name(planned.archive_name)
+        if name in names or name != planned.archive_name:
+            raise RecoveryError("invalid_archive", "Backup paths conflict. Check the configured vaults.")
+        names.add(name)
     if not is_idle_safe(is_idle):
         raise RecoveryError("busy", "Ciaobot became busy while the backup was being prepared. Try again when it is idle.")
 
@@ -1018,6 +1036,10 @@ def _build_archive(config, password: str, now: datetime, *, is_idle: Callable[[]
         manifest_bytes = json.dumps(
             manifest, sort_keys=True, indent=2, ensure_ascii=False
         ).encode("utf-8")
+        if (len(manifest_bytes) > MAX_MANIFEST_BYTES
+                or collector.total_bytes + len(manifest_bytes) > MAX_RESTORE_TOTAL_BYTES
+                or len(collector.external_vaults) > MAX_MANIFEST_EXTERNAL_VAULTS):
+            raise RecoveryError("backup_too_large", "The backup exceeds portable restore limits.")
         with tarfile.open(tar_path, "w:gz", compresslevel=6) as tar:
             info = tarfile.TarInfo(name="manifest.json")
             info.size = len(manifest_bytes)
@@ -1373,7 +1395,7 @@ def restore_backup(
                             "backup_too_large", "A file in the backup is too large."
                         )
                     if name == "manifest.json":
-                        if member.size > 1024 * 1024 or manifest is not None:
+                        if member.size > MAX_MANIFEST_BYTES or manifest is not None:
                             raise RecoveryError(
                                 "invalid_archive", "The backup manifest is invalid."
                             )
@@ -1382,7 +1404,7 @@ def restore_backup(
                             raise RecoveryError(
                                 "invalid_archive", "The backup manifest is unreadable."
                             )
-                        raw_manifest = stream.read(1024 * 1024 + 1)
+                        raw_manifest = stream.read(MAX_MANIFEST_BYTES + 1)
                         if len(raw_manifest) != member.size:
                             raise RecoveryError(
                                 "invalid_archive", "The backup manifest is invalid."

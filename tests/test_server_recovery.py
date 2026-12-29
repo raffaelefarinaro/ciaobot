@@ -168,6 +168,45 @@ def test_backup_is_scoped_encrypted_and_restorable(tmp_path: Path) -> None:
     assert outside.read_text() == "outside\n"
 
 
+@pytest.mark.parametrize("name", ["bad\\name.md", "bad\nname.md", "a/" * 64 + "note.md"])
+def test_backup_rejects_paths_that_restore_cannot_read(tmp_path, name):
+    config, _, external, _ = _install(tmp_path)
+    path = external / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("note")
+    with pytest.raises(server_recovery.RecoveryError) as err:
+        server_recovery.create_backup_bytes(config, PASSWORD)
+    assert err.value.code == "invalid_archive"
+
+
+def test_backup_counts_manifest_against_restore_limit(tmp_path, monkeypatch):
+    config, workspace, _, _ = _install(tmp_path)
+    collector = server_recovery._Collector(config, install=workspace.resolve())
+    collector.plan()
+    monkeypatch.setattr(server_recovery, "MAX_RESTORE_TOTAL_BYTES", collector.total_bytes)
+    with pytest.raises(server_recovery.RecoveryError) as err:
+        server_recovery.create_backup_bytes(config, PASSWORD)
+    assert err.value.code == "backup_too_large"
+
+
+def test_backup_refuses_incomplete_directory_listing(tmp_path, monkeypatch):
+    config, _, external, _ = _install(tmp_path)
+    original = os.listdir
+    inode = external.stat().st_ino
+
+    def deny_external(fd):
+        if isinstance(fd, int) and os.fstat(fd).st_ino == inode:
+            raise PermissionError("private path")
+        return original(fd)
+
+    monkeypatch.setattr(os, "listdir", deny_external)
+    dest = tmp_path / "incomplete.ciaobak"
+    with pytest.raises(server_recovery.RecoveryError) as err:
+        server_recovery.create_backup_file(config, PASSWORD, dest)
+    assert err.value.code == "unreadable_source"
+    assert not dest.exists()
+
+
 def test_wrong_password_and_weak_password_are_refused(tmp_path: Path) -> None:
     config, _workspace, _external, _outside = _install(tmp_path)
     with pytest.raises(server_recovery.RecoveryError) as weak:
