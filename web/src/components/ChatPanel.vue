@@ -7143,11 +7143,11 @@ onMounted(() => {
   transition: opacity 0.15s;
 }
 .message-wrap:hover .message-actions > :is(.message-action-btn, .message-meta),
-.message-wrap:focus-within .message-actions > :is(.message-action-btn, .message-meta) {
+.message-wrap:has(:focus-visible) .message-actions > :is(.message-action-btn, .message-meta) {
   opacity: 1;
 }
 .message-wrap:hover .message-actions > .message-action-btn:disabled,
-.message-wrap:focus-within .message-actions > .message-action-btn:disabled {
+.message-wrap:has(:focus-visible) .message-actions > .message-action-btn:disabled {
   opacity: 0.6;
 }
 @media (hover: none) {
@@ -7202,7 +7202,6 @@ onMounted(() => {
 }
 .message-wrap .message-actions > .message-action-btn.voice-playing {
   color: var(--accent);
-  opacity: 1;
 }
 
 /* Touch: the row keeps its 28px visual but each button grows a 44px hit
