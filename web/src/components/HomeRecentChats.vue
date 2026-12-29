@@ -107,9 +107,7 @@
                     @click="chat.local !== false && store.switchChat(chat.chat_id)"
                   >
                     <template #start>
-                      <svg v-if="terminalReview(chat)" class="home-terminal-icon" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <rect x="2" y="3" width="20" height="18" rx="4" /><path d="m6 8 4 4-4 4m7 0h4" />
-                      </svg>
+                      <HomeTerminalReview v-if="terminalReview(chat)" part="icon" />
                     </template>
                     <template #heading>
                       <span
@@ -137,7 +135,10 @@
                       <span v-if="taskSignals.isTaskChat(chat)" class="sr-only">, {{ taskBadgeTitle(chat) }}</span>
                     </template>
                     <template #hint>
-                      <span v-if="terminalReview(chat)" class="home-terminal-hint">{{ t('Review the command in the terminal, then press Enter to run it.') }}</span>
+                      <span v-if="terminalReview(chat)" class="home-terminal-hint">
+                        {{ t('Review the command in the terminal, then press Enter to run it.') }}
+                        <span class="sr-only">{{ t('Open chat') }}</span>
+                      </span>
                     </template>
                     <!-- Project plus a status phrase read from the same signals
                          that sorted the row into its tier, so the sub-line can
@@ -179,10 +180,7 @@
                         density="row"
                         :hue="colorOf(chat)"
                       />
-                      <span v-if="terminalReview(chat)" class="home-terminal-open">
-                        <span>{{ t('Open chat') }}</span>
-                        <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m7 4 6 6-6 6" /></svg>
-                      </span>
+                      <HomeTerminalReview v-if="terminalReview(chat)" part="open" />
                       <span v-else class="list-row-when home-chat-time">{{ relativeActivity(chat) }}</span>
                     </template>
                   </ListRow>
@@ -267,6 +265,8 @@ const ArchiveSuggestion = defineAsyncComponent(() => import('./ArchiveSuggestion
 type NewWorkspaceChatAction = { workspace: string; projectId: string; isCreating: boolean }
 const HomeStalledChats = defineAsyncComponent(() => import('./HomeStalledChats.vue'))
 const HomeAnswer = defineAsyncComponent(() => import('./HomeAnswer.vue'))
+// The hint and accessible label remain available without the decorative chunk.
+const HomeTerminalReview = defineAsyncComponent(() => import('./HomeTerminalReview.vue'))
 const EmptyChatSuggestion = defineAsyncComponent(() => import('./EmptyChatSuggestion.vue'))
 // Only gate the download here. The suggestion rechecks eligibility before deleting.
 const mayBeEmpty = (chat: ChatInfo) => chat.user_turn_count === 0 && chat.title === DEFAULT_CHAT_TITLE
@@ -1117,51 +1117,6 @@ defineExpose({ onArrow })
 
 .home-chat-item--needsYou .home-chat-status {
   color: var(--accent);
-}
-
-.home-terminal-icon {
-  flex: none;
-  align-self: flex-start;
-  color: var(--accent);
-}
-.home-terminal-hint {
-  color: var(--fg2);
-  font-size: var(--text-sm);
-  line-height: 1.45;
-  overflow-wrap: anywhere;
-}
-.home-terminal-open {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1);
-  color: var(--accent);
-  font-size: var(--text-sm);
-  font-weight: 600;
-}
-.home-chat-item:has(.home-terminal-hint) {
-  box-shadow: none;
-  padding-block: var(--space-4);
-}
-.home-chat-item:has(.home-terminal-hint) .home-chat-title {
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-.home-chat-project-group ~ .home-chat-time::before,
-.home-chat-status:not(:empty) + .home-chat-time::before {
-  content: '· ';
-}
-@container (width <= 570px) {
-  .home-terminal-icon { display: none; }
-  .home-terminal-open span {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-  }
-  @media (max-width: 767px), (hover: none), (pointer: coarse) {
-    .home-chat-item:has(.home-terminal-hint) :deep(.list-row-end) { min-width: 0; }
-  }
 }
 
 .home-command-review {

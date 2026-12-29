@@ -1015,7 +1015,7 @@
     <!-- Needs-you cards: generic actions this chat is waiting on the user for.
          Kept above the queue and composer, keyed by action id so a replaced
          action becomes a new card. MCP recovery remains in Chat details. -->
-    <NeedsYouStack :chat-id="chat.chat_id" :actions="needsYouActions" :numbered-id="numberedRequest?.id" />
+    <NeedsYouStack v-if="needsYouActions.length" :chat-id="chat.chat_id" :actions="needsYouActions" :numbered-id="numberedRequest?.id" />
 
     <div v-for="draft in store.unsentFor(chat.chat_id)" :key="draft.send_id" class="queued-chip">
       <div class="queued-body">
@@ -1702,7 +1702,7 @@ import { chatDetailsClosed, rememberChatDetails } from '../lib/chatDetailsPref'
 import { useChatView } from '../composables/useChatView'
 import { useFileMentions, type FileMentionContext } from '../composables/useFileMentions'
 import BrowserTerminalButton from './BrowserTerminalButton.vue'
-import NeedsYouStack from './NeedsYouStack.vue'
+import { chunkError } from './chunkError'
 import { actionCopy } from '../lib/chatActions'
 import ModelSelector from './ModelSelector.vue'
 import ComposerModelPicker from './ComposerModelPicker.vue'
@@ -1775,6 +1775,12 @@ import { useChatComposer } from '../composables/useChatComposer'
 import ChatCommentPopover from './ChatCommentPopover.vue'
 import SlashCommandPicker from './SlashCommandPicker.vue'
 import { handleAppLinkClick } from '../lib/appLinks'
+
+// Load the stack and its cards together so reveal runs against mounted controls.
+const NeedsYouStack = defineAsyncComponent({
+  loader: () => import('./NeedsYouStack.vue'),
+  errorComponent: chunkError('Needs you'),
+})
 
 // Only chats opened from a task need the handover disclosure. The original
 // message stays readable if the optional chunk is unavailable.

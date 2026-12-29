@@ -212,6 +212,7 @@ test('a direct chat stays below the cost of also loading Home', async ({ page },
   expect([...assets].some(path => path.includes('SubagentCard-'))).toBe(false)
   expect([...assets].some(path => path.includes('ScheduleCard-'))).toBe(false)
   expect([...assets].some(path => path.includes('ListenControls-'))).toBe(false)
+  expect([...assets].some(path => path.includes('/NeedsYouStack-'))).toBe(false)
   expect([...assets].some(path => path.includes('ChatVoiceDock-'))).toBe(false)
   expect([...assets].some(path => path.includes('ArchiveSuggestion'))).toBe(false)
   expect([...assets].some(path => path.includes('ArchiveTaskDialog'))).toBe(false)

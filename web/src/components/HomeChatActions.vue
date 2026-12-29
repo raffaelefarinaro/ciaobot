@@ -92,11 +92,6 @@ const archive = () => archiveChatWithTaskCheck(props.chat).catch(() => {})
   .home-chat-row:is(:hover, :has(:focus-visible)) .home-chat-actions { opacity: 1; pointer-events: auto; }
   .home-chat-row :deep(.list-row-end) { min-width: 68px; }
   .home-chat-row:is(:hover, :has(:focus-visible)) :deep(.list-row:not(:disabled) .list-row-end) { visibility: hidden; }
-  /* Keep the row's accessible action name while the hover controls replace it. */
-  .home-chat-row:is(:hover, :has(:focus-visible)) :deep(.list-row:not(:disabled) .list-row-end:has(.home-terminal-open)) {
-    visibility: visible;
-    opacity: 0;
-  }
 }
 @media (prefers-reduced-motion: reduce) {
   .home-chat-action { transition: none; }
