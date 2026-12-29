@@ -61,6 +61,7 @@ const store = useProjectStore()
 const router = useRouter()
 const modalOpen = useModalOpen()
 const visibleToasts = computed(() => store.toasts.filter((toast) => {
+  if (toast.undo && toast.undo.workspace !== store.activeWorkspace) return false
   if (toast.restoreDraft?.workspace && toast.restoreDraft.workspace !== store.activeWorkspace) return false
   if (!toast.chat_id) return true
   const project = toast.project_id
@@ -195,10 +196,15 @@ async function onFix(toast: InAppToast) {
   max-width: min(360px, calc(100vw - 24px));
   pointer-events: none;
 }
+.toast-stack:has(.toast:nth-child(3)) {
+  max-height: calc(100dvh - var(--safe-top) - var(--safe-bottom) - 24px);
+  overflow-y: auto;
+}
 
 .toast-stack--under-modal { z-index: 99; }
 
 .toast {
+  flex: none;
   background: var(--bg-elev);
   color: var(--fg);
   border: 1px solid var(--border-strong);

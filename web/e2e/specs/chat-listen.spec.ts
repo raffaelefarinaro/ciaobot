@@ -15,7 +15,9 @@ test('archived messages keep playback controls in the read-only footer', async (
     { role: 'assistant', content: 'Some archived notes.', turn_index: 0 },
   ]) }))
   await boot(page, '/chat/alpha-chat-3', '.archived-notice')
-  await page.getByRole('button', { name: 'Listen to message' }).click()
+  await page.locator('.archived-notice').hover()
+  await page.getByRole('button', { name: 'Listen to message' }).press('Enter')
+  await expect(page.locator('.message-actions .voice-playing')).toHaveCSS('opacity', '1')
   const controls = page.locator('.archived-notice .listen-controls')
   await controls.getByRole('button', { name: 'Pause' }).click()
   await expect(controls.getByRole('button', { name: 'Play' })).toBeVisible()
@@ -204,6 +206,36 @@ test('iPhone playback follows the chat switch and native controls without coveri
   await expect(page.locator('.listen-controls')).toBeHidden()
 })
 
+test('Mac Listen badge centers the spoken passage and allows seeking', async ({ page, browserName }) => {
+  await isolate(page, `listen-badge-${browserName}`)
+  await page.addInitScript(() => {
+    const postMessage = ({ op, id, phrases }: { op: string; id: string; phrases: string[] }) => {
+      if (op !== 'speak') return
+      const emit = (type: string, text = '') =>
+        window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id, type, text } }))
+      const first = phrases[0] === 'Read paragraph 0.'
+      emit('phrase', first ? '9' : '0')
+      if (first) window.addEventListener('badge-click', () => emit('revealReading'), { once: true })
+    }
+    Object.assign(window, { ciaoBackgroundVoice: true, ciaoVoicePhrases: true,
+      webkit: { messageHandlers: { ciaoVoice: { postMessage } } } })
+  })
+  const content = Array.from({ length: 70 }, (_, i) => `Read paragraph ${i}.`).join('\n\n')
+  await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: snapshot([
+    { role: 'user', content: 'Read the notes.', turn_index: 0 },
+    { role: 'assistant', content, turn_index: 0 },
+  ]) }))
+  await boot(page, '/chat/alpha-chat-1', COMPOSER)
+  await page.getByRole('button', { name: 'Listen to message' }).click()
+  const spoken = page.getByText('Read paragraph 9.', { exact: true })
+  await expect(spoken).not.toBeInViewport()
+  await page.evaluate(() => window.dispatchEvent(new Event('badge-click')))
+  await expect(spoken).toBeInViewport({ ratio: 1 })
+  await page.getByText('Read paragraph 8.', { exact: true }).click({ position: { x: 12, y: 12 } })
+  await expect.poll(() => page.evaluate(() => [...CSS.highlights.get('ciao-listen')!][0].toString()))
+    .toBe('Read paragraph 8.')
+})
+
 test('Mac voice keeps keyboard control across recording and sending', async ({ page, browserName }) => {
   await isolate(page, `manual-voice-${browserName}`)
   await page.addInitScript(() => {
@@ -365,8 +397,14 @@ for (const phone of [true, false]) {
       const before = await body.boundingBox()
       const listen = row.getByRole('button', { name: 'Listen to message' })
       if (phone) await listen.tap()
-      else await listen.press('Enter')
-      await expect(row.getByRole('button', { name: 'Stop reading' })).toBeVisible()
+      else {
+        await body.hover()
+        await listen.click()
+      }
+      const inlineStop = row.getByRole('button', { name: 'Stop reading' })
+      await expect(inlineStop).toBeVisible()
+      if (!phone) await page.locator('.composer-surface').hover()
+      await expect(inlineStop).toHaveCSS('opacity', phone ? '1' : '0')
       expect(await page.evaluate(() => [...CSS.highlights.get('ciao-listen')!][0].toString()))
         .toBe('Start at the main station. Follow the river into the old town. Cross the bridge and walk down to the lake.')
       expect(await body.boundingBox()).toMatchObject({ width: before!.width, height: before!.height })
@@ -387,6 +425,7 @@ for (const phone of [true, false]) {
       if (!phone) {
         const target = body.locator('strong')
         await target.hover()
+        await expect(inlineStop).toHaveCSS('opacity', '1')
         await expect.poll(() => page.evaluate(() => CSS.highlights.has('ciao-listen-preview'))).toBe(true)
         await row.screenshot({ path: test.info().outputPath('reading-preview.png') })
         await target.click()

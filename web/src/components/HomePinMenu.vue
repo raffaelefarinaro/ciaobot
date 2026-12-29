@@ -32,7 +32,7 @@ function onPinMenuOpen(event: Event) {
       <DropdownMenuContent class="context-menu pin-menu" align="end" :side-offset="4" :collision-padding="8"
         @open-auto-focus="onPinMenuOpen">
         <DropdownMenuItem v-if="row.artifact" as-child>
-          <RouterLink :to="row.path">{{ t('Open chat') }}</RouterLink>
+          <RouterLink :to="{ path: row.path, query: { manage: '1' } }">{{ t('Manage') }}</RouterLink>
         </DropdownMenuItem>
         <DropdownMenuItem v-if="index" as="button" type="button" @select="$emit('move', index - 1)">
           {{ t('Move up') }}

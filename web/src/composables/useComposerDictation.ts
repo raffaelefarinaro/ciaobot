@@ -1,5 +1,5 @@
 import { t } from '../i18n'
-import { computed, inject, nextTick, ref, shallowRef, watch, type Ref } from 'vue'
+import { computed, inject, nextTick, onScopeDispose, ref, shallowRef, watch, type Ref } from 'vue'
 import { showVoiceSource } from '../lib/voiceSource'
 import { writeChatDraft } from '../lib/chatDrafts'
 import { useProjectStore } from '../stores/projects'
@@ -31,6 +31,8 @@ export interface ComposerDictationOptions {
   start?(): void
   /** The chat a voice error toast belongs to. */
   chatId?: string
+  /** Let the final transcript settle in the visible composer before lifting it. */
+  liftOnSend?: boolean
 }
 
 /**
@@ -72,6 +74,49 @@ export function useComposerDictation(
   }
   watch(draft, text => { if (text !== written) clearCorrections() }, { flush: 'sync' })
   const composition = ref<string>()
+
+  let pendingReveal: Animation | undefined
+  onScopeDispose(() => pendingReveal?.cancel())
+  async function submitFinal(text: string) {
+    const el = input.value
+    const workspace = store.activeWorkspace
+    if (!options.liftOnSend || !el?.animate || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      options.submit()
+      return
+    }
+    // Home writes through a prop. Wait for both the native final and the
+    // removal of the recording mirror before measuring the real textarea.
+    await nextTick()
+    if (!el.isConnected || input.value !== el || workspace !== store.activeWorkspace || draft.value !== text || el.value !== text
+      || !options.state.active || options.state.blocked || document.hidden || voice.open) return
+    // Keep the hold in the keyframes: WebKit can leave finished pending
+    // forever when the animation has a positive endDelay.
+    const fade = 170
+    const duration = fade + 240
+    const reveal = el.animate([
+      { opacity: .25 }, { opacity: 1, offset: fade / duration }, { opacity: 1 },
+    ], duration)
+    pendingReveal = reveal
+    const cancel = () => reveal.cancel()
+    const stop = watch([draft, input, () => store.activeWorkspace, () => voice.open, () => options.state.active, () => options.state.blocked],
+      cancel, { flush: 'sync' })
+    document.addEventListener('visibilitychange', cancel)
+    window.addEventListener('pagehide', cancel)
+    el.addEventListener('compositionstart', cancel)
+    try {
+      await reveal.finished
+    } catch {
+      return // An edit, a separate Send or navigation superseded this take.
+    } finally {
+      if (pendingReveal === reveal) pendingReveal = undefined
+      stop()
+      document.removeEventListener('visibilitychange', cancel)
+      window.removeEventListener('pagehide', cancel)
+      el.removeEventListener('compositionstart', cancel)
+    }
+    if (el.isConnected && workspace === store.activeWorkspace && el.value === text && draft.value === text && options.state.active
+      && !options.state.blocked && !document.hidden && !voice.open) options.submit()
+  }
 
   function startDictation() {
     const el = input.value
@@ -163,7 +208,7 @@ export function useComposerDictation(
         ? rebaseSelection(el, text)
         : { text, start: voice.selectionEnd, end: voice.selectionEnd }
       if (action === 'recover') options.persist?.()
-      if (action === 'send' && !options.state.blocked) options.submit()
+      if (action === 'send' && !options.state.blocked) void submitFinal(text)
     }, options.start, chatId ? {
       title: chat?.title,
       show: () => show(chatId),

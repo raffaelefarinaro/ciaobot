@@ -48,6 +48,8 @@ const CHAT_ID = 'chat-voice-composer'
 const send = vi.fn()
 
 class FakeSocket {
+  static latest: FakeSocket
+  constructor() { FakeSocket.latest = this }
   static CONNECTING = 0
   static OPEN = 1
   static CLOSING = 2
@@ -242,6 +244,33 @@ describe('ChatPanel voice composer', () => {
     expect(readChatDraft('other')).toBe('untouched')
     expect(send).not.toHaveBeenCalled()
     back?.wrapper.unmount()
+  })
+
+  it('releases the mic when the assistant archives the open chat', async () => {
+    const { wrapper, store } = await mountPanel()
+    openSocket(store)
+    store.connectEventsWs()
+    const events = FakeSocket.latest
+    await wrapper.get('[aria-label="Start voice mode"]').trigger('click')
+    await flushPromises()
+    const id = listenId()
+    await vi.waitFor(() => expect(wrapper.find('.voice-dock .status').text()).toContain('Listening'))
+    events.onmessage?.({ data: JSON.stringify({
+      type: 'chat_archived', chat_id: CHAT_ID, project_id: 'proj-1', archive_path: 'archive/chat.md',
+    }) })
+    await flushPromises()
+    expect(postMessage).toHaveBeenCalledWith({ op: 'cancel', id })
+    expect(postMessage).toHaveBeenCalledWith({ op: 'conversation', active: false })
+    window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { type: 'final', id, text: 'Late words' } }))
+    await flushPromises()
+    expect(listenId()).toBe(id)
+    expect(send).not.toHaveBeenCalled()
+    expect(wrapper.find('.voice-dock').exists()).toBe(false)
+    expect(wrapper.get('.archived-notice').text()).toContain('This chat is archived.')
+    wrapper.unmount()
+    const reopened = await mountPanel()
+    expect(reopened.wrapper.find('.voice-dock').exists()).toBe(false)
+    reopened.wrapper.unmount()
   })
 
   it('offers Resume and Stop together without recording visuals on a paused Mac', async () => {

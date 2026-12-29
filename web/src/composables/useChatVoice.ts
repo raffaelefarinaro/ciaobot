@@ -15,6 +15,7 @@ export type MacVoiceControls = Pick<ReturnType<typeof useChatVoice>, 'manual' | 
 type Phase = 'listening' | 'dictating' | 'thinking' | 'speaking' | 'paused' | 'error'
 export type VoiceState = {
   dictationOnly?: boolean
+  archived?: boolean
   active: boolean
   blocked: boolean
   hasDraft: boolean
@@ -27,6 +28,7 @@ export type VoiceState = {
   reply?: { key: string; text: string }
   /** The rendered answer, to mark the phrase being read. */
   replyBody?: (key: string) => Element | null | undefined
+  revealReading?: (range: Range) => void
 }
 type NativeVoice = { postMessage: (message: Record<string, unknown>) => void }
 type VoiceEvent = { id: string; type: string; text?: string; mic?: number | string; output?: number | string; reason?: string }
@@ -657,7 +659,7 @@ function createVoice(
       chunks = tracker.chunks
       // A new speak ID replaces the native queue and retires late markers.
       nextChunk()
-    }, showSource ? () => state.replyBody?.(id) : undefined)
+    }, () => state.replyBody?.(id))
   }
   function narrate(stable = false) {
     clearTimeout(sentenceTimer)
@@ -953,6 +955,13 @@ function createVoice(
     if (!active() && !backgroundFinal && !standalone) return
     if (standalone) {
       if (type === 'showSource' && macBackground) { showSource?.(); return }
+      if (type === 'revealReading' && voice.playing) {
+        const tracker = highlight
+        requestAnimationFrame(() => {
+          if (tracker === highlight) tracker?.reveal(range => state.revealReading?.(range))
+        })
+        return
+      }
       if (type === 'paused' || type === 'resumed') {
         if (inline) {
           voice.dictationPaused = type === 'paused'
@@ -1380,6 +1389,13 @@ function createVoice(
     if (!sessions.has(key) && takeArmedVoice(key)) sessions.set(key, newSession())
     return sessions.get(key)
   }
+  // Archive can unmount the panel before post-render watchers run. Unlike
+  // navigation, it must not leave a resumable conversation behind.
+  watch(() => state.archived, archived => {
+    if (!archived) return
+    sessions.delete(key)
+    leave()
+  }, { flush: 'sync' })
   // Pane deactivation must still trigger cleanup while the document is hidden.
   watch([() => state.active, visible, () => state.blocked, () => state.loading, () => state.hasDraft, () => state.streaming, () => state.queued, latest, armedVoice], () => {
     if (keepStandalone()) return

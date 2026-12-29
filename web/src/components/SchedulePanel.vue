@@ -65,10 +65,10 @@
             :disabled="runButtonDisabled"
             @click="onRunButtonClick"
           >{{ runButtonLabel }}</button>
-          <button v-if="!narrowPane" class="btn-small desktop-only" :disabled="scheduleUpdating" @click="onToggleEnabled">
+          <button v-if="!narrowPane" class="btn-small desktop-only" :disabled="actionBlocked(schedule)" @click="onToggleEnabled(schedule)">
             {{ enabledToggleLabel(schedule) }}
           </button>
-          <span v-if="narrowPane || schedule.scope !== 'system' || recoveryChat" class="item-menu-slot">
+          <span v-if="narrowPane || canDelete(schedule) || recoveryChat" class="item-menu-slot">
           <ItemHeaderMenu :label="t('More automation actions')">
             <DropdownMenuItem as-child>
               <button
@@ -82,12 +82,12 @@
               <button type="button" :disabled="runBlocked(schedule)" @click="runNow(schedule)">{{ t('Start new run') }}</button>
             </DropdownMenuItem>
             <DropdownMenuItem v-if="narrowPane" as-child>
-              <button type="button" class="menu-toggle-item" :disabled="scheduleUpdating" @click="onToggleEnabled">
+              <button type="button" class="menu-toggle-item" :disabled="actionBlocked(schedule)" @click="onToggleEnabled(schedule)">
                 {{ enabledToggleLabel(schedule) }}
               </button>
             </DropdownMenuItem>
-            <DropdownMenuItem v-if="schedule.scope !== 'system'" as-child>
-              <button type="button" class="danger" @click="onDelete">{{ t('Delete automation…') }}</button>
+            <DropdownMenuItem v-if="canDelete(schedule)" as-child>
+              <button type="button" class="danger" :disabled="actionBlocked(schedule)" @click="onDelete(schedule)">{{ t('Delete automation') }}</button>
             </DropdownMenuItem>
           </ItemHeaderMenu>
           </span>
@@ -97,7 +97,6 @@
       </template>
     </PaneHeader>
 
-    <p v-if="deleteError" class="schedule-load-state schedule-load-state--error" role="alert">{{ deleteError }}</p>
     <div
       v-if="store.schedulesLoaded && store.scheduleLoadError"
       class="schedule-stale"
@@ -229,7 +228,7 @@
       <div class="page-main" data-rail-column>
       <p v-if="stopError" class="context-help" role="alert">{{ stopError }}</p>
       <p v-if="!schedule.enabled" class="disabled-banner">
-        {{ isIntervalSchedule(schedule) ? t('Stopped') : t('Paused') }} {{ t('— it won\'t run on its own. You can still start a run manually.') }}
+        {{ t('Paused') }} {{ t('— it won\'t run on its own. You can still start a run manually.') }}
       </p>
       <div v-if="editingCard === 'content'" class="card-form content-form">
         <div class="form-group">
@@ -673,6 +672,9 @@
         :artifact-id="artifactFilter"
         :running-all-missed="runningAllMissed"
         :run-blocked="runBlocked"
+        :action-blocked="actionBlocked"
+        @toggle="onToggleEnabled"
+        @delete="onDelete"
         @run-again="runNow"
         @run-all-missed="runAllMissed"
         @new="emit('new')"
@@ -683,6 +685,7 @@
 
 <script setup lang="ts">
 import { formatLocale, locale, t } from '../i18n'
+import { offerUndo } from '../lib/listUndo'
 import DictationField from './DictationField.vue'
 import ScheduleCommandField from './ScheduleCommandField.vue'
 import AutomationEditorSkeleton from './AutomationEditorSkeleton.vue'
@@ -868,8 +871,6 @@ function closeAfterDraftCancel() {
   }
 }
 const systemWorkspacePending = ref(false)
-const deletingSchedule = ref(false)
-const deleteError = ref('')
 const systemWorkspaceError = ref('')
 let systemWorkspaceSequence = 0
 let cardSaveSequence = 0
@@ -977,7 +978,7 @@ onUnmounted(() => {
 
 const scheduleId = computed(() => props.peekTarget?.kind === 'schedule-draft' ? '' : props.peekTarget?.id || (route.params.scheduleId as string) || '')
 const schedule = computed(() =>
-  store.schedules.find(s => s.schedule_id === scheduleId.value && (!props.peekTarget
+  store.schedules.find(s => s.schedule_id === scheduleId.value && !store.pendingScheduleDeletes.has(s.schedule_id) && (!props.peekTarget
     || workspaceForSchedule(s, projectStore.chats, projectStore.projects) === props.peekTarget.workspace)) || null,
 )
 const scheduleUpdating = computed(() => store.updatingSchedules.has(scheduleId.value))
@@ -1020,7 +1021,6 @@ function onArrivalEnd(e: AnimationEvent): void {
 watch(scheduleId, () => {
   systemWorkspaceSequence++
   cardSaveSequence++
-  deleteError.value = ''
   cardSaveError.value = ''
   systemWorkspacePending.value = false
   systemWorkspaceError.value = ''
@@ -1146,7 +1146,7 @@ function scheduleNeedsAttention(s: Schedule): boolean {
 
 function scheduleStateLabel(s: Schedule): string {
   if (s.missed) return slotNeverRan(s) ? t('Missed a run') : t('Last run failed')
-  if (!s.enabled) return isIntervalSchedule(s) ? t('Stopped') : t('Paused')
+  if (!s.enabled) return t('Paused')
   if (s.last_status === 'running' || showRunning.value) return t('Running')
   if (s.last_status === 'retrying') return t('Retrying')
   if (scheduleNeedsAttention(s)) return intervalStatusLabel(s).replace(/^./, c => c.toUpperCase())
@@ -1240,7 +1240,7 @@ function scheduleRailLastRunLabel(s: Schedule): string {
 }
 
 function nextRunLabel(s: Schedule): string {
-  if (!s.enabled) return isIntervalSchedule(s) ? t('Stopped') : t('Disabled')
+  if (!s.enabled) return t('Paused')
   if (!s.next_run) return '—'
   // Interval cadence is measured from the last run, and a run skipped because
   // the chat was busy leaves next_run in the past. Say "as soon as the chat is
@@ -1344,7 +1344,6 @@ const cardEditBlocked = computed(() => cardDirty.value && editShowsTimeOfDay.val
   && !/^\d{2}:\d{2}$/.test(editData.value.time || ''))
 
 function enabledToggleLabel(s: Schedule): string {
-  if (isIntervalSchedule(s)) return s.enabled ? t('Stop') : t('Start')
   return s.enabled ? t('Pause') : t('Resume')
 }
 
@@ -1533,7 +1532,7 @@ const stopError = ref('')
 
 async function onStopLoop() {
   if (!schedule.value || !isLoop.value || stoppingLoop.value) return
-  // Captured before the confirm, as onDelete does.
+  // Capture the loop before confirmation.
   const id = schedule.value.schedule_id
   if (!await askConfirm(t('Stop this loop? It won\'t run again.'), {
     title: t('Stop loop'),
@@ -1912,38 +1911,85 @@ async function runAllMissed() {
   }
 }
 
-async function onToggleEnabled() {
-  if (!schedule.value || scheduleUpdating.value) return
-  await store.updateSchedule(schedule.value.schedule_id, { enabled: !schedule.value.enabled })
+function canDelete(s: Schedule) {
+  return !isOwnedLoop(s) && s.scope !== 'system' && s.removable !== false
 }
 
-async function onDelete() {
-  if (!schedule.value || deletingSchedule.value || scheduleUpdating.value) return
-  // Captured before the confirm: whatever is selected when it resolves, the
-  // automation deleted is the one the user asked about.
-  const id = schedule.value.schedule_id
-  const revision = schedule.value.revision ?? null
-  if (!await askConfirm(t('Delete this automation? It will stop running.'), {
-    title: t('Delete automation'),
-    confirmLabel: t('Delete automation'),
-    destructive: true,
-  })) return
-  if (props.peekTarget && !(await canClose())) return
-  if (!schedule.value || schedule.value.schedule_id !== id || deletingSchedule.value || scheduleUpdating.value) return
-  const listPage = overviewLocation.value
-  deletingSchedule.value = true
-  deleteError.value = ''
+const rowsById = computed(() => new Map(store.schedules.map(row => [row.schedule_id, row])))
+function currentRow(s: Schedule) {
+  const row = rowsById.value.get(s.schedule_id)
+  return row && row.revision && row.revision === s.revision && row.enabled === s.enabled
+    && !isOwnedLoop(row) && (row.scope === 'system' || row.editable !== false)
+    && workspaceForSchedule(row, projectStore.chats, projectStore.projects) === projectStore.activeWorkspace
+    ? row : null
+}
+
+function actionBlocked(s: Schedule) {
+  return !!store.scheduleLoadError || store.updatingSchedules.has(s.schedule_id) || !currentRow(s)
+}
+
+async function onToggleEnabled(s: Schedule) {
+  if (actionBlocked(s)) return
+  const { schedule_id: id, enabled, revision } = s
   try {
-    await store.deleteSchedule(id, revision)
-    if (props.peekTarget) emit('close')
-    else router.push(listPage)
+    const saved = await store.updateSchedule(id, { enabled: !enabled, revision })
+    if (!saved.revision || saved.enabled === enabled || !currentRow(saved)) return
+    const savedRevision = saved.revision
+    offerUndo({
+      key: `automation:${projectStore.activeWorkspace}:${id}`,
+      title: saved.enabled ? t('Resumed') : t('Paused'), body: scheduleTitle(s),
+      undo: async () => {
+        if (!currentRow(saved)) throw new Error(t('This automation changed. Review the updated automation.'))
+        await store.updateSchedule(id, { enabled, revision: savedRevision })
+      },
+    })
   } catch (error: unknown) {
-    deleteError.value = (error as { status?: number } | null)?.status === 409
-      ? t('This automation changed. Review the updated automation, then choose Delete again to confirm.')
-      : t('Could not delete the automation: {error}').replace('{error}', () => error instanceof Error ? error.message : t('Please try again.'))
-  } finally {
-    deletingSchedule.value = false
+    projectStore.pushErrorToast(t('Could not update automation'), error instanceof Error ? error.message : t('Please try again.'))
   }
+}
+
+async function onDelete(s: Schedule) {
+  if (!canDelete(s) || actionBlocked(s)) return
+  const { schedule_id: id, revision } = s
+  const detail = !!schedule.value
+  const sequence = cardSaveSequence
+  const source = workspaceSequence
+  if (detail && (!(await canClose()) || sequence !== cardSaveSequence || source !== workspaceSequence
+    || schedule.value?.schedule_id !== id)) return
+  const row = currentRow(s)
+  const changed = t('This automation changed. Review the updated automation, then choose Delete again to confirm.')
+  if (!row || !canDelete(row) || !revision || row.revision !== revision) {
+    projectStore.pushErrorToast(t('Could not delete automation'), changed)
+    return
+  }
+  const owner = store.reserveScheduleUpdate(id)
+  if (!owner) return
+  const listPage = overviewLocation.value
+  store.pendingScheduleDeletes.add(id)
+  const release = () => {
+    store.pendingScheduleDeletes.delete(id)
+    store.releaseScheduleUpdate(id, owner)
+  }
+  offerUndo({
+    key: `automation:${projectStore.activeWorkspace}:${id}`,
+    title: t('Automation deleted'), body: scheduleTitle(s),
+    undo: release,
+    commit: async () => {
+      try {
+        const latest = currentRow(s)
+        if (!latest || !canDelete(latest) || latest.revision !== revision) throw new Error(changed)
+        await store.deleteSchedule(id, revision)
+      } catch (error) {
+        if ((error as { status?: number } | null)?.status === 409) throw new Error(changed)
+        throw error
+      } finally {
+        release()
+      }
+    },
+  })
+  if (!detail) return
+  if (props.peekTarget) emit('close')
+  else await router.push(listPage)
 }
 
 function onCreated() {
@@ -1971,7 +2017,7 @@ function selectAdjacent(direction: -1 | 1): boolean {
 }
 
 async function canClose(): Promise<boolean> {
-  if (scheduleUpdating.value || systemWorkspacePending.value || deletingSchedule.value) return false
+  if (scheduleUpdating.value || systemWorkspacePending.value) return false
   if (draftId.value && !(await canCloseDraft())) return false
   if (cardDirty.value && !(await askConfirm(t('Discard your unsaved changes?')))) return false
   return true

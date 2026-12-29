@@ -71,10 +71,7 @@ test.describe('phone chat header', () => {
     expect(overlaps, `dot ${JSON.stringify(badge)} floats off the ⋯ icon ${JSON.stringify(icon)}`).toBe(true)
 
     await archive.tap()
-    const confirm = page.getByRole('dialog', { name: 'Archive chat' })
-    await expect(confirm).toBeVisible()
-    await confirm.getByRole('button', { name: 'Cancel' }).click()
-    await expect(confirm).toBeHidden()
+    await page.locator('.toast').getByRole('button', { name: 'Undo' }).click()
     await expect(page).toHaveURL(/\/chat\/alpha-chat-1$/)
 
     await openChatDetails(page)

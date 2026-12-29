@@ -267,7 +267,7 @@
         <!-- User message -->
         <div v-else-if="item.kind === 'user'" class="message-wrap user">
           <div class="message-row">
-            <div class="message user" :data-send-id="item.msg.send_id" :data-turn-index="item.msg.turn_index" :data-msg-id="item.msg.timestamp ? `msg-${item.msg.timestamp}` : `msg-user-${i}`" :data-msg-index="i" data-msg-role="user">
+            <div class="message user" @vue:mounted="onUserBubbleMounted(item.msg, $event.el)" :data-send-id="item.msg.send_id" :data-turn-index="item.msg.turn_index" :data-msg-id="item.msg.timestamp ? `msg-${item.msg.timestamp}` : `msg-user-${i}`" :data-msg-index="i" data-msg-role="user">
               <div class="message-content">
                 <!-- Sent images stay chips, as they were in the composer: a
                      thumbnail plus the "Image N" the prompt refers to. Click
@@ -776,25 +776,26 @@
         ref="commentComposeDraftRef"
         :anchor="commentDraft && draftAnchor ? draftAnchor : null"
         v-model="composeText"
-        :images="commentDraftImages"
+        v-model:images="commentDraftImages"
+        v-model:image-names="commentDraftImageNames"
+        :chat-id="props.chatId || null"
         @cancel="cancelChatComment"
         @save="saveChatComment"
-        @upload="handleDraftImageUpload"
-        @remove-image="removeDraftImage"
       />
       <!-- Same popover, editing an existing comment. Anchored to the chip that
            opened it rather than to a selection, since the text it annotates may
            be scrolled out of view. -->
       <CommentComposePopover
         v-if="editingChatCommentId && chipEditAnchor"
+        :key="editingChatCommentId"
         ref="commentComposeEditRef"
         :anchor="editingChatCommentId ? chipEditAnchor : null"
         v-model="editingChatCommentText"
-        :images="editingChatCommentImages"
+        v-model:images="editingChatCommentImages"
+        v-model:image-names="editingChatCommentImageNames"
+        :chat-id="props.chatId || null"
         @cancel="cancelEditChatComment"
         @save="editingChatCommentId && saveEditChatComment(editingChatCommentId)"
-        @upload="editingChatCommentId && handleEditImageUpload($event, editingChatCommentId)"
-        @remove-image="removeEditImage"
       />
       <!-- Read popover for a comment highlight. Owns its own state so hovering
            a highlight doesn't re-render the transcript; see the component. -->
@@ -1605,12 +1606,12 @@
           @click="railShowAll.tools = !railShowAll.tools"
         >{{ railShowAll.tools ? t('Show fewer') : t('Show all {n}').replace('{n}', String(railTools.length)) }}</button>
       </section>
-      <section class="cd-section cd-block chat-rail-files" :aria-labelledby="domId('chat-rail-files')">
+      <section v-if="railFiles.length" class="cd-section cd-block chat-rail-files" :aria-labelledby="domId('chat-rail-files')">
         <div class="cd-head">
           <h3 :id="domId('chat-rail-files')" class="cd-heading">{{ t('Files') }}</h3>
-          <span v-if="railFiles.length" class="cd-count">{{ railFiles.length }}</span>
+          <span class="cd-count">{{ railFiles.length }}</span>
         </div>
-        <div v-if="railFiles.length" class="cd-rows">
+        <div class="cd-rows">
           <ChatOutputRow
             v-for="file in shownFiles"
             :key="file.file_path"
@@ -1626,7 +1627,6 @@
           :aria-expanded="railShowAll.files"
           @click="railShowAll.files = !railShowAll.files"
         >{{ railShowAll.files ? t('Show fewer') : t('Show all {n}').replace('{n}', String(railFiles.length)) }}</button>
-        <p v-else-if="!railFiles.length" class="cd-empty">{{ t('None yet.') }}</p>
       </section>
     </aside>
     </div>
@@ -1638,7 +1638,8 @@
 import { readHistory, type HistoryPage, type ChatEvent } from '../lib/agUi'
 import { t } from '../i18n'
 import { ref, computed, defineAsyncComponent, h, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
-import { captureSendLift } from '../lib/sendLift'
+import { captureSendLift, takeHomeLift } from '../lib/sendLift'
+import { playSendLift } from '../lib/playSendLift'
 import { useRouter } from 'vue-router'
 import { useQuickActions } from '../composables/useQuickActions'
 import { useResizeObserver } from '@vueuse/core'
@@ -1893,7 +1894,16 @@ const emit = defineEmits<{
   'pane-unmounted': [pane: { chatId: string; instance: symbol; beside: boolean }]
 }>()
 const paneInstance = Symbol('chat-pane')
-const riseOwned = computed(() => !props.beside && props.riseForInstance === paneInstance)
+const homeArrival = ref(false)
+const riseOwned = computed(() => !homeArrival.value && !props.beside && props.riseForInstance === paneInstance)
+function onUserBubbleMounted(message: ChatMessage, bubble: unknown) {
+  if (props.beside || !(bubble instanceof HTMLElement)) return
+  const lift = takeHomeLift(message)
+  if (!lift) return
+  // The panel rise transforms the whole coordinate system under the copy.
+  homeArrival.value = true
+  nextTick(() => { if (!bubble.isConnected || !playSendLift(lift, bubble)) homeArrival.value = false })
+}
 const paneIdentity = () => ({ chatId: props.chatId, instance: paneInstance, beside: !!props.beside })
 onMounted(() => emit('pane-mounted', paneIdentity()))
 onBeforeUnmount(() => emit('pane-unmounted', paneIdentity()))
@@ -2660,7 +2670,7 @@ watch(() => store.lastQueueStart, start => {
   requestAnimationFrame(() => {
     if (start.chatId !== props.chatId || !isNearBottom.value || props.inactive) return
     const bubble = messagesEl.value?.querySelector<HTMLElement>(`.message.user[data-turn-index="${start.turnIndex}"]`)
-    if (bubble) lift(bubble)
+    if (bubble) playSendLift(lift, bubble)
   })
 })
 let messagesResizeObserver: ResizeObserver | null = null
@@ -3630,7 +3640,9 @@ const editingChatCommentId = ref<string | null>(null)
 const editingChatCommentText = ref('')
 const chipEditAnchor = ref<{ top: number; left: number } | null>(null)
 const commentDraftImages = ref<string[]>([])
+const commentDraftImageNames = ref<string[]>([])
 const editingChatCommentImages = ref<string[]>([])
+const editingChatCommentImageNames = ref<string[]>([])
 const composeText = computed({
   get: () => commentDraft.value?.text ?? '',
   set: (v: string) => {
@@ -3795,6 +3807,7 @@ function openCommentForSelection(initialText = ''): void {
   followSelection({ top: selectionAnchor.value.top, left: selectionAnchor.value.left }, lastChatSelectionRange, lastChatSelectionBubble)
   draftBubbleEl = lastChatSelectionBubble
   commentDraftImages.value = []
+  commentDraftImageNames.value = []
   commentDraft.value = {
     selection: lastChatSelectionText,
     text: initialText,
@@ -3814,6 +3827,7 @@ function cancelChatComment(): void {
   commentDraft.value = null
   draftAnchor.value = null
   commentDraftImages.value = []
+  commentDraftImageNames.value = []
   draftBubbleEl = null
   lastChatSelectionText = ''
   lastChatSelectionBubble = null
@@ -3835,6 +3849,7 @@ function saveChatComment(): void {
     selection: draft.selection,
     comment: note,
     images: commentDraftImages.value.length ? commentDraftImages.value : undefined,
+    imageNames: commentDraftImageNames.value,
     messageId: draft.messageId,
     messageIndex: draft.messageIndex,
     messageRole: draft.messageRole,
@@ -3846,6 +3861,7 @@ function saveChatComment(): void {
   commentDraft.value = null
   draftAnchor.value = null
   commentDraftImages.value = []
+  commentDraftImageNames.value = []
   lastChatSelectionText = ''
   lastChatSelectionBubble = null
   lastChatSelectionRange = null
@@ -3857,87 +3873,35 @@ function saveChatComment(): void {
   nextTick(() => applyHighlights())
 }
 
-async function addDraftImages(files: File[]): Promise<void> {
-  const chatId = props.chatId
-  if (!chatId || !files.length) return
-  try {
-    const refs = await store.uploadImageRefs(chatId, files)
-    commentDraftImages.value.push(...refs)
-  } catch (err) {
-    console.error('Comment image upload failed:', err)
-  }
-}
-
-async function handleDraftImageUpload(e: Event): Promise<void> {
-  const input = e.target as HTMLInputElement
-  if (!input.files?.length) return
-  await addDraftImages(Array.from(input.files))
-  input.value = ''
-}
-
 // Selecting transcript text and typing (or pasting) opens the
 // composer directly, so the "Comment" pill is a hint rather than a required
 // click.
 useTypeToComment({
-  isActive: () => !!selectionAnchor.value && !commentDraft.value,
+  draft: () => commentDraft.value,
+  popover: () => commentComposeDraftRef.value,
+  isActive: () => !!selectionAnchor.value && !commentDraft.value && !editingChatCommentId.value,
   open: (initialText: string) => openCommentForSelection(initialText),
-  addImages: (files: File[]) => addDraftImages(files),
 })
 
-function removeDraftImage(index: number): void {
-  commentDraftImages.value.splice(index, 1)
-}
-
 // ── Edit / remove pending chat comments from the sidebar ─────────────
-function startEditChatComment(c: { id: string; selection: string; comment: string; images?: string[] }): void {
+function startEditChatComment(c: { id: string; selection: string; comment: string; images?: string[]; imageNames?: string[] }): void {
   editingChatCommentId.value = c.id
   editingChatCommentText.value = c.comment
   editingChatCommentImages.value = c.images ? [...c.images] : []
+  editingChatCommentImageNames.value = editingChatCommentImages.value.map((_, i) => c.imageNames?.[i] ?? '')
 }
 function cancelEditChatComment(): void {
   editingChatCommentId.value = null
   editingChatCommentText.value = ''
   editingChatCommentImages.value = []
+  editingChatCommentImageNames.value = []
   chipEditAnchor.value = null
 }
 function saveEditChatComment(id: string): void {
   const text = editingChatCommentText.value.trim()
   if (!text) return
-  store.updatePendingChatComment(id, text)
-  // Sync images: remove existing ones that are gone, add new ones
-  const existing = view.pendingChatComments.find(c => c.id === id)
-  const existingImages = existing?.images || []
-  const nextImages = editingChatCommentImages.value
-  for (const img of existingImages) {
-    if (!nextImages.includes(img)) store.removePendingChatCommentImage(id, img)
-  }
-  for (const img of nextImages) {
-    if (!existingImages.includes(img)) store.addPendingChatCommentImage(id, img)
-  }
+  store.updatePendingChatComment(id, text, editingChatCommentImages.value, editingChatCommentImageNames.value)
   cancelEditChatComment()
-}
-
-async function handleEditImageUpload(e: Event, id: string): Promise<void> {
-  const input = e.target as HTMLInputElement
-  if (!input.files?.length) return
-  const chatId = props.chatId
-  if (!chatId) return
-  try {
-    const refs = await store.uploadImageRefs(chatId, Array.from(input.files))
-    for (const ref of refs) {
-      store.addPendingChatCommentImage(id, ref)
-    }
-    // Refresh local edit state from store
-    const c = view.pendingChatComments.find(x => x.id === id)
-    if (c?.images) editingChatCommentImages.value = [...c.images]
-  } catch (err) {
-    console.error('Comment image upload failed:', err)
-  }
-  input.value = ''
-}
-
-function removeEditImage(index: number): void {
-  editingChatCommentImages.value.splice(index, 1)
 }
 
 function deleteChatComment(id: string): void {
@@ -5008,6 +4972,7 @@ const voiceModeBlocked = computed(() =>
 const composerActionBlocked = computed(() => reviewImages.value || voiceModeBlocked.value || uploadsInFlight.value)
 let voiceAttachmentFailed = false
 const voiceState = {
+  get archived() { return !!chat.value?.archived },
   get active() { return !props.inactive && !!chat.value },
   // Staged attachments ride on the spoken message; only typed text is an
   // unsent draft that keeps voice mode from opening or sending over it.
@@ -5022,6 +4987,18 @@ const voiceState = {
   // Read outside rendering, so the row is on the page.
   replyBody: (key: string) => messagesEl.value?.querySelector(`[data-voice-key="${key}"]`)
     ?.closest('.message-row')?.querySelector('.message-content'),
+  revealReading(range: Range) {
+    const root = messagesEl.value
+    if (!root || !root.contains(range.startContainer)) return
+    const rect = range.getBoundingClientRect()
+    const top = root.scrollTop + rect.top - root.getBoundingClientRect().top -
+      Math.max(0, (root.clientHeight - rect.height) / 2)
+    // Keep a history refresh from following the tail past the spoken words.
+    isNearBottom.value = false
+    root.scrollTop = top
+    lastScrollTop = root.scrollTop
+    checkScroll()
+  },
   get update() {
     if (!view.isStreaming) return ''
     const step = view.currentTimeline[liveCommittedIndex.value]
@@ -5031,6 +5008,7 @@ const voiceState = {
 const voice = composerDictation.connect({
   key: props.chatId,
   state: voiceState,
+  liftOnSend: true,
   resize: () => autoResize(),
   focus: () => focusComposer(),
   send: text => {
@@ -5233,6 +5211,8 @@ watch(
 
 // Force-scroll to bottom when switching to a different chat.
 watch(() => props.chatId, () => {
+  if (commentDraft.value) cancelChatComment()
+  if (editingChatCommentId.value) cancelEditChatComment()
   isNearBottom.value = true
   resetLiveTraceState()
   openTraces.value = {}
@@ -5530,7 +5510,7 @@ function send(spoken = false) {
       scrollToBottom()
       if (lift && sendId && props.chatId === chatId) {
         const bubble = messagesEl.value?.querySelector<HTMLElement>(`[data-send-id="${CSS.escape(sendId)}"]`)
-        if (bubble) lift(bubble)
+        if (bubble) playSendLift(lift, bubble)
       }
       requestAnimationFrame(() => scrollToBottom())
     })
@@ -6285,19 +6265,21 @@ async function archiveAfterTaskDone() {
 
 const { archiveChatWithTaskCheck } = useArchiveChat()
 async function doArchive() {
+  const target = chat.value
+  if (!target || target.archived || store.isArchiving(target.chat_id)) return
   // With the title rail on, archiving moves to the next chat in its order (the
   // previous one at the end), sliding in like a swipe, rather than going Home.
   const next = titleRailOn.value && !props.beside ? (titleRail.neighbours.value.next ?? titleRail.neighbours.value.previous) : null
   if (next) markChatRailArrival(next === titleRail.neighbours.value.next ? 1 : -1)
   try {
-    if (!await archiveChatWithTaskCheck(chat.value, { next: next ?? undefined })) { if (next) markChatRailArrival(0); return }
+    if (!await archiveChatWithTaskCheck(target, { next: next ?? undefined })) { if (next) markChatRailArrival(0); return }
   } catch {
     // archiveChat already reconnected the sockets and raised an error toast.
     // Keep the pane open so the still-live chat stays reachable.
     return
   }
   // Notify ChatLayout so it closes the chat pane, unless the next chat took its place.
-  if (!next) emit('close')
+  if (!next && props.chatId === target.chat_id) emit('close')
 }
 
 const taskSignals = useTaskSignalsStore()
@@ -7143,11 +7125,11 @@ onMounted(() => {
   transition: opacity 0.15s;
 }
 .message-wrap:hover .message-actions > :is(.message-action-btn, .message-meta),
-.message-wrap:focus-within .message-actions > :is(.message-action-btn, .message-meta) {
+.message-wrap:has(:focus-visible) .message-actions > :is(.message-action-btn, .message-meta) {
   opacity: 1;
 }
 .message-wrap:hover .message-actions > .message-action-btn:disabled,
-.message-wrap:focus-within .message-actions > .message-action-btn:disabled {
+.message-wrap:has(:focus-visible) .message-actions > .message-action-btn:disabled {
   opacity: 0.6;
 }
 @media (hover: none) {
@@ -7202,7 +7184,6 @@ onMounted(() => {
 }
 .message-wrap .message-actions > .message-action-btn.voice-playing {
   color: var(--accent);
-  opacity: 1;
 }
 
 /* Touch: the row keeps its 28px visual but each button grows a 44px hit
@@ -8783,6 +8764,9 @@ onMounted(() => {
 .chat-more { display: none; }
 .current-chat-name { padding: var(--space-2); overflow-wrap: anywhere; }
 .current-chat-name div { color: var(--fg2); font-size: var(--text-sm); }
+@media (max-width: 767px) {
+  .current-chat-name { display: none; }
+}
 @media (min-width: 768px) {
   @container chat-pane (width < 386px) {
     .chat-panel :deep(.pane-header) { padding-inline: var(--space-2); column-gap: 2px; }

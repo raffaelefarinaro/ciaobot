@@ -6060,6 +6060,7 @@ class ProjectChatManager:
         # Remove every recovery signal so startup repair cannot revive it.
         self._state.delete_context(ctx)
         conversation_log.forget(self, chat)
+        self._transcripts.discard_recall(ctx, agent_root)
         self._transcripts.delete_current(ctx, chat.provider)
         self._unlink_chat_images(chat)
         self._delete_archived_transcript(chat_id)
@@ -6349,6 +6350,9 @@ class ProjectChatManager:
                         raise
                     outcome = dataclasses.replace(outcome, path=result)
 
+            # Clients must stop listening at commit even if provider disconnect
+            # or session reclamation stalls.
+            self._publish_chat_archived(chat)
             # Held and pending shell notices of an archived chat are not announced.
             self._forget_shell_wake_state(chat_id)
             self._stop_counts.pop(chat_id, None)
@@ -6383,9 +6387,11 @@ class ProjectChatManager:
             self._save_archive_metadata(chat, outcome.path if outcome is not None else None)
         # A send admitted during transcript rendering or provider cleanup may
         # have appended to the live copy. Never delete that newer transcript.
-        if outcome is not None and self._archive_send_generation.get(chat_id) == send_generation:
+        if self._archive_send_generation.get(chat_id) == send_generation:
             try:
-                self._transcripts.delete_current(ctx, chat.provider)
+                self._transcripts.discard_recall(ctx, self._agent_root_for_chat(chat_id))
+                if outcome is not None:
+                    self._transcripts.delete_current(ctx, chat.provider)
             except OSError:
                 logger.exception("Could not remove live transcript after archiving %s", chat_id)
         # Only once the archive is recorded: a failure or cancellation above keeps
@@ -6401,12 +6407,8 @@ class ProjectChatManager:
                 logger.exception("Could not save archive cleanup for %s", chat_id)
         if finding_key and (project := self.get_project(chat.project_id)) is not None:
             self._clear_archived_finding(project.workspace, scope, finding_key)
-        self._events.publish({
-            "type": "chat_archived",
-            "chat_id": chat_id,
-            "project_id": chat.project_id,
-            "archive_path": chat.archive_path,
-        })
+        if commit_guard is None:
+            self._publish_chat_archived(chat)
         self._notify_chat_ended(chat_id, chat, "archived")
         # Not keyed on `chat.schedule_id`: an interval entry bound to an
         # existing chat records it as its run chat without stamping the chat.
@@ -6453,6 +6455,14 @@ class ProjectChatManager:
                 logger.exception("Registry cleanup failed after committing archive for %s", chat.chat_id)
                 return
             raise
+
+    def _publish_chat_archived(self, chat: ChatInfo) -> None:
+        self._events.publish({
+            "type": "chat_archived",
+            "chat_id": chat.chat_id,
+            "project_id": chat.project_id,
+            "archive_path": chat.archive_path,
+        })
 
     # ── Archive pipeline seams ────────────────────────────────────────────
 
@@ -6522,6 +6532,7 @@ class ProjectChatManager:
         self._revoke_mcp_chat(chat_id)
         # Archive existing transcript
         ctx = ChatContext.for_web(chat_id)
+        self._transcripts.discard_recall(ctx, self._agent_root_for_chat(chat_id))
         self._transcripts.archive_session(
             ctx=ctx,
             active_model=chat.model,
@@ -7267,6 +7278,7 @@ class ProjectChatManager:
         chat: ChatInfo,
         *,
         unattended: bool = False,
+        recall_hint: str = "",
     ) -> str:
         """Build context prefix for a web chat message.
 
@@ -7323,6 +7335,8 @@ class ProjectChatManager:
             capsule = f"[Chat ID: \"{chat.chat_id}\"]\n{capsule}"
         else:
             return ""
+        if recall_hint:
+            capsule += "\n" + recall_hint
         if chat.archive_suggestion_dismissed:
             capsule += "\n[Archive suggestion dismissed for this chat. Never suggest again; honor explicit archive requests.]"
         elif not unattended:
@@ -7965,6 +7979,7 @@ class ProjectChatManager:
         require_mcp: bool = True,
         compact: bool = False,
         skill_instructions: str = "",
+        recall_hint: str = "",
     ) -> AgentRequest:
         """Resolve all routing parameters and construct an AgentRequest.
 
@@ -7986,7 +8001,7 @@ class ProjectChatManager:
             full_prompt = prompt
             final_display_prompt = display_prompt
         else:
-            prefix = self._build_prompt_prefix(chat, unattended=unattended)
+            prefix = self._build_prompt_prefix(chat, unattended=unattended, recall_hint=recall_hint)
             context_digest, context_session_id = self._stable_context_marker(chat)
             if not prefix:
                 context_digest = ""
@@ -13953,6 +13968,7 @@ class ProjectChatManager:
         if chat and not chat.archived:
             archive = self._read_archive_inputs(ChatContext.for_web(chat_id), chat)
         if chat is not None:
+            self._transcripts.discard_recall(ChatContext.for_web(chat_id), self._agent_root_for_chat(chat_id))
             self._unlink_chat_images(chat)
         # Before the pop, in the same synchronous section: a chat whose
         # transcript fails to archive above keeps its loops with it.

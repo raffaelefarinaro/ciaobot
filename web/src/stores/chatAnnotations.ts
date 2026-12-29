@@ -2,7 +2,6 @@ import { t } from '../i18n'
 import { computed, ref, type Ref } from 'vue'
 import { getPendingBucket, normalizePendingBuckets, setPendingBucket } from '../lib/pendingBuckets'
 import { formatChatComments, formatFileComments, type ChatCommentAnchor } from '../lib/commentContext'
-import { setListIndex } from '../lib/safeList'
 import { composeAttachmentBlock, trimPrompt, type AttachedFile } from '../lib/chatAttachments'
 import type { ChatPinState } from '../lib/types'
 
@@ -53,6 +52,7 @@ export type PendingComment = {
   artifactElementTag?: string | null
   artifactWholeElement?: boolean
   images?: string[]
+  imageNames?: string[]
 }
 
 // Durable file comments: persisted per file so they remain visible in the
@@ -66,6 +66,7 @@ export type PendingChatComment = ChatCommentAnchor & {
   selection: string
   comment: string
   images?: string[]
+  imageNames?: string[]
 }
 
 export type PreparedMessage = {
@@ -323,6 +324,7 @@ export function createChatAnnotations(deps: ChatAnnotationsDeps) {
     artifactElementTag?: string | null
     artifactWholeElement?: boolean
     images?: string[]
+    imageNames?: string[]
   }): string {
     const id = (typeof crypto !== 'undefined' && 'randomUUID' in crypto)
       ? (crypto as { randomUUID: () => string }).randomUUID()
@@ -342,7 +344,7 @@ export function createChatAnnotations(deps: ChatAnnotationsDeps) {
       artifactEndOffset: c.artifactEndOffset ?? null,
       artifactElementTag: c.artifactElementTag ?? null,
       artifactWholeElement: c.artifactWholeElement ?? false,
-      images: c.images,
+      ...commentImages(c.images, c.imageNames),
     }
     if (activeChatId.value) {
       const existing = getPendingBucket(pendingCommentsByChat.value, activeChatId.value)
@@ -385,16 +387,25 @@ export function createChatAnnotations(deps: ChatAnnotationsDeps) {
     persistPendingComments()
   }
 
-  function updateFileComment(path: string, id: string, comment: string): void {
+  // Snapshot the draft arrays together. Empty names keep legacy refs in place.
+  function commentImages(images?: string[], imageNames?: string[]) {
+    return {
+      images: images?.length ? [...images] : undefined,
+      imageNames: images?.length && imageNames ? images.map((_, i) => imageNames[i] ?? '') : undefined,
+    }
+  }
+
+  function updateFileComment(path: string, id: string, comment: string, images: string[], imageNames?: string[]): void {
     const list = fileComments.value[path]
-    if (!list) return
-    const next = list.map(c => c.id === id ? { ...c, comment } : c)
-    fileComments.value[path] = next
-    // Also update pending if it hasn't been sent yet.
-    pendingComments.value = pendingComments.value.map(c =>
-      c.id === id ? { ...c, comment } : c
-    )
+    if (!list?.some(c => c.id === id)) return
+    const edit = { comment, ...commentImages(images, imageNames) }
+    fileComments.value[path] = list.map(c => c.id === id ? { ...c, ...edit } : c)
     persistFileComments()
+    const owner = ownerOfPending(pendingCommentsByChat.value, id)
+    if (!owner) return
+    setPendingBucket(pendingCommentsByChat.value, owner, pendingCommentsFor(owner).map(c =>
+      c.id === id ? { ...c, ...edit } : c
+    ))
     persistPendingComments()
   }
 
@@ -571,7 +582,7 @@ export function createChatAnnotations(deps: ChatAnnotationsDeps) {
     if (chatId) {
       setPendingBucket(pendingChatCommentsByChat.value, chatId, [
         ...pendingChatCommentsFor(chatId),
-        { id, ...c },
+        { id, ...c, ...commentImages(c.images, c.imageNames) },
       ])
       persistPendingChatComments()
     }
@@ -588,74 +599,16 @@ export function createChatAnnotations(deps: ChatAnnotationsDeps) {
     persistPendingChatComments()
   }
   /** Rewrites one staged chat comment in whichever chat's bucket owns it. */
-  function editPendingChatComment(id: string, edit: (c: PendingChatComment) => PendingChatComment | null): void {
+  function updatePendingChatComment(id: string, comment: string, images: string[], imageNames?: string[]): void {
     const owner = ownerOfPending(pendingChatCommentsByChat.value, id)
     if (!owner) return
-    const next = pendingChatCommentsFor(owner).map(c => (c.id === id ? edit(c) ?? c : c))
+    const next = pendingChatCommentsFor(owner).map(c =>
+      c.id === id ? { ...c, comment, ...commentImages(images, imageNames) } : c
+    )
     setPendingBucket(pendingChatCommentsByChat.value, owner, next)
     persistPendingChatComments()
   }
-  function updatePendingChatComment(id: string, comment: string): void {
-    editPendingChatComment(id, c => ({ ...c, comment }))
-  }
-  function addPendingChatCommentImage(id: string, imageRef: string): void {
-    editPendingChatComment(id, c => {
-      const existing = c.images || []
-      return existing.includes(imageRef) ? null : { ...c, images: [...existing, imageRef] }
-    })
-  }
-  function removePendingChatCommentImage(id: string, imageRef: string): void {
-    editPendingChatComment(id, c => {
-      const next = (c.images || []).filter(img => img !== imageRef)
-      return { ...c, images: next.length ? next : undefined }
-    })
-  }
-  function addFileCommentImage(path: string, id: string, imageRef: string): void {
-    const list = fileComments.value[path]
-    if (!list) return
-    const idx = list.findIndex(c => c.id === id)
-    if (idx === -1) return
-    const existing = list[idx].images || []
-    if (!existing.includes(imageRef)) {
-      const next = [...list]
-      next[idx] = { ...next[idx], images: [...existing, imageRef] }
-      fileComments.value[path] = next
-      // Sync to pending if it exists there
-      const pIdx = pendingComments.value.findIndex(c => c.id === id)
-      if (pIdx !== -1) {
-        setListIndex(pendingComments.value, pIdx, { ...pendingComments.value[pIdx], images: [...existing, imageRef] })
-        persistPendingComments()
-      }
-      persistFileComments()
-    }
-  }
-  function removeFileCommentImage(path: string, id: string, imageRef: string): void {
-    const list = fileComments.value[path]
-    if (!list) return
-    const idx = list.findIndex(c => c.id === id)
-    if (idx === -1) return
-    const existing = list[idx].images || []
-    const nextImages = existing.filter(img => img !== imageRef)
-    const next = [...list]
-    next[idx] = { ...next[idx], images: nextImages.length ? nextImages : undefined }
-    fileComments.value[path] = next
-    const pIdx = pendingComments.value.findIndex(c => c.id === id)
-    if (pIdx !== -1) {
-      setListIndex(pendingComments.value, pIdx, { ...pendingComments.value[pIdx], images: nextImages.length ? nextImages : undefined })
-      persistPendingComments()
-    }
-    persistFileComments()
-  }
-
   // ── Composing and consuming ───────────────────────────────────────
-
-  function formatPendingComments(comments = pendingComments.value): string {
-    return formatFileComments(comments)
-  }
-
-  function formatPendingChatComments(comments = pendingChatComments.value): string {
-    return formatChatComments(comments)
-  }
 
   /**
    * Staged attachments are unsent content just as much as typed text, and the
@@ -683,8 +636,8 @@ export function createChatAnnotations(deps: ChatAnnotationsDeps) {
       if (c.images) c.images.forEach(img => allImages.add(img))
     }
     const imageRefs = allImages.size > 0 ? Array.from(allImages) : undefined
-    const fileBlock = formatPendingComments(fileCommentList)
-    const chatBlock = formatPendingChatComments(chatComments)
+    const fileBlock = formatFileComments(fileCommentList, imageRefs)
+    const chatBlock = formatChatComments(chatComments, imageRefs)
     const typed = trimPrompt(text)
     // Reference blocks (quoted text + note) go FIRST, then the typed prompt,
     // so the model reads the material being discussed before the instruction
@@ -756,10 +709,6 @@ export function createChatAnnotations(deps: ChatAnnotationsDeps) {
     removePendingChatComment,
     clearPendingChatComments,
     updatePendingChatComment,
-    addPendingChatCommentImage,
-    removePendingChatCommentImage,
-    addFileCommentImage,
-    removeFileCommentImage,
     // Used by the projects store, not re-exposed
     restoreFromStorage,
     isAutoPinDismissed,

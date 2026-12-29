@@ -287,24 +287,25 @@
       </div>
 
       <CommentComposePopover
+        :key="editingCommentId ?? undefined"
         :anchor="editingCommentId && editAnchor ? editAnchor : null"
         v-model="editDraftText"
-        :images="editingCommentImages"
+        v-model:images="editingCommentImages"
+        v-model:image-names="editingCommentImageNames"
+        :chat-id="projectsStore.activeChatId || null"
         @cancel="cancelEditComment"
         @save="editingCommentId && saveEditComment(editingCommentId)"
-        @upload="editingCommentId && handleEditImageUpload($event, editingCommentId)"
-        @remove-image="removeEditImage"
       />
 
       <CommentComposePopover
-        ref="composeDraftRef"
+        ref="commentComposeDraftRef"
         :anchor="commentDraft && draftAnchor ? draftAnchor : null"
         v-model="composeText"
-        :images="commentDraftImages"
+        v-model:images="commentDraftImages"
+        v-model:image-names="commentDraftImageNames"
+        :chat-id="projectsStore.activeChatId || null"
         @cancel="artifactDraft ? cancelArtifactComment() : cancelComment()"
         @save="artifactDraft ? saveArtifactComment() : saveComment()"
-        @upload="handleDraftImageUpload"
-        @remove-image="removeDraftImage"
       />
 
       <!-- Read popover: hover to preview, click to pin; edit opens the drawer. -->
@@ -956,7 +957,7 @@ function deleteFromPopover(id: string): void {
   pushArtifactHighlights()
 }
 
-function editFromPopover(c: { id: string; comment: string; images?: string[] }): void {
+function editFromPopover(c: { id: string; comment: string; images?: string[]; imageNames?: string[] }): void {
   const popAnchor = commentPopover.value
     ? comments.toViewportAnchor({ top: commentPopover.value.top, left: commentPopover.value.left })
     : null
@@ -1087,11 +1088,12 @@ const comments = useFileComments({
 // the template-bound names are destructured here.
 const {
   selectionAnchor, draftAnchor, commentDraft, composeText, csvCellComments,
-  commentDraftImages, editingCommentId, editDraftText, editingCommentImages, editAnchor,
+  commentDraftImages, commentDraftImageNames, editingCommentId, editDraftText,
+  editingCommentImages, editingCommentImageNames, editAnchor,
   isHighlightedLine, commentIdForLine, commentLineLabel,
   onCsvCellSelect, onCsvCellActivate, openCommentForSelection, openCommentForCsvCell,
-  cancelComment, saveComment, handleDraftImageUpload, addDraftImages, removeDraftImage,
-  cancelEditComment, saveEditComment, handleEditImageUpload, removeEditImage,
+  cancelComment, saveComment,
+  cancelEditComment, saveEditComment,
 } = comments
 comments.setApplyHighlights(applyHighlights)
 
@@ -1194,6 +1196,7 @@ function onArtifactCompose(a: {
     wholeElement: a.wholeElement ?? false,
   }
   commentDraftImages.value = []
+  commentDraftImageNames.value = []
   artifactDraftHighlight.value = {
     id: comments.DRAFT_COMMENT_ID,
     selector: a.selector,
@@ -1227,10 +1230,12 @@ function saveArtifactComment(): void {
     artifactElementTag: artifactDraft.elementTag,
     artifactWholeElement: artifactDraft.wholeElement,
     images: commentDraftImages.value.length ? commentDraftImages.value : undefined,
+    imageNames: commentDraftImageNames.value,
   })
   commentDraft.value = null
   draftAnchor.value = null
   commentDraftImages.value = []
+  commentDraftImageNames.value = []
   artifactDraft = null
   artifactDraftHighlight.value = null
 }
@@ -1272,17 +1277,18 @@ function onArtifactOpenComment(p: { id: string; frameX: number; frameY: number }
   )
 }
 
-const composeDraftRef = ref<InstanceType<typeof CommentComposePopover> | null>(null)
+const commentComposeDraftRef = ref<InstanceType<typeof CommentComposePopover> | null>(null)
 
 // Selecting text and typing (or pasting) opens the composer
 // directly, so the "Comment" pill is a hint rather than a required click.
 useTypeToComment({
-  isActive: () => !!selectionAnchor.value && !commentDraft.value,
+  draft: () => commentDraft.value,
+  popover: () => commentComposeDraftRef.value,
+  isActive: () => !!selectionAnchor.value && !commentDraft.value && !editingCommentId.value,
   open: (initialText: string) => {
     if (isCsv.value) openCommentForCsvCell(initialText)
     else openCommentForSelection(initialText)
   },
-  addImages: (files: File[]) => addDraftImages(files),
 })
 
 // ── Artifact selection → the same Comment button ─────────────────────
@@ -1485,11 +1491,23 @@ watch(
   }
 )
 
+// A project pin can stay mounted while its destination chat changes.
+watch(() => projectsStore.activeChatId, () => {
+  if (commentDraft.value) {
+    if (artifactDraft) cancelArtifactComment()
+    else cancelComment()
+  }
+  if (editingCommentId.value) cancelEditComment()
+})
+
 // Reset draft when the file changes.
 watch(() => props.filePath, () => {
   comments.selectionAnchor.value = null
   comments.draftAnchor.value = null
   comments.commentDraft.value = null
+  commentDraftImages.value = []
+  commentDraftImageNames.value = []
+  cancelEditComment()
   artifactDraft = null
   artifactDraftHighlight.value = null
   closeCommentPopover()

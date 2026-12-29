@@ -9,7 +9,8 @@ type Position = { node: Text; offset: number }
 type Batch = { phrases: string[]; ranges: Range[] }
 type Tracker = {
   clear: () => void
-  enableSeeking: (restart: () => void, find?: () => Element | null | undefined) => void
+  enableSeeking: (restart: () => void, find: () => Element | null | undefined) => void
+  reveal: (scroll: (range: Range) => void) => void
   chunks: string[]
   phrases: string[][]
   /** Paint what was already playing. True when the reader can see it. */
@@ -166,8 +167,9 @@ export function listenHighlight(body: Element, unread?: Unread): Tracker | undef
   let preview: Highlight | undefined
   let hovered: Range | undefined
   let events = new AbortController()
-  let findBody = unread?.find
-  let bindSeeking: (() => void) | undefined
+  let find = unread?.find
+  let seek: (() => void) | undefined
+  let revealPending: ((range: Range) => void) | undefined
   function previewRange(range?: Range) {
     if (hovered === range) return
     if (preview && CSS.highlights.get(previewName) === preview) CSS.highlights.delete(previewName)
@@ -198,8 +200,8 @@ export function listenHighlight(body: Element, unread?: Unread): Tracker | undef
   /** Paint a phrase. True when the reader can see it. */
   function show(i: number): boolean {
     current = i
-    if (!body.isConnected && !events.signal.aborted) {
-      const next = findBody?.()
+    if (!body.isConnected) {
+      const next = find?.()
       if (next && next !== body) {
         previewRange()
         events.abort()
@@ -208,7 +210,7 @@ export function listenHighlight(body: Element, unread?: Unread): Tracker | undef
         observer.disconnect()
         observer.observe(body, options)
         rebind()
-        bindSeeking?.()
+        if (seek) bindSeeking(seek)
       }
     }
     if (active && CSS.highlights.get(name) === active) CSS.highlights.delete(name)
@@ -218,6 +220,11 @@ export function listenHighlight(body: Element, unread?: Unread): Tracker | undef
     if (range === hovered) previewRange()
     active = new Highlight(range)
     CSS.highlights.set(name, active)
+    if (revealPending && body.isConnected) {
+      const scroll = revealPending
+      revealPending = undefined
+      scroll(range)
+    }
     return inView(range)
   }
   function inView(range: Range) {
@@ -239,35 +246,43 @@ export function listenHighlight(body: Element, unread?: Unread): Tracker | undef
     rebind()
     show(current)
   })
+  function bindSeeking(restart: () => void) {
+    const options = { signal: events.signal }
+    body.addEventListener('mousemove', event => {
+      const hit = target(event as MouseEvent)
+      previewRange(hit && (hit.i !== index || hit.j !== current) ? hit.range : undefined)
+    }, options)
+    body.addEventListener('mouseleave', () => previewRange(), options)
+    body.addEventListener('click', event => {
+      const hit = target(event as MouseEvent)
+      previewRange()
+      if (!hit || (hit.i === index && hit.j === current)) return
+      // Keep all original ranges for backwards jumps. Native marker zero
+      // now corresponds to the chosen passage in the first request only.
+      firstBatch = hit.i
+      firstPhrase = hit.j
+      index = firstBatch - 1
+      queue = phrases.slice(firstBatch)
+      queue[0] = queue[0].slice(firstPhrase)
+      restart()
+    }, options)
+  }
   return {
     clear() {
+      find = undefined
       events.abort()
       previewRange()
       observer.disconnect()
       show(-1)
     },
-    enableSeeking(restart, find) {
-      findBody = find
-      bindSeeking = () => this.enableSeeking(restart, find)
-      const options = { signal: events.signal }
-      body.addEventListener('mousemove', event => {
-        const hit = target(event as MouseEvent)
-        previewRange(hit && (hit.i !== index || hit.j !== current) ? hit.range : undefined)
-      }, options)
-      body.addEventListener('mouseleave', () => previewRange(), options)
-      body.addEventListener('click', event => {
-        const hit = target(event as MouseEvent)
-        previewRange()
-        if (!hit || (hit.i === index && hit.j === current)) return
-        // Keep all original ranges for backwards jumps. Native marker zero
-        // now corresponds to the chosen passage in the first request only.
-        firstBatch = hit.i
-        firstPhrase = hit.j
-        index = firstBatch - 1
-        queue = phrases.slice(firstBatch)
-        queue[0] = queue[0].slice(firstPhrase)
-        restart()
-      }, options)
+    enableSeeking(restart, lookup) {
+      find = lookup
+      seek = restart
+      bindSeeking(restart)
+    },
+    reveal(scroll) {
+      revealPending = scroll
+      show(current)
     },
     get chunks() { return queue.map(parts => parts.join(' ')) },
     get phrases() { return queue },

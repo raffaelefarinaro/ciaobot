@@ -36,7 +36,7 @@ for (const reducedMotion of ['no-preference', 'reduce'] as const) {
       return frames
     })
     await page.getByRole('button', { name: 'Archive chat', exact: true }).click()
-    await page.getByRole('dialog', { name: 'Archive chat' }).getByRole('button', { name: 'Archive', exact: true }).click()
+    await expect(page.locator('.toast').getByRole('button', { name: 'Undo' })).toBeVisible()
     await expect(row).toHaveCount(0)
     await expect(next).toBeVisible()
     const frames = await observed.jsonValue()
@@ -68,7 +68,7 @@ for (const timing of ['delayed', 'immediate'] as const) {
     await boot(page, '/chat/alpha-chat-1', COMPOSER)
     await page.getByRole('button', { name: 'Archive chat', exact: true }).click()
     const post = page.waitForRequest(req => req.method() === 'POST' && req.url().endsWith(endpoint))
-    await page.getByRole('dialog', { name: 'Archive chat' }).getByRole('button', { name: 'Archive', exact: true }).click()
+    await page.locator('.toast').filter({ hasText: 'Undo' }).getByRole('button', { name: 'Dismiss' }).click()
     await post
     const glance = page.getByRole('region', { name: 'At a glance' })
     const glanceToggle = glance.getByRole('button', { name: 'At a glance', exact: true })

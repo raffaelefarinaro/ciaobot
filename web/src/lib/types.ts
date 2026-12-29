@@ -729,6 +729,8 @@ export interface InAppToast {
   // An in-app action button on an info toast, which is dismissed after it runs.
   actionLabel?: string
   onAction?: () => void
+  // List actions settle when their Undo window closes, including an explicit dismissal.
+  undo?: { key: string; workspace: string; duration: number; finish: () => void }
   // When set, "Fix" becomes "Restore draft": reopens `text` as a fresh chat
   // draft in `projectId` (falling back to General if that project is gone)
   // instead of the error/fixRoute flow. `originalChatId` is the dead chat's

@@ -3,7 +3,7 @@ import { boot, isolate } from '../support/app'
 
 test.use({ hasTouch: true })
 
-test('Fluid downloads from the card with attachment progress and native cancellation', async ({ page }, info) => {
+test('Fluid downloads from the dropdown with attachment progress and native cancellation', async ({ page }, info) => {
   await isolate(page, `fluid-card-${info.project.name}`)
   await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'no-preference' })
   await page.addInitScript(() => {
@@ -27,6 +27,7 @@ test('Fluid downloads from the card with attachment progress and native cancella
   await boot(page, '/settings/advanced#voice-models', '#voice-speaker-picker')
   const panel = page.locator('#voice-models')
   const download = panel.locator('.dictation-choices [data-dictation-op="download"]')
+  await panel.locator('#dictation-picker').click()
   await expect(download).toBeEnabled()
   await panel.screenshot({ path: info.outputPath('fluid-ready.png') })
   await download.focus()
@@ -43,6 +44,7 @@ test('Fluid downloads from the card with attachment progress and native cancella
   expect(await panel.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1)
   await panel.screenshot({ path: info.outputPath('fluid-phone.png') })
   await panel.locator('[data-dictation-op="cancel"]').tap()
+  await panel.locator('#dictation-picker').click()
   await expect(download).toBeEnabled()
   expect(await page.evaluate(() => Reflect.get(window, 'actions'))).toEqual(['download', 'cancel'])
   expect((await download.boundingBox())!.height).toBeGreaterThanOrEqual(44)
@@ -88,18 +90,37 @@ test('dictation switches locally without removing Fluid or changing playback', a
   const fluid = page.locator('[data-dictation-op="fluid"]')
   await expect(fluid).toHaveAttribute('aria-pressed', 'true')
   await page.screenshot({ path: info.outputPath('dictation-settings.png') })
-  await apple.focus()
+  const picker = page.locator('#dictation-picker')
+  await expect(picker).toHaveText('Fluid Speech Pro · 25 languages · On this Mac')
+  await picker.press('ArrowDown')
+  await expect(apple).toBeFocused()
+  await expect(apple).toBeInViewport()
+  for (const control of [picker, apple, fluid]) {
+    expect((await control.boundingBox())!.height).toBeGreaterThanOrEqual(44)
+  }
+  await page.screenshot({ path: info.outputPath('dictation-open.png') })
+  await apple.press('Escape')
+  await expect(picker).toBeFocused()
+  await expect(apple).toBeHidden()
+  await picker.click()
+  await expect(apple).toBeVisible()
+  await page.locator('#dictation-title').click()
+  await expect(apple).toBeHidden()
+  await picker.press('ArrowDown')
   await apple.press('Space')
   await expect(apple).toHaveAttribute('aria-pressed', 'true')
   await page.setViewportSize({ width: 340, height: 820 })
   await page.emulateMedia({ colorScheme: 'light' })
   await page.addStyleTag({ content: ':root { --font-scale: 1.2 !important; }' })
+  await expect(picker).toHaveText('Apple Dictation · Built in')
+  await picker.tap()
+  await expect(fluid).toBeInViewport()
   await fluid.tap()
   await expect(fluid).toHaveAttribute('aria-pressed', 'true')
   await expect(page.locator('#voice-model-picker')).toHaveValue('phonon-13.3m-en')
   const panel = page.locator('#voice-models')
   expect(await panel.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1)
-  await panel.screenshot({ path: info.outputPath('dictation-narrow.png') })
+  await page.screenshot({ path: info.outputPath('dictation-narrow.png') })
 })
 
 test('iOS keeps missing and installed models usable at phone widths', async ({ page }, info) => {

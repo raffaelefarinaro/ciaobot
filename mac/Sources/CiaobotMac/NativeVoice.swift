@@ -95,6 +95,11 @@ final class NativeVoice {
     var backgroundPaused: Bool { backgroundID != nil && paused }
     var backgroundCanPause: Bool { backgroundID != nil && !preparing && !finishing }
 
+    func revealReading() {
+        guard backgroundReading, let id = backgroundID else { return }
+        emit(["id": id, "type": "revealReading"])
+    }
+
     func backgroundToggle() {
         guard let id = backgroundID, backgroundCanPause else { return }
         setPaused(!paused, id: id, activated: true, notify: true)

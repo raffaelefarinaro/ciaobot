@@ -587,16 +587,22 @@ describe('ChatPanel Outputs section', () => {
     expect(files.find('.cd-more').exists()).toBe(false)
   })
 
-  it('shows "None yet." in an empty Files section', async () => {
-    const { wrapper } = await mountPanel()
+  it('hides Files and Outputs for code and scratch scripts even without checkout metadata', async () => {
+    const { wrapper, store } = await mountPanel()
+    const timestamp = '2026-09-20T09:00:00Z'
+    store.messages['chat-1'] = [
+      { role: 'user', content: 'Test', timestamp },
+      ...['src/suggestions/checkSuggestions.ts', 'lc-ux-test/run/phoneui.mjs'].map(content => ({
+        role: 'system' as const, tool_name: '_filecard', action: 'created', content, timestamp,
+      })),
+      { role: 'assistant', content: 'Done', timestamp },
+    ]
     await flushPromises()
 
     await wrapper.get('.work-inspector-trigger').trigger('click')
     await flushPromises()
-    const files = wrapper.get('#chat-work-rail').get('[aria-labelledby="chat-rail-files"]')
-    expect(files.get('.cd-empty').text()).toBe('None yet.')
-    expect(files.find('.cd-count').exists()).toBe(false)
-    expect(files.get('.cd-heading').text()).toBe('Files')
+    expect(wrapper.get('#chat-work-rail').find('.chat-rail-files').exists()).toBe(false)
+    expect(wrapper.find('.outputs-summary').exists()).toBe(false)
   })
 
   it('leaves Always loaded closed on a plain Chat details open', async () => {

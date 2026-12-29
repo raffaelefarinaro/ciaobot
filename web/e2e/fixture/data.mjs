@@ -215,6 +215,7 @@ export const NEEDS_YOU_ACTIONS = [
 export const SCHEDULES = [
   {
     schedule_id: 'alpha-daily-brief',
+    revision: 'r1',
     title: 'Daily project briefing',
     description: 'Summarize movement, decisions, and anything that needs attention.',
     prompt: 'Review the latest project activity and write a concise briefing.',

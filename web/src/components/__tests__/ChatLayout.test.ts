@@ -6,6 +6,7 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import { flushPromises, mount } from '@vue/test-utils'
 import { defineComponent, h, nextTick, ref } from 'vue'
 import { useProjectStore } from '../../stores/projects'
+import { api } from '../../lib/api'
 import { useTerminalStore } from '../../stores/terminal'
 import { useFileViewerStore } from '../../stores/fileViewer'
 import { useItemPeekStore } from '../../stores/itemPeek'
@@ -2255,6 +2256,31 @@ describe('ChatLayout Home navigation clears the selected chat', () => {
     expect(wrapper.find('[data-testid="close-chat"]').exists()).toBe(true)
     expect(wrapper.find('.chat-split').exists()).toBe(true)
     wrapper.unmount()
+  })
+
+  it.each([390, 1180])('keeps a newly opened pane visible through an older refresh at %i px', async width => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: width })
+    const { wrapper, router, store } = await mountWithSelection()
+    try {
+      const before = [...store.chats]
+      let finish!: () => void
+      const response = new Promise<typeof before>(resolve => { finish = () => resolve(before) })
+      vi.spyOn(api, 'get').mockReturnValueOnce(response)
+      const refresh = store.syncLatest()
+      vi.spyOn(api, 'post').mockResolvedValueOnce({ ...before[0], chat_id: 'fresh' })
+      const chat = await store.createChat('project-1', 'New Chat', undefined, undefined, { deferOpen: true })
+      store.activeChatId = chat.chat_id
+      await router.push(`/chat/${chat.chat_id}`)
+      await flushPromises()
+      expect(wrapper.find('[data-testid="close-chat"]').exists()).toBe(true)
+      finish()
+      await refresh
+      await nextTick()
+      expect(wrapper.find('.empty-shell').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="close-chat"]').exists()).toBe(true)
+    } finally {
+      wrapper.unmount()
+    }
   })
 
   it('a reload of Home does not reopen the chat restored from storage', async () => {

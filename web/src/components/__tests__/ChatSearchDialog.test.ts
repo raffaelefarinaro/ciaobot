@@ -4,9 +4,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import ChatSearchDialog from '../ChatSearchDialog.vue'
+import { createPinia, setActivePinia } from 'pinia'
+import { useProjectStore } from '../../stores/projects'
 
-const { post } = vi.hoisted(() => ({ post: vi.fn() }))
-vi.mock('../../lib/api', () => ({ api: { post: (...args: unknown[]) => post(...args) } }))
+const { post, get } = vi.hoisted(() => ({ post: vi.fn(), get: vi.fn() }))
+vi.mock('../../lib/api', () => ({ api: { post, get } }))
 
 async function settle() {
   await nextTick()
@@ -26,7 +28,68 @@ async function searchFor(q: string) {
 describe('ChatSearchDialog', () => {
   Element.prototype.scrollIntoView = vi.fn()
 
-  afterEach(() => { document.body.innerHTML = ''; post.mockReset(); vi.clearAllMocks(); vi.useRealTimers() })
+  it('excludes a pending chat archive even if the server still returns it', async () => {
+    vi.useFakeTimers()
+    post.mockResolvedValueOnce({ items: ['pending', 'active'].map(chat_id => ({ chat_id, title: `Test ${chat_id}` })) })
+    const wrapper = mount(ChatSearchDialog, { attachTo: document.body, props: {
+      open: true, workspace: 'work', isArchiving: id => id === 'pending',
+    } })
+    await settle()
+    await searchFor('test')
+    expect(document.querySelectorAll('[role="option"]')).toHaveLength(1)
+    expect(document.querySelector('[role="option"]')?.textContent).toContain('Test active')
+    wrapper.unmount()
+  })
+
+  afterEach(() => { document.body.innerHTML = ''; post.mockReset(); get.mockReset(); vi.clearAllMocks(); vi.useRealTimers() })
+
+  it('retains the query across scopes, ignores stale results and only opens a matching local automation', async () => {
+    vi.useFakeTimers()
+    setActivePinia(createPinia())
+    const store = useProjectStore()
+    store.activeWorkspace = 'work'
+    let resolve!: (value: unknown) => void
+    get.mockImplementationOnce(() => new Promise(done => { resolve = done }))
+      .mockResolvedValueOnce(['work', 'other'].map(workspace => ({
+        workspace, schedule_id: workspace, prompt: 'Send weekly report', title: 'Report',
+      })))
+    const wrapper = mount(ChatSearchDialog, { attachTo: document.body, props: { open: true, workspace: 'work', initialScope: 'artifacts' } })
+    await settle()
+    const input = await searchFor('weekly')
+    document.querySelector<HTMLButtonElement>('.search-scopes button:last-child')!.click()
+    await nextTick()
+    await vi.advanceTimersByTimeAsync(250)
+    resolve({ artifacts: [{ id: 'late', title: 'Weekly artifact' }] })
+    await settle()
+    expect(input.value).toBe('weekly')
+    expect(document.querySelectorAll('[role="option"]')).toHaveLength(1)
+    document.querySelector<HTMLElement>('[role="option"]')!.click()
+    expect(wrapper.emitted('navigate')).toEqual([['/schedules/work']])
+    expect(post).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('matches archived artifacts by project and navigates directly to preview after retry', async () => {
+    vi.useFakeTimers()
+    setActivePinia(createPinia())
+    const store = useProjectStore()
+    store.activeWorkspace = 'work'
+    store.projects = [{ name: 'Orchard', workspace: 'work', project_id: 'p' }] as typeof store.projects
+    get.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({
+      artifacts: [{ id: 'a', project_id: 'p', archived: true, title: 'Sales', summary: 'Totals' }],
+    })
+    const wrapper = mount(ChatSearchDialog, { attachTo: document.body, props: { open: true, workspace: 'work', initialScope: 'artifacts' } })
+    await settle()
+    await searchFor('orchard')
+    document.querySelector<HTMLButtonElement>('.chat-search-retry')!.click()
+    await settle()
+    const option = document.querySelector<HTMLElement>('[role="option"]')!
+    expect(option.textContent).toContain('Archived')
+    option.click()
+    expect(wrapper.emitted('navigate')).toEqual([['/artifacts/a']])
+    expect(get).toHaveBeenCalledWith('/api/artifacts?workspace=work')
+    wrapper.unmount()
+  })
 
   it('offers to draft a chat search when no matches are found', async () => {
     vi.useFakeTimers()
@@ -485,7 +548,7 @@ describe('ChatSearchDialog', () => {
     await vi.advanceTimersByTimeAsync(20)
     const input = await searchFor('match')
     const tabbable = () => [...document.querySelectorAll<HTMLElement>('input, button, [tabindex]')].filter(el => el.tabIndex >= 0)
-    expect(tabbable().map(el => el.getAttribute('aria-label') || el.textContent?.trim() || el.id)).toEqual(['Close', 'chat-search-input', 'Clear search', 'Try again'])
+    expect(tabbable().map(el => el.getAttribute('aria-label') || el.textContent?.trim() || el.id)).toEqual(['Close', 'Chats', 'Artifacts', 'Automations', 'chat-search-input', 'Clear search', 'Try again'])
     expect(document.querySelector('[role="option"]')!.hasAttribute('tabindex')).toBe(false)
     const scroll = vi.mocked(Element.prototype.scrollIntoView)
     await press(input, { key: 'ArrowDown' })

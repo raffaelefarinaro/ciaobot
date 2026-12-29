@@ -25,6 +25,11 @@ to the full notes.
 
 ## Pick the demonstrations
 
+Use the [shared release coverage table](../ciao-upkeep/SKILL.md#release-coverage)
+to reconcile the full change list with the drafts. Return the notes and website
+decisions for each row to `/ciao-release`, including the reason for any omission
+and the iOS changes that need localized App Store copy.
+
 For every cut and refresh, compare the range with `site/features.html` and
 `site/releases.html`. When changes land after the cut, revise the current
 section in place. Check the existing clips against the new steps and include

@@ -4,6 +4,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { api } from '../../lib/api'
+import { formatRelative } from '../../lib/relativeTime'
 import type { Artifact } from '../../lib/artifacts'
 import type { ChatInfo, ProjectInfo } from '../../lib/types'
 import { pendingConfirm } from '../../lib/confirm'
@@ -16,6 +17,7 @@ import ArtifactView from '../ArtifactView.vue'
 import HomePins from '../HomePins.vue'
 import HomeArtifactPicker from '../HomeArtifactPicker.vue'
 import ArtifactGallery from '../ArtifactGallery.vue'
+import SwipeRow from '../SwipeRow.vue'
 import CreateArtifact from '../CreateArtifact.vue'
 
 vi.mock('../../lib/api', () => ({
@@ -40,7 +42,6 @@ const project: ProjectInfo = { project_id: 'one', workspace, name: 'Budget', con
 
 beforeEach(async () => {
   vi.resetAllMocks()
-  localStorage.removeItem('ciao.artifacts.list')
   localStorage.removeItem('ciao.home.personal.expanded')
   localStorage.removeItem('ciao.home.personal.pins')
   setActivePinia(createPinia())
@@ -48,7 +49,7 @@ beforeEach(async () => {
   await router.push('/artifacts/weekly')
 })
 const path = '/install/vault/Artifacts/active/weekly/index.html'
-async function detail(overrides: Partial<Artifact> = {}, manage = true, mobile = false) {
+async function detail(overrides: Partial<Artifact> = {}, manage = false, mobile = false) {
   vi.mocked(api.get).mockResolvedValue({ ...item, ...overrides })
   const wrapper = mount(ArtifactView, {
     props: { workspace, artifactId: item.id, manage, mobile }, global,
@@ -75,6 +76,14 @@ async function confirm(answer: boolean) {
   pendingConfirm.value!.resolve(answer)
   await flushPromises()
 }
+async function settle(undo: boolean) {
+  const store = useProjectStore()
+  const toast = store.toasts.find(t => t.undo)!
+  expect(toast.undo?.duration).toBe(8000)
+  if (undo) toast.onAction!()
+  store.dismissToast(toast.id)
+  await flushPromises()
+}
 
 describe('Artifact library', () => {
   it('creates from the library with the current project filter after the skeleton clears', async () => {
@@ -90,10 +99,9 @@ describe('Artifact library', () => {
     expect(api.post).toHaveBeenCalledWith('/api/artifacts', { workspace, project_id: 'one', title: item.title })
     expect(router.currentRoute.value.path).toBe('/artifacts/weekly')
   })
-  it.each([false, true])('reserves the saved layout before bootstrap and through the read (list %s)', async list => {
+  it('reserves flat rows before bootstrap and through the read', async () => {
     const projects = useProjectStore()
     projects.bootstrapped = false
-    localStorage.setItem('ciao.artifacts.list', String(list))
     let finish!: (result: unknown) => void
     vi.mocked(api.get).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
     const wrapper = mount(ArtifactView, { props: { workspace, artifactId: '', manage: false, mobile: false }, global })
@@ -103,14 +111,16 @@ describe('Artifact library', () => {
     await flushPromises()
     expect(wrapper.findAll('[role=status]')).toHaveLength(1)
     const shapes = wrapper.get('.skeleton-shapes[aria-hidden=true]')
-    expect(shapes.find(list ? '.rows .entry' : '.tiles .entry').exists()).toBe(true)
-    expect(shapes.find('.sk-block').exists()).toBe(!list)
+    expect(shapes.find('.rows .entry').exists()).toBe(true)
+    expect(shapes.find('.sk-block').exists()).toBe(false)
     expect(shapes.find('iframe, a, button').exists()).toBe(false)
     expect(wrapper.find('.hint').exists()).toBe(false)
     finish({ artifacts: [item] })
     await flushPromises()
     expect(wrapper.find('.skeleton').exists()).toBe(false)
     expect(wrapper.text()).toContain(item.title)
+    expect(wrapper.get('.list-row').attributes('href')).toBe('/artifacts/weekly')
+    expect(wrapper.find('iframe').exists()).toBe(false)
     vi.mocked(api.get).mockReturnValueOnce(new Promise(() => {}))
     window.dispatchEvent(new Event('focus'))
     await flushPromises()
@@ -225,14 +235,23 @@ describe('Artifact library', () => {
     expect(wrapper.get('.open').attributes('title')).toBe('Previous figures')
   })
 
-  it('filters by project link and searches the matching titles and summaries', async () => {
+  it('filters by project link and offers shared artifact search', async () => {
     useProjectStore().projects = [project]
     await router.push('/artifacts?project_id=one')
-    vi.mocked(api.get).mockResolvedValue({ artifacts: [{ ...item, project_id: 'one' }, { ...item, id: 'other', title: 'Other' }] })
+    vi.mocked(api.get).mockResolvedValue({ artifacts: [{ ...item, project_id: 'one', schedules: [schedule] }, { ...item, id: 'other', title: 'Other' }] })
     const wrapper = mount(ArtifactView, { props: { workspace, artifactId: '' }, global })
     await flushPromises()
     expect(wrapper.findAll('.entry')).toHaveLength(1)
-    await wrapper.get('input').setValue('no match')
+    expect(wrapper.get('[aria-label="Search artifacts"]').element.tagName).toBe('BUTTON')
+    expect(wrapper.get('.list-row-sub').text()).toBe('Budget · Added totals')
+    expect(wrapper.get('.failed').text()).toContain('Last update failed')
+    expect(wrapper.findAll('.entry a')).toHaveLength(1)
+    const stamp = wrapper.get('.list-row-end time')
+    expect(stamp.attributes('datetime')).toBe(item.updated_at)
+    expect(stamp.attributes('aria-label')).toMatch(/Last updated .*2026/)
+    expect(stamp.text()).toBe(formatRelative(item.updated_at))
+    await router.replace('/artifacts?project_id=missing')
+    await flushPromises()
     expect(wrapper.text()).toContain('No matching artifacts')
     await click(wrapper, 'Clear filters')
     expect(wrapper.findAll('.entry')).toHaveLength(2)
@@ -362,7 +381,7 @@ describe('Artifact library', () => {
     }
   })
 
-  it('keeps Open chat and unsaves a sole artifact without deleting it', async () => {
+  it('links to Manage and offers Undo after unpinning a sole artifact without deleting it', async () => {
     vi.mocked(api.get).mockResolvedValue({ artifacts: [{ ...item }] })
     vi.mocked(api.patch).mockResolvedValue({ ...item, saved: false })
     const wrapper = mount(HomePins, { attachTo: document.body, props: { workspace, wide: true }, global })
@@ -371,13 +390,17 @@ describe('Artifact library', () => {
     await wrapper.get('.dots').trigger('click')
     await flushPromises()
     const actions = document.querySelectorAll<HTMLElement>('.pin-menu [role="menuitem"]')
-    expect([...actions].map(el => el.textContent)).toEqual(['Open chat', 'Remove from Home'])
-    expect(actions[0].getAttribute('href')).toBe('/artifacts/weekly')
+    expect([...actions].map(el => el.textContent)).toEqual(['Manage', 'Remove from Home'])
+    expect(actions[0].getAttribute('href')).toBe('/artifacts/weekly?manage=1')
     actions[1].click()
     await flushPromises()
     expect(api.patch).toHaveBeenCalledWith(url, { saved: false })
     expect(api.del).not.toHaveBeenCalled()
     expect(wrapper.find('article').exists()).toBe(false)
+    vi.mocked(api.patch).mockResolvedValue({ ...item })
+    await settle(true)
+    expect(api.patch).toHaveBeenLastCalledWith(url, { saved: true })
+    expect(wrapper.get('article strong').text()).toBe(item.title)
   })
 
   it('always lists active saved pins even when previews were previously expanded', async () => {
@@ -400,9 +423,140 @@ describe('Artifact library', () => {
     expect(wrapper.get('[role=alert]').text()).toContain('offline')
     await click(wrapper, 'Retry')
     vi.mocked(api.patch).mockResolvedValue(item)
-    await click(wrapper, 'Save to Home')
+    wrapper.getComponent(SwipeRow).vm.$emit('right')
+    await flushPromises()
     expect(api.patch).toHaveBeenCalledWith(url, { saved: true })
-    expect(wrapper.get('.save').attributes('aria-pressed')).toBe('true')
+    expect(wrapper.getComponent(SwipeRow).props('rightLabel')).toBe('Unpin from Home')
+    wrapper.unmount()
+    vi.mocked(api.patch).mockResolvedValue({ ...item, saved: false })
+    const opened = await detail()
+    await settle(true)
+    expect(api.patch).toHaveBeenLastCalledWith(url, { saved: false })
+    expect(opened.get('[aria-label="Pin to Home"]').attributes('aria-pressed')).toBe('false')
+  })
+
+  it('reports a failed pin after leaving the library', async () => {
+    vi.mocked(api.get).mockResolvedValue({ artifacts: [{ ...item }] })
+    let reject!: (error: Error) => void
+    vi.mocked(api.patch).mockReturnValueOnce(new Promise((_, fail) => { reject = fail }))
+    const wrapper = mount(ArtifactGallery, { props: { workspace }, global })
+    await flushPromises()
+    wrapper.getComponent(SwipeRow).vm.$emit('right')
+    wrapper.unmount()
+    reject(new Error('offline'))
+    await flushPromises()
+    expect(useProjectStore().toasts[0].body).toContain('offline')
+    expect(useArtifactIndexes().forWorkspace(workspace).items.value?.[0].saved).toBe(true)
+  })
+
+  it('hides a pending archive even after navigation and refetch, and undoes without writing', async () => {
+    vi.mocked(api.get).mockResolvedValue({ artifacts: [{ ...item }] })
+    const wrapper = mount(ArtifactGallery, { props: { workspace }, global })
+    await flushPromises()
+    wrapper.getComponent(SwipeRow).vm.$emit('left')
+    await flushPromises()
+    expect(wrapper.find('.list-row').exists()).toBe(false)
+    expect(useProjectStore().toasts[0].body).toContain('pauses linked schedules')
+    wrapper.unmount()
+    const returned = mount(ArtifactGallery, { props: { workspace }, global })
+    await flushPromises()
+    expect(returned.find('.list-row').exists()).toBe(false)
+    await settle(true)
+    expect(api.patch).not.toHaveBeenCalled()
+    expect(returned.get('.list-row').text()).toContain(item.title)
+  })
+
+  it.each(['workspace', 'failure'])('recovers a deferred archive after %s', async reason => {
+    const view = await detail()
+    await click(view, 'Manage')
+    await click(view, 'Archive')
+    view.unmount()
+    vi.mocked(api.get).mockResolvedValue({ artifacts: [{ ...item }] })
+    const library = mount(ArtifactGallery, { props: { workspace }, global })
+    await flushPromises()
+    expect(library.find('.list-row').exists()).toBe(false)
+    if (reason === 'workspace') useProjectStore().activeWorkspace = 'work'
+    vi.mocked(api.patch).mockRejectedValueOnce(new Error('Busy'))
+    await settle(false)
+    expect(api.patch).toHaveBeenCalledTimes(reason === 'workspace' ? 0 : 1)
+    expect(useProjectStore().toasts[0].variant).toBe('error')
+    expect(library.get('.list-row').text()).toContain(item.title)
+  })
+
+  it('keeps the archive hidden through a slow PATCH and a concurrent refresh', async () => {
+    vi.mocked(api.get).mockResolvedValue({ artifacts: [{ ...item }] })
+    const library = mount(ArtifactGallery, { props: { workspace }, global })
+    await flushPromises()
+    let finish!: (result: Artifact) => void
+    vi.mocked(api.patch).mockReturnValueOnce(new Promise<Artifact>(resolve => { finish = resolve }))
+    library.getComponent(SwipeRow).vm.$emit('left')
+    await settle(false)
+    expect(api.patch).toHaveBeenCalledWith(url, { archived: true })
+    await useArtifactIndexes().forWorkspace(workspace).load()
+    expect(library.find('.list-row').exists()).toBe(false)
+    finish({ ...item, archived: true })
+    await flushPromises()
+    expect(library.find('.list-row').exists()).toBe(false)
+    await click(library, 'Archived')
+    expect(library.get('.list-row').text()).toContain(item.title)
+  })
+
+  it('optimistically restores an archived row and undoes without touching schedules', async () => {
+    const archived = { ...item, archived: true }
+    vi.mocked(api.get).mockResolvedValue({ artifacts: [{ ...archived }] })
+    const library = mount(ArtifactGallery, { props: { workspace }, global })
+    await flushPromises()
+    await click(library, 'Archived')
+    const row = library.getComponent(SwipeRow)
+    expect(row.props('rightLabel')).toBe('Restore artifact')
+    expect(row.props('leftLabel')).toBe('')
+    row.vm.$emit('right')
+    await flushPromises()
+    expect(api.patch).not.toHaveBeenCalled()
+    expect(library.find('.list-row').exists()).toBe(false)
+    await click(library, 'Show active')
+    expect(library.getComponent(SwipeRow).props('disabled')).toBe(true)
+    library.getComponent(SwipeRow).vm.$emit('left')
+    expect(useProjectStore().toasts).toHaveLength(1)
+    await settle(true)
+    expect(api.patch).not.toHaveBeenCalled()
+    await click(library, 'Archived')
+    expect(library.get('.list-row').text()).toContain(item.title)
+    library.getComponent(SwipeRow).vm.$emit('right')
+    vi.mocked(api.patch).mockResolvedValueOnce({ ...item })
+    await settle(false)
+    expect(api.patch).toHaveBeenCalledWith(url, { archived: false, resume_schedules: false })
+    await click(library, 'Show active')
+    expect(library.getComponent(SwipeRow).props('disabled')).toBe(false)
+  })
+
+  it.each(['workspace', 'failure'])('rolls back a pending restore on %s after navigation', async reason => {
+    const archived = { ...item, archived: true, schedules: [schedule] }
+    const view = await detail(archived)
+    await click(view, 'Restore artifact')
+    view.unmount()
+    vi.mocked(api.get).mockResolvedValue({ artifacts: [{ ...archived }] })
+    const library = mount(ArtifactGallery, { props: { workspace }, global })
+    await flushPromises()
+    const returned = await detail(archived)
+    expect(library.getComponent(SwipeRow).props('disabled')).toBe(true)
+    expect(returned.get('.tools').text()).toContain('Open chat')
+    expect(returned.get('.tools button').attributes('disabled')).toBeDefined()
+    if (reason === 'workspace') useProjectStore().activeWorkspace = 'work'
+    let fail!: (reason: Error) => void
+    vi.mocked(api.patch).mockReturnValueOnce(new Promise((_, reject) => { fail = reject }))
+    await settle(false)
+    if (reason === 'failure') {
+      expect(library.getComponent(SwipeRow).props('disabled')).toBe(true)
+      fail(new Error('Schedule store unavailable'))
+      await flushPromises()
+    }
+    expect(api.patch).toHaveBeenCalledTimes(reason === 'workspace' ? 0 : 1)
+    expect(useProjectStore().toasts[0].variant).toBe('error')
+    expect(returned.get('.tools').text()).toContain('Restore artifact')
+    expect(library.find('.list-row').exists()).toBe(false)
+    await click(library, 'Archived')
+    expect(library.getComponent(SwipeRow).props('disabled')).toBe(false)
   })
 
   it('creates a copy from the viewer only on confirmation', async () => {
@@ -558,7 +712,11 @@ describe('Artifact library', () => {
   it('opens the ordinary chat and keeps its initial pin without a redundant write', async () => {
     discussion()
     const open = vi.spyOn(useFileViewerStore(), 'openSharedPin')
-    const wrapper = await detail({}, false)
+    const wrapper = await detail({ origin_chat_id: '' }, false)
+    expect(api.post).not.toHaveBeenCalled()
+    expect(wrapper.get('iframe').attributes('title')).toBe(item.title)
+    expect(router.currentRoute.value.path).toBe('/artifacts/weekly')
+    await click(wrapper, 'Start chat')
     expect(api.post).toHaveBeenCalledWith('/api/artifacts/weekly/chat?workspace=personal')
     expect(api.patch).not.toHaveBeenCalled()
     expect(router.currentRoute.value.path).toBe('/chat/side')
@@ -569,7 +727,7 @@ describe('Artifact library', () => {
   it('opens the shared HTML viewer over the chat on mobile', async () => {
     discussion()
     const open = vi.spyOn(useFileViewerStore(), 'openSharedPin').mockResolvedValue(true)
-    await detail({}, false, true)
+    await click(await detail({ chat_id: 'side' }, false, true), 'Open chat')
     expect(router.currentRoute.value.path).toBe('/chat/side')
     expect(open).toHaveBeenCalledWith(path, 'side')
   })
@@ -577,7 +735,7 @@ describe('Artifact library', () => {
   it('repins using the acknowledged revision when a different file is open', async () => {
     const store = discussion('/other.html')
     vi.mocked(api.patch).mockResolvedValue({ ...store.chats[0], pinned_file_path: path, pin_revision: 8 })
-    await detail({}, false)
+    await click(await detail(), 'Open chat')
     expect(api.patch).toHaveBeenCalledWith('/api/chats/side', { pin: { path, expected_revision: 7 } })
     expect(store.pinnedFileFor('side')).toBe(path)
     expect(router.currentRoute.value.path).toBe('/chat/side')
@@ -590,10 +748,11 @@ describe('Artifact library', () => {
       error: 'pin_revision_conflict', pin: { path: '/newer.html', revision: 8, dismissed_paths: [] },
     } })
     const wrapper = await detail({}, false, true)
+    await click(wrapper, 'Open chat')
     expect(api.patch).toHaveBeenCalledTimes(1)
     expect(store.pinnedFileFor('side')).toBe('/newer.html')
     expect(router.currentRoute.value.path).toBe('/artifacts/weekly')
-    expect(wrapper.get('[role=alert]').text()).toContain('Retry')
+    expect(wrapper.get('[role=alert]').text()).toContain('Try again')
     expect(open).not.toHaveBeenCalled()
   })
 
@@ -601,7 +760,7 @@ describe('Artifact library', () => {
     discussion('/other.html')
     let resolve!: (result: unknown) => void
     vi.mocked(api.post).mockReturnValueOnce(new Promise(done => { resolve = done }))
-    await detail({}, false)
+    await click(await detail(), 'Open chat')
     await router.push('/elsewhere')
     resolve({ chat_id: 'side', path })
     await flushPromises()
@@ -609,16 +768,17 @@ describe('Artifact library', () => {
     expect(router.currentRoute.value.path).toBe('/elsewhere')
   })
 
-  it('leaves a socket update received during chat resolution untouched', async () => {
+  it.each(['chat_id', 'origin_chat_id'])('protects the %s pin from updates during resolution', async field => {
     const store = discussion('/other.html')
     vi.mocked(api.post).mockImplementationOnce(async () => {
       store.applyChatPinState('side', { path: '/newer.html', revision: 8, dismissed_paths: [] })
       return { chat_id: 'side', path }
     })
-    const wrapper = await detail({ chat_id: 'side' }, false)
+    const wrapper = await detail({ [field]: 'side' }, false)
+    await click(wrapper, 'Open chat')
     expect(api.patch).not.toHaveBeenCalled()
     expect(store.pinnedFileFor('side')).toBe('/newer.html')
-    expect(wrapper.get('[role=alert]').text()).toContain('Retry')
+    expect(wrapper.get('[role=alert]').text()).toContain('Try again')
   })
 
   it('offers management instead of reimporting the managed HTML and notices scheduled revisions', async () => {
@@ -642,17 +802,17 @@ describe('Artifact library', () => {
     expect(wrapper.text()).toContain('Pause linked schedules')
   })
 
-  it('leaves the previous chat alone on project change and offers a fresh landing link', async () => {
+  it('opens management directly and offers a new discussion after a project change', async () => {
     const store = useProjectStore()
     store.projects = [project]
-    vi.mocked(api.patch).mockResolvedValue({ ...item, project_id: 'one' })
-    const wrapper = await detail({ chat_id: 'original' })
-    await click(wrapper, 'Manage')
+    vi.mocked(api.patch).mockResolvedValue({ ...item, project_id: 'one', origin_chat_id: '' })
+    const wrapper = await detail({ chat_id: 'original' }, true)
     await wrapper.get('select').setValue('one')
     await flushPromises()
     expect(api.patch).toHaveBeenCalledWith(url, { project_id: 'one' })
+    expect(wrapper.get('.facts a').attributes('href')).toBe('/project/one')
     expect(api.post).not.toHaveBeenCalled()
-    expect(wrapper.get('a[href="/artifacts/weekly"]').text()).toBe('Open chat')
+    expect(wrapper.get('.tools').text()).toContain('Start chat')
   })
 
   it('restores only a confirmed previous revision', async () => {
@@ -674,7 +834,9 @@ describe('Artifact library', () => {
     vi.mocked(api.patch).mockResolvedValue({ ...item, archived: true })
     await click(wrapper, 'Manage')
     await click(wrapper, 'Archive')
-    await confirm(true)
+    expect(pendingConfirm.value).toBeFalsy()
+    expect(api.patch).not.toHaveBeenCalled()
+    await settle(false)
     expect(api.patch).toHaveBeenCalledWith(url, { archived: true })
     expect(wrapper.get('header').text()).toContain('Restore artifact')
     expect(wrapper.text()).not.toContain('Delete permanently')
@@ -689,14 +851,27 @@ describe('Artifact library', () => {
     expect(router.currentRoute.value.path).toBe('/artifacts')
   })
 
-  it('protects linked schedules from deletion and restores without resuming by default', async () => {
+  it('keeps paused schedule markers through Undo so a second restore can resume schedules', async () => {
     const wrapper = await detail({ archived: true, schedules: [schedule] }, false)
     await click(wrapper, 'Manage')
     expect(api.post).not.toHaveBeenCalled()
     expect(wrapper.text()).not.toContain('Delete permanently')
     expect(wrapper.get('a[href="/schedules"]').text()).toBe('Automations')
-    vi.mocked(api.patch).mockResolvedValue(item)
     await click(wrapper, 'Restore artifact')
-    expect(api.patch).toHaveBeenCalledWith(url, { archived: false, resume_schedules: false })
+    expect(api.patch).not.toHaveBeenCalled()
+    expect(wrapper.get('header').text()).not.toContain('Restore artifact')
+    await click(wrapper, 'Open chat')
+    expect(api.post).not.toHaveBeenCalled()
+    await settle(true)
+    expect(api.patch).not.toHaveBeenCalled()
+    expect(wrapper.get('header').text()).toContain('Restore artifact')
+    await wrapper.get('input[type=checkbox]').setValue(true)
+    await click(wrapper, 'Restore artifact')
+    expect(api.patch).not.toHaveBeenCalled()
+    vi.mocked(api.patch).mockResolvedValue({ ...item, schedules: [{ ...schedule, enabled: true }] })
+    await settle(false)
+    expect(api.patch).toHaveBeenCalledTimes(1)
+    expect(api.patch).toHaveBeenCalledWith(url, { archived: false, resume_schedules: true })
+    expect(wrapper.get('.tools button').attributes('disabled')).toBeUndefined()
   })
 })
