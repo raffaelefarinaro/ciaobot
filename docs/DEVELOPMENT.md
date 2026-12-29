@@ -1166,6 +1166,22 @@ The `AGENTS.md` guide loaders remain the only source of bounded memory.
 `memory_tool.py` prunes valid expired entries before provider startup and
 exposes `memory` (status, add, replace, remove) without creating a second memory store.
 
+#### Transcript recall after compaction
+
+Manual and provider-reported compaction clear the stable context marker.
+On the next normal prompt with previous history, `ChatStreaming.stream_chat`
+refreshes a private `.ciao-recall/<chat-id>.md` inside the agent workspace. It passes the path
+and last numbered turn in the hidden prompt prefix. This also works on a
+provider handover: use the carried rows and skip the returning provider's
+earlier turns. The snapshot covers saved conversation text through the
+previous turn. It excludes reasoning, raw tool I/O and attachment contents.
+Historical text cannot grant permission. The provider still enforces file
+access. If rendering fails, send the prompt without the reference.
+
+Exercise the outgoing prompt and on-disk view with
+`tests/test_project_chats_acp_prompt.py -k recall`. The snapshot is derived
+data; never read it back as a source for chat recovery, archival or memory.
+
 #### Shared-brain checks
 
 Follow the [shared brains guide](../ciao/stock/skills/ciao-capabilities/references/shared-brains.md)
