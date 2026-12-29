@@ -646,13 +646,14 @@
             <!-- Chats in project -->
             <TransitionGroup
               v-if="expandedProjects.has(project.project_id)"
+              v-chat-rise="!dragChatId && !projectDrag.drag.value && expandedChats[project.project_id]"
               tag="div"
               class="chat-list"
               :css="false"
               @leave="leaveChatRow"
             >
               <div
-                v-for="chat in store.projectChats(project.project_id)"
+                v-for="chat in expandedChats[project.project_id]"
                 :key="chat.chat_id"
                 :data-chat-id="chat.chat_id"
               >
@@ -941,6 +942,7 @@ import { openListSearch, type SearchScope } from '../lib/listSearch'
 import ListSearch from './ListSearch.vue'
 import { useProjectStore } from '../stores/projects'
 import { useHistoryNav } from '../composables/useHistoryNav'
+import { vChatRise } from '../lib/chatRise'
 import { errorMessage } from '../lib/errorMessage'
 import { useTaskStore } from '../stores/tasks'
 import { chunkError } from './chunkError'
@@ -1714,6 +1716,9 @@ function selectChat(chatId: string) {
 // projects with native HTML drag and drop.
 const PROJECTS_SCOPE = 'projects'
 const dragChatId = ref<string | null>(null)
+const expandedChats = computed(() => Object.fromEntries(
+  [...expandedProjects].map(id => [id, store.projectChats(id)]),
+))
 const dragChatProjectId = ref<string | null>(null)
 const dragOverProjectId = ref<string | null>(null)
 

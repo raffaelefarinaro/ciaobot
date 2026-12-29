@@ -2826,6 +2826,7 @@ export default {
   "Show 1 closed notice": "Afficher 1 avis fermé",
   "Show active": "Afficher les artefacts actifs",
   "Show all notes": "Afficher toutes les notes",
+  "Show all ({n})": "Tout afficher ({n})",
   "Show all {n}": "Tout afficher ({n})",
   "Show archived chats": "Afficher les discussions archivées",
   "Show artifact": "Afficher l’artefact",

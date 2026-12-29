@@ -62,7 +62,7 @@ async function render(withNeedsYou: boolean): Promise<string[]> {
   await nextTick()
   const lines = [
     ...wrapper.findAll('.home-tier').map(tier => {
-      const label = tier.find('.home-tier-label').text()
+      const label = tier.find('.home-tier-label > span').text()
       const rows = tier.findAll('.home-chat-title').map(t => t.text())
       return `${label}: ${rows.join(' | ')}`
     }),
@@ -103,7 +103,7 @@ describe('home lane rendered shape', () => {
     await nextTick()
 
     const tiers = wrapper.findAll('.home-tier').map(tier => ({
-      label: tier.find('.home-tier-label').text(),
+      label: tier.find('.home-tier-label > span').text(),
       rows: tier.findAll('.home-chat-title').map(t => t.text()),
     }))
     const unread = tiers.find(t => t.label === 'unread')

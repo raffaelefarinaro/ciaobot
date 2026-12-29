@@ -2829,6 +2829,7 @@ export default {
   "Show 1 closed notice": "Kapatılmış 1 bildirimi göster",
   "Show active": "Etkin olanları göster",
   "Show all notes": "Tüm notları göster",
+  "Show all ({n})": "Tümünü göster ({n})",
   "Show all {n}": "Tümünü göster ({n})",
   "Show archived chats": "Arşivlenmiş sohbetleri göster",
   "Show artifact": "Yapıtı göster",

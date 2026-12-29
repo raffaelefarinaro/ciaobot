@@ -9,7 +9,7 @@
           <div class="home-lane-body">
             <div class="home-tier-label">
               <span class="sk-line sk-line--sub" style="width: 64px"></span>
-              <span class="home-list-search sk-line" style="width: 16px; height: 16px"></span>
+              <span class="home-list-search sk-line" style="width: 5em; height: 16px"></span>
             </div>
             <ListRow
               v-for="n in 3"
@@ -35,7 +35,8 @@
       <section
         v-for="lane in lanes"
         :key="lane.key"
-        :ref="(element) => setLaneRef(lane.key, element as HTMLElement | null)"
+        @vue:mounted="mountedLanes.add(lane.key)"
+        @vue:unmounted="mountedLanes.delete(lane.key)"
         class="home-lane"
         :data-lane-key="lane.key"
       >
@@ -83,20 +84,23 @@
               :key="`empty:${lane.key}`" :chats="entry.chats" />
             <div
               v-if="entry.chats.length"
+              v-chat-rise="isActiveLane(lane) && entry.chats"
+              @vue:mounted="onTierMount(lane, $event)"
               class="home-tier"
               :class="`home-tier--${entry.key}`"
             >
               <div class="home-tier-label">
                 <span>{{ entry.label }}</span>
-                <button v-if="entry.key === 'quiet' && isActiveLane(lane) && entry.chats.length > RECENT_LIMIT"
-                  class="recent-toggle" :aria-expanded="showAll" @click="showAll = !showAll">
-                  {{ showAll ? t('Show less') : t('Show more') }}
+                <button v-if="hasTierLimit(lane, entry.key) && entry.chats.length > RECENT_LIMIT"
+                  type="button" class="recent-toggle" :aria-expanded="!!showAll[entry.key]"
+                  @click="showAll[entry.key] = !showAll[entry.key]">
+                  {{ showAll[entry.key] ? t('Show less') : t('Show all ({n})').replace('{n}', String(entry.chats.length)) }}
                 </button>
-                <ListSearch v-if="entry.key === searchTier && isActiveLane(lane)" class="home-list-search" scope="chats" />
+                <ListSearch v-if="entry.key === searchTier && isActiveLane(lane)" class="home-list-search" scope="chats" labelled />
               </div>
               <HomeStalledChats v-if="entry.key === 'needsYou' && isActiveLane(lane) && entry.chats.some(chat => store.chatStalled(chat.chat_id))" :chats="entry.chats" />
-              <div v-for="chat in entry.key === 'quiet' && isActiveLane(lane) && !showAll
-                ? entry.chats.slice(0, RECENT_LIMIT) : entry.chats" :key="chat.chat_id" class="chat-line">
+              <div v-for="chat in hasTierLimit(lane, entry.key) && !showAll[entry.key]
+                ? entry.chats.slice(0, RECENT_LIMIT) : entry.chats" :key="chat.chat_id" :data-chat-id="chat.chat_id" class="chat-line">
                 <HomeChatActions :chat="chat" :working="store.chatIsRunning(chat.chat_id)" @act="runRowAction">
                   <ListRow
                     class="home-chat-item"
@@ -238,6 +242,7 @@
 
 <script setup lang="ts">
 import { formatLocale, t } from '@/i18n'
+import { vChatRise, enterChat } from '../lib/chatRise'
 import { computed, defineAsyncComponent, nextTick, ref, watch, type VNode } from 'vue'
 import { DEFAULT_CHAT_TITLE, useProjectStore } from '../stores/projects'
 import type { ChatInfo, ProjectInfo } from '../lib/types'
@@ -278,8 +283,13 @@ const emit = defineEmits<{
 
 const store = useProjectStore()
 const RECENT_LIMIT = 3
-const showAll = ref(false)
-watch(() => store.activeWorkspace, () => { showAll.value = false })
+const showAll = ref<Partial<Record<HomeTierKey, boolean>>>({})
+watch(() => store.activeWorkspace, () => { showAll.value = {} })
+
+function hasTierLimit(lane: HomeLane, key: HomeTierKey): boolean {
+  return isActiveLane(lane) && (key === 'working' || key === 'quiet')
+}
+
 const taskSignals = useTaskSignalsStore()
 // The Workspace care run's chat has its own entry (Memory > Workspace care and
 // Home's care signal), so it is not a Home chat. The one exception is a run
@@ -293,7 +303,7 @@ const hasHomeActivity = computed(() => (
   homeChats.value.length > 0 || blockingInsights.value.length > 0
 ))
 const lanesEl = ref<HTMLElement | null>(null)
-const laneElements = ref<Record<string, HTMLElement>>({})
+const mountedLanes = new Set<string>()
 
 interface HomeLane {
   key: string
@@ -634,9 +644,12 @@ function homeRowTitle(chat: ChatInfo): string {
   return taskSignals.isTaskChat(chat) ? `${chat.title}\n${taskBadgeTitle(chat)}` : chat.title
 }
 
-function setLaneRef(key: string, element: HTMLElement | null) {
-  if (element) laneElements.value[key] = element
-  else delete laneElements.value[key]
+// A newly populated tier has no old positions. Children mount before the
+// lane itself, so initial rendering and workspace navigation stay still.
+function onTierMount(lane: HomeLane, node: VNode) {
+  if (isActiveLane(lane) && mountedLanes.has(lane.key)) {
+    enterChat(node.el?.querySelector(':scope > .chat-line'))
+  }
 }
 
 function focusableLanes(): HTMLElement[][] {
@@ -739,9 +752,16 @@ defineExpose({ onArrow })
 
 .home-list-search {
   margin-inline-start: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
 }
 .home-recent--loading .home-tier-label { min-height: var(--touch); }
 .recent-toggle + .home-list-search { margin-inline-start: 0; }
+@container (max-width: 23rem) {
+  .recent-toggle + .home-list-search :deep(span) { display: none; }
+  .recent-toggle + .home-list-search { min-width: var(--touch); justify-content: center; }
+}
 .home-lanes {
   display: grid;
   /* One lane at a time: the grid holds the selected workspace only, so a
@@ -940,7 +960,7 @@ defineExpose({ onArrow })
   font-weight: 600;
   font-size: var(--text-base);
 }
-.recent-toggle {
+.recent-toggle, button.home-list-search {
   min-height: var(--touch);
   margin-inline-start: auto;
   border: 0;
@@ -950,12 +970,13 @@ defineExpose({ onArrow })
   font-size: var(--text-sm);
   cursor: pointer;
 }
-.recent-toggle:hover { color: var(--accent); }
+.recent-toggle:hover, button.home-list-search:hover { color: var(--accent); }
 .home-tier-label span::first-letter { text-transform: uppercase; }
 
 /* The label also carries the top rule of the row list. */
 .home-tier-label {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
   padding-bottom: var(--space-1);

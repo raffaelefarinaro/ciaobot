@@ -2829,6 +2829,7 @@ export default {
   "Show 1 closed notice": "1 geschlossenen Hinweis anzeigen",
   "Show active": "Aktive anzeigen",
   "Show all notes": "Alle Notizen anzeigen",
+  "Show all ({n})": "Alle anzeigen ({n})",
   "Show all {n}": "Alle {n} anzeigen",
   "Show archived chats": "Archivierte Chats anzeigen",
   "Show artifact": "Artefakt anzeigen",
