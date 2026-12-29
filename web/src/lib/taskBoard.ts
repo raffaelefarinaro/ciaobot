@@ -435,7 +435,7 @@ export function formatShortDate(iso: string | null): string {
   return date.toLocaleDateString(formatLocale.value, { month: 'short', day: 'numeric' })
 }
 
-type CardAgentTone = 'running' | 'needs' | 'review' | 'settled'
+type CardAgentTone = 'running' | 'needs' | 'review' | 'settled' | 'quiet'
 
 /**
  * What a card's agent band says: the status word and its tone, or `null` when the
@@ -450,7 +450,7 @@ export function cardAgentStatus(
       return { word: t('Agent working'), tone: 'running' }
     case 'needs_you':
       // Ended without a report: not finished, but nobody asked the user for anything.
-      if (task.attempt_unreported) return { word: t('Unfinished'), tone: 'settled' }
+      if (task.attempt_unreported) return { word: t('Unfinished'), tone: 'quiet' }
       return { word: t('Needs you'), tone: 'needs' }
     case 'ready_for_review':
       return { word: t('Ready to review'), tone: 'review' }
