@@ -54,6 +54,7 @@ describe('SwipeRow', () => {
     await wrapper.setProps({ leftLabel: '' })
     await drag(300, 180)
     expect(wrapper.emitted('left')).toBeUndefined()
+    await vi.dynamicImportSettled()
     await wrapper.get('[aria-label="More actions for Daily"]').trigger('click')
     await flushPromises()
     const items = document.querySelectorAll<HTMLElement>('[role="menuitem"]')

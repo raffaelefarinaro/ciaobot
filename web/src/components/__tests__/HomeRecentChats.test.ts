@@ -104,6 +104,7 @@ describe('HomeRecentChats lanes and tiers', () => {
     const store = useProjectStore()
     const names = (tier: string) => wrapper.findAll(`.home-tier--${tier} .home-chat-action`).map(b => b.attributes('aria-label'))
     expect(names('quiet')).toEqual(['Mark unread · A quiet chat', 'Archive · A quiet chat'])
+    await vi.dynamicImportSettled()
     expect(wrapper.get('.home-tier--quiet .item-menu-trigger').attributes('aria-label')).toBe('More actions for A quiet chat')
     const mark = vi.spyOn(api, 'post').mockResolvedValue({})
     await wrapper.get('.home-tier--quiet .home-chat-action').trigger('click')

@@ -12,11 +12,12 @@
       <AppIcon v-else-if="hintIcon" :name="hintIcon" />
       <span>{{ offset > 0 ? rightLabel : leftLabel }}</span>
     </div>
-    <div class="swipe-content" :style="offset ? { transform: `translateX(${offset}px)` } : undefined">
+    <div class="swipe-content" :class="{ 'swipe-content--menu': !$slots.desktop || !desktop }"
+      :style="offset ? { transform: `translateX(${offset}px)` } : undefined">
       <slot />
       <template v-if="!disabled && (rightLabel || leftLabel)">
         <slot name="desktop" />
-        <ItemHeaderMenu row :label="t('More actions for {title}').replace('{title}', () => label)">
+        <ItemHeaderMenu v-if="!$slots.desktop || !desktop" row :label="t('More actions for {title}').replace('{title}', () => label)">
           <DropdownMenuItem v-if="rightLabel" as-child @select="emit('right')">
             <button type="button">{{ rightLabel }}</button>
           </DropdownMenuItem>
@@ -29,12 +30,22 @@
   </div>
 </template>
 
+<script lang="ts">
+import { createSharedComposable, useMediaQuery } from '@vueuse/core'
+import { defineAsyncComponent } from 'vue'
+
+// Home has dedicated desktop controls. Share one listener across rows and
+// only load the overflow menu when a list actually needs it.
+const useDesktopActions = createSharedComposable(() => useMediaQuery('(min-width: 768px) and (hover: hover) and (pointer: fine)'))
+const ItemHeaderMenu = defineAsyncComponent(() => import('./ItemHeaderMenu.vue'))
+</script>
+
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { DropdownMenuItem } from 'reka-ui'
 import { t } from '../i18n'
 import AppIcon, { type AppIconName } from './AppIcon.vue'
-import ItemHeaderMenu from './ItemHeaderMenu.vue'
+const desktop = useDesktopActions()
 
 const props = defineProps<{
   label: string
@@ -128,7 +139,7 @@ function guardClick(event: MouseEvent) {
   width: var(--touch);
   height: var(--touch);
 }
-.swipe-content:has(.item-menu-trigger) :deep(.list-row) {
+.swipe-content--menu :deep(.list-row) {
   padding-right: calc(var(--space-3) + var(--touch));
 }
 .swipe-hint {
@@ -148,8 +159,6 @@ function guardClick(event: MouseEvent) {
 .swipe-hint--danger { color: var(--error-text); }
 .swipe-hint--ready { background: color-mix(in srgb, currentColor 20%, transparent); font-weight: 600; }
 @media (min-width: 768px) and (hover: hover) and (pointer: fine) {
-  .swipe-row--quick :deep(.item-menu-trigger) { display: none; }
-  .swipe-row--quick .swipe-content:has(.item-menu-trigger) :deep(.list-row) { padding-right: var(--space-3); }
   .swipe-content:not(:hover):not(:focus-within) :deep(.item-menu-trigger:not([aria-expanded="true"])) {
     opacity: 0;
     pointer-events: none;
