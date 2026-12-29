@@ -21,6 +21,7 @@
 
 ## Asking the user to run a command
 
+- **Multiple commands.** Each distinct command has its own card. Running or dismissing one leaves the others available. Match the completion message to the card ID returned by `request_action`. For dependent steps, verify the first result before requesting the next command.
 - **The agent asks; the user runs.** Raise the card with `request_action {action:'command', params:{command:'…', note:'why'}}`, whenever the user must run something you cannot (sudo, an interactive login, a GUI prompt). Never put a secret value in it. The same tool raises the other needs-you cards (`permission_mode`, `device_code`, `system_setting`, `restart`); its description lists their params.
 - **Review from Home.** When a single suggested command is all a chat needs, its **Needs you** row can show **Review command →**. Selecting the row opens the suggestion in chat. It doesn’t type or run the command.
 - After you choose **Type it in a terminal**, the same row reminds you to review the command and press Enter in the terminal. **Open chat** (a chevron on narrow screens) returns to the chat without running anything.

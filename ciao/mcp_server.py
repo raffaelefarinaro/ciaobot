@@ -1177,7 +1177,9 @@ async def _op_chat_needs_action(
     - command: {command, note?}. A shell command you cannot run yourself
       (sudo, an interactive login, a GUI prompt). For an executable CLI,
       invoke its path directly with arguments; avoid an extra interpreter
-      or a compound command. The card types it into
+      or a compound command. Distinct commands have separate cards. For
+      dependent steps, verify the first result before requesting the next.
+      The card types it into
       this chat's terminal without pressing Enter. At most 4096 bytes, no
       control characters except newline/tab. Never a secret: use placeholders.
       `status: dismissed` means the user already declined this command.
