@@ -24,7 +24,6 @@ targets:
       - path: App
       - path: ../mac/Phonon/Sources/CiaoPhonon
       - path: ../mac/Sources/CiaobotMac/ForegroundPageReceipt.swift
-      - path: ../mac/Sources/CiaobotMac/VoiceEcho.swift
       - path: ../mac/Sources/CiaobotMac/VoiceTranscript.swift
       - path: ../mac/Sources/CiaobotMac/LiveSpeechAnalyzer.swift
       - path: ../mac/Sources/CiaobotMac/FluidSpeech.swift

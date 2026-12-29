@@ -16,7 +16,10 @@ vi.mock('../../lib/newChat', async () => ({
 }))
 
 const postMessage = vi.fn()
-const native = () => vi.stubGlobal('webkit', { messageHandlers: { ciaoVoice: { postMessage } } })
+const native = () => {
+  vi.stubGlobal('ciaoManualVoice', true)
+  vi.stubGlobal('webkit', { messageHandlers: { ciaoVoice: { postMessage } } })
+}
 const voiceEvent = (detail: Record<string, unknown>) => window.dispatchEvent(new CustomEvent('ciao-voice', { detail }))
 const listenId = () => postMessage.mock.calls.map(([message]) => message as { op: string; id: string })
   .filter(message => message.op === 'listen').at(-1)!.id

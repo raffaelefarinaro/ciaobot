@@ -47,6 +47,7 @@ for (const width of [320, 360]) {
       await isolate(page, `home-composer-voice-${width}`)
       await page.addInitScript(() => {
         const w = window as unknown as { webkit: unknown }
+        Object.assign(w, { ciaoManualVoice: true })
         w.webkit = { messageHandlers: { ciaoVoice: { postMessage: () => {} } } }
       })
       await boot(page, '/', '#home-intake-prompt')

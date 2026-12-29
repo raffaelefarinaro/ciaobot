@@ -297,7 +297,7 @@ private struct QuickActionsWidget: Widget {
                 .containerBackground(for: .widget) { QuickActionsBackground() }
         }
         .configurationDisplayName("Quick Actions")
-        .description("Open a blank chat, talk hands-free or dictate a draft.")
+        .description("Open a blank chat, start a voice conversation or dictate a draft.")
         .supportedFamilies([.systemSmall])
         .contentMarginsDisabled()
     }

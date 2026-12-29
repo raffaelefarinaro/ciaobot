@@ -146,7 +146,7 @@ export function useComposerDictation(
     const move = (offset: number) => offset >= suffix ? offset + delta : Math.min(offset, suffix + delta)
     return { text, start: move(el.selectionStart ?? before.length), end: move(el.selectionEnd ?? before.length), direction: el.selectionDirection ?? undefined }
   }
-  const dictating = computed(() => voice.open && (voice.phase === 'dictating' || voice.reviewing))
+  const dictating = computed(() => voice.open && voice.phase === 'dictating')
   const confirmDictationExit = () => voice.confirmDictationExit()
   function compositionCommitted() {
     voice.setComposing(false)
@@ -187,7 +187,7 @@ export function useComposerDictation(
           options.persist?.()
           return
         }
-        // A deferred hands-free send already left its text in the composer.
+        // A deferred voice turn already left its text in the composer.
         if (!inputText.value) inputText.value = text
         nextTick(() => { options.resize(); options.focus() })
         return

@@ -143,7 +143,6 @@
 "Could not disable Start at Sign In." = "“Oturum açıldığında başlat” kapatılamadı.";
 "Could not download file" = "Dosya indirilemedi";
 "Could not enable Start at Sign In." = "“Oturum açıldığında başlat” açılamadı.";
-"Could not extract microphone audio for voice monitoring." = "Ses izleme için mikrofon sesi alınamadı.";
 "Could not load the server’s interface. Check that the server is still running and try again." = "Sunucunun arayüzü yüklenemedi. Sunucunun hâlâ çalıştığını kontrol edip tekrar dene.";
 "Could not open the chat" = "Sohbet açılamadı";
 "Could not process microphone audio. Check the input device and try again." = "Mikrofon sesi işlenemedi. Giriş aygıtını kontrol edip tekrar dene.";
@@ -308,7 +307,7 @@
 "Open Quick Action" = "Hızlı işlemi aç";
 "Open Settings" = "Ayarlar’ı aç";
 "Open a blank chat ready to type." = "Yazmaya hazır boş bir sohbet aç.";
-"Open a blank chat, talk hands-free or dictate a draft." = "Boş bir sohbet aç, eller serbest konuş veya taslak dikte et.";
+"Open a blank chat, start a voice conversation or dictate a draft." = "Boş bir sohbet aç, sesli bir konuşma başlat veya taslak dikte et.";
 "Open app" = "Uygulamayı aç";
 "Open iOS notification settings?" = "iOS bildirim ayarları açılsın mı?";
 "Open in {workspace}" = "Çalışma alanında aç: {workspace}";
@@ -406,8 +405,8 @@
 "Signed out. Open Ciaobot and sign in to this server again." = "Oturum kapalı. Ciaobot’u açıp bu sunucuda yeniden oturum aç.";
 "Signed-in sessions are kept only for https addresses." = "Açık oturumlar yalnızca https adresleri için saklanır.";
 "Start Ciaobot on This Mac" = "Ciaobot’u bu Mac’te başlat";
-"Start a chat, talk hands-free or dictate a draft." = "Sohbet başlat, eller serbest konuş veya taslak dikte et.";
-"Start a hands-free conversation with Ciaobot." = "Ciaobot ile eller serbest bir konuşma başlat.";
+"Start a chat, talk to Ciaobot or dictate a draft." = "Sohbet başlat, Ciaobot ile konuş veya taslak dikte et.";
+"Start a voice conversation with Ciaobot." = "Ciaobot ile sesli bir konuşma başlat.";
 "Start a new Ciaobot chat with a message. The agent runs on your computer." = "Bir mesajla yeni bir Ciaobot sohbeti başlat. Ajan bilgisayarında çalışır.";
 "Start at Login Failed" = "Oturum açıldığında başlat — Başarısız";
 "Start at Login Unavailable" = "Oturum açıldığında başlat — Kullanılamıyor";
