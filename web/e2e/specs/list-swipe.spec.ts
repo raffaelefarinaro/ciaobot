@@ -127,6 +127,9 @@ test('artifact swipe offers Undo for eight seconds before archiving', async ({ p
   await expect.poll(() => patches).toEqual([{ archived: true }])
   await expect(undo(page)).toBeHidden()
   await expect(page).toHaveURL(/\/artifacts$/)
-  await page.locator('.art-gallery').getByRole('button', { name: 'Archived', exact: true }).tap()
+  // Fast-forwarding the page clock does not advance Chromium's gesture clock.
+  const gallery = page.locator('.art-gallery')
+  await gallery.getByRole('button', { name: 'Archived', exact: true }).click()
+  await expect(gallery.getByRole('button', { name: 'Show active' })).toBeVisible()
   await expect(row).toBeVisible()
 })
