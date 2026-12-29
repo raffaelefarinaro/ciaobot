@@ -209,6 +209,7 @@ import { automationsPageFor, automationsPagePath, isAutomationsPath } from '../l
 import { computed, defineAsyncComponent, h, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter, type RouteLocationNormalized } from 'vue-router'
 import { useProjectStore } from '../stores/projects'
+import { takeHomeLift } from '../lib/sendLift'
 import { terminalPanelWanted } from '../lib/terminalPanel'
 import { readBesideChat, writeBesideChat } from '../lib/chatSplit'
 import { isRecentChat, rememberOpenedChat } from '../lib/recentChats'
@@ -1265,6 +1266,8 @@ function refuseChatNavigation(to: RouteLocationNormalized, fromPath: string): vo
   // Only the ordinary chat route (`/chat/<id>`) names a chat target; a subagent route under it does not.
   const targetChatId = /^\/chat\/([^/]+)$/.exec(to.path)?.[1] ?? ''
   if (!targetChatId || targetChatId !== store.activeChatId) return
+  const first = store.messagesFor(targetChatId)[0]
+  if (first) takeHomeLift(first)
   const pending = pendingRise.value
   // routeEpoch is kept with the origin path: any route edge bumps it, so "still at the origin"
   // means no edge since arming, while a return to the same path after an edge does not match.
