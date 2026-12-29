@@ -2485,6 +2485,29 @@ describe('unacknowledged send recovery', () => {
     expect(frames.map(frame => frame.voice)).toEqual([true, true, undefined])
   })
 
+  test.each(['sending', 'finished'] as const)('Home reconnect without a stream start event: %s', status => {
+    apiGet.mockResolvedValue([])
+    const store = useProjectStore()
+    const id = 'away'
+    store.activeChatId = id
+    store.connectWs(id)
+    store.sendMessage(id, 'Check')
+    const { send_id } = sentRun(JSON.parse(sentMessageFrames()[0]))
+    if (status === 'finished') {
+      fakeSockets.at(-1)?.onmessage?.({ data: JSON.stringify({
+        type: 'CUSTOM', name: 'ciao.user_echo', value: { text: 'Check', send_id, turn_index: 0 },
+      }) })
+      store.clearActiveChatView()
+    } else {
+      // Navigation has changed the selection but the send is still on the wire.
+      store.activeChatId = null
+    }
+    expect(store.isChatStreaming(id)).toBe(true)
+    store.connectEventsWs()
+    fakeSockets.at(-1)?.onmessage?.({ data: JSON.stringify({ type: 'snapshot', active_streams: [], chat_pins: {} }) })
+    expect(store.isChatStreaming(id)).toBe(status === 'sending')
+  })
+
   test('tracks a send until the server echoes it', () => {
     const store = useProjectStore()
     const chatId = 'chat-unacked'
@@ -7330,6 +7353,25 @@ describe('chat_streaming_done clears stale streaming for inactive chats', () => 
       }),
     })
     expect(store.chats[0].repo_location).toEqual({ ...loc, exists: false })
+  })
+
+  test('Home clears Working on reconnect after missing an inactive chat completion', () => {
+    apiGet.mockResolvedValue([])
+    const store = useProjectStore()
+    store.connectEventsWs()
+    const sock = fakeSockets[fakeSockets.length - 1]
+    store.streaming.away = true
+    store.projectStreaming.away = true
+    store.streaming.live = true
+    sock.onmessage?.({
+      data: JSON.stringify({
+        type: 'snapshot', active_streams: [{ chat_id: 'live', project_id: 'p1' }], chat_pins: {},
+      }),
+    })
+    expect(store.isChatStreaming('live')).toBe(true)
+    expect(store.projectStreaming.away).toBeUndefined()
+    expect(store.streaming.away).toBe(false)
+    expect(store.isChatStreaming('away')).toBe(false)
   })
 
   test('an inactive chat finishing clears its orphaned local streaming flag', () => {
