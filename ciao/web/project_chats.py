@@ -357,7 +357,6 @@ from ciao.chat_actions import (
     ActionState,
     ChatAction,
     ChatActionError,
-    action_dismissal_key,
     action_key,
     action_payload,
     check_agent_params,
@@ -5318,9 +5317,9 @@ class ProjectChatManager:
         if origin == "agent":
             check_agent_params(kind, params)
         validated = validate_params(kind, params)
-        if kind == "command" and action_dismissal_key(kind, validated) in chat.dismissed_action_keys:
-            raise ChatActionError("dismissed")
         key = action_key(kind, validated)
+        if kind == "command" and key in chat.dismissed_action_keys:
+            raise ChatActionError("dismissed")
         for index, current in enumerate(chat.actions):
             if action_key(current.kind, current.params) != key:
                 continue
@@ -5407,7 +5406,7 @@ class ProjectChatManager:
         index, action = found
         del chat.actions[index]
         if remember:
-            chat.dismissed_action_keys.add(action_dismissal_key(action.kind, action.params))
+            chat.dismissed_action_keys.add(action_key(action.kind, action.params))
         self._publish_actions(chat)
         if action.state in ("open", "working", "waiting"):
             self._release_reload_continuation_after_card(chat_id)

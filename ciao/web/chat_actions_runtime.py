@@ -85,7 +85,7 @@ class CommandActionHandler(ActionHandler):
         )
 
     def wake_prompt(self, action: ChatAction) -> str:
-        return COMMAND_WAKE_PROMPT
+        return f"{COMMAND_WAKE_PROMPT} Command card ID: {action.id}."
 
 
 class RestartHandler(ActionHandler):

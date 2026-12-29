@@ -527,6 +527,7 @@ _VALIDATORS: dict[str, Callable[[Mapping[str, object]], dict[str, str]]] = {
     "device_code": _validate_device_code,
 }
 _KEY_PARAMS: dict[str, tuple[str, ...]] = {
+    "command": ("command",),
     "system_setting": ("setting",),
     "device_code": ("tool",),
 }
@@ -563,13 +564,6 @@ def action_key(kind: str, params: Mapping[str, str]) -> str:
     """The dedupe key: the kind plus its key params, or the kind alone."""
     names = _KEY_PARAMS.get(kind, ())
     return ":".join([kind, *(params[name] for name in names)])
-
-
-def action_dismissal_key(kind: str, params: Mapping[str, str]) -> str:
-    """Remember the exact command without changing the single command slot."""
-    if kind == "command":
-        return f"command:{params['command']}"
-    return action_key(kind, params)
 
 
 def action_payload(action: ChatAction) -> dict[str, object]:
