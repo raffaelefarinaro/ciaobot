@@ -99,6 +99,7 @@ from ciao.task_attempts import (
     HANDOFF_ATTEMPTS,
     MAX_INSTRUCTIONS_CHARS,
     RESUMABLE_STATES,
+    UNREPORTED_DETAIL,
     PreviousAttempt,
     TaskAttempt,
     TaskAttemptError,
@@ -583,6 +584,14 @@ def _task_row_with_attempt(
     payload["attempt_outcome"] = current.outcome if current is not None else ""
     payload["attempt_summary"] = current.summary if current is not None else ""
     payload["attempt_detail"] = current.detail if current is not None else ""
+    # Unfinished, but nobody asked the user for anything: clients must not call
+    # this waiting on them, unlike the other ways to settle ``needs_you``.
+    payload["attempt_unreported"] = (
+        current is not None
+        and current.state == "needs_you"
+        and not current.outcome
+        and current.detail == UNREPORTED_DETAIL
+    )
     payload["live_attempt_id"] = live.attempt_id if live is not None else ""
     return payload
 
@@ -4962,7 +4971,7 @@ class CiaoControlPlane:
         elif live.outcome in ("blocked", "needs_input"):
             state, detail = "needs_you", ""
         else:
-            state, detail = "needs_you", "the turn ended without a report from the agent"
+            state, detail = "needs_you", UNREPORTED_DETAIL
         try:
             settled = self._attempt_call(
                 workspace,

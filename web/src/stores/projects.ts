@@ -2043,8 +2043,8 @@ export const useProjectStore = defineStore('projects', () => {
 
   // Whether the user is the one this chat is waiting on: a live question or
   // permission card (`chatNeedsInput`), an idle chat that needs a manual
-  // retry, or a delegated board task whose agent stopped for them — it
-  // reported needs input or blocked, or ended without a report. The reply goes
+  // retry, or a delegated board task whose agent stopped for them (it
+  // reported needs input or blocked, not merely ended a turn without a report). The reply goes
   // in the chat either way, so Home files these under "Needs you" and all count
   // as attention. Deliberately separate from `chatNeedsInput`, which drives the
   // question/permission UI and notifications and must not light up for a task

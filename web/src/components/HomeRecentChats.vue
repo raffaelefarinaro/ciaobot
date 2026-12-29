@@ -1018,16 +1018,6 @@ defineExpose({ onArrow })
   opacity: 1;
 }
 
-/* Needs-you rows keep one quiet accent: a short rail on the left edge, so
-   the tier stays findable when it is scrolled past its label. */
-.home-chat-item.home-chat-item--needsYou {
-  box-shadow: inset 2px 0 0 var(--accent);
-}
-
-.home-chat-item.home-chat-item--needsYou:focus-visible {
-  box-shadow: inset 2px 0 0 var(--accent), 0 0 0 2px var(--bg);
-}
-
 .home-chat-item.home-chat-item--insight {
   min-height: var(--touch, 44px);
   flex: 1;
