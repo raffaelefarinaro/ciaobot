@@ -2,7 +2,7 @@
 import { readFileSync, readdirSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { expect, it } from 'vitest'
-import { SETTINGS_NAV, SETTINGS_NAV_GROUPS } from './lib/settingsNav'
+import { SETTINGS_NAV } from './lib/settingsNav'
 import { router } from './router'
 
 const root = resolve('../ciao/stock/skills/ciao-capabilities')
@@ -29,7 +29,7 @@ it('checks help paths against the app router, excluding shell paths and CLI comm
 })
 
 it('checks Settings instructions against the English navigation labels', () => {
-  const names = [...SETTINGS_NAV.map(item => item.name), ...SETTINGS_NAV_GROUPS.map(group => group.label)]
+  const names = SETTINGS_NAV.map(item => item.name)
   const labels = new Set<string>()
   for (const { file, text } of docs) {
     for (const match of text.matchAll(/(?<!System )Settings → \[?/g)) {

@@ -16,7 +16,7 @@ Open the widget gallery on the Mac desktop or iPhone Home Screen and search for 
 ## App and system surface
 
 - Use scoped `chat {action:'reload'}` after changing tools; report a refusal instead of claiming success. Operator and provider CLI utilities remain separate.
-- **Settings → Help & resources** links to **Documentation**, **Tool pairing** and **Open source releases**. **About Ciaobot → What can Ciaobot do?** suggests asking “What can you do?” in any chat for a tour.
+- In Settings, the **Help & resources** group links to **Documentation**, **Tool pairing** and **Open source releases**. **Settings → About Ciaobot → What can Ciaobot do?** suggests asking “What can you do?” in any chat for a tour.
 - **Interface language:** During setup or in **Settings → Appearance & language → Interface language**, choose **Auto (device language)**, English, Italian, German, French, Spanish or Turkish. The choice is saved in this browser.
 - **Colour themes:** **Settings → Appearance & language → Colour theme** offers 14 named themes beside the default, each with a light and a dark side. **New theme…** copies the selected one so you can change its colours, body font and text contrast. Settings changed before 2.3 are kept as **My theme**.
 - **Search Settings** by section or control name. On a phone, use Back to return to the filtered list.

@@ -71,7 +71,7 @@ Link to [What’s new](https://www.raffaelefarinaro.com/ciaobot/releases.html) w
 
 ## Companion tools
 
-Open [Tool pairing](https://www.raffaelefarinaro.com/ciaobot/companions.html) under Settings → Help & resources for FluidVoice (system-wide dictation), ego lite (agent browser), OpenUsage (remaining usage) and Google Workspace CLI. Ask the agent to help set them up.
+In Settings, find [Tool pairing](https://www.raffaelefarinaro.com/ciaobot/companions.html) in the **Help & resources** group for FluidVoice (system-wide dictation), ego lite (agent browser), OpenUsage (remaining usage) and Google Workspace CLI. Ask the agent to help set them up.
 
 ## Privacy and trust posture
 

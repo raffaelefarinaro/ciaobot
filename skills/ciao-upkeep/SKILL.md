@@ -209,7 +209,7 @@ driver (#3138 C2b), so this check is by hand.
 
 ## 2. Stock skills ↔ capabilities ↔ the marketing site
 
-Run `pytest tests/test_stock_frontmatter.py tests/test_stock_package.py` and, in `web/`,
+Run `pytest tests/test_stock_frontmatter.py tests/test_stock_package.py tests/test_terminal_guidance.py` and, in `web/`,
 `npm test -- src/capabilities.test.ts`. They check the stock inventory,
 reference index, CLI and managed actions, selected triggers, Settings names and documented routes.
 Review the meaning and discoverability of the help separately.
