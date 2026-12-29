@@ -71,6 +71,8 @@ describe('HomeRecentChats lanes and tiers', () => {
   it('renders only the active workspace lane', async () => {
     const wrapper = await mountHome()
     expect(wrapper.findAll('.home-list-search')).toHaveLength(1)
+    expect(wrapper.get('.home-list-search').text()).toBe('Search')
+    expect(wrapper.get('.home-list-search').attributes('title')).toBeUndefined()
     expect(wrapper.get('.home-tier--needsYou .home-list-search').attributes('aria-label')).toBe('Search')
     expect(wrapper.findAll('.home-lane')).toHaveLength(1)
     // The sidebar scope names the workspace; the lane does not repeat it.
@@ -139,7 +141,9 @@ describe('HomeRecentChats lanes and tiers', () => {
     for (let i = 0; i < 4; i++) store.chats.push({ ...quiet, title: `Earlier ${i}`, chat_id: `old-${i}` })
     await nextTick()
     expect(wrapper.findAll('.home-tier--quiet .chat-line')).toHaveLength(3)
+    expect(wrapper.get('.recent-toggle').text()).toBe('Show all (5)')
     await wrapper.get('.recent-toggle').trigger('click')
+    expect(wrapper.get('.recent-toggle').text()).toBe('Show less')
     const rows = wrapper.findAll('.home-tier--quiet .home-chat-item')
     expect(rows).toHaveLength(5)
     ;(rows[2].element as HTMLElement).focus()
@@ -494,7 +498,7 @@ describe('HomeRecentChats lanes and tiers', () => {
 
   it('labels ordinary recents separately from attention', async () => {
     const wrapper = await mountHome()
-    const labels = wrapper.findAll('.home-tier-label').map(n => n.text())
+    const labels = wrapper.findAll('.home-tier-label > span').map(n => n.text())
     expect(labels).toContain('needs you')
     expect(labels).toContain('Recent chats')
     expect(labels.some(l => l === l.toUpperCase() && /[A-Z]/.test(l))).toBe(false)

@@ -269,6 +269,7 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
   rounded hover fill, keyboard focus and stable time column. Keep archived
   artifacts separate, and show the last change summary with any failed refresh
   warning. Project pages open the library with their project filter selected.
+- Home pairs the search icon with **Search** in the first chat heading. Match the quiet text action **Show all (N)**, where N counts all ordinary recent chats including the visible three. Keep both touch targets full height.
 - Reuse the sidebar search dialog for Chats, Artifacts and Automations. Start
   in the invoking section, retain the query when switching sections and
   restrict results to the active workspace. Opening a result never runs it.
