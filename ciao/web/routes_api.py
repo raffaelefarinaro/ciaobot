@@ -3284,6 +3284,33 @@ def _activity_revision(key: str, slot: int, run: list[dict]) -> str:
     return digest.hexdigest()
 
 
+def _intact_run(run: list[dict]) -> list[dict]:
+    """A run that keeps its tool detail, without bytes history never renders.
+
+    The reducer keeps a subagent's own prose out of the transcript, and joins
+    text deltas, so drop the former and send adjacent pieces as one event.
+    """
+    result: list[dict] = []
+    parts: list[str] = []
+    for event in run:
+        kind = event["type"]
+        if kind.startswith(("REASONING_", "TEXT_MESSAGE_")):
+            if event.get("subagentRunId") or (event.get("ciao") or {}).get("parent_tool_use_id"):
+                continue
+            last = result[-1] if result else {}
+            if (kind in {"REASONING_MESSAGE_CONTENT", "TEXT_MESSAGE_CONTENT"} and last.get("type") == kind
+                    and last.get("messageId") == event.get("messageId") and last.get("ciao") == event.get("ciao")):
+                parts.append(event["delta"])
+                continue
+        if len(parts) > 1:
+            result[-1] = {**result[-1], "delta": "".join(parts)}
+        parts = [event["delta"]] if kind in {"REASONING_MESSAGE_CONTENT", "TEXT_MESSAGE_CONTENT"} else []
+        result.append(event)
+    if len(parts) > 1:
+        result[-1] = {**result[-1], "delta": "".join(parts)}
+    return result
+
+
 def _collapsed_run(run: list[dict], key: str, slot: int) -> list[dict]:
     """Keep the reducer's text boundaries, visible cards and terminal facts.
 
@@ -3293,7 +3320,7 @@ def _collapsed_run(run: list[dict], key: str, slot: int) -> list[dict]:
     """
     if (run[0]["type"] != "RUN_STARTED" or not run[0].get("runId")
             or not any(e["type"] in {"RUN_FINISHED", "RUN_ERROR"} for e in run)):
-        return run
+        return _intact_run(run)
     result = [run[0]]
     preserved: set[str] = set()
     skills: set[str] = set()
@@ -3318,7 +3345,7 @@ def _collapsed_run(run: list[dict], key: str, slot: int) -> list[dict]:
         if kind in {"TOOL_CALL_START", "SUBAGENT_STARTED"}:
             parent = event.get("parentSubagentRunId") if kind == "SUBAGENT_STARTED" else child
             if parent and parent not in agents and parent not in workflow_agents:
-                return run
+                return _intact_run(run)
         if kind == "REASONING_MESSAGE_CONTENT":
             if not child and not thinking and event["delta"].strip():
                 result.append({**event, "delta": "…"})
