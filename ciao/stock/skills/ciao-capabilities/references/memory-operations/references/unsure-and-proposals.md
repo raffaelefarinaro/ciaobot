@@ -1,6 +1,6 @@
 # The Unsure list and proposal files
 
-New eligible archive, task and closure evidence goes to Memory → Queue for human review. Approval alone does not edit the vault; the host browser must separately confirm the exact note to create. Workspace Care continues maintaining existing memory and honoring existing Unsure decisions. For those unattended edits, a replaced or removed line goes to the undo log first; an attended edit in a chat needs no entry (`../guide.md`).
+Review eligible archive, task and project closure evidence in **Memory → Captured activity**. Managed proposals and questions awaiting a decision also appear in **Memory → Queue**. Approval alone does not edit the vault; the host browser must separately confirm the exact note to create. Workspace Care continues maintaining existing memory and honoring existing Unsure decisions. For those unattended edits, a replaced or removed line goes to the undo log first; an attended edit in a chat needs no entry (`../guide.md`).
 
 ## Admission gate
 

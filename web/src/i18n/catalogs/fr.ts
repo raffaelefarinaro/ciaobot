@@ -360,7 +360,7 @@ export default {
   "Choose Keep chatting and we’ll never suggest archiving this chat again.": "Si vous choisissez « Poursuivre la discussion », nous ne proposerons plus jamais de l’archiver.",
   "What does Ciaobot keep?": "Que conserve Ciaobot ?",
   "Text stays in your vault. Archiving removes attached images. Only chats without images are suggested.": "Le texte reste dans votre coffre. L’archivage supprime les images jointes. Seules les discussions sans images sont proposées.",
-  "Eligible chats appear in Memory → Queue → Captured activity. You choose what becomes a lasting note.": "Les discussions admissibles figurent dans Mémoire → File d’attente → Activité enregistrée. Vous choisissez ce qui devient une note permanente.",
+  "Eligible chats appear in Memory → Captured activity. You choose what becomes a lasting note.": "Les discussions admissibles figurent dans Mémoire → Activité enregistrée. Vous choisissez ce qui devient une note permanente.",
   "Inactive chats": "Discussions inactives",
   "Empty chats": "Discussions vides",
   "Delete 1 empty chat": "Supprimer 1 discussion vide",

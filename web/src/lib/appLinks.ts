@@ -33,6 +33,8 @@ const PAGE_HREFS = [
   '/memory/unsure',
   '/memory/skills',
   '/memory/queue',
+  '/memory/queue?section=managed',
+  '/memory/activity',
   '/memory/changes',
   '/memory/care',
 ]

@@ -60,6 +60,18 @@ describe('router', () => {
     expect(route.hash).toBe(hash)
     expect(route.query).toEqual({ x: '1' })
   })
+  it('opens captured activity directly and from a legacy Queue bookmark', async () => {
+    const router = makeRouter()
+    await router.push('/memory/activity')
+    expect(router.currentRoute.value.params.section).toBe('activity')
+    await router.push('/memory/queue?section=managed&workspace=work#source')
+    expect(router.currentRoute.value.fullPath).toBe('/memory/activity?workspace=work#source')
+    for (const target of ['question', 'proposal']) {
+      await router.push(`/memory/queue?section=managed&${target}=selected&workspace=work#target`)
+      expect(router.currentRoute.value.fullPath).toBe(`/memory/queue?${target}=selected&workspace=work#target`)
+    }
+  })
+
   it('routes each memory section', async () => {
     const router = makeRouter()
     await router.push('/memory/queue')

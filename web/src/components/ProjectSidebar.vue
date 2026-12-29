@@ -954,6 +954,7 @@ import { useFileViewerStore } from '../stores/fileViewer'
 import { useMemoryMapStore, memorySectionPath, type MemorySection } from '../stores/memoryMap'
 import { useTaskSignalsStore } from '../stores/taskSignals'
 import { useUnsureStore } from '../stores/unsure'
+import { useHomeQueueStore } from '../stores/homeQueue'
 import { useMemoryProposalsStore } from '../stores/skillProposals'
 import { isMemoryQueueRoute, proposalScopeBlocked } from '../lib/careReport'
 import ChatSignals from './ChatSignals.vue'
@@ -1083,6 +1084,8 @@ const fileViewer = useFileViewerStore()
 const mm = useMemoryMapStore()
 const taskSignals = useTaskSignalsStore()
 const unsure = useUnsureStore()
+const managed = useHomeQueueStore()
+watch(() => store.activeWorkspace, ws => void managed.refresh(ws), { immediate: true })
 // The Unsure list is one small file read per workspace switch (and after each
 // row action, which answers the list as written), so its count is live.
 watch(() => store.activeWorkspace, ws => unsure.show(ws), { immediate: true })
@@ -1101,13 +1104,18 @@ const skillsWaiting = computed(() => (
   !proposalReadsBlocked.value && skillProposals.list?.workspace === store.activeWorkspace
     ? skillProposals.list.counts.waiting : 0
 ))
+const visibleQueue = computed(() => managed.visibleQueue?.workspace === store.activeWorkspace ? managed.visibleQueue : undefined)
 const memoryIncomplete = computed(() => {
+  if (visibleQueue.value) return visibleQueue.value.partial
   const workspace = store.activeWorkspace
   const skills = skillProposals.list
   return proposalReadsBlocked.value || !workspace || unsure.list?.workspace !== workspace || skills?.workspace !== workspace ||
+      managed.workspace !== workspace || managed.incomplete ||
       !!unsure.error || !!skillProposals.error || (!skills.found && skills.folder_state !== 'missing') || !!skills.skipped || skills.truncated
 })
-const memoryWaiting = computed(() => (unsure.error ? 0 : unsureWaiting.value) + (skillProposals.error ? 0 : skillsWaiting.value))
+const memoryWaiting = computed(() => visibleQueue.value?.count ?? (
+  (unsure.error ? 0 : unsureWaiting.value) + (skillProposals.error ? 0 : skillsWaiting.value)
+  + (managed.workspace === store.activeWorkspace ? managed.verifiedWaiting : 0)))
 
 // Memory's sections. Scoped counts come from the stores so they use the same
 // workspace rule as each page's list — a count that disagreed with the rows
@@ -1117,9 +1125,8 @@ const MEMORY_GUIDE_URL = 'https://www.raffaelefarinaro.com/ciaobot/memory.html'
 type MemoryNavItem = { section: MemorySection; label: string }
 const MEMORY_NAV: { label?: string; items: MemoryNavItem[] }[] = [
   { items: [
-    // The list of what Ciaobot could not settle; its count is the lines still
-    // waiting (not the approved ones the next care run applies).
     { section: 'queue', label: 'Queue' },
+    { section: 'activity', label: 'Captured activity' },
     // What Ciaobot changed on its own: a record to read, not a queue, so no count.
     { section: 'changes', label: 'Changes' },
   ] },
@@ -1140,6 +1147,7 @@ function memoryNavCount(section: MemorySection): number | null {
     case 'queue': return memoryWaiting.value || null
     case 'unsure': return unsureWaiting.value || null
     case 'skills': return skillsWaiting.value || null
+    case 'activity':
     case 'changes': return null
     case 'care': return null
   }

@@ -138,7 +138,7 @@ async function confirm() {
     <details v-if="chat || reviewing">
       <summary>{{ t('What does Ciaobot keep?') }}</summary>
       <p>{{ t('Text stays in your vault. Archiving removes attached images. Only chats without images are suggested.') }}</p>
-      <p>{{ t('Eligible chats appear in Memory → Queue → Captured activity. You choose what becomes a lasting note.') }}</p>
+      <p>{{ t('Eligible chats appear in Memory → Captured activity. You choose what becomes a lasting note.') }}</p>
     </details>
     <div class="actions">
       <button type="button" class="btn-primary" :disabled="busy || (reviewing && !chosen.length)" @click="confirm">{{ primary }}</button>

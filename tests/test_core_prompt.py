@@ -164,10 +164,11 @@ def test_attended_offers_stop_at_consent_and_review() -> None:
 def test_capabilities_separate_activity_capture_proposal_and_application() -> None:
     root = resources.files("ciao.stock").joinpath("skills/ciao-capabilities/references")
     tasks = root.joinpath("tasks.md").read_text(encoding="utf-8")
-    assert "Captured activity" in tasks
+    assert "Memory → Captured activity" in tasks
     assert "memory pass" not in tasks
     assert "creates no memory note or skill proposal" in tasks
     memory = root.joinpath("memory.md").read_text(encoding="utf-8")
+    assert "/memory/activity" in memory and "/memory/queue" in memory
     assert "A correction alone authorizes no write" in memory
     assert "ciao proposal-check" in memory
     routines = root.joinpath("automations.md").read_text(encoding="utf-8")

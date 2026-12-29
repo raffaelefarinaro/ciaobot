@@ -186,7 +186,7 @@ function matchesSearch(n: MemoryGraphNode, term: string): boolean {
  * component triggered it.
  */
 /** The memory page's sections, in sidebar order. */
-export const MEMORY_SECTIONS = ['map', 'categories', 'queue', 'unsure', 'skills', 'changes', 'care'] as const
+export const MEMORY_SECTIONS = ['map', 'categories', 'queue', 'unsure', 'skills', 'activity', 'changes', 'care'] as const
 export type MemorySection = typeof MEMORY_SECTIONS[number]
 export type MapView = 'topics' | 'graph' | 'list'
 export function isMemorySection(value: unknown): value is MemorySection {

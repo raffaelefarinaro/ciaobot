@@ -30,6 +30,23 @@ function label() {
   <div class="route-skeleton" role="status" aria-live="polite" :aria-label="label()" :data-page="page">
     <ArtifactDetailShape v-if="page === 'artifacts' && detail" />
     <MemoryMapShape v-else-if="graph" />
+    <div v-else-if="page === 'memory' && route.params.section === 'queue'" class="page-grid page-grid--single mq-grid" aria-hidden="true">
+      <div class="card">
+        <span class="sk-line sk-line--title" />
+        <div v-for="n in 4" :key="n" class="bar row">
+          <span class="sk-pill" />
+          <div class="queue-copy"><span class="sk-line" /><span class="sk-line sk-line--sub" /></div>
+          <span class="sk-dot" />
+        </div>
+      </div>
+    </div>
+    <div v-else-if="page === 'memory' && route.params.section === 'activity'" class="page-grid page-grid--single" aria-hidden="true">
+      <div class="bar"><span class="sk-line sk-line--title" /><span class="sk-btn" /></div>
+      <div v-for="n in 3" :key="n" class="card">
+        <span class="sk-line" /><span class="sk-line sk-line--sub" />
+        <div class="bar"><span class="sk-btn" /><span class="sk-btn" /></div>
+      </div>
+    </div>
     <div v-else-if="page === 'memory' && route.params.section === 'changes'" class="page-grid changes" aria-hidden="true">
       <div class="page-main">
         <span class="sk-line sk-line--title" />
@@ -91,6 +108,7 @@ function label() {
 </template>
 
 <style scoped>
+.queue-copy { display: grid; gap: var(--space-2); flex: 1; }
 .route-skeleton { flex: 1; min-width: 0; overflow: hidden; padding-block: var(--space-5); }
 .page-grid:not(.changes), .changes .page-main, .changes .page-rail, .board, .tiles, .totals { display: grid; gap: var(--space-4); }
 .changes .page-main .row { min-height: 72px; }

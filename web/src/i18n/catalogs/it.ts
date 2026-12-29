@@ -363,7 +363,7 @@ export default {
   "Choose Keep chatting and we’ll never suggest archiving this chat again.": "Se scegli «Continua a chattare», non ti suggeriremo più di archiviare questa chat.",
   "What does Ciaobot keep?": "Cosa conserva Ciaobot?",
   "Text stays in your vault. Archiving removes attached images. Only chats without images are suggested.": "Il testo resta nel vault. L’archiviazione rimuove le immagini allegate. Suggeriamo solo chat senza immagini.",
-  "Eligible chats appear in Memory → Queue → Captured activity. You choose what becomes a lasting note.": "Le chat idonee appaiono in Memoria → Coda → Attività registrata. Decidi tu cosa salvare come nota permanente.",
+  "Eligible chats appear in Memory → Captured activity. You choose what becomes a lasting note.": "Le chat idonee appaiono in Memoria → Attività registrata. Decidi tu cosa salvare come nota permanente.",
   "Inactive chats": "Chat inattive",
   "Empty chats": "Chat vuote",
   "Delete 1 empty chat": "Elimina 1 chat vuota",
