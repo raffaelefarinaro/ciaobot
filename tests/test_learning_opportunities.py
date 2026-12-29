@@ -43,11 +43,89 @@ def test_history_is_minimal_and_does_not_reopen_decisions(tmp_path: Path) -> Non
     assert result["remaining"] == 2
     assert result["counts"] == {
         "skill_proposed": 1, "skill_applied": 1, "skill_rejected": 0,
+        "command_proposed": 0, "command_applied": 0, "command_rejected": 0,
+        "preference_proposed": 0, "preference_applied": 0, "preference_rejected": 0,
         "automation_proposed": 2, "automation_applied": 0, "automation_dismissed": 2,
     }
     assert {i["type"]: i["rule"] for i in result["previous"]} == {
         "automation": "explicit_request_only", "skill-edit": "new_evidence_required",
     }
+
+
+def test_cli_only_emits_collapsed_interactions_in_active_workspace(config, monkeypatch, capsys):
+    from types import SimpleNamespace
+
+    from ciao.interaction_learning import record
+
+    monkeypatch.setenv("CIAO_ACTIVE_WORKSPACE", "work")
+    monkeypatch.setattr(CiaoConfig, "from_env", lambda *_: config)
+    registry = {"projects": {}, "chats": {}}
+    for workspace in ("work", "personal"):
+        monkeypatch.setattr(config.workspace(workspace), "_lifetime_persisted", True)
+        project = SimpleNamespace(workspace=workspace)
+        registry["projects"][workspace] = vars(project)
+        for i in range(5):
+            chat = SimpleNamespace(project_id=workspace, schedule_id="", helper={}, forked_from_chat_id="",
+                                   last_response="Tests passed.", interactions={})
+            record(config, project, chat, "typed", "Review changes for Private Client" if workspace == "work"
+                   else "Summarize email for Private Client")
+            registry["chats"][f"{workspace}-{i}"] = vars(chat)
+    path = config.state_path.parent / "web_projects.json"
+    path.write_text(json.dumps(registry))
+    before = path.read_bytes()
+    assert cli.main(["learning-digest"]) == 0
+    output = capsys.readouterr().out
+    assert "Private Client" not in output and "summarize email" not in output
+    patterns = json.loads(output)["interactions"]["patterns"]
+    assert [(r["target"], r["chat_count"]) for r in patterns] == [("review changes", 5)]
+    assert path.read_bytes() == before
+    del registry["chats"]["work-1"]
+    path.write_text(json.dumps(registry))
+    assert cli.main(["learning-digest"]) == 0
+    assert json.loads(capsys.readouterr().out)["interactions"]["patterns"] == []
+
+
+def test_interaction_leads_share_budget_and_decision_history(config, monkeypatch):
+    vault = config.workspace_vault_root("work")
+    today = datetime.now(UTC).date()
+    old = (today - timedelta(days=8)).isoformat()
+    signals = {
+        "patterns": [
+            dict(project_id="atlas", kind=kind, target=target, count=8, chat_count=5, examples=["verified: 5"])
+            for kind, target in [
+                ("command-use", "/frequent"),
+                ("command-improvement", "/weekly-summary"),
+                ("command-improvement", "/weekly-summary"),
+                ("interaction-preference", "verified:agree"),
+                ("recurring-prompt", "review code"),
+            ]
+        ],
+        "archive": {"manual": 2}, "evaluation": {"sample": 7},
+    }
+
+    def interactions(cfg, workspace):
+        assert cfg is config and workspace == "work"
+        return signals
+
+    monkeypatch.setattr(learning, "interaction_digest", interactions)
+    digest = learning.learning_digest(config, "work")
+    assert digest["interactions"] == signals
+    assert [lead["target"] for lead in digest["shortlist"]] == ["weekly-summary", "verified-agree", "review-code"]
+    for i in range(2):
+        _write(vault, f"declined-{i}.md", proposal(kind="command-edit", status="rejected", created=old))
+    _write(vault, "preference.md", proposal(kind="interaction-preference", created=today.isoformat())
+           .replace("weekly-summary", "verified-agree"))
+    _write(vault, "prior.md", proposal(kind="skill-edit", status="applied", created=old)
+           .replace("weekly-summary", "review-code"))
+    digest = learning.learning_digest(config, "work")
+    lead, = digest["shortlist"]
+    assert lead["target"] == "review-code" and lead["rule"] == "new_evidence_required"
+    assert digest["feedback"]["remaining"] == 2
+    assert digest["feedback"]["counts"]["command_rejected"] == 2
+    assert digest["feedback"]["counts"]["preference_proposed"] == 1
+    for kind in ("command-edit", "automation"):
+        _write(vault, f"{kind}.md", proposal(kind=kind, status="rejected", created=today.isoformat()))
+    assert learning.learning_digest(config, "work")["shortlist"] == []
 
 
 def test_shadow_command_is_scoped_read_only_and_retry_safe(

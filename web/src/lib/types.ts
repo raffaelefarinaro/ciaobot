@@ -293,6 +293,10 @@ export interface ChatInfo {
   unsure_discussion?: true
   archive_eligible?: boolean
   archive_suggested?: boolean
+  reply_suggestions?: {
+    revision: string
+    items: Array<{ reply: string } | { command: string; description: string }>
+  } | null
   last_activity_at?: string
   /**
    * Compact origin metadata for a memory pass: its source's title and archive path.

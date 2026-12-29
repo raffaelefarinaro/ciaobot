@@ -70,7 +70,7 @@ describe('MemoryChangesPanel', () => {
     const rail = mount(MemoryChangesRail, { global: { plugins: [wrapper.router] } })
     expect(rail.find('[role="status"][aria-label="Loading this week"]').exists()).toBe(true)
     expect(rail.findAll('[data-sk-week-row]')).toHaveLength(5)
-    expect(rail.findAll('.learning .docked-fact .sk-line')).toHaveLength(16)
+    expect(rail.findAll('.learning .docked-fact .sk-line')).toHaveLength(28)
     expect(rail.find('[data-sk-week-row] .changes-rail-value .sk-line').exists()).toBe(true)
   })
 
@@ -249,7 +249,9 @@ describe('MemoryChangesRail', () => {
     expect(rail.get('.learning .rail-note').text()).toBe('Last 30 days')
     expect(rail.findAll('.learning .docked-fact').map(row => row.text())).toEqual([
       'Tasks examined42', 'Repeated patterns6', 'Skill edits proposed3', 'Skill edits applied2',
-      'Skill edits rejected0', 'Automations proposed2', 'Automation changes applied1', 'Automations dismissed1',
+      'Skill edits rejected0', 'Command edits proposed4', 'Command edits applied2', 'Command edits rejected1',
+      'Preferences proposed2', 'Preferences applied1', 'Preferences rejected0',
+      'Automations proposed2', 'Automation changes applied1', 'Automations dismissed1',
     ])
     get.mockRejectedValueOnce(new Error('offline'))
     await useChangesStore().refresh()
@@ -262,10 +264,14 @@ describe('MemoryChangesRail', () => {
   it('shows zero applied automation changes but omits unknown counts', async () => {
     const learning = { ...changesFeed.learning! }
     delete learning.automation_applied
+    delete learning.command_applied
+    learning.preference_rejected = null
     serve({ ...changesFeed, learning })
     await mountPanel()
     const rail = await mountPanel(MemoryChangesRail)
     expect(rail.text()).not.toContain('Automation changes applied')
+    expect(rail.text()).not.toContain('Command edits applied')
+    expect(rail.text()).not.toContain('Preferences rejected')
     serve({ ...changesFeed, learning: { ...learning, automation_applied: 0 } })
     await useChangesStore().refresh()
     expect(rail.text()).toContain('Automation changes applied0')

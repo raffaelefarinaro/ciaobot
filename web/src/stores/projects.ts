@@ -504,7 +504,14 @@ export const useProjectStore = defineStore('projects', () => {
     scheduleTimer(() => { held.settling = false }, QUEUE_HOLD_MS)
     return held
   }
-  type SendFrame = {
+  type SuggestionSelection = { reply_suggestion_revision: string; reply_suggestion_index: number }
+  function savedSelection(row: Partial<SuggestionSelection>): SuggestionSelection | undefined {
+    const { reply_suggestion_revision: revision, reply_suggestion_index: index } = row
+    if (typeof revision === 'string' && revision && typeof index === 'number' && Number.isInteger(index) && index >= 0 && index < 3) {
+      return { reply_suggestion_revision: revision, reply_suggestion_index: index }
+    }
+  }
+  type SendFrame = Partial<SuggestionSelection> & {
     text: string
     send_id: string
     images?: string[]
@@ -529,7 +536,7 @@ export const useProjectStore = defineStore('projects', () => {
       if (!Array.isArray(frames)) continue
       for (const f of frames) {
         if (typeof f?.send_id !== 'string' || !f.send_id || typeof f.text !== 'string') continue
-        const frame: RetainedSend = { send_id: f.send_id, text: f.text }
+        const frame: RetainedSend = { send_id: f.send_id, text: f.text, ...savedSelection(f) }
         if (typeof f.rejection === 'string') frame.rejection = f.rejection
         if (Array.isArray(f.images) && f.images.every((v: unknown) => typeof v === 'string')) frame.images = f.images
         if (f.origin === 'retry') frame.origin = 'retry'
@@ -1219,9 +1226,10 @@ export const useProjectStore = defineStore('projects', () => {
   // The newest ordinary frame owns an optimistic turn while its socket is
   // live. After a disconnect it becomes an uncertain draft, just like a
   // queue frame; neither transcript text nor a missing receipt proves delivery.
-  interface UnackedSend { id: string; text: string; images?: string[]; origin?: 'retry'; voice?: true }
+  interface UnackedSend extends Partial<SuggestionSelection> { id: string; text: string; images?: string[]; origin?: 'retry'; voice?: true }
   function frameForUnacked(send: UnackedSend): SendFrame {
-    return { text: send.text, images: send.images, send_id: send.id, origin: send.origin, ...(send.voice ? { voice: true } : {}) }
+    const { id, ...frame } = send
+    return { ...frame, send_id: id }
   }
   const unackedSends: Record<string, UnackedSend> = {}
   // One id per logical send. The engine records it per user turn, so it can
@@ -1900,6 +1908,7 @@ export const useProjectStore = defineStore('projects', () => {
                   // Old records without IDs still need a local dismissal key.
                   id: typeof row.id === 'string' && row.id ? row.id : newSendId(),
                   text: row.text,
+                  ...savedSelection(row),
                   images: Array.isArray(row.images) ? row.images.map(String) : undefined,
                   // Only the exact 'retry' tag is restored. Any other value
                   // is dropped, never defaulted: an engine origin must not
@@ -3508,6 +3517,7 @@ export const useProjectStore = defineStore('projects', () => {
     chatId: string,
     updates: {
       archive_suggestion_dismissed?: true
+      temporary?: true
       model?: string
       mode?: string
       provider?: RuntimeProvider
@@ -3520,7 +3530,7 @@ export const useProjectStore = defineStore('projects', () => {
       return await enqueueChatMutation(chatId, async () => {
         const readStart = chatReadStart()
         const c = await api.patch<ChatInfo>(`/api/chats/${chatId}`, updates)
-        if (updates.archive_suggestion_dismissed) dismissedArchiveSuggestions.value.add(chatId)
+        if (updates.archive_suggestion_dismissed && !updates.temporary) dismissedArchiveSuggestions.value.add(chatId)
         const idx = chats.value.findIndex(x => x.chat_id === chatId)
         if (idx >= 0) chats.value[idx] = c
         applyChatPinFromChatInfo(c)
@@ -6221,6 +6231,7 @@ export const useProjectStore = defineStore('projects', () => {
     onSent?: () => void,
     corrections?: LiveDictation['corrections'],
     spoken = false,
+    interaction?: SuggestionSelection | 'typed' | 'edited',
     _deferredAttempt = 0,
   ): boolean {
     if (needsImageReview(chatId)) return false
@@ -6298,7 +6309,7 @@ export const useProjectStore = defineStore('projects', () => {
       }
       connectWs(chatId)
       scheduleTimer(
-        () => sendMessage(chatId, text, message, onSent, corrections, spoken, _deferredAttempt + 1),
+        () => sendMessage(chatId, text, message, onSent, corrections, spoken, interaction, _deferredAttempt + 1),
         500,
       )
       // Accepted, not sent: the bubble is on screen and the composer is
@@ -6314,7 +6325,14 @@ export const useProjectStore = defineStore('projects', () => {
     const sendId = message.sendId ?? newSendId()
     // Attach spelling hints on the wire only, never to persisted retry frames.
     const pairs = corrections?.length && !origin ? spellingHints(text, corrections) : []
-    const hints = pairs.length ? { voice_corrections: pairs } : undefined
+    // Only explicit, text-only composer sends carry a source. Keep it off
+    // persisted retries; a selected suggestion must retain its revision guard.
+    const selection = typeof interaction === 'object' ? interaction : undefined
+    const hints = {
+      ...(pairs.length && { voice_corrections: pairs }),
+      ...(typeof interaction === 'string' && !origin && !imageRefs?.length && composed === text
+        && { interaction_source: interaction }),
+    }
     if (alreadyStreaming) {
       // Queue: don't push to the main messages list yet. Queued messages live
       // in queuedMessages until the server echoes them.
@@ -6331,7 +6349,7 @@ export const useProjectStore = defineStore('projects', () => {
       const queueId = sendId
       queuedMessages.value[chatId].push({ id: queueId, text: composed, images: imageRefs })
       const payload: SendFrame = {
-        text: composed, mode: 'queue', send_id: sendId,
+        text: composed, mode: 'queue', send_id: sendId, ...selection,
       }
       if (imageRefs) payload.images = imageRefs
       if (origin) payload.origin = origin
@@ -6383,14 +6401,14 @@ export const useProjectStore = defineStore('projects', () => {
     persistStreamStartedAt()
     delete liveUsage.value[chatId]
 
-    const payload: SendFrame = { text: composed, send_id: sendId }
+    const payload: SendFrame = { text: composed, send_id: sendId, ...selection }
     if (spoken) payload.voice = true
     if (imageRefs) payload.images = imageRefs
     // A deliberate retry is tagged on the wire, so the engine records the
     // turn as a retry and echoes the tag back.
     if (origin) payload.origin = origin
     if (tracked && tracked.id !== sendId) retainFrame(chatId, frameForUnacked(tracked))
-    unackedSends[chatId] = { id: sendId, text: composed, images: imageRefs, origin, ...(spoken ? { voice: true } : {}) }
+    unackedSends[chatId] = { id: sendId, text: composed, images: imageRefs, origin, ...selection, ...(spoken ? { voice: true } : {}) }
     persistUnackedSends()
     ws.send(JSON.stringify(runInput(chatId, { ...payload, ...hints })))
     onSent?.()

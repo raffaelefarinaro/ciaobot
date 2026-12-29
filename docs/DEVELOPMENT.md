@@ -669,6 +669,51 @@ For a shadow review, compare `shortlist` with the original project objectives
 and existing schedules. Record missed dependencies, duplicate offers, unsupported
 inferences and any leaked prose. An empty shortlist is valid.
 
+For interaction changes run `pytest tests/test_interaction_learning.py
+tests/test_reply_suggestions.py tests/test_archive_suggestions.py
+tests/test_mcp_agent_transport.py`. The chat registry retains at most 48
+category observations per chat, dropping old entries on the next observation.
+Weekly Care considers the last 30 days in the same workspace lifetime and
+project. It sees action categories, verified picker names, context counts and
+review outcomes. No transcript backfill. The interactive model can classify
+the current request and its next decision with `chat {action:'interaction'}`.
+It uses the existing conversation in any language, emitting short generic
+English labels from `interaction_learning.CATEGORIES`. Unrecognized tokens
+are rejected before staging. Untagged turns use a small English vocabulary; unsupported
+wording often becomes `other`. A published
+offer can be offscreen; it does not establish a view, refusal or preference.
+
+`interactions.evaluation` is a chronological replay on spontaneous replies.
+Each chat votes once per situation. Compare `correct` with `baseline_correct`
+on the same `predictions`, and check coverage against `opportunities`. An
+abstention is not a hit. The baseline uses the most frequent follow-up in
+other chats in the project, sampling each situation once per chat and excluding
+opening prompts. The candidate needs five previous votes for the
+same response and at least 80% agreement in that situation. Care can consider
+a proactive timing proposal only after 20 predictions, 80% accuracy and a
+strict improvement over the baseline, with separate support for the specific
+action and stage. Neither score
+enables automatic replies. Confirmed preferences use the normal managed
+memory review and are context for optional choices only. Preserve the native
+provider question protocol for answers required inside a live execution.
+
+To benchmark a release, record the digest `interactions` before and after a
+fixed window per installation. Use `evaluation.opportunities`, `predictions`,
+`correct` and `baseline_correct` for coverage and lift. Compare the same
+project, situation and command using `interactions.benchmarks`. A model
+shortlist can yield one optional command after at least 25 distinct chats
+(five prior votes and 20 scored predictions), 80% agreement and a passing
+replay. Once five chats have responded to that command offered alone in the
+same situation, at least half choosing something else suppresses it.
+Separate bare command matches from modified
+requests. Counts from `sources` distinguish `published`, `selected`, `edited`
+and `alternative`; they are events, not unique people or impressions. A
+published suggestion followed by silence provides no evidence of acceptance.
+Archive outcomes are separate; command-driven archives are never a positive
+signal. Run the `learned` case of `test_sdk_archive_suggestion` to exercise
+the managed transport, eligibility, delayed publication and picker lookup
+with synthetic data before comparing real installations.
+
 Memory → Changes reports the last 30 UTC calendar days. Task counts use recent
 updates and open tasks due in the next seven days; completions must fall in
 the 30-day window. Proposal counts refer to

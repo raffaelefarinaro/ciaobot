@@ -22,7 +22,7 @@ import type { ChatAction, ChatActionKind } from '../lib/types'
 /** Kinds whose card has no Not now: the body owns the way out. */
 const HIDE_DISMISS: Partial<Record<ChatActionKind, true>> = {}
 
-const props = defineProps<{ chatId: string; action: ChatAction }>()
+const props = defineProps<{ chatId: string; action: ChatAction; numbered?: boolean }>()
 
 const store = useProjectStore()
 const terminal = useRunInTerminal()
@@ -175,6 +175,7 @@ onBeforeUnmount(() => {
         :key="`${action.id}:${action.revision ?? ''}`"
         :chat-id="chatId"
         :action="shownAction"
+        v-bind="action.kind === 'request_input' ? { numbered } : {}"
         :disabled="pending"
         @ran="continueChat(true)"
         @pending="(value: boolean) => (bodyPending = value)"

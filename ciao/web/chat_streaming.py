@@ -80,7 +80,7 @@ from ciao.web.chat_broker import (
     transcript_input_origin,
     public_queue,
 )
-from ciao import provider_registry, repo_location
+from ciao import interaction_learning, provider_registry, repo_location
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from ciao.web.project_chats import ChatInfo, ProjectInfo, ReloadOutcome
@@ -184,6 +184,10 @@ class ChatStreamingHost(Protocol):
     def _save(self, *, reason: str = ...) -> None: ...
 
     def archive_candidate(self, chat: ChatInfo, *, during_turn: bool = False) -> bool: ...
+
+    def reply_candidate(self, chat: ChatInfo) -> bool: ...
+
+    def picker_scope(self, chat: ChatInfo) -> RepoSkillScope | None: ...
 
     async def archive_exclusions(self, workspace: str) -> set[str] | None: ...
 
@@ -1706,6 +1710,25 @@ class ChatStreaming:
                 self._host._drop_cancelled_permission(chat_id)
             except OSError:
                 logger.exception("chat registry save failed at turn end for %s", chat_id)
+            annotation = stream.interaction_annotation
+            if (annotation is not None and chat_meta is not None and snippet_saved_on is chat_meta
+                    and not stream.user_stopped and stream.completed_execution is not None
+                    and annotation[:2] == (stream.completed_execution, chat_meta.archive_activity_generation)
+                    and chat_meta.interactions is stream.interaction_history
+                    and chat_meta.last_response_status == "success" and self._host.reply_candidate(chat_meta)):
+                interaction_learning.annotate(chat_meta.interactions, annotation[2], annotation[3])
+                self._save_at_turn_end(chat_id)
+            replies = stream.reply_suggestions
+            if (replies is not None and chat_meta is not None and snippet_saved_on is chat_meta
+                    and not stream.user_stopped and stream.completed_execution is not None
+                    and replies[:2] == (stream.completed_execution, chat_meta.archive_activity_generation)
+                    and chat_meta.last_response_status == "success" and self._host.reply_candidate(chat_meta)
+                    and self._host.picker_scope(chat_meta) == replies[2]):
+                chat_meta.reply_suggestions = {"revision": uuid.uuid4().hex, "items": replies[3]}
+                command = replies[3][0].get("command") if len(replies[3]) == 1 else None
+                interaction_learning.record(self._host._config, self._host._projects.get(chat_meta.project_id),
+                                            chat_meta, "published", verified_command="/" + command if command else "")
+                self._save_at_turn_end(chat_id)
             if (suggestion_project is not None and chat_meta is not None
                     and self._host._projects.get(chat_meta.project_id) is suggestion_project
                     and snippet_saved_on is chat_meta and not stream.user_stopped
@@ -1714,6 +1737,8 @@ class ChatStreaming:
                     and chat_meta.last_response_status == "success"
                     and self._host.archive_candidate(chat_meta, during_turn=True)):
                 chat_meta.archive_suggested_at = chat_meta.last_activity_at
+                if not chat_meta.reply_suggestions:
+                    interaction_learning.record(self._host._config, suggestion_project, chat_meta, "offered")
                 self._save_at_turn_end(chat_id)
             self._host._publish_result_pending(chat_id)
             done: dict[str, Any] = {
@@ -2919,6 +2944,7 @@ class ChatStreaming:
                     if drain_chat is not None:
                         drain_chat.archive_drain_generation += 1
                         drain_chat.archive_suggested_at = ""
+                        drain_chat.reply_suggestions = None
                     self._host._broker.register(chat_id, stream)
                     self._host._publish_result_pending(chat_id)
                     self._host._events.publish(

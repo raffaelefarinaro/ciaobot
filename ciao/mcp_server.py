@@ -1261,6 +1261,41 @@ async def _op_chat_follow_up(service: CiaoMcpService) -> dict[str, Any]:
     )
 
 
+async def _op_chat_interaction(
+    service: CiaoMcpService, workflow: str = "", situation: str = "", candidates: list[str] | None = None,
+) -> dict[str, Any]:
+    """Classify a reusable human request or optional decision point in this chat.
+
+    workflow: generic verb-object for the current request. situation: state at the
+    END of the response, before the next decision. Use 2-5 lowercase English
+    words joined by hyphens, no names, identifiers or private facts. Skip sensitive
+    topics. candidates: up to three appropriate registered command names without
+    slash. Strong independent history may offer one; never sends or executes.
+    """
+    def classify(cp: CiaoControlPlane, p: AgentPrincipal) -> Any:
+        access = get_access_token()
+        assert access is not None
+        return cp.classify_interaction(p, workflow, situation, candidates or [],
+                                       lambda: service._workspace_guard(p, access.token, verify_turn=True))
+
+    return await service._invoke("chat_interaction", classify, mutating=True, managed_write=True)
+
+
+async def _op_chat_suggest_replies(service: CiaoMcpService, items: list[dict[str, Any]]) -> dict[str, Any]:
+    """Offer optional next messages only when helpful in this interactive chat.
+
+    items: 1–3 distinct objects, each {reply: exact plain text up to 120 characters}
+    or {command: registered slash picker name without slash or arguments}. No labels
+    or descriptions. For needed information prefer request_input when available.
+    """
+    def suggest(cp: CiaoControlPlane, p: AgentPrincipal) -> Any:
+        access = get_access_token()
+        assert access is not None
+        return cp.suggest_replies(p, items, lambda: service._workspace_guard(p, access.token, verify_turn=True))
+
+    return await service._invoke("chat_suggest_replies", suggest, mutating=True, managed_write=True)
+
+
 async def _op_chat_suggest_archive(service: CiaoMcpService) -> dict[str, Any]:
     """Suggest archiving this chat after a successful interactive turn. Never archives it.
 
@@ -2071,6 +2106,8 @@ OPERATIONS: tuple[Operation, ...] = (
     Operation("chat_handover", _WRITE, _op_chat_handover.__doc__ or "", _op_chat_handover),
     Operation("chat_reload", _WRITE, _op_chat_reload.__doc__ or "", _op_chat_reload),
     Operation("chat_follow_up", _WRITE, _op_chat_follow_up.__doc__ or "", _op_chat_follow_up),
+    Operation("chat_suggest_replies", _WRITE, _op_chat_suggest_replies.__doc__ or "", _op_chat_suggest_replies),
+    Operation("chat_interaction", _WRITE, _op_chat_interaction.__doc__ or "", _op_chat_interaction),
     Operation("chat_suggest_archive", _WRITE, _op_chat_suggest_archive.__doc__ or "", _op_chat_suggest_archive),
     Operation("chat_dismiss_archive_suggestion", _WRITE, _op_chat_dismiss_archive_suggestion.__doc__ or "",
               _op_chat_dismiss_archive_suggestion),

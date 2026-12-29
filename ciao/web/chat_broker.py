@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Coroutine, NamedTuple
 
 from ciao.execution_modes import MODE_RANK
+from ciao.web.commands import RepoSkillScope
 from ciao.web.conversation_events import Conversation, control
 from ciao.models import (
     ManagedMcpAttachment,
@@ -899,6 +900,9 @@ class ChatStream:
         "execution",
         "completed_execution",
         "archive_suggestion",
+        "reply_suggestions",
+        "interaction_history",
+        "interaction_annotation",
         "previous_archive_suggestion",
         "_managed_mcp",
         # The asyncio.Task currently iterating this stream's turn events.
@@ -986,6 +990,9 @@ class ChatStream:
         self.execution: ExecutionIdentity | None = None
         self.completed_execution: ExecutionIdentity | None = None
         self.archive_suggestion: tuple[ExecutionIdentity, int] | None = None
+        self.reply_suggestions: tuple[ExecutionIdentity, int, RepoSkillScope, list[dict[str, str]]] | None = None
+        self.interaction_history: dict[str, Any] | None = None
+        self.interaction_annotation: tuple[ExecutionIdentity, int, str, str] | None = None
         self.previous_archive_suggestion = False
         self.turn_task: asyncio.Task | None = None
         self.force_closing: bool = False
