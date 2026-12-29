@@ -22,10 +22,12 @@ from acp.exceptions import RequestError
 from ciao import provider_registry, setup_status
 from ciao.claude_trim import claude_settings_layer, trim_tool_denies
 from ciao.config import CiaoConfig, WorkspaceConfig
+from ciao.mcp_server import AgentSessionRegistry
 from ciao.models import (
     AgentRequest,
     AssistantTextDelta,
     BridgeMode,
+    ManagedMcpAttachment,
     ResultEvent,
     SystemStatusEvent,
     ToolUseEvent,
@@ -204,6 +206,48 @@ def test_claude_meta_appends_workspace_extra_denies_after_trim(tmp_path: Path) -
     trim = trim_tool_denies({})
     assert denies[: len(trim)] == trim
     assert denies[len(trim):] == ["mcp__x", "NotATrimTool"]
+
+
+def _managed_input() -> ManagedMcpAttachment:
+    return ManagedMcpAttachment(
+        "http://localhost/mcp", "test", "fake", AgentSessionRegistry(), on_turn_end=lambda _: None,
+    )
+
+
+@pytest.mark.parametrize("mode", ["normal", "auto", "bypass"])
+def test_claude_managed_question_deny_is_session_local(tmp_path: Path, mode: BridgeMode) -> None:
+    request = _chat_request(
+        _config(tmp_path), managed_mcp=_managed_input(), mode=mode,
+        disallowed_tools=["Bash", "mcp__ciaobot__task"],
+    )
+    original = list(request.disallowed_tools)
+    for _ in range(2):
+        options = claude_session_options(request)
+        assert options["disallowedTools"] == [*original, "AskUserQuestion"]
+        assert "allowedTools" not in options
+    assert request.disallowed_tools == original
+    request.mode = "plan"
+    assert claude_session_options(request)["disallowedTools"] == original
+
+
+@pytest.mark.parametrize("fields", [
+    {"managed_mcp": None}, {"unattended": True}, {"compact": True},
+    {"disallowed_tools": ["mcp__ciaobot"]},
+    {"disallowed_tools": ["mcp__ciaobot__request_input"]},
+    {"disallowed_tools": ["mcp__ciaobot__*"]},
+    {"disallowed_tools": ["AskUserQuestion"]},
+])
+def test_claude_question_fallback_preserves_policy(tmp_path: Path, fields: dict[str, Any]) -> None:
+    request = _chat_request(_config(tmp_path), **{"managed_mcp": _managed_input(), **fields})
+    expected = list(request.disallowed_tools)
+    assert claude_session_options(request)["disallowedTools"] == expected
+
+
+@pytest.mark.parametrize("missing", ["registry", "on_turn_end"])
+def test_claude_question_requires_managed_form_lifecycle(tmp_path: Path, missing: str) -> None:
+    attachment = dataclasses.replace(_managed_input(), **{missing: None})
+    request = _chat_request(_config(tmp_path), managed_mcp=attachment)
+    assert "AskUserQuestion" not in claude_session_options(request)["disallowedTools"]
 
 
 def test_claude_meta_settings_is_an_object_not_a_string(tmp_path: Path) -> None:

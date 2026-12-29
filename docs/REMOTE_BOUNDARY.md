@@ -24,7 +24,7 @@ carried by the session.
 - After a configured, password-protected engine binds its network listener, it can serve its existing origin privately over Tailscale HTTPS. It reuses a private root proxy or starts a foreground Serve session on an unused port. It never enables Funnel. Bootstrap and loopback-only engines do not provision routes. Proxy requests still pass the session and actual-peer guards below.
 - `ciao/web/auth.py` is the whole boundary. `/api/*` requires the signed
   `ciao_session` cookie, minus a small public allowlist (`/api/auth`,
-  `/api/auth/check`, `/api/startup-status`,
+  `/api/auth/check`, `/api/auth/biometric/login`, `/api/auth/biometric/revoke`, `/api/startup-status`,
   `/api/setup-status`, `/api/setup/finish`, `/api/setup/list-dirs`,
   `/api/setup/inspect-folder`, `/api/setup/mkdir`). The setup routes answer only in first-run bootstrap
   mode and only to a loopback TCP peer (`is_loopback_client`) whose `Host`
@@ -199,6 +199,13 @@ carried by the session.
   terminals. The body carries an action id or a chat/project id, never a command
   or a path. `GET` reports `not_on_host` (200) to a signed-in remote browser so it
   can hide the buttons; `POST` answers 403.
+- Native biometric registration requires both the signed session and the current
+  password, including on the host. Login and revocation each require their own
+  random bearer and enforce the usual origin checks without a session. All three
+  require HTTPS except direct loopback with a local Host. The native client
+  enforces biometric access; the engine verifies possession only. Login issues
+  the ordinary session. Revocation disables future logins with this credential
+  and leaves issued sessions alone. Settings password changes clear all records.
 - `POST /api/auth/settings` (change the PWA password) needs the session and,
   from anywhere but the host, the current password. A browser on the host
   (`host_browser_request`: loopback peer with no proxy headers, local `Host`,

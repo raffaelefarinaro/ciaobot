@@ -3,6 +3,7 @@ import { expect, waitFor } from 'storybook/test'
 import { createApp, defineComponent, h, onBeforeUnmount, onMounted, ref } from 'vue'
 import { createMemoryHistory, createRouter, type RouteLocationRaw } from 'vue-router'
 import ListRow from '../components/ListRow.vue'
+import SwipeRow from '../components/SwipeRow.vue'
 
 // The production link rows (SchedulePanel's Automations overview) open routes
 // through vue-router. The link story mounts the row in a separate app with a
@@ -49,6 +50,20 @@ const meta = {
 } satisfies Meta<typeof ListRow>
 export default meta
 type Story = StoryObj<typeof meta>
+
+export const RowActions: Story = {
+  render: () => ({
+    components: { ListRow, SwipeRow },
+    setup() { return { action: ref('') } },
+    template: `
+      <SwipeRow label="Morning summary" right-label="Pause" right-icon="pause"
+        left-label="Delete" left-icon="trash" destructive @right="action = 'Pause'" @left="action = 'Delete'">
+        <ListRow text="Morning summary"><template #sub>Daily at 09:00</template></ListRow>
+      </SwipeRow>
+      <output>{{ action }}</output>
+    `,
+  }),
+}
 
 // The v-else branch: a button row the host wires up. HomeRecentChats passes
 // @click, `title` and `:disabled` to it; the play proves a host click reaches

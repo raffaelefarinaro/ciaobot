@@ -293,6 +293,10 @@ export interface ChatInfo {
   unsure_discussion?: true
   archive_eligible?: boolean
   archive_suggested?: boolean
+  reply_suggestions?: {
+    revision: string
+    items: Array<{ reply: string } | { command: string; description: string }>
+  } | null
   last_activity_at?: string
   /**
    * Compact origin metadata for a memory pass: its source's title and archive path.
@@ -729,6 +733,8 @@ export interface InAppToast {
   // An in-app action button on an info toast, which is dismissed after it runs.
   actionLabel?: string
   onAction?: () => void
+  // List actions settle when their Undo window closes, including an explicit dismissal.
+  undo?: { key: string; workspace: string; duration: number; finish: () => void }
   // When set, "Fix" becomes "Restore draft": reopens `text` as a fresh chat
   // draft in `projectId` (falling back to General if that project is gone)
   // instead of the error/fixRoute flow. `originalChatId` is the dead chat's
@@ -1442,6 +1448,8 @@ export interface Task {
   attempt_summary: string
   /** The engine's note on how the current attempt ended, when it says one. */
   attempt_detail: string
+  /** The turn ended normally with no report: unfinished, but not a request to the user. */
+  attempt_unreported?: boolean
   /**
    * When the latest completion was recorded (`completed_at`), or `null` for a task
    * never completed. Done-today reads this, never `updated_at`: an edit to a done

@@ -605,6 +605,16 @@ def test_hygiene_names_every_audit_category() -> None:
         assert f"`{category}`" in hygiene, category
 
 
+def test_weekly_review_is_evidenced_and_suggestion_only() -> None:
+    hygiene = _reference("curation-pass-6-hygiene.md")
+    for phrase in (
+        "ciao vault-index --write --format category-review",
+        "two independent examples", "one unticked `category:`", "Workspace/.care-categories",
+        "even if the question disappeared", "Never change valid types", "- Category review:",
+    ):
+        assert phrase in hygiene
+
+
 def test_the_final_reply_is_short_and_names_the_app_not_the_files() -> None:
     sample = _reference("curation-report-example.md")
     reply = sample.split("## The final reply", 1)[1]

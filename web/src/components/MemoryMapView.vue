@@ -15,28 +15,12 @@
       </div>
     </div>
 
-    <div v-else-if="mm.section === 'queue'" class="mm-review-wrap">
-      <div class="page-grid mm-review-grid" :class="{ 'page-grid--single': queueSection !== 'unsure' }">
+    <div v-else-if="mm.section === 'queue' || mm.section === 'activity'" class="mm-review-wrap" :key="mm.section">
+      <div class="page-grid page-grid--single mm-review-grid" :class="{ 'mq-grid': mm.section === 'queue' }">
         <div class="page-main">
-          <div class="mm-queue-switch" role="group" :aria-label="t('Queue sections')">
-            <button type="button" :aria-pressed="queueSection === 'unsure'" @click="selectQueueSection('unsure')"><span aria-hidden="true">{{ queueSection === 'unsure' ? '✓ ' : '' }}</span>{{ t('Unsure') }}</button>
-            <button type="button" :aria-pressed="queueSection === 'skills'" @click="selectQueueSection('skills')"><span aria-hidden="true">{{ queueSection === 'skills' ? '✓ ' : '' }}</span>{{ t('Proposals') }}</button>
-            <button type="button" :aria-pressed="queueSection === 'managed'" @click="selectQueueSection('managed')"><span aria-hidden="true">{{ queueSection === 'managed' ? '✓ ' : '' }}</span>{{ t('Captured activity') }}</button>
-          </div>
-          <MemoryUnsurePanel
-            v-show="queueSection === 'unsure'"
-            :active="queueSection === 'unsure'"
-            :question-id="typeof route.query.question === 'string' ? route.query.question : undefined"
-            :discussion-chat-id="typeof route.query.discussion === 'string' ? route.query.discussion : undefined"
-            :discussion-workspace="typeof route.query.workspace === 'string' ? route.query.workspace : undefined"
-          />
-          <ManagedMemoryQueue v-if="queueSection === 'managed'" />
-          <MemorySkillsPanel v-show="queueSection === 'skills'" :active="queueSection === 'skills'" />
+          <MemoryQueue v-if="mm.section === 'queue'" />
+          <ManagedMemoryQueue v-else />
         </div>
-        <aside v-if="queueSection === 'unsure'" class="page-rail mm-review-rail" :aria-label="t('About the Unsure list')">
-          <MemoryUnsureRail />
-          <MemoryGuideBudget />
-        </aside>
       </div>
     </div>
 
@@ -410,12 +394,9 @@ import PaneHeader from './PaneHeader.vue'
 import SkeletonLoader from './SkeletonLoader.vue'
 import MemoryMapShape from './MemoryMapShape.vue'
 import MemoryTopicExplorer from './MemoryTopicExplorer.vue'
-import MemoryGuideBudget from './MemoryGuideBudget.vue'
+import MemoryQueue from './MemoryQueue.vue'
 import MemoryCategoriesPanel from './MemoryCategoriesPanel.vue'
-import MemoryUnsurePanel from './MemoryUnsurePanel.vue'
-import MemoryUnsureRail from './MemoryUnsureRail.vue'
 import MemoryCarePanel from './MemoryCarePanel.vue'
-import MemorySkillsPanel from './MemorySkillsPanel.vue'
 import ManagedMemoryQueue from './ManagedMemoryQueue.vue'
 import LegacyProposalReview from './LegacyProposalReview.vue'
 import MemoryChangesPanel from './MemoryChangesPanel.vue'
@@ -1687,19 +1668,11 @@ function setMapView(next: MapView) {
 
 const route = useRoute()
 const viewRouter = useRouter()
-type QueueSection = 'unsure' | 'skills' | 'managed'
-const queueSection = ref<QueueSection>('unsure')
-function selectQueueSection(section: QueueSection): void {
-  void viewRouter.push({ query: { ...route.query, section }, hash: route.hash })
-}
-watch(() => [route.query.proposal, route.query.section] as const, ([proposal, section]) => {
-  if (section === 'unsure' || section === 'managed') queueSection.value = section
-  else queueSection.value = typeof proposal === 'string' || section === 'skills' ? 'skills' : 'unsure'
-}, { immediate: true })
 const SECTION_LABELS: Record<MemorySection, string> = {
   map: 'Map',
   categories: 'Categories',
   queue: 'Queue',
+  activity: 'Captured activity',
   unsure: 'Unsure',
   skills: 'Queue',
   changes: 'Changes',
@@ -2010,39 +1983,6 @@ onBeforeUnmount(() => {
 .mm-review-grid {
   padding-block: var(--space-5) var(--space-6);
 }
-@media (min-height: 600px) {
-  .mm-review-wrap:has(.rq-page:not([style*="display: none"]) .rq-queue) > .mm-review-grid { height: 100%; align-items: stretch; grid-template-rows: minmax(0, 1fr); }
-  .mm-review-grid:has(.rq-page:not([style*="display: none"]) .rq-queue) > .page-main { display: flex; flex-direction: column; min-height: 0; }
-  /* The grid is locked to the pane, so a taller rail runs past its bottom
-     padding. The rail keeps its own height and carries that gap with it. */
-  .mm-review-grid:has(.rq-page:not([style*="display: none"]) .rq-queue) > .mm-review-rail { align-self: start; padding-bottom: var(--space-6); }
-}
-@container chat-pane (max-width: 940px) {
-  .mm-review-wrap:has(.mm-review-rail):has(.rq-page:not([style*="display: none"]) .rq-queue) > .mm-review-grid { height: auto; grid-template-rows: auto; }
-  .mm-review-grid:has(.mm-review-rail):has(.rq-page:not([style*="display: none"]) .rq-queue) > .page-main { display: block; }
-  .mm-review-grid:has(.rq-page:not([style*="display: none"]) .rq-queue) > .mm-review-rail { align-self: auto; padding-bottom: 0; }
-  @media (min-height: 600px) {
-    .mm-review-wrap:has(.mm-review-rail):has(.rq-page:not([style*="display: none"]) .rq-queue) { container-type: size; }
-    .mm-review-grid:has(.mm-review-rail):has(.rq-page:not([style*="display: none"]) .rq-queue) > .page-main {
-      display: flex;
-      flex-direction: column;
-      min-height: 0;
-      height: calc(100cqh - var(--space-5) - var(--space-6));
-    }
-  }
-}
-.mm-queue-switch { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-bottom: var(--space-4); }
-.mm-queue-switch button {
-  min-height: 44px;
-  padding: 0 var(--space-4);
-  color: var(--fg);
-  background: var(--bg2);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  cursor: pointer;
-}
-.mm-queue-switch button[aria-pressed="true"] { border-color: var(--accent); }
-/* Unsure's rail: two docked windows, one gap between them. */
 .mm-review-rail {
   display: flex;
   flex-direction: column;

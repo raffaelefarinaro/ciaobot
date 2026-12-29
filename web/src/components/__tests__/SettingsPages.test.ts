@@ -12,6 +12,7 @@ import RouteSkeleton from '../RouteSkeleton.vue'
 
 afterEach(() => {
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
   delete (globalThis as Record<string, unknown>).__CIAOBOT_DESKTOP__
 })
 
@@ -133,6 +134,24 @@ describe('Settings pages', () => {
     }
   })
 
+  it('hides browser install and Mac voice models in the Android app', async () => {
+    vi.stubGlobal('ciaobotNative', { platform: 'android' })
+    const devices = await mountSettings('/settings/devices')
+    try {
+      expect(devices.wrapper.find('#install-app').exists()).toBe(false)
+      const voice = await mountSettings('/settings/advanced#voice-models')
+      try {
+        expect(voice.wrapper.find('[data-android-voice]').exists()).toBe(true)
+        expect(voice.wrapper.text()).not.toContain('Download models from your connected Mac')
+      } finally {
+        voice.wrapper.unmount()
+      }
+    } finally {
+      devices.wrapper.unmount()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('each page renders only its own cards', async () => {
     const general = await mountSettings('/settings')
     try {
@@ -211,7 +230,7 @@ describe('Settings pages', () => {
       expect(router.currentRoute.value.fullPath).toBe('/settings/advanced#voice-models')
       expect(titles(wrapper).includes('Dictation')).toBe(dictation)
       expect(wrapper.find('[data-dictation-upgrade]').exists()).toBe(library && !dictation)
-      expect(titles(wrapper).includes('Voice models')).toBe(library)
+      expect(titles(wrapper).includes('Text-to-speech')).toBe(library)
       if (dictation) expect(wrapper.get('#voice-models').find('#dictation-title').exists()).toBe(true)
       expect(wrapper.findAll('#voice-models')).toHaveLength(dictation || library ? 1 : 0)
       expect(postMessage).toHaveBeenCalledTimes(dictation ? 1 : 0)

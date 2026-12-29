@@ -157,10 +157,11 @@ class _AdmissionSnapshot:
     """Only fields staged by synchronous turn admission, preserving identities."""
 
     _target_fields = (
+        "interactions",
         "retry_status", "retry_prompt", "retry_prompt_parts", "retry_image_refs", "retry_next_at",
         "retry_last_error", "retry_attempts", "retry_kind", "retry_interval_seconds",
         "retry_unattended", "retry_provenance", "pending_question", "pending_permission", "last_error",
-        "user_turn_count", "turn_owner", "last_activity_at", "last_read_at", "archive_suggested_at",
+        "user_turn_count", "turn_owner", "last_activity_at", "last_read_at", "archive_suggested_at", "reply_suggestions",
         "user_turn_images", "user_turn_ids", "user_turn_timings", "user_turn_unattended",
         "user_turn_origin", "user_turn_hops", "user_turn_send_ids", "helper", "postprocess",
         "failure_id", "failure_resend", "failure_request", "retry_recovery", "retry_schedule_id", "queue_held",
@@ -356,7 +357,6 @@ from ciao.chat_actions import (
     ActionState,
     ChatAction,
     ChatActionError,
-    action_dismissal_key,
     action_key,
     action_payload,
     check_agent_params,
@@ -375,9 +375,9 @@ from ciao.transcripts import (
     _global_sessions_present,
     parse_archive_turns,
 )
-from ciao import loop_wake, shell_wake, turn_stall
+from ciao import interaction_learning, loop_wake, shell_wake, turn_stall
 from ciao.web import chat_service, conversation_log
-from ciao.web.commands import RepoSkillScope
+from ciao.web.commands import RepoSkillScope, stored_reply_suggestions
 from ciao.web import restart_resume
 from ciao.web.chat_broker import (
     BackgroundFollowupScope,
@@ -1141,6 +1141,9 @@ class ChatInfo:
     archived: bool = False
     last_activity_at: str = ""
     archive_suggested_at: str = ""
+    archive_deferred_at: str = ""
+    reply_suggestions: dict[str, Any] | None = None
+    interactions: dict[str, Any] = field(default_factory=dict, repr=False)
     archive_suggestion_dismissed: bool = False
     # Cross-device read tracking. Set by `mark_read` (via POST
     # /api/chats/{id}/read). A chat is considered unread when
@@ -1495,6 +1498,7 @@ class ChatInfo:
             "last_activity_at": self.last_activity_at,
             # Only the manager can check live streams and linked work.
             "archive_suggested": False,
+            "reply_suggestions": None if self.archived or self.mode == "plan" else self.reply_suggestions,
             "archive_eligible": False,
             "archive_suggestion_dismissed": self.archive_suggestion_dismissed,
             "last_read_at": self.last_read_at,
@@ -2030,6 +2034,9 @@ class ProjectChatManager:
                 archived=cd.get("archived", False),
                 last_activity_at=cd.get("last_activity_at", cd.get("created_at", "")),
                 archive_suggested_at=cd.get("archive_suggested_at", ""),
+                archive_deferred_at=cd.get("archive_deferred_at", ""),
+                reply_suggestions=stored_reply_suggestions(cd.get("reply_suggestions")),
+                interactions=cd["interactions"] if isinstance(cd.get("interactions"), dict) else {},
                 archive_suggestion_dismissed=cd.get("archive_suggestion_dismissed") is True,
                 # Migration: existing chats have no last_read_at. Default to
                 # last_activity_at so we don't surface the entire history as
@@ -2226,7 +2233,7 @@ class ProjectChatManager:
             moved = 0
             for chat in self._chats.values():
                 if chat.project_id == project.project_id:
-                    self._invalidate_chat_note_effects(chat.chat_id)
+                    self._invalidate_chat_scope(chat.chat_id)
                     chat.project_id = twin.project_id
                     moved += 1
             self._projects.pop(project.project_id, None)
@@ -2280,6 +2287,9 @@ class ProjectChatManager:
                     "archived": c.archived,
                     "last_activity_at": c.last_activity_at,
                     "archive_suggested_at": c.archive_suggested_at,
+                    "archive_deferred_at": c.archive_deferred_at,
+                    "reply_suggestions": c.reply_suggestions,
+                    **({"interactions": c.interactions} if c.interactions else {}),
                     "archive_suggestion_dismissed": c.archive_suggestion_dismissed,
                     "last_read_at": c.last_read_at,
                     "last_snippet": c.last_snippet,
@@ -2948,7 +2958,7 @@ class ProjectChatManager:
                 moved = 0
                 for chat in self._chats.values():
                     if chat.project_id == pid:
-                        self._invalidate_chat_note_effects(chat.chat_id)
+                        self._invalidate_chat_scope(chat.chat_id)
                         chat.project_id = general.project_id
                         moved += 1
                 self._projects.pop(pid, None)
@@ -3811,7 +3821,7 @@ class ProjectChatManager:
                 chat.session_id, agent_root=self._agent_root_for_chat(chat.chat_id)
             ):
                 continue  # session blob still present -> not archived
-            self._invalidate_chat_note_effects(chat_id)
+            self._invalidate_chat_scope(chat_id)
             chat.archived = True
             if not chat.archive_path:
                 latest = max(archived_files, key=lambda p: p.name, default=None)
@@ -3883,7 +3893,7 @@ class ProjectChatManager:
                 "Re-homing orphaned chat %s (project %s no longer exists) -> %s",
                 chat_id, chat.project_id, target.project_id,
             )
-            self._invalidate_chat_note_effects(chat_id)
+            self._invalidate_chat_scope(chat_id)
             chat.project_id = target.project_id
             # Rehoming restores access, but the old project's workspace is
             # unknown. A turn interrupted there cannot resume in the new scope.
@@ -4193,7 +4203,11 @@ class ProjectChatManager:
             project.repo_path = clean_repo
             # Stored locations point into the old repository (or its worktrees).
             for chat in self._chats.values():
-                if chat.project_id == project_id and chat.repo_location:
+                if chat.project_id != project_id:
+                    continue
+                chat.archive_activity_generation += 1
+                chat.reply_suggestions = None
+                if chat.repo_location:
                     chat.repo_location = {}
                     cleared_chats.append(chat.chat_id)
         # Mirror the context into the canonical doc's frontmatter so the two
@@ -5112,7 +5126,7 @@ class ProjectChatManager:
             or (mode is not None and mode != chat.mode)
             or (provider is not None and provider != chat.provider)
         ):
-            self._invalidate_chat_note_effects(chat_id)
+            self._invalidate_chat_scope(chat_id)
         if project_id is not None and project_id != chat.project_id:
             moved_from = chat.project_id
             chat.project_id = project_id
@@ -5303,9 +5317,9 @@ class ProjectChatManager:
         if origin == "agent":
             check_agent_params(kind, params)
         validated = validate_params(kind, params)
-        if kind == "command" and action_dismissal_key(kind, validated) in chat.dismissed_action_keys:
-            raise ChatActionError("dismissed")
         key = action_key(kind, validated)
+        if kind == "command" and key in chat.dismissed_action_keys:
+            raise ChatActionError("dismissed")
         for index, current in enumerate(chat.actions):
             if action_key(current.kind, current.params) != key:
                 continue
@@ -5392,7 +5406,7 @@ class ProjectChatManager:
         index, action = found
         del chat.actions[index]
         if remember:
-            chat.dismissed_action_keys.add(action_dismissal_key(action.kind, action.params))
+            chat.dismissed_action_keys.add(action_key(action.kind, action.params))
         self._publish_actions(chat)
         if action.state in ("open", "working", "waiting"):
             self._release_reload_continuation_after_card(chat_id)
@@ -5552,6 +5566,7 @@ class ProjectChatManager:
             chat_service.strip_engine_fields(parsed_messages)
         )
         new_chat.handover_context_pending = True
+        interaction_learning.record(self._config, self.get_project(chat.project_id), chat, "resumed")
         
         self._save()
         return new_chat
@@ -5769,6 +5784,7 @@ class ProjectChatManager:
             marker["transcript_start"] = transcript_start
         chat.handover_messages = [*rows, marker]
         chat.handover_context_pending = True
+        chat.reply_suggestions = None
         chat.provider = provider
         chat.model = resolved_model
         # Thinking levels are provider-native and don't carry across a handover.
@@ -6060,6 +6076,7 @@ class ProjectChatManager:
         # Remove every recovery signal so startup repair cannot revive it.
         self._state.delete_context(ctx)
         conversation_log.forget(self, chat)
+        self._transcripts.discard_recall(ctx, agent_root)
         self._transcripts.delete_current(ctx, chat.provider)
         self._unlink_chat_images(chat)
         self._delete_archived_transcript(chat_id)
@@ -6113,6 +6130,20 @@ class ProjectChatManager:
         )
         return ArchiveOutcome(result, turn_count, evidence) if result is not None else None
 
+    def reply_candidate(self, chat: ChatInfo) -> bool:
+        return chat.mode != "plan" and self._suggestions_allowed(chat)
+
+    def _suggestions_allowed(self, chat: ChatInfo) -> bool:
+        provider = self._providers.get(chat.chat_id)
+        return not (
+            chat.archived or chat.pending_queue or chat.pending_question or chat.pending_permission
+            or any(action.state in ("open", "working", "waiting") for action in chat.actions)
+            or chat.last_error or chat.retry_status == "pending" or chat.archive_review is not None
+            or bool(getattr(provider, "running_shells", 0) or getattr(provider, "running_agents", 0))
+            or self._background_followups_blocked(chat.chat_id) or self._result_work_pending(chat.chat_id)
+            or chat.chat_id in self._reload_continuations or self._streaming.teardown_unsettled(chat.chat_id)
+        )
+
     def archive_candidate(self, chat: ChatInfo, *, during_turn: bool = False) -> bool:
         """Skip ownership I/O unless a review surface could actually show this chat."""
         cid = chat.chat_id
@@ -6122,25 +6153,21 @@ class ProjectChatManager:
         now = datetime.now(UTC)
         if activity is None or activity.tzinfo is None or activity > now:
             return False
-        if not during_turn and (
-            chat.archive_suggested_at != chat.last_activity_at and now - activity < _ARCHIVE_REVIEW_AGE
-        ):
+        if not during_turn and chat.archive_deferred_at == chat.last_activity_at:
             return False
+        # Only passive review excludes pinned files and Unsure discussions.
+        if not during_turn and chat.archive_suggested_at != chat.last_activity_at:
+            if (now - activity < _ARCHIVE_REVIEW_AGE or chat.pinned_file_path
+                    or chat.unsure_discussion or chat.unsure_finding_key):
+                return False
         project = self.get_project(chat.project_id)
-        provider = self._providers.get(cid)
         if (
             self.get_chat(cid) is not chat or project is None or project.is_system
-            or chat.pinned_file_path or chat.helper or chat.memory_draft
-            or chat.unsure_discussion or chat.queue_care or chat.artifact_id
-            or chat.pending_queue or chat.pending_question or chat.pending_permission
-            or any(action.state in ("open", "working", "waiting") for action in chat.actions)
-            or chat.last_error or chat.retry_status == "pending" or chat.archive_review is not None
+            or chat.helper or chat.memory_draft or chat.queue_care or chat.artifact_id
             or any(chat.user_turn_images.values()) or chat.schedule_id or any(chat.user_turn_unattended.values())
             or any(chat.user_turn_hops.values())
             or any(origin not in ("", "retry") for origin in chat.user_turn_origin.values())
-            or bool(getattr(provider, "running_shells", 0) or getattr(provider, "running_agents", 0))
-            or self._background_followups_blocked(cid) or self._result_work_pending(cid)
-            or cid in self._reload_continuations or self._streaming.teardown_unsettled(cid)
+            or not self._suggestions_allowed(chat)
         ):
             return False
         return during_turn or (
@@ -6205,11 +6232,17 @@ class ProjectChatManager:
                     row["archive_eligible"] = True
                     row["archive_suggested"] = chat.archive_suggested_at == chat.last_activity_at
 
-    def dismiss_archive_suggestion(self, chat: ChatInfo) -> None:
+    def dismiss_archive_suggestion(self, chat: ChatInfo, *, temporary: bool = False) -> None:
         if chat.archive_suggestion_dismissed:
             return
         previous = chat.archive_suggested_at
-        chat.archive_suggestion_dismissed = True
+        deferred = chat.archive_deferred_at
+        history = chat.interactions
+        if previous and previous == chat.last_activity_at and not chat.reply_suggestions:
+            interaction_learning.record(self._config, self.get_project(chat.project_id), chat,
+                                        "deferred" if temporary else "dismissed")
+        chat.archive_suggestion_dismissed = not temporary
+        chat.archive_deferred_at = chat.last_activity_at if temporary else ""
         chat.archive_suggested_at = ""
         try:
             self._save()
@@ -6217,6 +6250,8 @@ class ProjectChatManager:
             raise
         except Exception:
             chat.archive_suggestion_dismissed = False
+            chat.archive_deferred_at = deferred
+            chat.interactions = history
             chat.archive_suggested_at = previous
             raise
 
@@ -6349,6 +6384,9 @@ class ProjectChatManager:
                         raise
                     outcome = dataclasses.replace(outcome, path=result)
 
+            # Clients must stop listening at commit even if provider disconnect
+            # or session reclamation stalls.
+            self._publish_chat_archived(chat)
             # Held and pending shell notices of an archived chat are not announced.
             self._forget_shell_wake_state(chat_id)
             self._stop_counts.pop(chat_id, None)
@@ -6383,9 +6421,11 @@ class ProjectChatManager:
             self._save_archive_metadata(chat, outcome.path if outcome is not None else None)
         # A send admitted during transcript rendering or provider cleanup may
         # have appended to the live copy. Never delete that newer transcript.
-        if outcome is not None and self._archive_send_generation.get(chat_id) == send_generation:
+        if self._archive_send_generation.get(chat_id) == send_generation:
             try:
-                self._transcripts.delete_current(ctx, chat.provider)
+                self._transcripts.discard_recall(ctx, self._agent_root_for_chat(chat_id))
+                if outcome is not None:
+                    self._transcripts.delete_current(ctx, chat.provider)
             except OSError:
                 logger.exception("Could not remove live transcript after archiving %s", chat_id)
         # Only once the archive is recorded: a failure or cancellation above keeps
@@ -6401,12 +6441,8 @@ class ProjectChatManager:
                 logger.exception("Could not save archive cleanup for %s", chat_id)
         if finding_key and (project := self.get_project(chat.project_id)) is not None:
             self._clear_archived_finding(project.workspace, scope, finding_key)
-        self._events.publish({
-            "type": "chat_archived",
-            "chat_id": chat_id,
-            "project_id": chat.project_id,
-            "archive_path": chat.archive_path,
-        })
+        if commit_guard is None:
+            self._publish_chat_archived(chat)
         self._notify_chat_ended(chat_id, chat, "archived")
         # Not keyed on `chat.schedule_id`: an interval entry bound to an
         # existing chat records it as its run chat without stamping the chat.
@@ -6417,7 +6453,12 @@ class ProjectChatManager:
         return outcome
 
     def _save_archive_metadata(self, chat: ChatInfo, result: Path | None, *, guarded: bool = False) -> None:
+        history = chat.interactions
+        request = interaction_learning.archive_request.get()
+        if request and request[0] == chat.chat_id:
+            interaction_learning.record(self._config, self.get_project(chat.project_id), chat, request[1])
         old_archive_path = chat.archive_path
+        old_replies, chat.reply_suggestions = chat.reply_suggestions, None
         old_scope, old_finding = chat.unsure_scope, chat.unsure_finding_key
         old_discussion = chat.unsure_discussion
         # Consume the link in the same registry write that marks the chat archived.
@@ -6442,6 +6483,8 @@ class ProjectChatManager:
             if isinstance(row, dict) and row.get("archived") is False:
                 chat.archived = False
                 chat.archive_path = old_archive_path
+                chat.interactions = history
+                chat.reply_suggestions = old_replies
                 chat.unsure_scope, chat.unsure_finding_key = old_scope, old_finding
                 chat.unsure_discussion = old_discussion
             elif (
@@ -6453,6 +6496,14 @@ class ProjectChatManager:
                 logger.exception("Registry cleanup failed after committing archive for %s", chat.chat_id)
                 return
             raise
+
+    def _publish_chat_archived(self, chat: ChatInfo) -> None:
+        self._events.publish({
+            "type": "chat_archived",
+            "chat_id": chat.chat_id,
+            "project_id": chat.project_id,
+            "archive_path": chat.archive_path,
+        })
 
     # ── Archive pipeline seams ────────────────────────────────────────────
 
@@ -6522,6 +6573,7 @@ class ProjectChatManager:
         self._revoke_mcp_chat(chat_id)
         # Archive existing transcript
         ctx = ChatContext.for_web(chat_id)
+        self._transcripts.discard_recall(ctx, self._agent_root_for_chat(chat_id))
         self._transcripts.archive_session(
             ctx=ctx,
             active_model=chat.model,
@@ -6558,6 +6610,7 @@ class ProjectChatManager:
         chat.last_response = ""
         chat.last_response_status = ""
         chat.archive_suggested_at = ""
+        chat.reply_suggestions = None
         chat.helper = {}
         if chat.retry_status:
             self._clear_chat_retry(chat)
@@ -7159,7 +7212,11 @@ class ProjectChatManager:
             return {"state": "unavailable"}
         return result
 
-    def _invalidate_chat_note_effects(self, chat_id: str) -> None:
+    def _invalidate_chat_scope(self, chat_id: str) -> None:
+        if chat := self._chats.get(chat_id):
+            # Changing back before completion must not revive a staged offer.
+            chat.archive_activity_generation += 1
+            chat.reply_suggestions = None
         service = self._mcp_service
         if service is not None:
             service.registry.invalidate_chat_notes(chat_id)
@@ -7267,6 +7324,7 @@ class ProjectChatManager:
         chat: ChatInfo,
         *,
         unattended: bool = False,
+        recall_hint: str = "",
     ) -> str:
         """Build context prefix for a web chat message.
 
@@ -7323,6 +7381,8 @@ class ProjectChatManager:
             capsule = f"[Chat ID: \"{chat.chat_id}\"]\n{capsule}"
         else:
             return ""
+        if recall_hint:
+            capsule += "\n" + recall_hint
         if chat.archive_suggestion_dismissed:
             capsule += "\n[Archive suggestion dismissed for this chat. Never suggest again; honor explicit archive requests.]"
         elif not unattended:
@@ -7520,7 +7580,7 @@ class ProjectChatManager:
                 moved = 0
                 for chat in self._chats.values():
                     if chat.project_id == loser.project_id:
-                        self._invalidate_chat_note_effects(chat.chat_id)
+                        self._invalidate_chat_scope(chat.chat_id)
                         chat.project_id = keeper.project_id
                         moved += 1
                 self._projects.pop(loser.project_id, None)
@@ -7941,15 +8001,21 @@ class ProjectChatManager:
             logger.exception("Failed writing agent tool telemetry")
 
     def repo_skill_scope(self, chat: ChatInfo) -> RepoSkillScope | None:
+        project = self._projects.get(chat.project_id)
+        if not project or not project.repo_path:
+            return None
+        return self.picker_scope(chat)
+
+    def picker_scope(self, chat: ChatInfo) -> RepoSkillScope | None:
         """Snapshot only engine-owned scope; filesystem work belongs on the worker."""
         project = self._projects.get(chat.project_id)
         if (self._chats.get(chat.chat_id) is not chat or chat.archived or not project
-                or not project.repo_path or is_memory_pass_chat(chat, project)
+                or is_memory_pass_chat(chat, project)
                 or not self._is_known_workspace(project.workspace)):
             return None
         workspace = self._config.workspace(project.workspace)
         return RepoSkillScope(
-            self._agent_root_for_chat(chat.chat_id), chat.provider, project.repo_path,
+            self._agent_root_for_chat(chat.chat_id), chat.provider, project.repo_path or "",
             chat.project_id, workspace.lifetime_id if workspace else "", id(project),
         )
 
@@ -7965,6 +8031,7 @@ class ProjectChatManager:
         require_mcp: bool = True,
         compact: bool = False,
         skill_instructions: str = "",
+        recall_hint: str = "",
     ) -> AgentRequest:
         """Resolve all routing parameters and construct an AgentRequest.
 
@@ -7986,7 +8053,7 @@ class ProjectChatManager:
             full_prompt = prompt
             final_display_prompt = display_prompt
         else:
-            prefix = self._build_prompt_prefix(chat, unattended=unattended)
+            prefix = self._build_prompt_prefix(chat, unattended=unattended, recall_hint=recall_hint)
             context_digest, context_session_id = self._stable_context_marker(chat)
             if not prefix:
                 context_digest = ""
@@ -8460,6 +8527,7 @@ class ProjectChatManager:
         assert scope is not None
         old_owner = self._background_followup_owners.get(chat.chat_id)
         batch = self._background_followup_owner(chat) or uuid.uuid4().hex
+        suggestions, chat.reply_suggestions = chat.reply_suggestions, None
         waiting = chat.pending_queue
         chat.pending_queue = [*waiting, *({**entry, "background_batch": batch} for entry in entries)]
         self._background_followup_owners[chat.chat_id] = (batch, scope)
@@ -8470,6 +8538,7 @@ class ProjectChatManager:
                            exc_info=True)
         except Exception:
             chat.pending_queue = waiting
+            chat.reply_suggestions = suggestions
             if old_owner is None:
                 self._background_followup_owners.pop(chat.chat_id, None)
             else:
@@ -10691,6 +10760,8 @@ class ProjectChatManager:
         hops: int = 0,
         _evidence_excluded: bool = False,
         _archive_prompt_parts: PromptParts = (),
+        _interaction_source: str = "",
+        _verified_command: str = "",
         _care_dispatch_token: object | None = None,
         _loop_dispatch: tuple[str, str] | None = None,
         _memory_draft_intent: Literal["foreground", "retry_now"] | None = None,
@@ -10849,7 +10920,22 @@ class ProjectChatManager:
                 stream.previous_archive_suggestion = bool(
                     chat_meta.archive_suggested_at and chat_meta.archive_suggested_at == chat_meta.last_activity_at
                 )
+                if (_interaction_source and send_id and not (origin or unattended or hops or compact
+                        or is_retry or _evidence_excluded or include_draft or queue_entries
+                        or chat_meta.pending_question or chat_meta.pending_permission)):
+                    project = self.get_project(chat_meta.project_id)
+                    if stream.previous_archive_suggestion and not chat_meta.reply_suggestions:
+                        interaction_learning.record(self._config, project, chat_meta, "continued")
+                    prior_history = chat_meta.interactions
+                    interaction_learning.record(self._config, project, chat_meta, _interaction_source, prompt,
+                                                verified_command=_verified_command)
+                    if chat_meta.interactions is not prior_history:
+                        stream.interaction_history = chat_meta.interactions
+                if "next" in chat_meta.interactions:
+                    # Preserve the pre-admission snapshot if the send rolls back.
+                    chat_meta.interactions = {k: v for k, v in chat_meta.interactions.items() if k != "next"}
                 chat_meta.archive_suggested_at = ""
+                chat_meta.reply_suggestions = None
                 if dead_form_request:
                     chat_meta.pending_question = ""
                     self._release_shell_finished_waiting(chat_id)
@@ -13953,6 +14039,7 @@ class ProjectChatManager:
         if chat and not chat.archived:
             archive = self._read_archive_inputs(ChatContext.for_web(chat_id), chat)
         if chat is not None:
+            self._transcripts.discard_recall(ChatContext.for_web(chat_id), self._agent_root_for_chat(chat_id))
             self._unlink_chat_images(chat)
         # Before the pop, in the same synchronous section: a chat whose
         # transcript fails to archive above keeps its loops with it.

@@ -43,6 +43,7 @@ export interface FileCommentInput {
   artifactElementTag?: string | null
   artifactWholeElement?: boolean
   images?: string[]
+  imageNames?: string[]
 }
 
 /**
@@ -65,6 +66,7 @@ export interface ChatCommentInput extends ChatCommentAnchor {
   selection: string
   comment: string
   images?: string[]
+  imageNames?: string[]
 }
 
 // The custom elements we emit. Exported so the renderer allow-list and the CSS
@@ -86,7 +88,8 @@ function neutralizeTags(value: string): string {
   return value.replace(TAG_PATTERN, '<\u200b$1$2>')
 }
 
-function referenceBlock(source: string | null, selection: string, comment: string, images?: string[]): string {
+function referenceBlock(source: string | null, input: ChatCommentInput, sentImages?: string[]): string {
+  const { selection, comment, images, imageNames } = input
   const lines: string[] = ['<user-comment-reference>']
   if (source) lines.push(`<reference-source>${neutralizeTags(source.trim())}</reference-source>`)
   const cleanSelection = neutralizeTags(selection.trim())
@@ -96,7 +99,13 @@ function referenceBlock(source: string | null, selection: string, comment: strin
     lines.push(`<user-comment>${cleanComment}</user-comment>`)
   }
   if (images?.length) {
-    images.forEach((img, idx) => lines.push(`Attachment [Image ${idx + 1}]: ${img}`))
+    // Only the stored name links a file to the note; tag-like prose is literal.
+    // Number against the whole send, including loose images and earlier comments.
+    images.forEach((img, idx) => {
+      const name = imageNames?.[idx]
+      const number = (sentImages ?? images).indexOf(img) + 1
+      lines.push(`Attachment [Image ${number}]${name ? ` (${neutralizeTags(name)})` : ''}: ${neutralizeTags(img)}`)
+    })
   }
   lines.push('</user-comment-reference>')
   return lines.join('\n')
@@ -162,10 +171,10 @@ function formatReferenceSource(c: FileCommentInput): string {
   return source
 }
 
-export function formatFileComments(comments: FileCommentInput[]): string {
+export function formatFileComments(comments: FileCommentInput[], sentImages?: string[]): string {
   if (!comments.length) return ''
   return comments
-    .map((c) => referenceBlock(formatReferenceSource(c), c.selection, c.comment, c.images))
+    .map((c) => referenceBlock(formatReferenceSource(c), c, sentImages))
     .join('\n')
 }
 
@@ -180,9 +189,9 @@ function formatChatReferenceSource(c: ChatCommentInput): string | null {
   return parts.length ? parts.join(', ') : null
 }
 
-export function formatChatComments(comments: ChatCommentInput[]): string {
+export function formatChatComments(comments: ChatCommentInput[], sentImages?: string[]): string {
   if (!comments.length) return ''
   return comments
-    .map((c) => referenceBlock(formatChatReferenceSource(c), c.selection, c.comment, c.images))
+    .map((c) => referenceBlock(formatChatReferenceSource(c), c, sentImages))
     .join('\n')
 }

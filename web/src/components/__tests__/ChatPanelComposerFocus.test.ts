@@ -198,6 +198,7 @@ test.each([true, false])('Listen beside Fork requires a native bridge (native: %
 describe('native composer dictation', () => {
   const postMessage = vi.fn()
   beforeEach(() => {
+    vi.stubGlobal('ciaoManualVoice', true)
     vi.stubGlobal('webkit', { messageHandlers: { ciaoVoice: { postMessage } } })
   })
 
@@ -369,28 +370,15 @@ describe('native composer dictation', () => {
     wrapper.unmount()
   })
 
-  test('pagehide recovers a voice edit without sending or reopening capture', async () => {
-    const { wrapper, store } = await mountLayout()
+  test('pagehide keeps a typed dictation draft without sending or reopening capture', async () => {
+    const { wrapper, store, editor, id } = await dictating()
     const send = vi.spyOn(store, 'sendMessage')
-    await wrapper.get('[aria-label="Start voice mode"]').trigger('click')
-    const { id } = postMessage.mock.calls.at(-1)![0]
-    const result = (type: string) => window.dispatchEvent(new CustomEvent('ciao-voice', {
-      detail: { type, id, text: 'unrevised' },
-    }))
-    result('partial')
-    await nextTick()
-    await vi.dynamicImportSettled()
-    await wrapper.get('[aria-label="Voice settings"]').trigger('click')
-    await flushPromises()
-    document.querySelector<HTMLButtonElement>('[aria-label="Edit transcript"]')!.click()
-    await flushPromises()
-    await wrapper.get('textarea[aria-label="Transcript"]').setValue('revised')
+    await editor.setValue('revised')
     window.dispatchEvent(new Event('pagehide'))
-    result('final')
+    window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { type: 'final', id, text: 'unrevised' } }))
     await flushPromises()
     expect(readChatDraft(CHAT_ID)).toBe('revised')
     expect(send).not.toHaveBeenCalled()
-    expect(wrapper.find('.voice-dock').exists()).toBe(false)
     wrapper.unmount()
   })
 
@@ -767,7 +755,7 @@ describe('composer focus on opening a chat', () => {
     expect(drawer.find('[role="tab"]').exists()).toBe(false)
     expect(drawer.get('.context-info').text()).toBe('Context')
     expect(drawer.text()).not.toContain('Always loaded')
-    expect(drawer.text()).toContain('Files')
+    expect(drawer.find('.chat-rail-files').exists()).toBe(false)
 
     pressKey('Escape')
     await flushPromises()

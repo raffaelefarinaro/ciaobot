@@ -51,7 +51,7 @@ public struct TaskGlance: Codable, Equatable {
         value.utf8.count == 32 && value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
     }
     public struct Board: Decodable {
-        struct Row: Decodable { let id: String; let title: String?; let status: String?; let project_id: String?; var attempt_state: String? = nil }
+        struct Row: Decodable { let id: String; let title: String?; let status: String?; let project_id: String?; var attempt_state: String? = nil; var attempt_unreported: Bool? = nil }
         struct Order: Decodable { let sequences: [String: [String]] }
         let tasks: [Row]
         let order: Order?
@@ -71,7 +71,8 @@ public struct TaskGlance: Codable, Equatable {
                 guard let row = byID[id], row.status == lane, seen.insert(id).inserted else { continue }
                 selected.append(Card(id: id, title: NativeDisplayText.sanitize(row.title ?? "", limit: 160, fallback: tr("Untitled task")), status: lane,
                                      project: row.project_id.flatMap { projects[$0] }.map { NativeDisplayText.sanitize($0, limit: 64, fallback: "") },
-                                     attempt: Self.knownAttempts.contains(row.attempt_state ?? "") ? row.attempt_state : nil))
+                                     // A turn that ended without a report asked for nothing.
+                                     attempt: Self.knownAttempts.contains(row.attempt_state ?? "") && row.attempt_unreported != true ? row.attempt_state : nil))
             }
         }
         cards = selected

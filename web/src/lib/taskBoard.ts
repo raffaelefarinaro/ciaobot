@@ -178,6 +178,7 @@ export function toTaskListRow(detail: TaskDetail | Task): Task {
     attempt_outcome: detail.attempt_outcome,
     attempt_summary: detail.attempt_summary,
     attempt_detail: detail.attempt_detail,
+    attempt_unreported: detail.attempt_unreported === true,
     live_attempt_id: detail.live_attempt_id,
     chat_archived: detail.chat_archived === true,
     completed_at: detail.completed_at,
@@ -434,20 +435,22 @@ export function formatShortDate(iso: string | null): string {
   return date.toLocaleDateString(formatLocale.value, { month: 'short', day: 'numeric' })
 }
 
-type CardAgentTone = 'running' | 'needs' | 'review' | 'settled'
+type CardAgentTone = 'running' | 'needs' | 'review' | 'settled' | 'quiet'
 
 /**
  * What a card's agent band says: the status word and its tone, or `null` when the
  * card has no band (a done task, or one never delegated).
  */
 export function cardAgentStatus(
-  task: Pick<Task, 'status' | 'attempt_state'>,
+  task: Pick<Task, 'status' | 'attempt_state' | 'attempt_unreported'>,
 ): { word: string; tone: CardAgentTone } | null {
   if (task.status === 'done') return null
   switch (task.attempt_state) {
     case 'running':
       return { word: t('Agent working'), tone: 'running' }
     case 'needs_you':
+      // Ended without a report: not finished, but nobody asked the user for anything.
+      if (task.attempt_unreported) return { word: t('Unfinished'), tone: 'quiet' }
       return { word: t('Needs you'), tone: 'needs' }
     case 'ready_for_review':
       return { word: t('Ready to review'), tone: 'review' }
@@ -467,7 +470,7 @@ export function cardAgentStatus(
  * needs you, is working, or has a result ready to review (news, like an unread
  * reply); a task with no agent state, or done, has none.
  */
-export function taskRailMark(task: Pick<Task, 'status' | 'attempt_state'>): RailMark | null {
+export function taskRailMark(task: Pick<Task, 'status' | 'attempt_state' | 'attempt_unreported'>): RailMark | null {
   const tone = cardAgentStatus(task)?.tone
   if (tone === 'needs') return 'needs'
   if (tone === 'running') return 'working'

@@ -4,31 +4,50 @@ import { afterEach, expect, test, vi } from 'vitest'
 import { defineComponent, h, nextTick, reactive } from 'vue'
 import { mount } from '@vue/test-utils'
 import { useChatVoice } from './useChatVoice'
+import { useWindowVoice } from './useWindowVoice'
 import { pendingConfirm } from '../lib/confirm'
 import { armVoiceMode, listenForVoiceHandoff, takeArmedVoice, VOICE_START_EVENT } from '../lib/voiceHandoff'
+import { voiceSource } from '../lib/voiceSource'
 
 const post = vi.fn()
 const conversation = vi.fn()
 const send = vi.fn(() => true)
 const draft = vi.fn()
-function pane(key: string, native = true, dictationOnly = false) {
-  if (native) vi.stubGlobal('webkit', { messageHandlers: { ciaoVoice: {
-    postMessage: (message: { op: string }) => (message.op === 'conversation' ? conversation : post)(message),
-  } } })
+const mountedPanes = new Set<() => void>()
+function pane(key: string, native = true, dictationOnly = false, source?: { show(): void; persist(text: string): void }) {
+  if (native) {
+    vi.stubGlobal('ciaoManualVoice', true)
+    vi.stubGlobal('webkit', { messageHandlers: { ciaoVoice: {
+      postMessage: (message: { op: string }) => (message.op === 'conversation' ? conversation : post)(message),
+    } } })
+  }
   const state = reactive({ dictationOnly, active: true, blocked: false, hasDraft: false, loading: false, streaming: false, update: '',
     queued: false, liveText: '', commentary: false, reply: { key: 'old', text: 'Old reply' } })
   let voice!: ReturnType<typeof useChatVoice>
   const wrapper = mount(defineComponent({ setup() {
-    voice = useChatVoice(key, state, send, draft)
+    voice = useWindowVoice(key, state, send, draft, undefined, source)
     return () => h('div')
   } }))
-  return { voice, state, close: () => wrapper.unmount() }
+  function close() {
+    if (mountedPanes.delete(close)) wrapper.unmount()
+  }
+  mountedPanes.add(close)
+  return { voice, state, close }
 }
 function last() { return post.mock.calls.at(-1)![0] }
 function event(type: string, text = '', id = last().id) {
   window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id, type, text } }))
 }
-afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.clearAllMocks(); localStorage.clear() })
+afterEach(() => {
+  // A failed assertion can leave the window's microphone claimed even after
+  // the source pane unmounts. End that request before removing the bridge.
+  voiceSource.value?.stop()
+  for (const close of mountedPanes) close()
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+  vi.clearAllMocks()
+  localStorage.clear()
+})
 
 function key(key: string, options: KeyboardEventInit = {}) {
   const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...options })
@@ -106,7 +125,6 @@ test('iOS turns wait for Send, use the dictation language and need a tap to spea
     event('partial', 'private')
     event('silence', '3350')
     expect(p.voice.caption).toBe('')
-    expect(p.voice.countdown).toBe(0)
     p.voice.submit()
     expect(last().op).toBe('finish')
     event('final', 'first')
@@ -794,24 +812,6 @@ test('a held Space that starts an idle turn does not send it, and a lost touch k
   p.close()
 })
 
-test('Mac hands-free preference applies next session and standalone remains continuous', () => {
-  vi.stubGlobal('ciaoManualVoice', true)
-  const p = pane('manual-setting')
-  p.voice.start()
-  p.voice.handsFree = true
-  expect(p.voice.manual).toBe(true)
-  p.voice.end()
-  p.voice.start()
-  expect(last()).not.toHaveProperty('manual')
-  event('partial', 'caption')
-  expect(p.voice.caption).toBe('caption')
-  p.voice.end()
-  p.voice.start(true)
-  expect(last()).toMatchObject({ continuous: true })
-  expect(last()).not.toHaveProperty('manual')
-  p.close()
-})
-
 test('Listen pauses and resumes the same request and Stop discards paused playback', async ({ onTestFinished }) => {
   vi.stubGlobal('ciaoVoicePause', true)
   const p = pane('transport')
@@ -858,7 +858,7 @@ test('Listen cannot replace a field recording', async () => {
   chat.close()
 })
 
-test('only standalone dictation requests continuous capture with the remembered language', async () => {
+test('standalone dictation requests continuous capture and voice mode carries the remembered language', async () => {
   const fetch = vi.fn()
   vi.stubGlobal('fetch', fetch)
   const p = pane('language')
@@ -869,8 +869,10 @@ test('only standalone dictation requests continuous capture with the remembered 
   p.close()
   const q = pane('remembered')
   q.voice.start()
-  expect(last()).toEqual({ op: 'listen', language: 'it-IT', id: expect.any(String) })
+  expect(last()).toEqual({ op: 'listen', language: 'it-IT', manual: true, id: expect.any(String) })
   expect(fetch).not.toHaveBeenCalled()
+  event('recording')
+  q.voice.submit()
   event('final', 'scratch that')
   expect(send).toHaveBeenCalledWith('scratch that')
   q.voice.end()
@@ -1025,53 +1027,6 @@ test('an empty final keeps manually entered words and cannot send a partial', ()
   p.close()
 })
 
-test('editing a timed conversation stops capture and requires explicit Send', () => {
-  const p = pane('review')
-  p.voice.start()
-  const id = last().id
-  event('partial', 'Hello')
-  p.voice.edit()
-  expect(last()).toEqual({ op: 'finish', id })
-  event('final', 'Hello there')
-  expect(p.voice.caption).toBe('Hello there')
-  p.voice.updateTranscript('Ciao')
-  p.voice.resumeDictation()
-  expect(last().op).toBe('listen')
-  expect(last().id).not.toBe(id)
-  event('partial', 'wrong', id)
-  event('partial', 'a')
-  expect(p.voice.caption).toBe('Ciao a')
-  event('final', 'a tutti')
-  expect(p.voice.editing).toBe(true)
-  expect(send).not.toHaveBeenCalled()
-  expect(draft).not.toHaveBeenCalled()
-  p.voice.sendDictation()
-  expect(send.mock.calls).toEqual([['Ciao a tutti']])
-  p.voice.end()
-  p.close()
-})
-
-test('typing beats pending Send, partials and late finals, including during navigation', async () => {
-  const p = pane('late')
-  p.voice.start()
-  const id = last().id
-  event('partial', 'Before')
-  p.voice.submit()
-  p.voice.edit()
-  p.voice.updateTranscript('After')
-  event('partial', 'stale', id)
-  event('final', 'stale', id)
-  p.state.streaming = true
-  await nextTick()
-  expect(p.voice.caption).toBe('After')
-  const leave = p.voice.confirmDictationExit()
-  pendingConfirm.value!.resolve(true)
-  await leave
-  expect(draft.mock.calls).toEqual([['After', 'recover']])
-  expect(send).not.toHaveBeenCalled()
-  p.close()
-})
-
 function backgroundPane(key: string, platform = 'ios') {
   vi.stubGlobal('ciaobotNative', { platform })
   vi.stubGlobal(platform === 'ios' ? 'ciaoBackgroundPlayback' : 'ciaoBackgroundVoice', true)
@@ -1108,6 +1063,97 @@ test.for(['final first', 'stop first', 'pending send'])('Mac overlay Stop keeps 
   expect(p.voice.inline).toBe(false)
 })
 
+test.for(['before', 'after'])('Mac Listen badge returns %s history refresh completes', async (when, { onTestFinished }) => {
+  vi.useFakeTimers()
+  const highlights = new Map<string, Set<Range>>()
+  vi.stubGlobal('CSS', { highlights })
+  vi.stubGlobal('Highlight', class extends Set<Range> {
+    constructor(...ranges: Range[]) { super(ranges) }
+  })
+  vi.stubGlobal('ciaoVoicePhrases', true)
+  const p = backgroundPane('mac-return', 'mac')
+  let body = document.createElement('div')
+  const html = '<p>First.</p><p>Second.</p>'
+  body.innerHTML = html
+  document.body.append(body)
+  const original = Range.prototype.getClientRects
+  Range.prototype.getClientRects = function () {
+    return (this.toString() === 'First.' ? [new DOMRect(0, 0, 50, 20)] : []) as unknown as DOMRectList
+  }
+  onTestFinished(() => { p.close(); body.remove(); Range.prototype.getClientRects = original })
+  const scroll = vi.fn()
+  Object.assign(p.state, { replyBody: () => body.isConnected ? body : null, revealReading: scroll })
+  await p.voice.read('old', body.textContent!, body)
+  event('phrase', '0')
+  await p.hide()
+  event('phrase', '1')
+  const replacement = document.createElement('div')
+  replacement.innerHTML = html
+  p.state.loading = true
+  body.remove()
+  await p.hide(false)
+  if (when === 'before') {
+    event('revealReading')
+    vi.advanceTimersToNextFrame()
+    expect(scroll).not.toHaveBeenCalled()
+  }
+  body = replacement
+  document.body.append(body)
+  p.state.loading = false
+  await nextTick()
+  if (when === 'after') {
+    expect(scroll).not.toHaveBeenCalled()
+    event('revealReading')
+    vi.advanceTimersToNextFrame()
+  }
+  const mark = [...(highlights.get('ciao-listen') ?? [])][0]
+  expect.soft(mark?.toString()).toBe('Second.')
+  expect.soft(scroll).toHaveBeenCalledTimes(1)
+  expect(scroll).toHaveBeenCalledWith(mark)
+  expect(post).toHaveBeenCalledTimes(1)
+  body.firstElementChild!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+  expect(last().phrases).toEqual(['First.', 'Second.'])
+  expect(post.mock.calls.length).toBeGreaterThan(1)
+  event('phrase', '0')
+  expect(scroll).toHaveBeenCalledTimes(1)
+  event('end')
+})
+
+test('Mac badge reveals the playing phrase in the returning chat when navigation is still pending', async ({ onTestFinished }) => {
+  vi.useFakeTimers()
+  vi.stubGlobal('ciaoBackgroundVoice', true)
+  vi.stubGlobal('ciaoVoiceSourceFocus', true)
+  vi.stubGlobal('ciaoVoicePhrases', true)
+  vi.stubGlobal('CSS', { highlights: new Map() })
+  vi.stubGlobal('Highlight', class {})
+  const source = { show: vi.fn(), persist: vi.fn() }
+  const p = pane('badge-source', true, false, source)
+  const body = document.createElement('div')
+  body.innerHTML = '<p>First.</p><p>Second.</p>'
+  const replacement = body.cloneNode(true) as HTMLElement
+  onTestFinished(() => { body.remove(); replacement.remove() })
+  document.body.append(body)
+  await p.voice.read('old', body.textContent!, body)
+  const { id } = last()
+  event('phrase', '1', id)
+  body.remove()
+  p.close()
+  event('showSource', '', id)
+  event('revealReading', '', id)
+  vi.advanceTimersToNextFrame()
+  expect(source.show).toHaveBeenCalledOnce()
+  const back = pane('badge-source', true, false, source)
+  const revealReading = vi.fn()
+  Object.assign(back.state, { replyBody: () => replacement, revealReading })
+  document.body.append(replacement)
+  await nextTick()
+  expect(revealReading).toHaveBeenCalledOnce()
+  const range = revealReading.mock.calls[0][0] as Range
+  expect(range.toString()).toBe('Second.')
+  expect(replacement.contains(range.startContainer)).toBe(true)
+  event('end', '', id)
+})
+
 test('Mac Listen chains each hidden request and native Stop discards the tail', async ({ onTestFinished }) => {
   const p = backgroundPane('mac-read', 'mac')
   onTestFinished(p.close)
@@ -1137,6 +1183,73 @@ test('Mac Listen chains each hidden request and native Stop discards the tail', 
   expect(last()).not.toHaveProperty('previousId')
   window.dispatchEvent(new Event('pagehide'))
   expect(last().op).toBe('stop')
+})
+
+test('Mac Listen follows focus across panes, chunks and remounts without replaying', async () => {
+  vi.stubGlobal('ciaoBackgroundVoice', true)
+  vi.stubGlobal('ciaoVoiceSourceFocus', true)
+  const source = { show: vi.fn(), persist: vi.fn() }
+  const p = pane('source', true, false, source)
+  await p.voice.read('long', 'a'.repeat(6100))
+  const first = last().id
+  p.state.active = false
+  expect(last()).toEqual({ op: 'sourceFocus', focused: false, id: first })
+  await nextTick()
+  p.close()
+  const other = pane('elsewhere', true, false, source)
+  other.voice.start(true)
+  expect(other.voice.inline).toBe(false)
+  event('end', '', first)
+  const second = last().id
+  expect(second).not.toBe(first)
+  expect(post.mock.calls.at(-2)![0]).toMatchObject({ op: 'speak', id: second, previousId: first })
+  expect(last()).toEqual({ op: 'sourceFocus', focused: false, id: second })
+  event('showSource', '', first)
+  expect(source.show).not.toHaveBeenCalled()
+  event('showSource', '', second)
+  expect(source.show).toHaveBeenCalledOnce()
+  event('paused', '', second)
+  other.close()
+  const back = pane('source', true, false, source)
+  expect(last()).toEqual({ op: 'sourceFocus', focused: true, id: second })
+  expect(back.voice.playing).toBe('long')
+  expect(back.voice.readingPaused).toBe(true)
+  event('stopped', '', second)
+  expect(back.voice.playing).toBe('')
+  back.close()
+})
+
+test('leaving during a pending Mac Send downgrades the final to a draft even after return', async () => {
+  vi.stubGlobal('ciaoBackgroundVoice', true)
+  vi.stubGlobal('ciaoVoiceSourceFocus', true)
+  const source = { show: vi.fn(), persist: vi.fn() }
+  const p = pane('pending', true, false, source)
+  p.voice.start(true)
+  const id = last().id
+  p.voice.sendDictation()
+  expect(last()).toEqual({ op: 'finish', id })
+  p.close()
+  expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(false)
+  const back = pane('pending', true, false, source)
+  event('final', 'Still private', id)
+  expect(draft).toHaveBeenCalledWith('Still private', undefined, undefined)
+  expect(send).not.toHaveBeenCalled()
+  expect(source.persist).not.toHaveBeenCalled()
+  expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(true)
+  back.close()
+})
+
+test('Mac conversation stays foreground-only even with source focus support', async () => {
+  vi.stubGlobal('ciaoBackgroundVoice', true)
+  vi.stubGlobal('ciaoVoiceSourceFocus', true)
+  const p = pane('conversation', true, false, { show: vi.fn(), persist: vi.fn() })
+  p.voice.start()
+  const id = last().id
+  p.state.active = false
+  await nextTick()
+  expect(last()).toEqual({ op: 'cancel', id })
+  expect(post.mock.calls.some(([m]) => m.op === 'sourceFocus')).toBe(false)
+  p.close()
 })
 
 test.for(['pagehide', 'navigation'])('Mac hidden capture cancels on %s', async (mode, { onTestFinished }) => {
@@ -1260,6 +1373,98 @@ test.for(['Listen', 'voice mode'])('iOS app switch keeps a short message playing
   p.voice.end()
 })
 
+function iosSource() {
+  vi.stubGlobal('ciaobotNative', { platform: 'ios' })
+  vi.stubGlobal('ciaoBackgroundPlayback', true)
+  vi.stubGlobal('ciaoIOSPlaybackControls', true)
+  return { show: vi.fn(), persist: vi.fn(), title: 'Research notes' }
+}
+
+test('iOS Listen shares one queue between inline, mini and Lock Screen controls', async ({ onTestFinished }) => {
+  const source = iosSource()
+  const hidden = vi.spyOn(document, 'hidden', 'get')
+  onTestFinished(() => hidden.mockRestore())
+  const p = pane('ios-source', true, false, source)
+  await p.voice.read('long', 'a'.repeat(4600))
+  const { id } = last()
+  expect(last()).toMatchObject({ op: 'speak', standalone: true, remaining: [expect.any(String), expect.any(String)] })
+  expect(last()).not.toHaveProperty('monitor')
+  expect(voiceSource.value?.player).toBeUndefined()
+  expect(p.voice.inlinePlayback).toBe(true)
+  p.state.active = false
+  await nextTick()
+  expect(p.voice.inlinePlayback).toBe(false)
+  expect(voiceSource.value?.player?.paused).toBe(false)
+  p.close()
+  const other = pane('ios-other', true, false, source)
+  voiceSource.value!.player!.toggle()
+  expect(last()).toEqual({ op: 'pause', id })
+  hidden.mockReturnValue(true)
+  document.dispatchEvent(new Event('visibilitychange'))
+  await nextTick()
+  event('resumed', '', id)
+  expect(voiceSource.value?.player?.paused).toBe(false)
+  event('chunk', '', id)
+  event('paused', '', id)
+  event('stopped', '', 'stale')
+  hidden.mockReturnValue(false)
+  document.dispatchEvent(new Event('visibilitychange'))
+  await nextTick()
+  expect(voiceSource.value?.player?.paused).toBe(true)
+  voiceSource.value!.player!.toggle()
+  expect(last()).toEqual({ op: 'resume', id })
+  voiceSource.value!.player!.show()
+  expect(source.show).toHaveBeenCalledOnce()
+  other.close()
+  const back = pane('ios-source', true, false, source)
+  expect(back.voice.inlinePlayback).toBe(true)
+  expect(voiceSource.value?.player).toBeUndefined()
+  expect(post.mock.calls.map(([m]) => m.op)).toEqual(['speak', 'pause', 'resume'])
+  back.close()
+  hidden.mockReturnValue(true)
+  document.dispatchEvent(new Event('visibilitychange'))
+  event('stopped', '', id)
+  event('end', '', id)
+  expect(voiceSource.value).toBeUndefined()
+  expect(post).toHaveBeenCalledTimes(3)
+})
+
+test.each(['stop', 'end', 'pagehide'])('iOS detached Listen releases its queue on %s', async reason => {
+  const source = iosSource()
+  const p = pane('ios-away', true, false, source)
+  await p.voice.read('message', 'Read this once.')
+  const { id } = last()
+  p.close()
+  if (reason === 'stop') voiceSource.value!.stop()
+  else if (reason === 'pagehide') window.dispatchEvent(new Event('pagehide'))
+  else event('end', '', id)
+  expect(voiceSource.value).toBeUndefined()
+  expect(post.mock.calls.map(([m]) => m.op)).toEqual(reason === 'end' ? ['speak'] : ['speak', 'stop'])
+  if (reason !== 'end') expect(last().id).toBe(id)
+})
+
+test('iOS player capability keeps dictation and conversation tied to their pane', async () => {
+  const source = iosSource()
+  const p = pane('ios-dictate', true, false, source)
+  p.voice.start(true)
+  expect(last()).toMatchObject({ op: 'listen', continuous: true })
+  expect(voiceSource.value).toBeUndefined()
+  p.close()
+  expect(post.mock.calls.map(([m]) => m.op)).toEqual(['listen', 'cancel'])
+  const turn = pane('ios-turn', true, false, source)
+  turn.voice.start()
+  event('recording')
+  turn.voice.submit()
+  event('final', 'Hello')
+  turn.state.reply = { key: 'new', text: 'Good morning' }
+  await nextTick()
+  expect(last().op).toBe('speak')
+  expect(last()).not.toHaveProperty('standalone')
+  expect(voiceSource.value).toBeUndefined()
+  turn.close()
+  expect(last().op).toBe('stop')
+})
+
 test('iOS queues long Listen audio once and accepts completion while locked', async ({ onTestFinished }) => {
   const p = backgroundPane('locked')
   onTestFinished(p.close)
@@ -1333,42 +1538,6 @@ test('iOS still stops a hidden read when its chat closes', async ({ onTestFinish
   p.state.active = false
   await nextTick()
   expect(last()).toEqual({ op: 'stop', id })
-})
-
-test('hands-free playback finishing while locked never starts a new recording', async ({ onTestFinished }) => {
-  const p = backgroundPane('hands-free-locked')
-  onTestFinished(p.close)
-  p.voice.handsFree = true
-  p.voice.start()
-  p.state.reply = { key: 'first', text: 'A spoken answer.' }
-  await nextTick()
-  expect(last()).toMatchObject({ op: 'speak', monitor: true })
-  await p.hide()
-  event('end')
-  await p.hide(false)
-  expect(last().op).toBe('speak')
-  expect(p.voice.phase).toBe('paused')
-  p.voice.submit()
-  expect(last().op).toBe('listen')
-})
-
-test('returning to a running hands-free turn cannot replay speech with monitoring', async ({ onTestFinished }) => {
-  const p = backgroundPane('stream-locked')
-  onTestFinished(p.close)
-  p.voice.handsFree = true
-  p.voice.start()
-  p.state.streaming = true
-  p.state.liveText = 'A complete sentence. '
-  await nextTick()
-  expect(last().op).toBe('speak')
-  const count = post.mock.calls.length
-  await p.hide()
-  event('end')
-  await p.hide(false)
-  p.state.liveText += 'More text. '
-  await nextTick()
-  expect(post).toHaveBeenCalledTimes(count)
-  expect(p.voice.phase).toBe('paused')
 })
 
 test('a second manual answer waits until Resume after the first finishes under lock', async ({ onTestFinished }) => {
@@ -1495,14 +1664,12 @@ test('deactivating a hidden iOS pane cancels its pending Fluid final', async () 
   }
 })
 
-test('standalone dictation stays open through long pauses without a countdown', () => {
+test('standalone dictation stays open through long pauses', () => {
   vi.useFakeTimers()
   const p = pane('phone')
   p.voice.start(true)
   event('partial', 'One moment')
-  event('silence', '3350')
   vi.advanceTimersByTime(60000)
-  expect(p.voice.countdown).toBe(0)
   expect(p.voice.phase).toBe('dictating')
   expect(conversation).not.toHaveBeenCalled()
   p.voice.submit()
@@ -1515,10 +1682,8 @@ test('conversation stays awake through thinking and releases on teardown', async
   const p = pane('awake')
   p.voice.start()
   expect(conversation).toHaveBeenCalledWith({ op: 'conversation', active: true })
-  event('partial', 'One moment')
-  event('silence', '3350')
-  vi.advanceTimersByTime(350)
-  expect(p.voice.countdown).toBe(3000)
+  event('recording')
+  p.voice.submit()
   event('final', 'One moment')
   p.state.streaming = true
   await nextTick()
@@ -1527,41 +1692,11 @@ test('conversation stays awake through thinking and releases on teardown', async
   expect(conversation).toHaveBeenLastCalledWith({ op: 'conversation', active: false })
 })
 
-test('conversation silence is native timed, extendable, and scoped to this capture', () => {
-  vi.useFakeTimers()
-  const p = pane('silence')
-  p.voice.start()
-  const id = last().id
-  event('partial', 'Keep this')
-  event('silence', '2500')
-  vi.advanceTimersByTime(300)
-  expect(p.voice.countdown).toBe(0)
-  event('silence', '2500')
-  vi.advanceTimersByTime(350)
-  expect(p.voice.countdown).toBe(2150)
-  p.voice.extend()
-  expect(last()).toEqual({ op: 'extend', id })
-  expect(p.voice.countdown).toBe(0)
-  expect(p.voice.caption).toBe('Keep this')
-  event('silence', '2500')
-  vi.advanceTimersByTime(400)
-  event('silence', '2500')
-  expect(p.voice.countdown).toBe(0)
-  vi.advanceTimersByTime(3000)
-  expect(send).not.toHaveBeenCalled()
-  expect(draft).not.toHaveBeenCalled()
-  event('final', 'Keep this too')
-  event('silence', '2500', id)
-  vi.advanceTimersByTime(500)
-  expect(p.voice.countdown).toBe(0)
-  expect(send).toHaveBeenCalledWith('Keep this too')
-  p.voice.end()
-  p.close()
-})
-
 test.each(['', 'It starts soon. '])('settling cleared live text speaks only the unheard tail after "%s"', async prefix => {
   const p = pane('cleared')
   p.voice.start()
+  event('recording')
+  p.voice.submit()
   event('final', 'What time?')
   p.state.streaming = true
   p.state.liveText = prefix + 'Three o’clock.'
@@ -1581,19 +1716,23 @@ test.each(['', 'It starts soon. '])('settling cleared live text speaks only the 
 })
 
 test('streams finished sentences and hands off to the remaining result without replay', async () => {
+  vi.stubGlobal('ciaoVoiceTurns', true)
   const p = pane('sentences')
   p.voice.start()
+  event('recording')
+  p.voice.submit()
   event('final', 'Check this')
   p.state.streaming = true
   p.state.liveText = 'Dr. Jones spent 3.'
   await nextTick()
-  expect(post).toHaveBeenCalledTimes(1)
+  expect(post).toHaveBeenCalledTimes(2)
   p.state.liveText += '50 euros. **Next'
   await nextTick()
-  expect(last()).toMatchObject({ op: 'speak', text: 'Dr. Jones spent 3.50 euros.', monitor: true })
+  expect(last()).toMatchObject({ op: 'speak', text: 'Dr. Jones spent 3.50 euros.' })
+  expect(last()).not.toHaveProperty('monitor')
   p.state.liveText += ' stop** is Rome. One'
   await nextTick()
-  expect(post).toHaveBeenCalledTimes(2)
+  expect(post).toHaveBeenCalledTimes(3)
   event('end')
   expect(last().text).toBe('Next stop is Rome.')
   const id = last().id
@@ -1611,8 +1750,11 @@ test('streams finished sentences and hands off to the remaining result without r
 
 test('starts on a stable sentence even if the next token is delayed', async () => {
   vi.useFakeTimers()
+  vi.stubGlobal('ciaoVoiceTurns', true)
   const p = pane('stable')
   p.voice.start()
+  event('recording')
+  p.voice.submit()
   event('final', 'What time?')
   p.state.streaming = true
   p.state.liveText = 'It starts at noon.'
@@ -1623,7 +1765,7 @@ test('starts on a stable sentence even if the next token is delayed', async () =
   p.state.streaming = false
   p.state.reply = { key: 'done', text: p.state.liveText }
   await nextTick()
-  expect(post.mock.calls.map(([m]) => m.op)).toEqual(['listen', 'speak', 'listen'])
+  expect(post.mock.calls.map(([m]) => m.op)).toEqual(['listen', 'finish', 'speak', 'listen'])
   p.voice.end()
   p.close()
 })
@@ -1632,6 +1774,8 @@ test('waiting between sentences never captures or repeats a committed progress n
   vi.useFakeTimers()
   const p = pane('gap')
   p.voice.start()
+  event('recording')
+  p.voice.submit()
   event('final', 'Find it')
   p.state.streaming = true
   p.state.liveText = 'Checking now. More'
@@ -1642,7 +1786,7 @@ test('waiting between sentences never captures or repeats a committed progress n
   p.state.liveText = ''
   await nextTick()
   vi.advanceTimersByTime(30000)
-  expect(post).toHaveBeenCalledTimes(2)
+  expect(post).toHaveBeenCalledTimes(3)
   p.state.liveText = 'Found it! More'
   await nextTick()
   expect(last().text).toBe('Found it!')
@@ -1656,18 +1800,17 @@ test('waiting between sentences never captures or repeats a committed progress n
 })
 
 test('skipping during generation suppresses the rest, including the settled answer', async () => {
+  vi.stubGlobal('ciaoVoiceTurns', true)
   const p = pane('skip-stream')
   p.voice.start()
+  event('recording')
+  p.voice.submit()
   event('final', 'Explain')
   p.state.streaming = true
   p.state.liveText = 'First. Second'
   await nextTick()
   p.voice.interrupt()
   expect(last().op).toBe('stop')
-  p.state.active = false
-  await nextTick()
-  p.state.active = true
-  await nextTick()
   p.state.liveText += '. Third.'
   await nextTick()
   p.state.streaming = false
@@ -1675,66 +1818,6 @@ test('skipping during generation suppresses the rest, including the settled answ
   await nextTick()
   expect(post.mock.calls.filter(([m]) => m.op === 'speak')).toHaveLength(1)
   expect(last().op).toBe('listen')
-  p.voice.end()
-  p.close()
-})
-
-test('barge-in keeps native capture when the answer settles under it', async () => {
-  const p = pane('barge-stream')
-  p.voice.start()
-  event('final', 'Read')
-  p.state.streaming = true
-  p.state.liveText = 'First sentence. Second'
-  await nextTick()
-  event('interrupt', 'Wait')
-  p.state.streaming = false
-  p.state.reply = { key: 'done', text: p.state.liveText }
-  await nextTick()
-  expect(p.voice.caption).toBe('Wait')
-  event('final', 'Wait a moment')
-  expect(send).toHaveBeenLastCalledWith('Wait a moment')
-  p.voice.end()
-  p.close()
-})
-
-test('mute during a live interruption never leaves a cancelled recorder showing Listening', async () => {
-  const p = pane('mute-live')
-  p.voice.start()
-  event('final', 'Read')
-  p.state.streaming = true
-  p.state.liveText = 'First sentence. Second'
-  await nextTick()
-  event('interrupt', 'Wait')
-  p.voice.mute()
-  expect(last().op).toBe('cancel')
-  expect(p.voice.phase).toBe('paused')
-  p.voice.mute()
-  expect(last().op).toBe('listen')
-  p.voice.end()
-  p.close()
-})
-
-test('a follow-up sent before the old result queues only once and waits for its own reply', async () => {
-  const p = pane('queue-live')
-  p.voice.start()
-  event('final', 'Read')
-  p.state.streaming = true
-  p.state.liveText = 'Here we go. Next'
-  await nextTick()
-  event('interrupt', 'Wait')
-  event('final', 'Wait a moment')
-  expect(send.mock.calls).toEqual([['Read'], ['Wait a moment']])
-  p.state.streaming = false
-  p.state.reply = { key: 'first', text: p.state.liveText }
-  await nextTick()
-  expect(p.voice.phase).toBe('thinking')
-  p.state.liveText = ''
-  p.state.streaming = true
-  await nextTick()
-  p.state.reply = { key: 'second', text: 'Okay.' }
-  p.state.streaming = false
-  await nextTick()
-  expect(last().text).toBe('Okay.')
   p.voice.end()
   p.close()
 })
@@ -1754,6 +1837,8 @@ test('dictates a queued draft while the agent is working without starting voice 
 test('an empty failed follow-up restores the conversation hold while waiting', async () => {
   const p = pane('follow-up-error')
   p.voice.start()
+  event('recording')
+  p.voice.submit()
   event('final', 'First')
   p.state.streaming = true
   await nextTick()
@@ -1766,98 +1851,55 @@ test('an empty failed follow-up restores the conversation hold while waiting', a
   p.close()
 })
 
-test('a manual follow-up owns capture until sent, even if the agent finishes mid-edit', async () => {
+test('a manual follow-up queues its words once after the current turn', async () => {
   const p = pane('follow-up')
   p.voice.start()
+  event('recording')
+  p.voice.submit()
   event('final', 'First')
   p.state.streaming = true
   await nextTick()
-  p.voice.mute()
   p.voice.dictateFollowUp()
-  expect(last().op).toBe('listen')
-  expect(last()).not.toHaveProperty('continuous')
-  event('partial', 'Second')
-  p.state.liveText = 'Still working. More'
-  await nextTick()
-  expect(p.voice.caption).toBe('Second')
-  p.voice.edit()
+  expect(last()).toMatchObject({ op: 'listen', manual: true })
+  event('recording')
+  p.voice.submit()
   event('final', 'Second one')
-  p.state.streaming = false
-  p.state.reply = { key: 'first', text: 'First result' }
-  await nextTick()
-  expect(p.voice.caption).toBe('Second one')
-  expect(send.mock.calls).toEqual([['First']])
-  p.voice.updateTranscript('Revised')
-  p.voice.sendDictation()
-  expect(send.mock.calls).toEqual([['First'], ['Revised']])
+  expect(send.mock.calls).toEqual([['First'], ['Second one']])
   expect(p.voice.phase).toBe('thinking')
-  expect(p.voice.muted).toBe(true)
-  p.state.reply = { key: 'second', text: 'Second result' }
-  await nextTick()
-  expect(last()).toMatchObject({ op: 'speak', text: 'Second result', monitor: false })
   p.voice.end()
   p.close()
 })
 
-test('repeat follow-ups queue once each and do not reopen the mic between queued turns', async () => {
+test('repeat follow-ups queue once each', async () => {
   const p = pane('many')
   p.voice.start()
+  event('recording')
+  p.voice.submit()
   event('final', 'First')
   p.state.streaming = true
   await nextTick()
   for (const text of ['Second', 'Third']) {
     p.voice.dictateFollowUp()
+    expect(last()).toMatchObject({ op: 'listen', manual: true })
+    event('recording')
+    p.voice.submit()
     const id = last().id
-    event('partial', text)
     event('final', text)
     event('final', 'duplicate', id)
     expect(p.voice.phase).toBe('thinking')
   }
   expect(send.mock.calls).toEqual([['First'], ['Second'], ['Third']])
-  p.state.queued = true
-  for (const key of ['first', 'second']) {
-    p.state.streaming = false
-    p.state.reply = { key, text: key }
-    await nextTick()
-    expect(p.voice.phase).toBe('thinking')
-    p.state.streaming = true
-    await nextTick()
-  }
-  expect(post.mock.calls.map(([m]) => m.op)).toEqual(['listen', 'listen', 'listen'])
-  p.state.queued = p.state.streaming = false
-  p.state.reply = { key: 'third', text: 'Done' }
-  await nextTick()
-  expect(last()).toMatchObject({ op: 'speak', text: 'Done' })
+  expect(post.mock.calls.filter(([m]) => m.op === 'listen')).toHaveLength(3)
   p.voice.end()
   p.close()
 })
 
-test('hands-free streamed commentary stays output-only until answer playback', async () => {
-  const p = pane('streamed-commentary')
-  try {
-    p.voice.start()
-    event('final', 'Check the result')
-    p.state.streaming = p.state.commentary = true
-    p.state.liveText = 'I will check. '
-    await nextTick()
-    expect(last()).toMatchObject({ op: 'speak', text: 'I will check.' })
-    expect(last()).not.toHaveProperty('monitor')
-    p.voice.mute()
-    p.voice.mute()
-    expect(last().op).toBe('speak')
-    event('interrupt', 'nearby conversation')
-    expect(p.voice.phase).toBe('speaking')
-    event('end')
-    p.state.commentary = false
-    p.state.liveText = 'It passed. '
-    await nextTick()
-    expect(last()).toMatchObject({ op: 'speak', text: 'It passed.', monitor: true })
-  } finally { p.close() }
-})
-
 test('a committed update speaks immediately and hands off to the final without recording between them', async () => {
+  vi.stubGlobal('ciaoVoiceTurns', true)
   const p = pane('slow')
   p.voice.start()
+  event('recording')
+  p.voice.submit()
   event('final', 'Check the calendar')
   p.state.streaming = true
   p.state.update = 'I’m checking the calendar.'
@@ -1872,8 +1914,9 @@ test('a committed update speaks immediately and hands off to the final without r
   p.state.reply = { key: 'answer', text: 'You are free at three.' }
   await nextTick()
   event('end', '', cue)
-  expect(post.mock.calls.map(([m]) => m.op)).toEqual(['listen', 'speak', 'speak'])
-  expect(last()).toMatchObject({ text: p.state.reply.text, monitor: true })
+  expect(post.mock.calls.map(([m]) => m.op)).toEqual(['listen', 'finish', 'speak', 'speak'])
+  expect(last()).toMatchObject({ text: p.state.reply.text })
+  expect(last()).not.toHaveProperty('monitor')
   event('end')
   expect(last().op).toBe('listen')
   p.voice.end()
@@ -1932,11 +1975,13 @@ test('a quiet wait stays silent until the agent writes something, cancelled on l
   vi.useFakeTimers()
   const p = pane('waiting')
   p.voice.start()
+  event('recording')
+  p.voice.submit()
   event('final', 'Long request')
   p.state.streaming = true
   await nextTick()
   vi.advanceTimersByTime(60000)
-  expect(post.mock.calls.map(([message]) => message.op)).toEqual(['listen'])
+  expect(post.mock.calls.map(([message]) => message.op)).toEqual(['listen', 'finish'])
   p.state.update = 'I found three options.'
   await nextTick()
   expect(last().text).toBe(p.state.update)
@@ -1989,49 +2034,19 @@ test('a turn starting and ending during dictation preserves the active draft cap
   p.close()
 })
 
-test('muting while waiting suppresses reply monitoring and automatic capture', async () => {
+test('muting while waiting suppresses automatic capture', async () => {
   const p = pane('muted')
   p.voice.start()
+  event('recording')
+  p.voice.submit()
   event('final', 'Hello')
   p.voice.mute()
   p.state.reply = { key: 'next', text: 'Hello again' }
   await nextTick()
   expect(last().op).toBe('speak')
-  expect(last().monitor).toBe(false)
+  expect(last()).not.toHaveProperty('monitor')
   event('end')
   expect(p.voice.phase).toBe('paused')
-  p.voice.end()
-  p.close()
-})
-
-test('only confirmed interruptions take over a reply, retaining the first words', async () => {
-  const p = pane('duplex')
-  p.voice.start()
-  event('final', 'Explain')
-  p.state.reply = { key: 'r', text: 'A long answer' }
-  await nextTick()
-  expect(last()).toMatchObject({ op: 'speak', monitor: true, output: 'phonon' })
-  const id = last().id
-  window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id, type: 'level', mic: '0.6', output: 0.9 } }))
-  expect(p.voice.levels.mic.at(-1)).toBe(0.6)
-  expect(p.voice.levels.output.at(-1)).toBe(0.9)
-  expect(p.voice.phase).toBe('speaking')
-  p.voice.mute()
-  expect(last()).toEqual({ op: 'monitor', id, enabled: false })
-  event('interrupt', 'Noise')
-  expect(p.voice.phase).toBe('speaking')
-  p.voice.mute()
-  expect(last()).toEqual({ op: 'monitor', id, enabled: true })
-  event('loading', 'Generating…')
-  event('interrupt', 'Actually')
-  event('ready')
-  event('end')
-  expect(p.voice.caption).toBe('Actually')
-  expect(p.voice.phase).toBe('listening')
-  expect(p.voice.levels.output).toHaveLength(0)
-  event('final', 'Actually stop')
-  expect(send.mock.calls).toEqual([['Explain'], ['Actually stop']])
-  expect(p.voice.phase).toBe('thinking')
   p.voice.end()
   p.close()
 })
@@ -2122,25 +2137,23 @@ test('dictation edits only; late recognition cannot send after closing', () => {
   expect(send).not.toHaveBeenCalled()
 })
 
-test('reopens to the new settled reply, resumes once, and End forgets the session', async () => {
+test('a remounted chat pauses the open session, and End forgets it', async () => {
   const p = pane('resume')
   p.voice.start()
   expect(last().op).toBe('listen')
+  event('recording')
+  p.voice.submit()
   event('final', 'Dinner?')
   expect(send).toHaveBeenCalledWith('Dinner?')
   p.close()
   const q = pane('resume')
   q.state.reply = { key: 'new', text: '**Rice** and beans.' }
   await nextTick()
-  expect(last()).toMatchObject({ op: 'speak', text: 'Rice and beans.' })
-  event('end')
-  expect(last().op).toBe('listen')
-  q.state.active = false
-  await nextTick()
-  expect(last().op).toBe('cancel')
-  q.state.active = true
-  await nextTick()
-  expect(last().op).toBe('listen')
+  expect(q.voice.open).toBe(true)
+  expect(q.voice.phase).toBe('paused')
+  expect(post.mock.calls.some(([m]) => m.op === 'speak')).toBe(false)
+  q.voice.submit()
+  expect(last()).toMatchObject({ op: 'listen', manual: true })
   q.voice.end()
   expect(last().op).toBe('end')
   q.close()
@@ -2176,6 +2189,9 @@ test('uncovering a window after the first answer waits for a new gesture before 
 test('progress yields to the current caption on ready or Apple fallback without stopping playback', async () => {
   const p = pane('download')
   p.voice.start()
+  event('recording')
+  p.voice.submit()
+  event('final', 'Ask')
   p.state.reply = { key: 'r', text: '**Hello**' }
   await nextTick()
   event('loading', 'Downloading 25%')
@@ -2445,6 +2461,8 @@ test('a pending approval cancels capture and cannot be answered by speech', asyn
 test('a failed turn cannot reopen the mic without an answer', async () => {
   const p = pane('failed')
   p.voice.start()
+  event('recording')
+  p.voice.submit()
   event('final', 'Hello')
   p.state.streaming = true
   await nextTick()
@@ -2458,6 +2476,8 @@ test('a failed turn cannot reopen the mic without an answer', async () => {
 test('a delayed send can be left without losing its pending bubble or starting recording', () => {
   const p = pane('queued')
   p.voice.start()
+  event('recording')
+  p.voice.submit()
   event('final', 'Hello')
   p.voice.end()
   expect(p.voice.open).toBe(false)
@@ -2482,7 +2502,7 @@ test('a chat armed by Home opens in voice mode once ready, without replaying its
   const p = pane('armed')
   await nextTick()
   expect(p.voice.open).toBe(true)
-  expect(last()).toEqual({ op: 'listen', language: 'auto', id: expect.any(String) })
+  expect(last()).toEqual({ op: 'listen', language: 'auto', manual: true, id: expect.any(String) })
   p.voice.end()
   p.close()
   post.mockClear()

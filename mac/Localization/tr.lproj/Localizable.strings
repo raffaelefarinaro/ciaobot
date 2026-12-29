@@ -28,6 +28,8 @@
 "Another copy of the app changed the saved sign-in list. Restart Ciaobot to reload it before forgetting." = "Uygulamanın başka bir kopyası kayıtlı oturum listesini değiştirdi. Oturumu unutmadan önce listeyi yeniden yüklemek için Ciaobot’u yeniden başlat.";
 "Answer" = "Yanıtla";
 "Any active chats will be interrupted." = "Etkin sohbetler kesilecek.";
+"App lock" = "Uygulama kilidi";
+"App security" = "Uygulama güvenliği";
 "Approve the Q1 planning note" = "1. çeyrek planlama notunu onayla";
 "Approve the launch checklist" = "Lansman listesini onayla";
 "Ask Ciaobot ${message}" = "Ciaobot’a sor: ${message}";
@@ -35,6 +37,7 @@
 "Ask macOS for permission and show a banner when a chat finishes." = "macOS’ten izin iste ve bir sohbet bittiğinde başlık bildirimi göster.";
 "Asking Ciaobot for your projects…" = "Projelerin Ciaobot’tan alınıyor…";
 "Backing up and upgrading Ciaobot…" = "Ciaobot yedekleniyor ve yükseltiliyor…";
+"Biometric sign-in" = "Biyometrik giriş";
 "Book the Lisbon flights" = "Lizbon uçuşlarını ayırt";
 "CC BY-NC 4.0 · Noncommercial use only" = "CC BY-NC 4.0 · Yalnızca ticari olmayan kullanım";
 "Camera viewfinder. Point it at the QR code in Ciaobot Settings." = "Kamera vizörü. Ciaobot Ayarları’ndaki QR koduna doğrult.";
@@ -143,7 +146,6 @@
 "Could not disable Start at Sign In." = "“Oturum açıldığında başlat” kapatılamadı.";
 "Could not download file" = "Dosya indirilemedi";
 "Could not enable Start at Sign In." = "“Oturum açıldığında başlat” açılamadı.";
-"Could not extract microphone audio for voice monitoring." = "Ses izleme için mikrofon sesi alınamadı.";
 "Could not load the server’s interface. Check that the server is still running and try again." = "Sunucunun arayüzü yüklenemedi. Sunucunun hâlâ çalıştığını kontrol edip tekrar dene.";
 "Could not open the chat" = "Sohbet açılamadı";
 "Could not process microphone audio. Check the input device and try again." = "Mikrofon sesi işlenemedi. Giriş aygıtını kontrol edip tekrar dene.";
@@ -171,6 +173,8 @@
 "Dictation requires the Ciaobot app bundle." = "Dikte, Ciaobot uygulama paketini gerektirir.";
 "Dictation stopped before the microphone was ready. Please try again." = "Dikte, mikrofon hazır olmadan durdu. Tekrar dene.";
 "Dictation timed out." = "Dikte zaman aşımına uğradı.";
+"Disable" = "Devre dışı bırak";
+"Disable app lock" = "Uygulama kilidini devre dışı bırak";
 "Dismiss" = "Gizle";
 "Docs" = "Belgeler";
 "Done" = "Bitti";
@@ -189,6 +193,7 @@
 "Drag Ciaobot into the Open at Login list." = "Ciaobot’u “Oturum Açıldığında Aç” listesine sürükle.";
 "Each server keeps its own sign-in. Forgetting a server signs this phone out of it." = "Her sunucunun oturumu ayrıdır. Bir sunucuyu unutursan bu telefondaki oturumu kapanır.";
 "Edit" = "Düzenle";
+"Enable app lock" = "Uygulama kilidini etkinleştir";
 "Enter Address" = "Adresi gir";
 "Enter an address like {https} or {http}." = "Şuna benzer bir adres gir: {https} veya {http}.";
 "Enter only an origin, such as https://example.com:8443. Do not include a path, query, fragment, or credentials. HTTP is allowed only for localhost, 127.0.0.1, or ::1; other hosts require HTTPS." = "Yalnızca https://example.com:8443 gibi bir kaynak adresi gir. Yol, sorgu, parça veya kimlik bilgisi ekleme. HTTP yalnızca localhost, 127.0.0.1 veya ::1 için kullanılabilir; diğer sunucular HTTPS gerektirir.";
@@ -211,6 +216,7 @@
 "Hide the Dock icon while the main window is closed, but keep the Ciaobot menu-bar tray item. Opening the window restores the Dock icon until the window closes." = "Ana pencere kapalıyken Dock simgesini gizler ama Ciaobot’u menü çubuğunda tutar. Pencereyi açınca Dock simgesi, pencere kapanana kadar geri gelir.";
 "How to upgrade to 1.10.0" = "1.10.0 sürümüne nasıl yükseltilir";
 "Image" = "Görsel";
+"Immediately" = "Hemen";
 "In progress" = "Devam ediyor";
 "In review" = "İncelemede";
 "Inbox" = "Gelen kutusu";
@@ -231,6 +237,7 @@
 "Link" = "Bağlantı";
 "Loading activity…" = "Etkinlik yükleniyor…";
 "Loading chats…" = "Sohbetler yükleniyor…";
+"Lock after" = "Kilitleme süresi";
 "Make sure Tailscale is on and the computer is awake." = "Tailscale’in açık ve bilgisayarın uyanık olduğunu kontrol et.";
 "Make sure this phone is on the same network as the computer." = "Telefonun bilgisayarla aynı ağda olduğunu kontrol et.";
 "Manage Servers" = "Sunucuları yönet";
@@ -308,7 +315,7 @@
 "Open Quick Action" = "Hızlı işlemi aç";
 "Open Settings" = "Ayarlar’ı aç";
 "Open a blank chat ready to type." = "Yazmaya hazır boş bir sohbet aç.";
-"Open a blank chat, talk hands-free or dictate a draft." = "Boş bir sohbet aç, eller serbest konuş veya taslak dikte et.";
+"Open a blank chat, start a voice conversation or dictate a draft." = "Boş bir sohbet aç, sesli bir konuşma başlat veya taslak dikte et.";
 "Open app" = "Uygulamayı aç";
 "Open iOS notification settings?" = "iOS bildirim ayarları açılsın mı?";
 "Open in {workspace}" = "Çalışma alanında aç: {workspace}";
@@ -406,8 +413,8 @@
 "Signed out. Open Ciaobot and sign in to this server again." = "Oturum kapalı. Ciaobot’u açıp bu sunucuda yeniden oturum aç.";
 "Signed-in sessions are kept only for https addresses." = "Açık oturumlar yalnızca https adresleri için saklanır.";
 "Start Ciaobot on This Mac" = "Ciaobot’u bu Mac’te başlat";
-"Start a chat, talk hands-free or dictate a draft." = "Sohbet başlat, eller serbest konuş veya taslak dikte et.";
-"Start a hands-free conversation with Ciaobot." = "Ciaobot ile eller serbest bir konuşma başlat.";
+"Start a chat, talk to Ciaobot or dictate a draft." = "Sohbet başlat, Ciaobot ile konuş veya taslak dikte et.";
+"Start a voice conversation with Ciaobot." = "Ciaobot ile sesli bir konuşma başlat.";
 "Start a new Ciaobot chat with a message. The agent runs on your computer." = "Bir mesajla yeni bir Ciaobot sohbeti başlat. Ajan bilgisayarında çalışır.";
 "Start at Login Failed" = "Oturum açıldığında başlat — Başarısız";
 "Start at Login Unavailable" = "Oturum açıldığında başlat — Kullanılamıyor";
@@ -527,6 +534,8 @@
 "Turn off chat notifications?" = "Sohbet bildirimleri kapatılsın mı?";
 "Turn on chat notifications?" = "Sohbet bildirimleri açılsın mı?";
 "Unavailable workspace" = "Çalışma alanı kullanılamıyor";
+"Unlock Ciaobot" = "Ciaobot’un kilidini aç";
+"Unlock Ciaobot with biometrics or your device passcode. The timer starts when you leave the app." = "Ciaobot’un kilidini biyometrik verilerinizle veya cihazınızın parolasıyla açın. Süre, uygulamadan çıktığınızda başlar.";
 "Unread chat" = "Okunmamış sohbet";
 "Unsupported language." = "Desteklenmeyen dil.";
 "Unsupported speech audio format." = "Desteklenmeyen konuşma sesi biçimi.";
@@ -646,3 +655,8 @@
 "{server} answered, but it isn't a Ciaobot server." = "{server} yanıt verdi ama bir Ciaobot sunucusu değil.";
 "{server} has a certificate this phone doesn't trust." = "Bu telefon şu sunucunun sertifikasına güvenmiyor: {server}.";
 "{server} has no project to start a chat in." = "{server} sunucusunda sohbet başlatılacak proje yok.";
+"Sign in to {server}" = "{server} sunucusunda oturum aç";
+"Use {method} for future sign-ins?" = "Sonraki girişlerde {method} kullanılsın mı?";
+"Only on this device for {server}. Your password won’t be saved." = "Yalnızca bu cihazda {server} için. Parolanız kaydedilmez.";
+"Couldn’t enable {method}" = "{method} etkinleştirilemedi";
+"Use your password next time." = "Bir dahaki sefere parolanızı kullanın.";

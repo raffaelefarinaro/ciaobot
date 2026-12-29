@@ -2753,13 +2753,15 @@ async def chat_detail(request: Request) -> Response:
         return JSONResponse({"error": "invalid JSON body"}, status_code=400)
     if not isinstance(body, dict):
         return JSONResponse({"error": "body must be a JSON object"}, status_code=400)
-    if "archive_suggestion_dismissed" in body:
-        if len(body) != 1 or body["archive_suggestion_dismissed"] is not True:
+    if "archive_suggestion_dismissed" in body or "temporary" in body:
+        if (body.keys() - {"archive_suggestion_dismissed", "temporary"}
+                or body.get("archive_suggestion_dismissed") is not True
+                or not isinstance(body.get("temporary", False), bool)):
             return JSONResponse({"error": "expected archive_suggestion_dismissed: true"}, status_code=400)
         chat = pcm.get_chat(chat_id)
         if chat is None:
             return JSONResponse({"error": "not found"}, status_code=404)
-        pcm.dismiss_archive_suggestion(chat)
+        pcm.dismiss_archive_suggestion(chat, temporary=body.get("temporary", False))
         return JSONResponse(chat.to_dict(local=pcm.is_session_local(chat)))
     # A pin write is its own body shape, not another `update_chat` field
     # (#1118). It never falls through to `update_chat`, so `path: ""` cannot be
@@ -3320,6 +3322,12 @@ async def chat_archive(request: Request) -> JSONResponse:
     project_meta = (
         pcm.get_project(chat_meta.project_id) if chat_meta is not None else None
     )
+    from ciao.interaction_learning import archive_request
+
+    attribution = "manual"
+    if expected is not None:
+        attribution = "accepted" if getattr(chat_meta, "archive_suggested_at", "") == expected else "age_review"
+    token = archive_request.set((chat_id, attribution))
     try:
         if expected is not None:
             outcome = await pcm.archive_if_unchanged(chat_meta, expected) if chat_meta else None
@@ -3329,6 +3337,8 @@ async def chat_archive(request: Request) -> JSONResponse:
             outcome = await pcm.archive_chat(chat_id)
     except RecoveryLifecycleConflict as exc:
         return JSONResponse({"error": str(exc)}, status_code=409)
+    finally:
+        archive_request.reset(token)
     if outcome is not None:
         await pcm.run_archive_postprocess(chat_id, outcome, chat_meta, project_meta)
     return JSONResponse({
@@ -3383,6 +3393,33 @@ def _activity_revision(key: str, slot: int, run: list[dict]) -> str:
     return digest.hexdigest()
 
 
+def _intact_run(run: list[dict]) -> list[dict]:
+    """A run that keeps its tool detail, without bytes history never renders.
+
+    The reducer keeps a subagent's own prose out of the transcript, and joins
+    text deltas, so drop the former and send adjacent pieces as one event.
+    """
+    result: list[dict] = []
+    parts: list[str] = []
+    for event in run:
+        kind = event["type"]
+        if kind.startswith(("REASONING_", "TEXT_MESSAGE_")):
+            if event.get("subagentRunId") or (event.get("ciao") or {}).get("parent_tool_use_id"):
+                continue
+            last = result[-1] if result else {}
+            if (kind in {"REASONING_MESSAGE_CONTENT", "TEXT_MESSAGE_CONTENT"} and last.get("type") == kind
+                    and last.get("messageId") == event.get("messageId") and last.get("ciao") == event.get("ciao")):
+                parts.append(event["delta"])
+                continue
+        if len(parts) > 1:
+            result[-1] = {**result[-1], "delta": "".join(parts)}
+        parts = [event["delta"]] if kind in {"REASONING_MESSAGE_CONTENT", "TEXT_MESSAGE_CONTENT"} else []
+        result.append(event)
+    if len(parts) > 1:
+        result[-1] = {**result[-1], "delta": "".join(parts)}
+    return result
+
+
 def _collapsed_run(run: list[dict], key: str, slot: int) -> list[dict]:
     """Keep the reducer's text boundaries, visible cards and terminal facts.
 
@@ -3392,7 +3429,7 @@ def _collapsed_run(run: list[dict], key: str, slot: int) -> list[dict]:
     """
     if (run[0]["type"] != "RUN_STARTED" or not run[0].get("runId")
             or not any(e["type"] in {"RUN_FINISHED", "RUN_ERROR"} for e in run)):
-        return run
+        return _intact_run(run)
     result = [run[0]]
     preserved: set[str] = set()
     skills: set[str] = set()
@@ -3417,7 +3454,7 @@ def _collapsed_run(run: list[dict], key: str, slot: int) -> list[dict]:
         if kind in {"TOOL_CALL_START", "SUBAGENT_STARTED"}:
             parent = event.get("parentSubagentRunId") if kind == "SUBAGENT_STARTED" else child
             if parent and parent not in agents and parent not in workflow_agents:
-                return run
+                return _intact_run(run)
         if kind == "REASONING_MESSAGE_CONTENT":
             if not child and not thinking and event["delta"].strip():
                 result.append({**event, "delta": "…"})

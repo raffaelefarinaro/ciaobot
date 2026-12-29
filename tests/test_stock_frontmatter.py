@@ -102,6 +102,26 @@ def test_capabilities_index_is_small_and_every_named_reference_ships() -> None:
     assert on_disk == named, "every reference file must be named in the index"
 
 
+def test_stock_catalog_and_capability_help_cover_bundled_skills() -> None:
+    skills = {p.parent.name for p in STOCK_SKILLS.glob("*/SKILL.md")}
+    site = (STOCK.parents[1] / "site/builtin.html").read_text(encoding="utf-8")
+    assert set(re.findall(r"stock/skills/([^/]+)/SKILL\.md", site)) == skills
+    root = STOCK_SKILLS / "ciao-capabilities"
+    help_text = "\n".join(p.read_text(encoding="utf-8") for p in (root / "references").glob("*.md"))
+    for name in skills - {root.name}:
+        assert f"`{name}`" in help_text, f"Explain `{name}` in a capability reference"
+
+
+def test_capability_question_topics_are_discoverable() -> None:
+    index = STOCK_SKILLS / "ciao-capabilities/SKILL.md"
+    parts = split_frontmatter(index.read_text(encoding="utf-8"))
+    assert parts is not None
+    description = yaml.safe_load(parts[0])["description"].lower()
+    topics = {"artifacts", "widgets", "voice", "memory", "topics", "handover"}
+    coverage = description.partition("not for performing actions")[0]
+    assert topics <= set(re.findall(r"[a-z]+", coverage))
+
+
 def test_capabilities_references_have_no_spliced_sentences() -> None:
     root = STOCK_SKILLS / "ciao-capabilities"
     for path in [root / "SKILL.md", *sorted((root / "references").glob("*.md"))]:

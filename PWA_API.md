@@ -13,11 +13,15 @@ The route source of truth is `ciao/web/app.py`. This file is kept in sync by `te
 
 - Password protection is always on; nothing turns it off. `PWA_AUTH_TOKEN` in the workspace `.env` is the dashboard password: the first-run wizard asks for it and `POST /api/auth/settings` changes it (the current password is required, except from a browser on the host: loopback TCP peer with no reverse-proxy headers, loopback `Host`, exact same-origin `Origin`/`Referer` - the session is still required; `tailscale serve` callers are not the host). A change re-keys the session signer: every other device is signed out, and only the browser that made the change gets a new cookie. A successful change also ends **every** terminal grant, on every browser, and clears the `ciao_terminal` cookie: the grant is bound to the signed session, and the change re-keys the session behind it, so every browser has to sign in again and ask for a new grant — including the browser that made the change. A refused change (a missing or wrong current password, a too-short new password) ends no grant and clears no terminal cookie. A missing current password is 400 `current_password_required`, a wrong one 403 `wrong_current_password`; neither is 401, which is reserved for a missing session. After 5 wrong current passwords from one client IP within 15 minutes, further changes from that IP are 429 `rate_limited` (even with the right password) until the window passes; a successful change clears the count, a missing current password does not count, and host browsers, which send no current password, are never limited. A forgotten password is read back from `.env`, or bypassed once with a `ciao setup-url` localhost login or the login page's *Sign in on this computer*.
 - `POST /api/auth` accepts `{"token": "<PWA_AUTH_TOKEN>"}` and returns an HttpOnly `ciao_session` cookie.
+- Native biometric re-login requires HTTPS (except direct loopback with a loopback Host), same-origin `Origin`/`Referer` when sent, and a configured engine. Send secrets only in JSON bodies. Responses containing credentials or sessions are `no-store`. The native client gates credential access with biometrics; the server checks possession.
+  - `POST /api/auth/biometric/register` requires the session and `{"token":"<current password>"}` even on the host. Returns `{"credential":"…","revocation":"…"}` once. Keep the first in biometric-protected storage and the second separately accessible for removal. Only hashes and expiry persist. Fixed 90-day lifetime, up to 32 active registrations (409 `device_limit`). Wrong password: 403 `wrong_current_password`, sharing the Settings failure limit. Changing the password in Settings clears every registration.
+  - `POST /api/auth/biometric/login` accepts `{"credential":"…"}` without a session. Returns `{"ok":true}` and the usual signed session cookie, or 401 `invalid_credential` for an unknown, revoked or expired credential. Login and registration share the password login rate limit (10 attempts per IP per minute).
+  - `POST /api/auth/biometric/revoke` accepts only `{"revocation":"…"}` without a session or biometric unlock. Returns `{"ok":true}` even for an unknown or already revoked secret. Disables future login for that registration alone. Existing sessions remain valid. Separate 10 attempts per IP per minute. All three return 429 when throttled and 503 on store failure.
 - `GET /?setup=<token>` is the local first-launch shortcut path. It is accepted only on `localhost`, `127.0.0.1`, or `::1`; when the token matches `.runtime/setup-token`, the server sets the same signed `ciao_session` cookie, deletes the token file, and redirects to `/`.
 - `POST /api/auth/host-sign-in` is loopback-only and needs no session (it is in `_LOOPBACK_ONLY_API`): a browser on the host's login page calls it to mint a fresh setup token, which the engine writes into an owner-only `.runtime/sign-in-*.html` and opens in the host's default browser; that page redirects to `/?setup=<token>`. The response is `{"ok": true}` and never carries the token. The redirect uses a port the engine actually bound. From the Mac app's private HTTPS listener it targets the engine's loopback HTTP origin so the default browser can open it. If that origin is unavailable, the route returns 409 `no_loopback_http` before minting a token. The token file is recreated owner-only on every mint. A request relayed by `tailscale serve` or any local proxy, a signed-in remote browser, a cross-origin page or a rebound host is refused. Errors: 403 `not_on_host`, 409 `setup_required`/`no_desktop`/`no_loopback_http`/`no_workspace`/`open_failed`, 429 `cooldown`.
 - Production cookies are `Secure`, `SameSite=Lax`, and host-only (scoped to the exact host that served them).
 - `POST /api/auth/logout` clears the same host-only cookie, and ends **this browser's** terminal grant: the `ciao_terminal` cookie it presents is revoked, and the cookie is cleared with the shape the unlock gave it (host-only, `Path=/`, HttpOnly, `SameSite=Strict`, `Secure` over HTTPS). Other browsers' terminal grants are untouched even when their login cookies are byte-identical — the login cookie is not a browser identity, so the grant is revoked by the bearer, not by the session. A logout that presents no terminal cookie revokes no grant.
-- All `/api/*` routes except `POST /api/auth`, `GET /api/auth/check`, `GET /api/startup-status`, `GET /api/setup-status`, `POST /api/setup/finish`, `GET /api/setup/list-dirs`, `GET /api/setup/inspect-folder`, and `POST /api/setup/mkdir` require the signed session cookie. All `/ws/*` routes require the signed session cookie.
+- All `/api/*` routes except `POST /api/auth`, `POST /api/auth/biometric/login`, `POST /api/auth/biometric/revoke`, `GET /api/auth/check`, `GET /api/startup-status`, `GET /api/setup-status`, `POST /api/setup/finish`, `GET /api/setup/list-dirs`, `GET /api/setup/inspect-folder`, and `POST /api/setup/mkdir` require the signed session cookie. All `/ws/*` routes require the signed session cookie.
 - Node mode is gone: there is one engine per install and a browser either talks to it directly or not at all. There is no second origin, no local-control capability header, and no session bridge between origins. `docs/REMOTE_BOUNDARY.md` records what replaced the old model.
 - `POST /api/setup/finish` is only accepted in bootstrap mode from localhost with a matching browser origin/referer (off-localhost requests get a 403 pointing at `http://localhost:<port>`). Body: `workspace` (required — the operational folder, `~/Ciaobot` in the wizard), `vault_root` (optional, default `<workspace>/memory-vault`; absolute or `~` paths are honored for an existing notes folder elsewhere), `password` (required — the dashboard password, at least 4 characters; setup always enables protection), plus optional `vault_mode`, `workspace_name`, `push_contact`, `launch_agents_dir`, `app_dir`, and `restart`. The engine keeps the port it serves on (`pwa_port`) and the first workspace gets the default provider; `port`, `python` and `provider` are not read. The guided onboarding that opens after setup chooses the runtime and model. It writes the real workspace config, creates local launch artifacts, and asks the supervisor to restart into the configured workspace. For combined-layout callers, when the chosen folder already contains nested workspace directories (`memory-vault/<name>/` with a `MEMORY.md` inside), those are adopted as the workspace registry and `workspace_name` is ignored. The vault location is selected by the same read-only rule as `inspect-folder`: a nonblank `.env` `CIAO_VAULT_ROOT`, then the registry, then a pending legacy `CIAO_WORKSPACES`, then `vault_root`, then bounded discovery for an existing folder (`docs/DEVELOPMENT.md`, Existing-folder vault selection). When the folder already had Ciaobot data, so its onboarding receipt is `legacy_exempt`, finish reopens the installation journey at `runtime` as a short journey (sidecar marker `.runtime/onboarding-short-journey`; the receipt schema is unchanged); a completed or in-progress receipt is left alone, and CLI setup or engine startup never does this. An ambiguous or unusable location returns HTTP 400 `{"error": ...}` listing the candidates, with nothing written and no restart requested.
 - `GET /api/setup/list-dirs`, `POST /api/setup/mkdir`, and `GET /api/setup/inspect-folder` back the setup wizard. They are only accepted in bootstrap mode from localhost with a matching browser origin/referer (404 outside bootstrap mode, 403 off-localhost). The folder picker (`list-dirs`, `mkdir`) lists directories only and never reads file contents. `inspect-folder?path=<dir>` returns `{mode: "scratch"|"existing", vault_root, existing_workspaces, cloud_sync_warning, macos_access_note}` for combined-layout callers. `cloud_sync_warning` is a sentence when the folder is inside iCloud Drive, Dropbox, Google Drive or OneDrive, or in Desktop/Documents synced by iCloud, otherwise empty. `macos_access_note` is a sentence when the folder is inside ~/Desktop, ~/Documents or ~/Downloads on macOS, otherwise empty. For an existing folder, `vault_root` is the vault that finish would select, and `existing_workspaces` lists the registered workspace names when a registry or legacy configuration exists. An ambiguous folder returns HTTP 400 `{"error": ...}` with the same candidates finish reports.
@@ -46,6 +50,9 @@ tools are not sandboxed and the check is not an enforcement boundary on them.
 | PATCH | `/api/onboarding` | Advance or step back one target with `{"expected_revision": n, "target": {"kind":"installation"}, "step":"runtime"}`. Only progress changes; status is server-controlled. |
 | POST | `/api/onboarding/complete` | Complete a target with `{"expected_revision": n, "target": {"kind":"installation"}}`; its step must already be `finish`. |
 | POST | `/api/auth` | Login with `PWA_AUTH_TOKEN` |
+| POST | `/api/auth/biometric/register` | Enroll with session and fresh password |
+| POST | `/api/auth/biometric/login` | Exchange a native credential for a session |
+| POST | `/api/auth/biometric/revoke` | Disable one registration with its revoke-only secret |
 | POST | `/api/auth/logout` | Clear session cookie and end this browser's terminal grant |
 | GET | `/api/auth/check` | Verify current session |
 | GET, POST | `/api/auth/settings` | Read whether a password is configured and whether this browser is on the host (`on_host`), or change the PWA password (`current_password` required unless on the host) |
@@ -1575,6 +1582,44 @@ curl -sS -b /tmp/ciao.jar -X PATCH \
 
 When adding a new state-changing route (`POST/PATCH/DELETE /api/...`), add an entry here or add the path to `BROWSER_OR_INTERNAL_ROUTES` in `tests/test_pwa_api_docs.py` with a one-line reason. The doc-sync test enforces this.
 
+**Suggested replies**
+
+Chat list and detail responses expose `reply_suggestions` as `null` or
+`{revision:string, items:({reply:string}|{command:string,description:string})[]}`.
+The managed `chat` action `suggest_replies` accepts 1–3 distinct items, each
+`{reply}` (exact, printable, single-line text up to 120 characters) or
+`{command}` (a slash picker name without `/` or arguments). The server resolves
+descriptions in the chat's workspace, project and provider. Commands without a
+printable description of 1–256 characters are unavailable. Suggestions appear
+only after that interactive turn succeeds. Refresh metadata on `chat_streaming_done`.
+
+Send a selection as an ordinary `/ws/chat/{chat_id}` run, with both
+`reply_suggestion_revision` (string) and `reply_suggestion_index` (zero-based
+integer) in `forwardedProps.ciao`. The last user message must contain exactly
+`reply` or `/` followed by `command`, without images or a retry origin.
+The server rechecks command availability and description. A stale, repeated or
+mismatched selection returns `RUN_ERROR`; refresh instead of resending as free
+text. Any accepted new message clears the whole set. Omit both fields for
+ordinary typed messages.
+
+Text-only composer sends can include `interaction_source: "typed" | "edited"`
+in `forwardedProps.ciao`. This is an optional analytics hint, never authority.
+The engine checks picker membership before retaining a slash name. A selection
+is identified by its validated revision and index. Retries, background turns,
+queues and generated messages do not supply spontaneous learning examples.
+
+The managed `chat` action `interaction` accepts `workflow` (current request)
+and/or `situation` (state reached before a possible next reply), each 2–5
+generic lowercase English words joined by hyphens, at most 56 characters.
+The server checks each word against `interaction_learning.CATEGORIES` and
+returns the allowed vocabulary on a validation error.
+Do not include quotes, names, personal facts or identifiers. With `situation`,
+`candidates` may list up to three distinct, currently appropriate picker names
+without slashes. An eligible independent history can stage a single suggestion.
+`annotation_pending` means the category is staged for successful completion;
+`suggestion_pending` means a reply is staged, not that it was selected.
+Missing attributed input returns `recorded:false`. No action runs on prediction.
+
 **Archive review**
 
 Chat list and detail reads include `archive_eligible`, `archive_suggested` and
@@ -1588,7 +1633,9 @@ never retry without the guard.
 
 `PATCH /api/chats/{chat_id}` with only `{"archive_suggestion_dismissed":true}`
 permanently opts that chat out of both reviews and returns its updated metadata.
-This is idempotent. Declining the latest offer in chat or explicitly asking
+This is idempotent. Add `"temporary":true` to hide only the current review
+until the chat's next activity, preserving the permanent preference.
+Declining the latest offer in chat or explicitly asking
 never to be asked again sets the same preference. A temporary request to
 keep the chat open leaves the preference unchanged. A later explicit manual
 archive remains available. If task or schedule ownership cannot be verified,
@@ -1719,7 +1766,9 @@ to receive `{events, revision}` for just that run. The revision binds the
 workspace lifetime, chat generation, slot and run contents. A missing slot
 returns 404; changed content returns 409. Refresh history through the affected
 slot before retrying a stale revision, including older pages when needed.
-Live runs and migrated snapshots are never summarized.
+Live runs and migrated snapshots are never summarized. A live run, or one whose
+subagent was launched by an earlier run, keeps its tool detail but omits the
+subagent's own prose and joins adjacent text deltas.
 
 Replay keeps a completed compaction as `ciao.status` with just the message
 `Compacted context`. Discard earlier context readings at this boundary.
@@ -1867,7 +1916,8 @@ The list envelope is `{"artifacts":[…]}`. Each item includes its folder,
 relative files, current revision, change summary, discussion ID and linked
 schedules. PATCH `title`, `saved` or `project_id` (empty unlinks); pause
 active schedules before relinking. PATCH `{"archived":true}` separately
-to archive the artifact and its discussions. PATCH `{"archived":false}`
+to archive the artifact and its update discussions, clear its Home pin and
+pause linked schedules. PATCH `{"archived":false}`
 to restore, adding `resume_schedules:true` to opt into resumption. Permanent
 DELETE requires an archived artifact with no linked schedules and
 `confirm=<artifact_id>` in the query. Archive is the normal removal flow.

@@ -1,17 +1,16 @@
 // @vitest-environment jsdom
 
 /**
- * Memory · Unsure as a review queue over the lines of Workspace/Unsure.md: the
- * list and the open item in full (desktop) or a swipeable card (phone);
- * Approve ticks, Dismiss removes, Skip moves on, acting moves to the next, and
- * the last action can be undone. Every write goes through /api/memory/unsure,
- * which names the line by a hash of its text.
+ * Memory · Queue · Unsure as inline expandable rows inside the unified queue:
+ * the first waiting row opens in place, one row at a time; Approve ticks,
+ * Dismiss removes, Skip moves on, acting moves to the next, and the last
+ * action can be undone. Every write goes through /api/memory/unsure, which
+ * names the line by a hash of its text.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Mock } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { flushPromises, mount } from '@vue/test-utils'
-import { nextTick } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import MemoryUnsurePanel from '../MemoryUnsurePanel.vue'
 import { api } from '../../lib/api'
@@ -21,7 +20,9 @@ import { useFileViewerStore } from '../../stores/fileViewer'
 import type { UnsureItem, UnsureList } from '../../lib/unsureList'
 
 const startFileDiscussion = vi.hoisted(() => vi.fn())
-vi.mock('../../lib/fileDiscussion', () => ({ startFileDiscussion }))
+vi.mock('../../lib/fileDiscussion', async importOriginal => ({
+  ...await importOriginal<typeof import('../../lib/fileDiscussion')>(), startFileDiscussion,
+}))
 vi.mock('../../lib/api', () => ({
   api: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), del: vi.fn() },
 }))
@@ -44,14 +45,14 @@ function listOf(items: UnsureItem[]): UnsureList {
   return { workspace: 'work', discussion_token: 'revision', path: PATH, found: true, items, counts: { waiting: items.length - ticked, ticked } }
 }
 
-function answer(list: UnsureList | Error) {
+function answer(list: UnsureList | Error, questions: unknown[] = [], extra: Record<string, unknown> = {}) {
   apiGet.mockImplementation(async (url: string) => {
     if (url.startsWith('/api/memory/unsure')) {
       if (list instanceof Error) throw list
       return list
     }
     if (url.startsWith('/api/memory/managed-queue')) {
-      return { workspace: new URL(url, 'https://ciaobot.local').searchParams.get('workspace'), questions: [] }
+      return { workspace: new URL(url, 'https://ciaobot.local').searchParams.get('workspace'), questions, ...extra }
     }
     if (url.startsWith('/api/care-report')) {
       return { status: 'ok', workspace: 'work', steps: [], needs_you: [], counts: { total: 0, done: 0, blocked: 0, open: 0 }, schedule: { id: 'system-memory-curation@work', enabled: true, last_status: '', last_run_at: '' }, running: null }
@@ -62,9 +63,9 @@ function answer(list: UnsureList | Error) {
 
 const mounted: { unmount: () => void }[] = []
 
-async function mountPanel() {
+async function mountPanel(props: Record<string, unknown> = {}, slots: Record<string, string> = {}) {
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/:any(.*)*', component: { template: '<div />' } }] })
-  const wrapper = mount(MemoryUnsurePanel, { attachTo: document.body, global: { plugins: [router] } })
+  const wrapper = mount(MemoryUnsurePanel, { attachTo: document.body, props, slots, global: { plugins: [router] } })
   mounted.push(wrapper)
   await flushPromises()
   return wrapper
@@ -75,6 +76,17 @@ function button(wrapper: Awaited<ReturnType<typeof mountPanel>>, name: string) {
   if (!found) throw new Error(`no button ${name}`)
   return found
 }
+
+function press(key: string, init: KeyboardEventInit = {}, target: EventTarget = document.body): KeyboardEvent {
+  const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init })
+  target.dispatchEvent(event)
+  return event
+}
+
+const titles = (wrapper: Awaited<ReturnType<typeof mountPanel>>) => wrapper.findAll('.rq-row-title').map(t => t.text())
+const detailTitle = (wrapper: Awaited<ReturnType<typeof mountPanel>>) => wrapper.get('#mu-detail-title').text()
+const live = () => document.querySelector('[data-unsure-live]')?.textContent ?? ''
+const lastSummary = (wrapper: Awaited<ReturnType<typeof mountPanel>>) => wrapper.emitted('summary')?.at(-1)?.[0]
 
 describe('MemoryUnsurePanel', () => {
   beforeEach(() => {
@@ -97,9 +109,25 @@ describe('MemoryUnsurePanel', () => {
     vi.restoreAllMocks()
   })
 
-  const titles = (wrapper: Awaited<ReturnType<typeof mountPanel>>) => wrapper.findAll('.rq-row-title').map(t => t.text())
-  const detailTitle = (wrapper: Awaited<ReturnType<typeof mountPanel>>) => wrapper.get('#mu-detail-title').text()
-  const live = () => document.querySelector('[data-unsure-live]')?.textContent ?? ''
+  it('sends the answered question reference once, without copying its answer or granting approval', async () => {
+    const store = useProjectStore()
+    store.workspaceRegistryStatus = 'ready'
+    vi.spyOn(store, 'generalProject').mockReturnValue({ project_id: 'general' } as NonNullable<ReturnType<typeof store.generalProject>>)
+    vi.spyOn(store, 'createChat').mockResolvedValue({ chat_id: 'answer-chat', project_id: 'general' } as import('../../lib/types').ChatInfo)
+    vi.spyOn(store, 'switchChat').mockImplementation(async id => { store.activeChatId = id })
+    const send = vi.spyOn(store, 'sendMessage').mockReturnValue(true)
+    answer(listOf([]), [{
+      id: 'q-example', revision: 2, status: 'answered', question: 'Which one?', choices: [], sources: [],
+      answer: { choice: '', comment: 'private answer' },
+    }])
+    const wrapper = await mountPanel({ questionId: 'q-example' })
+    await button(wrapper, 'Discuss answer in chat').trigger('click')
+    await flushPromises()
+    expect(send).toHaveBeenCalledExactlyOnceWith('answer-chat', expect.stringContaining('q-example'), expect.anything())
+    expect(send.mock.calls[0][1]).not.toContain('private answer')
+    expect(send.mock.calls[0][1]).toContain('Do not save anything until I explicitly approve')
+  })
+
   it('offers discussion, not approval, for an incomplete legacy question', async () => {
     answer(listOf([item('a', { proposal: '', destination: '', destination_ok: false })]))
     const wrapper = await mountPanel()
@@ -117,15 +145,21 @@ describe('MemoryUnsurePanel', () => {
     expect(wrapper.text()).toContain('Previously checked')
     const toggle = wrapper.get('button.mu-group-title')
     expect(toggle.attributes('aria-expanded')).toBe('false')
-    expect(wrapper.find('.rq-detail').exists()).toBe(false)
+    expect(wrapper.find('.mq-detail').exists()).toBe(false)
     await toggle.trigger('click')
+    const checked = wrapper.get('[data-unsure-row]')
+    expect(checked.attributes('aria-expanded')).toBe('false')
+    await checked.trigger('click')
+    expect(wrapper.emitted('history')).toHaveLength(1)
+    expect(wrapper.emitted('activate')).toBeUndefined()
     expect(detailTitle(wrapper)).toBe('Item a?')
     expect(wrapper.find('textarea').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('Needs an answer')
     expect(wrapper.text()).not.toContain('saved by the next Workspace care run')
     expect(wrapper.findAll('button').some(b => b.text() === 'Apply now')).toBe(false)
-    await toggle.trigger('click')
-    expect(wrapper.find('.rq-detail').exists()).toBe(false)
+    await checked.trigger('click')
+    expect(wrapper.emitted('collapse')).toHaveLength(1)
+    expect(wrapper.find('.mq-detail').exists()).toBe(false)
   })
 
   it('shows a linked leading note as a source without losing the question or selection', async () => {
@@ -141,36 +175,29 @@ describe('MemoryUnsurePanel', () => {
     expect(open).toHaveBeenCalledWith('memory-vault/work/People/Mo.md')
     expect(detailTitle(wrapper)).toBe('Which job is current?')
   })
-  function press(key: string, init: KeyboardEventInit = {}, target: EventTarget = document.body): KeyboardEvent {
-    const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init })
-    target.dispatchEvent(event)
-    return event
-  }
 
-  it('shows a skeleton until the first read answers', async () => {
+  it('shows a skeleton until the first read answers and reports a pending summary', async () => {
     apiGet.mockImplementation(() => new Promise(() => {}))
     const wrapper = await mountPanel()
     expect(wrapper.find('.rq-skeleton').exists()).toBe(true)
     expect(wrapper.get('.mu').attributes('aria-busy')).toBe('true')
+    expect(wrapper.emitted('summary')?.at(-1)).toEqual([{ count: 0, ready: false, partial: false }])
   })
 
-  it('counts one thing as waiting: the unticked lines, the same number the sidebar badge shows', async () => {
-    // A category line (settled in a chat) and a malformed line are still the person's to decide; ticked lines are not.
+  it('counts only unticked lines and open standalone questions, not checked items', async () => {
     answer(listOf([
       item('a'), item('b', { kind: 'category' }), item('c', { malformed: true }),
       item('d', { checked: true }), item('e', { checked: true, kind: 'rule' }),
     ]))
     const wrapper = await mountPanel()
     const { useUnsureStore } = await import('../../stores/unsure')
-    const waiting = useUnsureStore().list!.counts.waiting
-    expect(waiting).toBe(3)
-    // The header's total is that number (it opens on "1 of 3"); the approved group is its own, uncounted.
-    expect(wrapper.get('[data-unsure-count]').text()).toBe(`1 of ${waiting}`)
-    expect(wrapper.findAll('[data-unsure-row]:not(.mu-row--approved)')).toHaveLength(waiting)
+    expect(useUnsureStore().list!.counts.waiting).toBe(3)
+    expect(wrapper.findAll('[data-unsure-row]:not(.mu-row--approved)')).toHaveLength(3)
     expect(wrapper.get('.mu-group-title').text()).toBe('Previously checked 2')
+    expect(lastSummary(wrapper)).toEqual({ count: 3, ready: true, partial: false })
   })
 
-  it('lists the waiting items with their reason and chats, and opens the first one in full', async () => {
+  it('lists the waiting items with their reason and chats, and opens the first one inline', async () => {
     const full = item('a', {
       title: 'Should I remember that Mo now works at Acme?',
       text: 'Should I remember that Mo now works at Acme? He said so. "Mo works at Acme."',
@@ -180,13 +207,15 @@ describe('MemoryUnsurePanel', () => {
     const wrapper = await mountPanel()
     const rows = wrapper.findAll('[data-unsure-row]')
     expect(rows).toHaveLength(2)
-    expect(rows[0].get('.rq-kind').text()).toBe('fact')
-    expect(rows[1].get('.rq-kind').text()).toBe('pattern')
-    expect(rows[0].get('.rq-row-sub').text()).toBe('Unsure because the Mo note says otherwise · chat-0123abcd')
-    expect(rows[0].attributes('aria-selected')).toBe('true')
-    expect(rows[0].attributes('tabindex')).toBe('0')
-    expect(rows[1].attributes('tabindex')).toBe('-1')
-    expect(wrapper.get('[data-unsure-count]').text()).toBe('1 of 2')
+    expect(rows[0].get('.rq-kind').text()).toBe('Unsure')
+    expect(rows[1].get('.rq-kind').text()).toBe('Unsure')
+    expect(rows[0].get('.rq-row-sub').text()).toContain('from 1 chat')
+    expect(rows[0].text()).not.toContain('the Mo note says otherwise')
+    expect(rows[0].attributes('aria-expanded')).toBe('true')
+    expect(rows[1].attributes('aria-expanded')).toBe('false')
+    expect(wrapper.findAll('article > button.rq-row')).toHaveLength(2)
+    expect(wrapper.findAll('.mq-detail')).toHaveLength(1)
+    expect(wrapper.find('.rq-list-head, #mu-title, .rq-deck, .rq-queue').exists()).toBe(false)
     expect(wrapper.get('.mu-group-title').text()).toBe('Previously checked 1')
 
     // The detail: the whole title, the words after it, why, where from, and what approving saves where.
@@ -220,12 +249,54 @@ describe('MemoryUnsurePanel', () => {
     expect(wrapper.get('.mud-effect-how').text()).toContain('does not specify a complete change')
   })
 
-  it('a click on a row opens that item', async () => {
+  it('opens one row at a time, emits activate and collapse, and keeps selection while inactive', async () => {
     answer(listOf([item('a'), item('b')]))
     const wrapper = await mountPanel()
-    await wrapper.findAll('[data-unsure-row]')[1].trigger('click')
+    const rows = () => wrapper.findAll('[data-unsure-row]')
+    await rows()[1].trigger('click')
     expect(detailTitle(wrapper)).toBe('Item b?')
-    expect(wrapper.get('[data-unsure-count]').text()).toBe('2 of 2')
+    expect(rows()[0].attributes('aria-expanded')).toBe('false')
+    expect(rows()[1].attributes('aria-expanded')).toBe('true')
+    expect(wrapper.findAll('.mq-detail')).toHaveLength(1)
+    expect(wrapper.emitted('activate')).toHaveLength(1)
+    await rows()[1].trigger('click')
+    expect(wrapper.emitted('collapse')).toHaveLength(1)
+    expect(wrapper.find('.mq-detail').exists()).toBe(false)
+  })
+
+  it('keeps rows collapsed and ignores shortcuts when another source owns expansion', async () => {
+    answer(listOf([item('a'), item('b')]))
+    const wrapper = await mountPanel({ active: false })
+    const rows = () => wrapper.findAll('[data-unsure-row]')
+    expect(rows()[0].attributes('aria-expanded')).toBe('false')
+    expect(rows()[1].attributes('aria-expanded')).toBe('false')
+    expect(wrapper.find('.mq-detail').exists()).toBe(false)
+    press('a'); press('d'); press('s')
+    await flushPromises()
+    expect(apiPost).not.toHaveBeenCalled()
+    expect(startFileDiscussion).not.toHaveBeenCalled()
+    expect(wrapper.emitted('activate')).toBeUndefined()
+    await rows()[1].trigger('click')
+    expect(wrapper.emitted('activate')).toHaveLength(1)
+    expect(wrapper.find('.mq-detail').exists()).toBe(false)
+    await wrapper.setProps({ active: true })
+    await flushPromises()
+    expect(rows()[1].attributes('aria-expanded')).toBe('true')
+    expect(detailTitle(wrapper)).toBe('Item b?')
+  })
+
+  it('selects and activates the first item through the exposed first() helper', async () => {
+    answer(listOf([item('a'), item('b')]))
+    const wrapper = await mountPanel()
+    const rows = () => wrapper.findAll('[data-unsure-row]')
+    await rows()[1].trigger('click')
+    expect(detailTitle(wrapper)).toBe('Item b?')
+    const first = (wrapper.vm as unknown as { first: () => boolean }).first
+    expect(first()).toBe(true)
+    await flushPromises()
+    expect(detailTitle(wrapper)).toBe('Item a?')
+    expect(rows()[0].attributes('aria-expanded')).toBe('true')
+    expect(wrapper.emitted('activate')).toHaveLength(2)
   })
 
   it('Approve ticks the line, moves to the next item, says so, and Undo unticks it', async () => {
@@ -270,14 +341,13 @@ describe('MemoryUnsurePanel', () => {
     expect(live()).toContain('“Item b?” is back on the list.')
   })
 
-  it('A approves, S skips without writing, and the arrows move', async () => {
+  it('A approves, S skips without writing, the arrows move, and skipping the last item emits advance', async () => {
     const [a, b, c] = [item('a'), item('b'), item('c')]
     answer(listOf([a, b, c]))
     const wrapper = await mountPanel()
-    // Arrows aimed at the page are left to it (it scrolls); they move only inside the list.
     expect(press('ArrowDown').defaultPrevented).toBe(false)
     expect(detailTitle(wrapper)).toBe('Item a?')
-    const row = () => document.querySelector<HTMLElement>('[data-unsure-row][aria-selected="true"]')!
+    const row = () => document.querySelector<HTMLElement>('[data-unsure-row][aria-expanded="true"]')!
     row().focus()
     press('ArrowDown', {}, row())
     await flushPromises()
@@ -295,13 +365,18 @@ describe('MemoryUnsurePanel', () => {
     await flushPromises()
     expect(apiPost).toHaveBeenCalledWith('/api/memory/unsure', { workspace: 'work', op: 'tick', id: b.id })
     expect(detailTitle(wrapper)).toBe('Item c?')
+
+    // Skip the last item: tell the parent to advance to the next source.
+    press('s')
+    await flushPromises()
+    expect(wrapper.emitted('advance')).toHaveLength(1)
+    expect(detailTitle(wrapper)).toBe('Item c?')
   })
 
-  it('an item whose destination the engine refuses says so and cannot be approved by click, key or swipe', async () => {
+  it('an item whose destination the engine refuses says so and cannot be approved by click or key', async () => {
     const hostile = item('h', { proposal: 'x', destination: '../../.ssh/authorized_keys', destination_ok: false })
     answer(listOf([hostile, item('b')]))
     const wrapper = await mountPanel()
-    // What the page shows for the hostile value: a warning, never a "Saved to" link.
     expect(wrapper.get('.mud-effect-blocked').text()).toBe('Not allowed as a destination: ../../.ssh/authorized_keys')
     expect(wrapper.text()).not.toContain('Saved to')
     expect(wrapper.find('.mud-effect-where button').exists()).toBe(false)
@@ -315,9 +390,11 @@ describe('MemoryUnsurePanel', () => {
     expect(detailTitle(wrapper)).toBe('Item h?')
   })
 
-  it('the keys do nothing in a text field, with a modifier, mid-composition or under a dialog', async () => {
+  it('the keys do nothing in a text field, with a modifier, mid-composition, under a dialog or in a slotted source', async () => {
     answer(listOf([item('a'), item('b')]))
-    const wrapper = await mountPanel()
+    const wrapper = await mountPanel({}, {
+      default: '<div class="msk"><button id="slot-skill">Proposal</button></div><div class="managed-queue"><button id="slot-managed">Managed</button></div>',
+    })
     const field = document.createElement('input')
     document.body.appendChild(field)
     field.focus()
@@ -326,6 +403,8 @@ describe('MemoryUnsurePanel', () => {
     expect(press('d', { metaKey: true }).defaultPrevented).toBe(false)
     expect(press('d', { shiftKey: true }).defaultPrevented).toBe(false)
     expect(press('a', { isComposing: true }).defaultPrevented).toBe(false)
+    expect(press('d', {}, wrapper.get('#slot-skill').element).defaultPrevented).toBe(false)
+    expect(press('d', {}, wrapper.get('#slot-managed').element).defaultPrevented).toBe(false)
     const dialog = document.createElement('div')
     dialog.setAttribute('aria-modal', 'true')
     document.body.appendChild(dialog)
@@ -336,7 +415,37 @@ describe('MemoryUnsurePanel', () => {
     expect(detailTitle(wrapper)).toBe('Item a?')
   })
 
-  it('arrows on a focused row move focus with the selection', async () => {
+  it('mounts the default slot unconditionally across loading, error and empty, immediately before history', async () => {
+    const slot = { default: '<div class="slot-other" data-slot-other>Other source</div>' }
+    apiGet.mockImplementation(() => new Promise(() => {}))
+    const loading = await mountPanel({}, slot)
+    expect(loading.find('[data-slot-other]').exists()).toBe(true)
+    expect(loading.find('.rq-skeleton').exists()).toBe(true)
+    loading.unmount()
+
+    setActivePinia(createPinia())
+    useProjectStore().activeWorkspace = 'work'
+    answer(new Error('HTTP 500'))
+    const failed = await mountPanel({}, slot)
+    expect(failed.find('[data-slot-other]').exists()).toBe(true)
+    expect(failed.get('[role="alert"]').text()).toContain('Could not read the list. HTTP 500')
+    failed.unmount()
+
+    setActivePinia(createPinia())
+    useProjectStore().activeWorkspace = 'work'
+    answer(listOf([item('a')]))
+    const withRows = await mountPanel({}, slot)
+    expect(withRows.find('[data-slot-other]').exists()).toBe(true)
+    expect(withRows.get('.mu > .slot-other').element.nextElementSibling?.matches('.mu-history')).toBe(true)
+    const children = [...withRows.get('.mu').element.children]
+    const slotAt = children.findIndex(el => el.matches('.slot-other'))
+    const lastRowAt = children.map(el => el.matches('article')).lastIndexOf(true)
+    const historyAt = children.findIndex(el => el.matches('.mu-history'))
+    expect(slotAt).toBeGreaterThan(lastRowAt)
+    expect(historyAt).toBe(slotAt + 1)
+  })
+
+  it('arrows on a focused row move focus with the expansion', async () => {
     answer(listOf([item('a'), item('b'), item('c')]))
     const wrapper = await mountPanel()
     const rows = () => wrapper.findAll<HTMLElement>('[data-unsure-row]')
@@ -344,13 +453,24 @@ describe('MemoryUnsurePanel', () => {
     await rows()[0].trigger('keydown', { key: 'ArrowDown' })
     await flushPromises()
     expect(document.activeElement).toBe(rows()[1].element)
-    expect(rows()[1].attributes('aria-selected')).toBe('true')
+    expect(rows()[1].attributes('aria-expanded')).toBe('true')
     await rows()[1].trigger('keydown', { key: 'ArrowUp' })
     await flushPromises()
     expect(document.activeElement).toBe(rows()[0].element)
   })
 
-  it('after acting from a row, focus lands on the row that took its place, then on the empty line', async () => {
+  it('a key on a focused row other than the open one never acts behind focus', async () => {
+    answer(listOf([item('a'), item('b')]))
+    const wrapper = await mountPanel()
+    const rows = () => wrapper.findAll<HTMLElement>('[data-unsure-row]')
+    rows()[1].element.focus()
+    press('d', {}, rows()[1].element)
+    await flushPromises()
+    expect(apiPost).not.toHaveBeenCalled()
+    expect(detailTitle(wrapper)).toBe('Item a?')
+  })
+
+  it('after acting from a row focus lands on the row that took its place, then the history control', async () => {
     const [a, b] = [item('a'), item('b')]
     answer(listOf([a, b]))
     const wrapper = await mountPanel()
@@ -358,16 +478,16 @@ describe('MemoryUnsurePanel', () => {
     apiPost.mockResolvedValueOnce(listOf([b]))
     press('d', {}, document.activeElement as HTMLElement)
     await flushPromises()
-    expect((document.activeElement as HTMLElement).matches('[data-unsure-row]')).toBe(true)
+    expect((document.activeElement as HTMLElement).matches('[data-unsure-row][aria-expanded="true"]')).toBe(true)
     expect(document.activeElement?.textContent).toContain('Item b?')
 
-    // A button that is still there keeps focus.
-    const dismiss = button(wrapper, 'Dismiss: Item b?')
-    apiPost.mockResolvedValueOnce(listOf([]))
-    ;(dismiss.element as HTMLElement).focus()
-    await dismiss.trigger('click')
+    const approve = button(wrapper, 'Approve: Item b?')
+    apiPost.mockResolvedValueOnce(listOf([{ ...b, checked: true }]))
+    ;(approve.element as HTMLElement).focus()
+    await approve.trigger('click')
     await flushPromises()
-    expect(document.activeElement?.textContent).toContain('Nothing is waiting.')
+    expect(document.activeElement).toBe(wrapper.get('#mu-approved-title').element)
+    expect(wrapper.get('#mu-approved-title').attributes('aria-expanded')).toBe('false')
   })
 
   it('a category, repository or rule item opens a chat to approve, from the button or the key', async () => {
@@ -382,7 +502,7 @@ describe('MemoryUnsurePanel', () => {
     expect(apiPost).not.toHaveBeenCalled()
   })
 
-  it('Discuss opens a draft with the finding, source and optional context', async () => {
+  it('Discuss sends the finding, source and optional context', async () => {
     answer(listOf([item('a', { proposal: '', destination: '', destination_ok: false })]))
     const wrapper = await mountPanel()
     await wrapper.get('textarea').setValue('The team confirmed the newer brief is current.')
@@ -390,6 +510,7 @@ describe('MemoryUnsurePanel', () => {
     expect(apiPost).not.toHaveBeenCalled()
     const [, options] = startFileDiscussion.mock.calls[0]
     expect(options.path).toBe(PATH)
+    expect(options.sendNow).toBe(true)
     expect(options.seed).toContain('Item a? More detail. — unsure because only one chat says it; source: chat-0123abcd')
     expect(options.seed).toContain('My context:\nThe team confirmed the newer brief is current.')
   })
@@ -428,6 +549,9 @@ describe('MemoryUnsurePanel', () => {
     answer(listOf([done]))
     const wrapper = await mountPanel()
     await wrapper.get('.mu-group-title').trigger('click')
+    const checked = wrapper.get('[data-unsure-row]')
+    await checked.trigger('click')
+    expect(wrapper.emitted('history')).toHaveLength(1)
     expect(wrapper.get('.rq-detail-actions').text()).toContain('Approved: saved by the next Workspace care run.')
     const care = useCareReportStore()
     const run = vi.spyOn(care, 'runAgain').mockResolvedValue({ ok: true, message: 'Care started.' })
@@ -464,6 +588,18 @@ describe('MemoryUnsurePanel', () => {
     expect(again.findAll('[data-unsure-row]')).toHaveLength(3)
   })
 
+  it('refreshes visible questions even while another source owns expansion', async () => {
+    answer(listOf([item('a')]))
+    const wrapper = await mountPanel({ active: false })
+    const before = apiGet.mock.calls.filter(([url]) => String(url).startsWith('/api/memory/managed-queue')).length
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' })
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+    const after = apiGet.mock.calls.filter(([url]) => String(url).startsWith('/api/memory/managed-queue')).length
+    expect(after).toBeGreaterThan(before)
+    expect(wrapper.emitted('activate')).toBeUndefined()
+  })
+
   it('keeps the last items visible and warns when a refresh fails', async () => {
     answer(listOf([item('a')]))
     const wrapper = await mountPanel()
@@ -475,10 +611,13 @@ describe('MemoryUnsurePanel', () => {
     expect(wrapper.text()).toContain('the displayed items may be out of date')
   })
 
-  it('says so when nothing is waiting, and offers a retry when the read fails', async () => {
+  it('renders no empty state of its own, reports an empty summary, and offers a retry when the read fails', async () => {
     answer(listOf([]))
     const empty = await mountPanel()
-    expect(empty.text()).toContain('Nothing is waiting. Care adds a line here only when it is not sure enough to write something down.')
+    expect(empty.find('.rq-state').exists()).toBe(false)
+    expect(empty.text()).not.toContain('Nothing is waiting.')
+    expect(empty.findAll('[data-unsure-row]')).toHaveLength(0)
+    expect(lastSummary(empty)).toEqual({ count: 0, ready: true, partial: false })
     empty.unmount()
 
     setActivePinia(createPinia())
@@ -486,6 +625,7 @@ describe('MemoryUnsurePanel', () => {
     answer(new Error('HTTP 500'))
     const failed = await mountPanel()
     expect(failed.get('[role="alert"]').text()).toContain('Could not read the list. HTTP 500')
+    expect(lastSummary(failed)).toEqual({ count: 0, ready: true, partial: true })
     answer(listOf([item('a')]))
     await button(failed, 'Try again').trigger('click')
     await flushPromises()
@@ -495,7 +635,7 @@ describe('MemoryUnsurePanel', () => {
   it('keeps a malformed line visible: it can be dismissed or discussed, and Approve opens a chat', async () => {
     answer(listOf([item('m', { malformed: true, kind: '', title: 'a plain bullet', raw: '- a plain bullet' })]))
     const wrapper = await mountPanel()
-    expect(wrapper.get('.rq-kind').text()).toBe('conflict')
+    expect(wrapper.get('.rq-kind').text()).toBe('Unsure')
     await button(wrapper, 'Discuss: a plain bullet').trigger('click')
     expect(startFileDiscussion).toHaveBeenCalled()
     expect(apiPost).not.toHaveBeenCalled()
@@ -554,7 +694,51 @@ describe('MemoryUnsurePanel', () => {
     expect(apiPost).not.toHaveBeenCalled()
   })
 
-  it('labels a durable conflict Discuss and opens a draft without ticking it', async () => {
+  it('keeps the exact row when two identical bullets differ by id and section', async () => {
+    const raw = '- [ ] Same bullet — unsure because two sources disagree; 2026-11-20'
+    const first = item('a', { title: 'Same bullet', text: 'Same bullet', raw, section: 'People' })
+    const second = item('b', { title: 'Same bullet', text: 'Same bullet', raw, section: 'Projects' })
+    answer(listOf([first, second]))
+    const wrapper = await mountPanel()
+    const rows = wrapper.findAll('[data-unsure-row]')
+    await rows[1].trigger('click')
+    expect(rows[1].attributes('aria-expanded')).toBe('true')
+    expect(rows[0].attributes('aria-expanded')).toBe('false')
+    expect(wrapper.findAll('article')[1].find('.mq-detail').exists()).toBe(true)
+    expect(wrapper.findAll('article')[0].find('.mq-detail').exists()).toBe(false)
+    apiPost.mockResolvedValueOnce(listOf([first]))
+    press('d')
+    await flushPromises()
+    expect(apiPost).toHaveBeenCalledWith('/api/memory/unsure', { workspace: 'work', op: 'remove', id: second.id })
+  })
+
+  it('opens history and the exact checked item for a discussion link after loading', async () => {
+    const linked = item('m', {
+      checked: true, title: 'The checked linked finding', text: 'The checked linked finding',
+      raw: '- [x] The checked linked finding — unsure because only one chat says it; source: chat-0123abcd; 2026-11-20',
+      discussion_chat_id: 'chat-linked',
+    })
+    const pending: ((value: UnsureList) => void)[] = []
+    apiGet.mockImplementation((url: string) => {
+      if (url.startsWith('/api/memory/unsure')) return new Promise(resolve => { pending.push(resolve) })
+      if (url.startsWith('/api/memory/managed-queue')) return Promise.resolve({ workspace: 'work', questions: [] })
+      if (url.startsWith('/api/care-report')) return Promise.resolve({ status: 'ok', workspace: 'work', steps: [], needs_you: [], counts: { total: 0, done: 0, blocked: 0, open: 0 }, schedule: null, running: null })
+      return Promise.resolve({})
+    })
+    const wrapper = await mountPanel({ discussionChatId: 'chat-linked', discussionWorkspace: 'work' })
+    expect(wrapper.find('.rq-skeleton').exists()).toBe(true)
+    for (const resolve of pending) resolve(listOf([item('a'), linked]))
+    await flushPromises()
+    expect(wrapper.get('#mu-approved-title').attributes('aria-expanded')).toBe('true')
+    const rows = wrapper.findAll('[data-unsure-row]')
+    expect(rows).toHaveLength(2)
+    expect(rows[0].attributes('aria-expanded')).toBe('false')
+    const checkedRow = rows.find(row => row.classes().includes('mu-row--approved'))!
+    expect(checkedRow.attributes('aria-expanded')).toBe('true')
+    expect(detailTitle(wrapper)).toBe('The checked linked finding')
+  })
+
+  it('labels a durable conflict Discuss and starts a chat without ticking it', async () => {
     const title = 'Which release rule applies?'
     answer(listOf([item('m', { malformed: true, kind: '', title, raw: `- Discuss: ${title}` })]))
     const wrapper = await mountPanel()
@@ -563,142 +747,5 @@ describe('MemoryUnsurePanel', () => {
     await button(wrapper, `Discuss: ${title}`).trigger('click')
     expect(startFileDiscussion).toHaveBeenCalled()
     expect(apiPost).not.toHaveBeenCalled()
-  })
-
-  describe('on a phone-narrow pane', () => {
-    beforeEach(() => {
-      // The pane measures 390px wide: the page draws the card deck.
-      vi.stubGlobal('ResizeObserver', class {
-        constructor(private readonly callback: ResizeObserverCallback) {}
-        observe(): void { this.callback([{ contentRect: { width: 390 } } as ResizeObserverEntry], this as unknown as ResizeObserver) }
-        disconnect(): void {}
-        unobserve(): void {}
-      })
-    })
-
-    const card = (wrapper: Awaited<ReturnType<typeof mountPanel>>) => wrapper.get('[data-review-card]')
-    /** jsdom has no PointerEvent: a MouseEvent of the pointer type, carrying a touch pointer's fields. */
-    async function pointer(el: Element, type: string, x: number, y: number, id = 7): Promise<void> {
-      const event = new MouseEvent(type, { clientX: x, clientY: y, bubbles: true, cancelable: true })
-      Object.defineProperties(event, { isPrimary: { value: true }, pointerId: { value: id }, pointerType: { value: 'touch' } })
-      el.dispatchEvent(event)
-      await nextTick()
-    }
-    async function drag(wrapper: Awaited<ReturnType<typeof mountPanel>>, dx: number, dy = 0): Promise<void> {
-      const el = card(wrapper).element
-      await pointer(el, 'pointerdown', 100, 100)
-      await pointer(el, 'pointermove', 100 + dx / 2, 100 + dy / 2)
-      await pointer(el, 'pointermove', 100 + dx, 100 + dy)
-      await pointer(el, 'pointerup', 100 + dx, 100 + dy)
-    }
-
-    it('shows one card with its place, the swipe hints and the two buttons', async () => {
-      answer(listOf([item('a'), item('b'), item('c')]))
-      const wrapper = await mountPanel()
-      expect(wrapper.find('.rq-queue').exists()).toBe(false)
-      expect(wrapper.get('[data-unsure-count]').text()).toBe('1 of 3')
-      expect(card(wrapper).text()).toContain('Item a?')
-      expect(wrapper.findAll('.rvd-shadow')).toHaveLength(2)
-      expect(button(wrapper, 'Dismiss: Item a?').exists()).toBe(true)
-      expect(button(wrapper, 'Approve: Item a?').exists()).toBe(true)
-    })
-
-    it('a swipe right past the threshold approves; the card flies off first', async () => {
-      vi.useFakeTimers()
-      const [a, b] = [item('a'), item('b')]
-      answer(listOf([a, b]))
-      const wrapper = await mountPanel()
-      apiPost.mockResolvedValueOnce(listOf([{ ...a, checked: true }, b]))
-      await drag(wrapper, 160)
-      expect(card(wrapper).classes()).toContain('rvd-card--flying')
-      expect(apiPost).not.toHaveBeenCalled()
-      await vi.advanceTimersByTimeAsync(200)
-      await flushPromises()
-      expect(apiPost).toHaveBeenCalledWith('/api/memory/unsure', { workspace: 'work', op: 'tick', id: a.id })
-      expect(card(wrapper).text()).toContain('Item b?')
-      expect(card(wrapper).attributes('style') ?? '').not.toContain('translateX')
-    })
-
-    it('opens the linked discussion from a freshly loaded card without creating another chat', async () => {
-      const linked = item('m', { malformed: true, discussion_chat_id: 'chat-1234abcd' })
-      answer(listOf([linked]))
-      const open = vi.spyOn(useProjectStore(), 'switchChat').mockResolvedValue(undefined)
-      const wrapper = await mountPanel()
-      await button(wrapper, `Open discussion: ${linked.title}`).trigger('click')
-      await flushPromises()
-      expect(open).toHaveBeenCalledWith('chat-1234abcd', { shouldOpen: expect.any(Function) })
-      expect(startFileDiscussion).not.toHaveBeenCalled()
-      expect(apiPost).not.toHaveBeenCalled()
-    })
-
-    it('a conflict card says Discuss and a right swipe starts a draft without a write', async () => {
-      vi.useFakeTimers()
-      const title = 'Which release rule applies?'
-      answer(listOf([item('m', { malformed: true, title, raw: `- Discuss: ${title}` })]))
-      const wrapper = await mountPanel()
-      expect(button(wrapper, `Discuss: ${title}`).exists()).toBe(true)
-      expect(wrapper.get('.rq-swipe-hint').text()).toContain('swipe right to discuss')
-      expect(card(wrapper).get('.rvd-stamp--approve').text()).toBe('DISCUSS')
-      await drag(wrapper, 160)
-      await vi.advanceTimersByTimeAsync(200)
-      await flushPromises()
-      expect(startFileDiscussion).toHaveBeenCalled()
-      expect(apiPost).not.toHaveBeenCalled()
-    })
-
-    it('a swipe left dismisses at once when motion is reduced, with no tilt while dragging', async () => {
-      vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('reduce'), addEventListener() {}, removeEventListener() {} }))
-      const [a, b] = [item('a'), item('b')]
-      answer(listOf([a, b]))
-      const wrapper = await mountPanel()
-      const el = card(wrapper)
-      await pointer(el.element, 'pointerdown', 200, 100, 3)
-      await pointer(el.element, 'pointermove', 150, 100, 3)
-      expect(el.attributes('style')).toContain('translateX(-50px)')
-      expect(el.attributes('style')).not.toContain('rotate')
-      apiPost.mockResolvedValueOnce(listOf([b]))
-      await pointer(el.element, 'pointermove', 40, 100, 3)
-      await pointer(el.element, 'pointerup', 40, 100, 3)
-      await flushPromises()
-      expect(apiPost).toHaveBeenCalledWith('/api/memory/unsure', { workspace: 'work', op: 'remove', id: a.id })
-    })
-
-    it('a swipe right on an item with a refused destination springs back and writes nothing', async () => {
-      vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('reduce'), addEventListener() {}, removeEventListener() {} }))
-      answer(listOf([item('h', { destination: 'Workspace/Unsure.md', destination_ok: false }), item('b')]))
-      const wrapper = await mountPanel()
-      expect(button(wrapper, 'Discuss: Item h?').attributes('disabled')).toBeUndefined()
-      await drag(wrapper, 160)
-      await flushPromises()
-      expect(apiPost).not.toHaveBeenCalled()
-      expect(card(wrapper).text()).toContain('Item h?')
-      expect(card(wrapper).attributes('style') ?? '').not.toContain('translateX')
-    })
-
-    it('a short drag springs back and a vertical one is a scroll: nothing is written', async () => {
-      answer(listOf([item('a'), item('b')]))
-      const wrapper = await mountPanel()
-      // Short of the threshold and too short to be a fling, however fast it was.
-      await drag(wrapper, 30)
-      await drag(wrapper, 160, 400)
-      await flushPromises()
-      expect(apiPost).not.toHaveBeenCalled()
-      expect(card(wrapper).attributes('style') ?? '').not.toContain('translateX')
-      expect(card(wrapper).text()).toContain('Item a?')
-    })
-
-    it('the buttons under the card decide too, and Skip shows the next card', async () => {
-      vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('reduce'), addEventListener() {}, removeEventListener() {} }))
-      const [a, b, c] = [item('a'), item('b'), item('c')]
-      answer(listOf([a, b, c]))
-      const wrapper = await mountPanel()
-      await button(wrapper, 'Skip: Item a?').trigger('click')
-      expect(wrapper.get('[data-unsure-count]').text()).toBe('2 of 3')
-      apiPost.mockResolvedValueOnce(listOf([a, c]))
-      await button(wrapper, 'Dismiss: Item b?').trigger('click')
-      await flushPromises()
-      expect(apiPost).toHaveBeenCalledWith('/api/memory/unsure', { workspace: 'work', op: 'remove', id: b.id })
-      expect(card(wrapper).text()).toContain('Item c?')
-    })
   })
 })

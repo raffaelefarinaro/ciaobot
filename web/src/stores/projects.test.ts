@@ -1461,20 +1461,19 @@ describe('setListIndex guard', () => {
   })
 })
 
-describe('pending comment updates through the guarded write', () => {
+describe('pending comment updates', () => {
   test('updates text and images on a chat comment', () => {
     const store = useProjectStore()
     const chatId = 'chat-guarded-chat-comments'
     store.activeChatId = chatId
     const id = store.addPendingChatComment(store.activeChatId!, { messageId: 'msg-123', selection: 'quote', comment: 'note' })
 
-    store.updatePendingChatComment(id, 'edited')
+    store.updatePendingChatComment(id, 'edited', ['a.png'])
     expect(store.pendingChatComments[0].comment).toBe('edited')
 
-    store.addPendingChatCommentImage(id, 'a.png')
     expect(store.pendingChatComments[0].images).toEqual(['a.png'])
 
-    store.removePendingChatCommentImage(id, 'a.png')
+    store.updatePendingChatComment(id, 'edited', [])
     expect(store.pendingChatComments[0].images).toBeUndefined()
   })
 
@@ -1484,11 +1483,11 @@ describe('pending comment updates through the guarded write', () => {
     const id = store.addPendingComment({ path: 'notes/a.md', selection: 'sel', comment: 'note' })
     expect(store.fileComments['notes/a.md']?.map(c => c.id)).toContain(id)
 
-    store.addFileCommentImage('notes/a.md', id, 'a.png')
+    store.updateFileComment('notes/a.md', id, 'note', ['a.png'])
     expect(store.pendingComments.find(c => c.id === id)?.images).toEqual(['a.png'])
     expect(store.fileComments['notes/a.md']?.find(c => c.id === id)?.images).toEqual(['a.png'])
 
-    store.removeFileCommentImage('notes/a.md', id, 'a.png')
+    store.updateFileComment('notes/a.md', id, 'note', [])
     expect(store.pendingComments.find(c => c.id === id)?.images).toBeUndefined()
     expect(store.fileComments['notes/a.md']?.find(c => c.id === id)?.images).toBeUndefined()
   })
@@ -2471,6 +2470,36 @@ describe('unacknowledged send recovery', () => {
     expect(frames[2]).not.toHaveProperty('voice_corrections')
     expect(JSON.stringify(localStorageData)).not.toContain('Moonbin')
     expect(sessionStorage.getItem('ciao-unconfirmed-messages') ?? '').not.toContain('Moonbin')
+  })
+
+  test('sends the visible slash command as an ordinary message with its selection only once', () => {
+    const store = useProjectStore()
+    const id = 'choices'
+    store.activeChatId = id
+    store.connectWs(id)
+    const selection = { reply_suggestion_revision: 'rev2', reply_suggestion_index: 0 }
+    store.sendMessage(id, '/review', undefined, undefined, undefined, false, selection)
+    store.sendMessage(id, 'Typed')
+    const frames = sentMessageFrames().map(raw => sentRun(JSON.parse(raw)))
+    expect(frames[0]).toMatchObject({ text: '/review', ...selection })
+    expect(frames[1]).not.toHaveProperty('reply_suggestion_index')
+    expect(frames[1]).not.toHaveProperty('reply_suggestion_revision')
+  })
+
+  test('keeps explicit composer sources off attachments, generated messages and persisted sends', () => {
+    const store = useProjectStore()
+    const id = 'sources'
+    store.activeChatId = id
+    store.connectWs(id)
+    store.sendMessage(id, 'Hello', undefined, undefined, undefined, false, 'typed')
+    store.sendMessage(id, 'Edited', undefined, undefined, undefined, false, 'edited')
+    store.sendMessage(id, 'Generated')
+    store.addPendingImageRefs(id, ['photo.png'])
+    store.sendMessage(id, 'Photo', undefined, undefined, undefined, false, 'typed')
+    const frames = sentMessageFrames().map(raw => sentRun(JSON.parse(raw)))
+    expect(frames.map(frame => frame.interaction_source)).toEqual(['typed', 'edited', undefined, undefined])
+    expect(JSON.stringify(localStorageData)).not.toContain('interaction_source')
+    expect(sessionStorage.getItem('ciao-unconfirmed-messages') ?? '').not.toContain('interaction_source')
   })
 
   test('marks messages sent by voice mode, sent or queued', () => {
@@ -3641,10 +3670,10 @@ describe('trace-only history tails', () => {
     }
   })
 
-  test('opening an idle chat waits through a commentary tail for its final answer', async () => {
-    // The open path holds the loading card while it waits for a reply that has
-    // not landed yet. It only recognised a trailing user row as "pending", so
-    // a trace tail released the flag on a transcript still missing the answer.
+  test('opening an idle chat shows its text at once and still picks up a late final answer', async () => {
+    // The open path keeps looking for a reply that has not landed yet, a trace
+    // tail included, but the text it already has must not wait for that: a turn
+    // that ended without a reply held the loading card for over five seconds.
     vi.useFakeTimers()
     try {
       const store = useProjectStore()
@@ -3659,8 +3688,11 @@ describe('trace-only history tails', () => {
       ])
 
       const opening = store.loadMessages(chatId, { waitForSettledReply: true })
-      // The loading card stays up while the wait is still owed.
       expect(store.messageHistoryLoading).toBe(true)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(calls()).toBe(1)
+      expect(store.messageHistoryLoading).toBe(false)
+      expect(store.messagesFor(chatId).map(row => row.content)).toEqual([USER.content, COMMENTARY.content])
       await vi.advanceTimersByTimeAsync(12000)
       await opening
 
@@ -8198,6 +8230,23 @@ describe('compact chat', () => {
 })
 
 describe('chat creation', () => {
+  test('an older poll cannot remove a chat discovered by a newer list request', async () => {
+    const store = useProjectStore()
+    store.connectEventsWs()
+    const poll = deferred<ChatInfo[]>()
+    apiGet.mockReturnValueOnce(poll.promise)
+    const syncing = store.syncLatest()
+    apiGet.mockResolvedValueOnce([{ chat_id: 'fresh', project_id: 'p1', archived: false }])
+    fakeSockets[0].onmessage?.({
+      data: JSON.stringify({ type: 'chat_result_ready', chat_id: 'other' }),
+    })
+    await vi.waitFor(() => expect(store.chats.some(c => c.chat_id === 'fresh')).toBe(true))
+    store.activeChatId = 'fresh'
+    poll.resolve([])
+    await syncing
+    expect(store.activeChat?.chat_id).toBe('fresh')
+  })
+
   test('distinct pending creations stay distinct while identical finding requests join', async () => {
     const store = useProjectStore()
     const first = deferred<ChatInfo>()
@@ -8280,6 +8329,31 @@ describe('chat creation', () => {
     expect(store.activeChatId).toBe(before)
   })
 
+  test('a poll started before creation cannot send the new chat back to Home', async () => {
+    const store = useProjectStore()
+    const poll = deferred<ChatInfo[]>()
+    apiGet.mockReturnValueOnce(poll.promise)
+    const syncing = store.syncLatest()
+    const chat: ChatInfo = {
+      chat_id: 'c-new', project_id: 'p1', title: 'New Chat', model: 'sonnet',
+      provider: 'claude', mode: 'default', session_id: '', created_at: '', archived: false,
+    }
+    apiPost.mockResolvedValueOnce(chat)
+    await store.createChat('p1')
+    await vi.waitFor(() => expect(store.activeChat?.chat_id).toBe(chat.chat_id))
+    poll.resolve([])
+    await syncing
+    expect(store.activeChatId).toBe(chat.chat_id)
+    expect(store.chats.some(c => c.chat_id === chat.chat_id)).toBe(true)
+    expect(store.activeChat?.chat_id).toBe(chat.chat_id)
+    expect(store.messages[chat.chat_id]).toEqual([])
+
+    // A subsequent poll can still report a genuine deletion.
+    apiGet.mockResolvedValueOnce([])
+    await store.syncLatest()
+    expect(store.activeChat).toBeFalsy()
+  })
+
   test('does not duplicate a chat when its event arrives before the POST response', async () => {
     const store = useProjectStore()
     const chat: ChatInfo = {
@@ -8297,10 +8371,16 @@ describe('chat creation', () => {
     apiPost.mockReturnValue(new Promise<ChatInfo>(resolve => { resolvePost = resolve }))
 
     const creating = store.createChat('p1')
+    const poll = deferred<ChatInfo[]>()
+    apiGet.mockReturnValueOnce(poll.promise)
+    const syncing = store.syncLatest()
     store.connectEventsWs()
     fakeSockets[0].onmessage?.({
       data: JSON.stringify({ type: 'chat_created', chat }),
     })
+    poll.resolve([])
+    await syncing
+    expect(store.chats.map(c => c.chat_id)).toContain(chat.chat_id)
     resolvePost(chat)
     await creating
 
@@ -10369,7 +10449,7 @@ describe('older history pages', () => {
       apiGet.mockImplementation(pagedHistory(() => 21))
       const opening = store.loadMessages('live', { waitForSettledReply: true })
       await vi.advanceTimersByTimeAsync(100)
-      expect(store.isMessageHistoryLoading('live')).toBe(true)
+      expect(store.isMessageHistoryLoading('live')).toBe(false)
       store.streaming.live = true
       await vi.advanceTimersByTimeAsync(200)
       await opening

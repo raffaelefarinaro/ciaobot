@@ -36,7 +36,13 @@
           <h2 id="ov-system-title">{{ t('System routines') }}</h2>
           <p class="ov-intro">{{ t('Ciaobot\'s own upkeep. These routines run automatically.') }}</p>
         </div>
-        <AutomationListRow v-for="s in groups.system" :key="s.schedule_id" :schedule="s" />
+        <SwipeRow
+          v-for="s in groups.system" :key="s.schedule_id" :label="scheduleTitle(s)"
+          :right-label="s.enabled ? t('Pause') : t('Resume')" left-label=""
+          :disabled="actionBlocked(s)" @right="emit('toggle', s)"
+        >
+          <AutomationListRow :schedule="s" />
+        </SwipeRow>
       </section>
 
       <section class="ov-section" aria-labelledby="ov-routines-title">
@@ -49,12 +55,26 @@
             <RouterLink v-if="artifactId" class="text-link" to="/schedules">{{ t('Back to {page}').replace('{page}', t('Schedules')) }}</RouterLink>
             <p v-if="groups.routines.length" class="ov-intro">{{ t('Sorted by next run. Paused ones last.') }}</p>
           </div>
-          <button type="button" class="btn-primary automations-new" :disabled="!!artifactId && !artifact" @click="emit('new')">{{ t('New routine') }}</button>
+          <div class="routine-actions">
+            <ListSearch scope="automations" />
+            <button type="button" class="btn-primary automations-new" :disabled="!!artifactId && !artifact" @click="emit('new')">{{ t('New routine') }}</button>
+          </div>
         </div>
         <p v-if="loading" role="status">{{ t('Loading artifacts…') }}</p>
         <p v-else-if="failed" role="alert">{{ t('Could not load artifacts.') }} <button type="button" class="btn-small" @click="retry">{{ t('Retry') }}</button></p>
         <p v-else-if="artifactId && !artifact" role="alert">{{ t('Artifacts') }}: {{ t('Unavailable') }}</p>
-        <AutomationListRow v-for="s in groups.routines" :key="s.schedule_id" :schedule="s" :artifact-id="artifactId" />
+        <template v-for="s in groups.routines" :key="s.schedule_id">
+          <SwipeRow
+            v-if="s.editable !== false"
+            :label="scheduleTitle(s)" :right-label="s.enabled ? t('Pause') : t('Resume')"
+            :left-label="s.removable === false ? '' : t('Delete')" left-icon="trash"
+            destructive :disabled="actionBlocked(s)"
+            @right="emit('toggle', s)" @left="emit('delete', s)"
+          >
+            <AutomationListRow :schedule="s" :artifact-id="artifactId" />
+          </SwipeRow>
+          <AutomationListRow v-else :schedule="s" :artifact-id="artifactId" />
+        </template>
         <div v-if="!groups.routines.length && (!artifactId || artifact)" class="ov-empty automations-empty">
           <p class="automations-empty-title">{{ t('No routines yet') }}</p>
           <p v-if="!artifactId">
@@ -89,6 +109,8 @@ import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
 import ActivityGlyph from './ActivityGlyph.vue'
 import AutomationListRow from './AutomationListRow.vue'
+import ListSearch from './ListSearch.vue'
+import SwipeRow from './SwipeRow.vue'
 import DockedWindow from './DockedWindow.vue'
 import ListRow from './ListRow.vue'
 import { useWorkspaceSchedules } from '../composables/useWorkspaceSchedules'
@@ -98,8 +120,8 @@ import { isOwnedLoop } from '../lib/loops'
 import { useProjectStore } from '../stores/projects'
 import type { Schedule } from '../lib/types'
 
-const props = defineProps<{ artifactId: string; runningAllMissed: boolean; runBlocked: (s: Schedule) => boolean }>()
-const emit = defineEmits<{ (e: 'run-all-missed'): void; (e: 'run-again', s: Schedule): void; (e: 'new'): void }>()
+const props = defineProps<{ artifactId: string; runningAllMissed: boolean; runBlocked: (s: Schedule) => boolean; actionBlocked: (s: Schedule) => boolean }>()
+const emit = defineEmits<{ (e: 'run-all-missed'): void; (e: 'run-again' | 'toggle' | 'delete', s: Schedule): void; (e: 'new'): void }>()
 
 const projects = useProjectStore()
 const schedules = useWorkspaceSchedules(() => props.artifactId)
@@ -175,6 +197,9 @@ const recentRuns = computed(() =>
   .recovery-row button { min-height: var(--touch); }
 }
 
+.ov-head--action { flex-wrap: wrap; }
+.ov-head + .swipe-row { border-top: 1px solid var(--border); }
+.routine-actions { display: flex; align-items: center; gap: var(--space-2); }
 .automations-new {
   flex: none;
   min-height: 36px;

@@ -16,6 +16,7 @@ import {
 import { clearChatDraft, markImageUpload, needsImageReview, readChatDraft, readSentPromptHistory, writeChatDraft } from '../lib/chatDrafts'
 import type { dropHost, DropHost, DropZone, NativeDropGrant } from '../lib/nativeDrop'
 import { composerInsertion, missingImageSlots, reconcileImageRefs, reserveImageRefs, resizeComposerInput, useComposerFileInputs, useComposerUploads, type ComposerUpload, type ImageReservations } from './useComposerInputs'
+import { voiceSource } from '../lib/voiceSource'
 
 /**
  * Composer, draft and attachment behaviour for one chat.
@@ -45,7 +46,7 @@ export interface ComposerAttachmentStore {
 export interface ChatComposerOptions {
   /** While dictating, the caret belongs to the live transcript, not the saved draft. */
   liveEditor?: () => Ref<string> | undefined
-  /** Prevent hands-free submission of a message missing a requested attachment. */
+  /** Prevent voice submission of a message missing a requested attachment. */
   onAttachmentFailure?: () => void
   /** Draft key. `ChatLayout` keys the panel by chat id, so one panel
    *  instance owns exactly one draft and this never changes for its life. */
@@ -347,9 +348,14 @@ export function useChatComposer(options: ChatComposerOptions): ChatComposer {
       const insert = mountedDrafts.get(id)?.insertPaths ?? (!disposed && id === chatId() ? insertPaths : undefined)
       if (insert) insert(result.token, selection)
       else {
-        const text = readChatDraft(id)
-        const range = text === selection.text ? selection : undefined
-        writeChatDraft(id, composerInsertion(text, result.token, range?.start, range?.end).text, undefined, { projectId, workspace })
+        const token = result.token
+        const addPath = (text: string) => {
+          const range = text === selection.text ? selection : undefined
+          return composerInsertion(text, token, range?.start, range?.end).text
+        }
+        // Keep the live transcript in sync without saving provisional speech.
+        if (voiceSource.value?.chatId === id) voiceSource.value.editDetached(addPath)
+        writeChatDraft(id, addPath(readChatDraft(id)), undefined, { projectId, workspace })
       }
       if (result.notice) store.pushToast(result.notice)
     }

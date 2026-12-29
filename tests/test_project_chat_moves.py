@@ -664,6 +664,32 @@ async def test_archive_chat_publishes_event(tmp_path: Path) -> None:
     assert archived[0]["project_id"] == project.project_id
 
 
+async def test_managed_archive_notifies_voice_clients_before_provider_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pcm = _make_manager(tmp_path)
+    project = pcm.create_project("Voice", workspace="work")
+    chat = pcm.create_chat(project.project_id)
+    pcm._transcripts.record_turn(
+        AgentRequest(prompt="Archive this chat", model="sonnet", mode="auto", provider=chat.provider),
+        ctx=ChatContext.for_web(chat.chat_id), response_text="Archive queued",
+        effective_model="sonnet", session_id="voice", usage={}, quota={},
+        input_kind="text", provider=chat.provider,
+    )
+    cap = _EventCapture(pcm)
+
+    async def disconnect(chat_id: str, provider: object) -> bool:
+        assert json.loads(pcm._path.read_text())["chats"][chat_id]["archived"]
+        events = [e for e in cap.drain() if e["type"] == "chat_archived"]
+        assert [e["chat_id"] for e in events] == [chat_id]
+        assert events[0]["archive_path"] == chat.archive_path
+        return True
+
+    monkeypatch.setattr(pcm, "_disconnect_provider", disconnect)
+    await pcm.archive_chat(chat.chat_id, commit_guard=contextlib.nullcontext)
+    assert not any(e["type"] == "chat_archived" for e in cap.drain())
+
+
 async def test_archive_and_delete_tell_chat_ended_subscribers(tmp_path: Path) -> None:
     """The delegation service learns a chat can no longer go on (#1064)."""
     pcm = _make_manager(tmp_path)

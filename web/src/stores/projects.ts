@@ -34,6 +34,7 @@ import { notificationOnScreen, type ForegroundNotice } from '../lib/notification
 import { applyKeyboardSettings } from '../composables/useKeyboardSettings'
 import { applyAppearanceSettings } from '../composables/useAppearanceSettings'
 import { clearChatDraft, needsImageReview, readChatDraft, readOrphanCandidates, writeChatDraft, type OrphanDraft } from '../lib/chatDrafts'
+import { voiceSource } from '../lib/voiceSource'
 import { t } from '../i18n'
 import { isMemoryProject, isMemoryPassChat, memoryPassNeedsAttention as memoryPassNeedsAttentionFor } from '../lib/memoryPass'
 import { memoryInsights, type MemoryInsight } from '../lib/memoryInsights'
@@ -92,7 +93,7 @@ import {
   type CapabilityQuestion,
 } from '../lib/chatQuestions'
 import { ChatPinConflict, createChatAnnotations, type PreparedMessage } from './chatAnnotations'
-import { spellingHints, type LiveDictation } from '../lib/liveDictation'
+import { spellingHints, type VoiceCorrection } from '../lib/voiceSpelling'
 
 // Moved to focused modules; re-exported so importers of this store keep
 // resolving them. `lib/chatWs.ts` owns the reconnect policy and
@@ -432,10 +433,6 @@ export const useProjectStore = defineStore('projects', () => {
     removePendingChatComment,
     clearPendingChatComments,
     updatePendingChatComment,
-    addPendingChatCommentImage,
-    removePendingChatCommentImage,
-    addFileCommentImage,
-    removeFileCommentImage,
     prepareMessage,
     consumePreparedAttachments,
   } = annotations
@@ -508,7 +505,14 @@ export const useProjectStore = defineStore('projects', () => {
     scheduleTimer(() => { held.settling = false }, QUEUE_HOLD_MS)
     return held
   }
-  type SendFrame = {
+  type SuggestionSelection = { reply_suggestion_revision: string; reply_suggestion_index: number }
+  function savedSelection(row: Partial<SuggestionSelection>): SuggestionSelection | undefined {
+    const { reply_suggestion_revision: revision, reply_suggestion_index: index } = row
+    if (typeof revision === 'string' && revision && typeof index === 'number' && Number.isInteger(index) && index >= 0 && index < 3) {
+      return { reply_suggestion_revision: revision, reply_suggestion_index: index }
+    }
+  }
+  type SendFrame = Partial<SuggestionSelection> & {
     text: string
     send_id: string
     images?: string[]
@@ -533,7 +537,7 @@ export const useProjectStore = defineStore('projects', () => {
       if (!Array.isArray(frames)) continue
       for (const f of frames) {
         if (typeof f?.send_id !== 'string' || !f.send_id || typeof f.text !== 'string') continue
-        const frame: RetainedSend = { send_id: f.send_id, text: f.text }
+        const frame: RetainedSend = { send_id: f.send_id, text: f.text, ...savedSelection(f) }
         if (typeof f.rejection === 'string') frame.rejection = f.rejection
         if (Array.isArray(f.images) && f.images.every((v: unknown) => typeof v === 'string')) frame.images = f.images
         if (f.origin === 'retry') frame.origin = 'retry'
@@ -675,13 +679,14 @@ export const useProjectStore = defineStore('projects', () => {
   // Per-project "new chat is being created" flag so UI can disable buttons
   // and prevent double-clicks while the POST is in flight.
   const creatingChatProjectIds = ref<Record<string, boolean>>({})
-  // Optimistic archiving: chats whose archive POST is in flight. They are
+  // Optimistic archiving: chats awaiting Undo or their archive POST. They are
   // removed from active lists immediately and shown in the home "archiving…"
   // queue so the chat panel can close without waiting for the server's disk
   // work (the transcript write). The map is keyed by chat_id
   // and cleared on success (including Memory Queue capture) or on
   // failure (archived is rolled back, row reappears).
   const archivingChats = ref<Record<string, boolean>>({})
+  const confirmedArchives = new Set<string>()
   // The POST often finishes before Home mounts. Keep a short receipt per
   // workspace, separate from real work and the double-submit guard.
   const ARCHIVE_RECEIPT_MS = 4000
@@ -1222,9 +1227,10 @@ export const useProjectStore = defineStore('projects', () => {
   // The newest ordinary frame owns an optimistic turn while its socket is
   // live. After a disconnect it becomes an uncertain draft, just like a
   // queue frame; neither transcript text nor a missing receipt proves delivery.
-  interface UnackedSend { id: string; text: string; images?: string[]; origin?: 'retry'; voice?: true }
+  interface UnackedSend extends Partial<SuggestionSelection> { id: string; text: string; images?: string[]; origin?: 'retry'; voice?: true }
   function frameForUnacked(send: UnackedSend): SendFrame {
-    return { text: send.text, images: send.images, send_id: send.id, origin: send.origin, ...(send.voice ? { voice: true } : {}) }
+    const { id, ...frame } = send
+    return { ...frame, send_id: id }
   }
   const unackedSends: Record<string, UnackedSend> = {}
   // One id per logical send. The engine records it per user turn, so it can
@@ -1626,9 +1632,19 @@ export const useProjectStore = defineStore('projects', () => {
     toasts.value.push(t)
     // Notifications auto-dismiss; error toasts persist until dismissed or acted on.
     if (t.variant !== 'error') {
-      scheduleTimer(() => dismissToast(t.id), 5000)
+      const duration = t.undo?.duration ?? 5000
+      toastDeadlines.set(t.id, Date.now() + duration)
+      scheduleTimer(() => dismissToast(t.id), duration)
     }
     return t
+  }
+
+  // iOS pauses page timers in the background, so a toast can outlive its
+  // window by the whole pause. Settle overdue ones as soon as the page returns.
+  const toastDeadlines = new Map<number, number>()
+  function dismissOverdueToasts(): void {
+    const now = Date.now()
+    for (const [id, deadline] of [...toastDeadlines]) if (deadline <= now) dismissToast(id)
   }
 
   // Native and browser handoffs carry the same engine occurrence ID.
@@ -1684,8 +1700,9 @@ export const useProjectStore = defineStore('projects', () => {
   }
 
   function dismissToast(id: number) {
+    toastDeadlines.delete(id)
     const idx = toasts.value.findIndex(t => t.id === id)
-    if (idx >= 0) toasts.value.splice(idx, 1)
+    if (idx >= 0) toasts.value.splice(idx, 1)[0].undo?.finish()
   }
 
   // Keyed by version so the toast fires once per newly-available release, not
@@ -1903,6 +1920,7 @@ export const useProjectStore = defineStore('projects', () => {
                   // Old records without IDs still need a local dismissal key.
                   id: typeof row.id === 'string' && row.id ? row.id : newSendId(),
                   text: row.text,
+                  ...savedSelection(row),
                   images: Array.isArray(row.images) ? row.images.map(String) : undefined,
                   // Only the exact 'retry' tag is restored. Any other value
                   // is dropped, never defaulted: an engine origin must not
@@ -2036,8 +2054,8 @@ export const useProjectStore = defineStore('projects', () => {
 
   // Whether the user is the one this chat is waiting on: a live question or
   // permission card (`chatNeedsInput`), an idle chat that needs a manual
-  // retry, or a delegated board task whose agent stopped for them — it
-  // reported needs input or blocked, or ended without a report. The reply goes
+  // retry, or a delegated board task whose agent stopped for them (it
+  // reported needs input or blocked, not merely ended a turn without a report). The reply goes
   // in the chat either way, so Home files these under "Needs you" and all count
   // as attention. Deliberately separate from `chatNeedsInput`, which drives the
   // question/permission UI and notifications and must not light up for a task
@@ -2143,7 +2161,9 @@ export const useProjectStore = defineStore('projects', () => {
 
   // Cross-device read: optimistic local clear + POST to server. The server
   // publishes `chat_read` over /ws/events so other devices/tabs update too.
-  async function markRead(chatId: string) {
+  const manualReadIntents = new Map<string, symbol>()
+  async function markRead(chatId: string, intent?: symbol) {
+    if (!intent) manualReadIntents.delete(chatId)
     const chat = chats.value.find(c => c.chat_id === chatId)
     if (!chat) return
     // Optimistic: clear overlay immediately so UI responds without waiting.
@@ -2163,10 +2183,13 @@ export const useProjectStore = defineStore('projects', () => {
     postServiceWorkerMessage({ type: 'chat-focused', chat_id: chatId })
     try {
       await api.post(`/api/chats/${chatId}/read`, {})
-    } catch { /* fire-and-forget; next fetchAll will reconcile */ }
+    } catch (error) {
+      if (intent) throw error // Automatic reads reconcile on the next fetchAll.
+    }
   }
 
   async function markAllRead() {
+    manualReadIntents.clear()
     // Optimistic: clear all overlays, bump read timestamps locally.
     unread.value = {}
     persistUnread()
@@ -2188,13 +2211,57 @@ export const useProjectStore = defineStore('projects', () => {
   // chat re-enters the unread state on every device, and locally so the dot
   // appears without waiting for the WS echo. Opening the chat marks it read
   // again through the normal path.
-  async function markUnread(chatId: string) {
+  async function markUnread(chatId: string, intent?: symbol) {
+    if (!intent) manualReadIntents.delete(chatId)
     const chat = chats.value.find(c => c.chat_id === chatId)
     if (!chat) return
     chat.last_read_at = ''
     try {
       await api.post(`/api/chats/${chatId}/unread`, {})
-    } catch { /* fire-and-forget; next fetchAll will reconcile */ }
+    } catch (error) {
+      if (intent) throw error
+    }
+  }
+
+  // A manual change can be reversed until a newer action, a new reply or
+  // opening the conversation supersedes it. Automatic reads stay silent.
+  async function changeChatRead(chatId: string, read: boolean): Promise<{ commit: () => void; undo: () => Promise<void> } | undefined> {
+    const chat = chatById(chatId)
+    if (!chat || chat.archived) return
+    const activity = chat.last_activity_at
+    const previous = chat.last_read_at
+    const overlay = unread.value[chatId]
+    const intent = Symbol()
+    manualReadIntents.set(chatId, intent)
+    const current = () => {
+      const row = chatById(chatId)
+      return manualReadIntents.get(chatId) === intent && row && row.last_activity_at === activity
+    }
+    const finish = () => {
+      if (manualReadIntents.get(chatId) === intent) manualReadIntents.delete(chatId)
+    }
+    try {
+      await (read ? markRead(chatId, intent) : markUnread(chatId, intent))
+    } catch (error) {
+      const row = chatById(chatId)
+      if (row && current()) {
+        row.last_read_at = previous
+        if (overlay) {
+          unread.value[chatId] = overlay
+          persistUnread()
+        }
+      }
+      finish()
+      throw error
+    }
+    if (!current()) { finish(); return }
+    return {
+      commit: finish,
+      async undo() {
+        if (current()) (await changeChatRead(chatId, !read))?.commit()
+        finish()
+      },
+    }
   }
 
   // ── Data fetching ───────────────────────────────────────────────────
@@ -2436,6 +2503,8 @@ export const useProjectStore = defineStore('projects', () => {
   // would not do: two events in the same millisecond would compare equal, and
   // the read that raced them would be taken as fresh.
   let chatReadClock = 0
+  // A list already in flight when a chat arrives cannot establish its deletion.
+  const chatAddedClock = new Map<string, number>()
   // The clock value at which the live stream last mirrored an AskUserQuestion
   // onto a chat's `pending_question`. A chat-list read that started before it
   // carries the pre-question snapshot and must not erase the mirror.
@@ -2647,6 +2716,9 @@ export const useProjectStore = defineStore('projects', () => {
 
     // Prune messages for deleted chats.
     const validIds = new Set(nextChats.map(ch => ch.chat_id))
+    for (const id of chatAddedClock.keys()) {
+      if (!validIds.has(id)) chatAddedClock.delete(id)
+    }
 
     for (const key of Object.keys(messages.value)) {
       if (!validIds.has(key)) delete messages.value[key]
@@ -2689,7 +2761,10 @@ export const useProjectStore = defineStore('projects', () => {
     const merged: ChatInfo[] = []
     const activeById = new Map(activeChats.map(c => [c.chat_id, c]))
     for (const existing of chats.value) {
-      if (existing.archived) {
+      // While Undo is available we still need fresh activity for the guard
+      // and for rollback. applyPendingArchived keeps the fresh row hidden.
+      const refreshingArchive = isArchiving(existing.chat_id) && activeById.has(existing.chat_id)
+      if (existing.archived && !refreshingArchive) {
         // Archived rows are kept as-is; an active-only poll must never
         // resurrect them. Consume any matching payload id so it isn't
         // re-appended below.
@@ -2698,10 +2773,16 @@ export const useProjectStore = defineStore('projects', () => {
       } else if (activeById.has(existing.chat_id)) {
         merged.push(keepLivePendingQuestion(activeById.get(existing.chat_id)!, readStartedAt))
         activeById.delete(existing.chat_id)
+      } else if (readStartedAt < (chatAddedClock.get(existing.chat_id) ?? 0)) {
+        merged.push(existing)
       }
       // else: an active row that vanished server-side is dropped.
     }
-    for (const c of activeById.values()) merged.push(c)
+    for (const c of activeById.values()) {
+      // Order overlapping lists by request start, regardless of arrival order.
+      chatAddedClock.set(c.chat_id, readStartedAt)
+      merged.push(c)
+    }
     chats.value = merged
     // Reuse reconcileChatList's side effects (message pruning, unread, overlay).
     reconcileChatList(merged, readStartedAt)
@@ -3214,8 +3295,13 @@ export const useProjectStore = defineStore('projects', () => {
 
   // Deliberate delete: drop any draft riding along with these chats now, so
   // a later reload never mistakes it for a sweep-orphaned one.
+  function clearDeletedChatDraft(chatId: string) {
+    if (voiceSource.value?.chatId === chatId) voiceSource.value.stop()
+    clearChatDraft(chatId)
+  }
+
   function clearDraftsForProject(projectId: string) {
-    chats.value.filter(c => c.project_id === projectId).forEach(c => clearChatDraft(c.chat_id))
+    chats.value.filter(c => c.project_id === projectId).forEach(c => clearDeletedChatDraft(c.chat_id))
   }
 
   // `?delete_vault=1`: a vault-backed project is deleted with its vault
@@ -3448,6 +3534,7 @@ export const useProjectStore = defineStore('projects', () => {
     chatId: string,
     updates: {
       archive_suggestion_dismissed?: true
+      temporary?: true
       model?: string
       mode?: string
       provider?: RuntimeProvider
@@ -3460,7 +3547,7 @@ export const useProjectStore = defineStore('projects', () => {
       return await enqueueChatMutation(chatId, async () => {
         const readStart = chatReadStart()
         const c = await api.patch<ChatInfo>(`/api/chats/${chatId}`, updates)
-        if (updates.archive_suggestion_dismissed) dismissedArchiveSuggestions.value.add(chatId)
+        if (updates.archive_suggestion_dismissed && !updates.temporary) dismissedArchiveSuggestions.value.add(chatId)
         const idx = chats.value.findIndex(x => x.chat_id === chatId)
         if (idx >= 0) chats.value[idx] = c
         applyChatPinFromChatInfo(c)
@@ -3541,7 +3628,7 @@ export const useProjectStore = defineStore('projects', () => {
     setChatActions(chatId, [])
     // Deliberate delete: the chat is really gone, so any draft riding along
     // with it is by construction never a sweep casualty — clear it now.
-    clearChatDraft(chatId)
+    clearDeletedChatDraft(chatId)
     chats.value = chats.value.filter(c => c.chat_id !== chatId)
     delete messages.value[chatId]
     conversations.delete(chatId)
@@ -3561,6 +3648,8 @@ export const useProjectStore = defineStore('projects', () => {
   // is undefined for a chat that was never opened, and reading that as "no
   // user turns" made a real conversation look like a discarded draft.
   function isEmptyDraft(chatId: string): boolean {
+    // A recording can finish after closing a still-empty New Chat.
+    if (voiceSource.value?.chatId === chatId) return false
     const chat = chats.value.find(c => c.chat_id === chatId)
     if (!chat || chat.archived || chat.session_id) return false
     // A renamed chat is a deliberate act, not an abandoned draft.
@@ -3668,7 +3757,12 @@ export const useProjectStore = defineStore('projects', () => {
   // archived chat reappears in the lists; the open chat stays where it is.
   // The committed archive, distinct from the optimistic flag set before the POST.
   const lastArchivedChatId = ref('')
-  async function archiveChat(chatId: string, options: { next?: string; archive_if_unchanged?: string } = {}) {
+  type ArchiveOptions = { next?: string; archive_if_unchanged?: string }
+  async function archiveChat(chatId: string, options: ArchiveOptions = {}) {
+    await beginArchive(chatId, options)?.commit()
+  }
+
+  function beginArchive(chatId: string, options: ArchiveOptions = {}) {
     // Guard against double-clicks: the button is already disabled while the
     // optimistic state is live, but event handlers can still double-fire.
     if (archivingChats.value[chatId]) return
@@ -3685,6 +3779,8 @@ export const useProjectStore = defineStore('projects', () => {
     const prevArchived = chatBefore ? chatBefore.archived : false
     const wasActive = activeChatId.value === chatId
     const wasBeside = besideChatId.value === chatId
+    const workspace = activeWorkspace.value
+    let settled = false
     // Optimistic UI: hide from active lists immediately and show in the
     // home "archiving…" queue so the panel can close without waiting for
     // the server's disk work (the transcript write).
@@ -3692,20 +3788,69 @@ export const useProjectStore = defineStore('projects', () => {
     pendingArchived.value.add(chatId)
     nativeHaptic('success')
     if (chatBefore) chatBefore.archived = true
-    if (wasActive && options.next && options.next !== chatId) {
-      void switchChat(options.next)
+    const next = wasActive && options.next !== chatId ? options.next : undefined
+    if (next) {
+      void switchChat(next, { shouldOpen: () => activeChatId.value === chatId && !!chatById(chatId)?.archived })
     } else if (wasActive) {
       activeChatId.value = null
       persistState()
       // Keep the URL in sync with the optimistically closed pane. Fire-and-
       // forget so the POST is not blocked on a router import.
       import('../router').then(({ router }) => {
-        if (router.currentRoute.value.params.chatId === chatId) router.push('/')
+        if (!activeChatId.value && router.currentRoute.value.params.chatId === chatId) router.push('/')
       }).catch(() => {})
     }
     disconnectWs(chatId)
     dropBesideChat(chatId)
 
+    async function rollback(undo = false) {
+      delete archivingChats.value[chatId]
+      if (confirmedArchives.delete(chatId)) return
+      const c = chatById(chatId)
+      if (!pendingArchived.value.delete(chatId) || !c) return
+      c.archived = prevArchived
+      if (workspace !== activeWorkspace.value) return
+      if (next && activeChatId.value === chatId && hadSocket) connectWs(chatId)
+      if (undo && next && activeChatId.value === next) {
+        const { router } = await import('../router')
+        await switchChat(chatId, {
+          shouldOpen: () => workspace === activeWorkspace.value && activeChatId.value === next
+            && router.currentRoute.value.params.chatId === next && chatById(chatId)?.archived === false,
+        })
+      }
+      if (wasBeside && !besideChatId.value && activeChatId.value) void attachBesideChat(chatId)
+      if (wasActive && activeChatId.value === null) {
+        await import('../router').then(({ router }) => {
+          const path = router.currentRoute.value.path
+          if (workspace !== activeWorkspace.value || activeChatId.value || !chatById(chatId)
+            || chatById(chatId)?.archived || (path !== '/' && path !== `/chat/${chatId}`)) return
+          activeChatId.value = chatId
+          persistState()
+          if (hadSocket) connectWs(chatId)
+          if (path === '/') router.push(`/chat/${chatId}`)
+        }).catch(() => {})
+      }
+    }
+
+    return {
+      undo() {
+        if (settled) return
+        settled = true
+        return rollback(true)
+      },
+      async commit() {
+        if (settled) return
+        settled = true
+        if (confirmedArchives.delete(chatId) || !pendingArchived.value.has(chatId)) {
+          delete archivingChats.value[chatId]
+          return
+        }
+        await submitArchive(chatId, options, archiveWorkspace, rollback)
+      },
+    }
+  }
+
+  async function submitArchive(chatId: string, options: ArchiveOptions, archiveWorkspace: string | undefined, rollback: () => Promise<void>) {
     let res: ArchiveChatResponse
     try {
       const url = `/api/chats/${chatId}/archive`
@@ -3713,21 +3858,8 @@ export const useProjectStore = defineStore('projects', () => {
         ? await api.post<ArchiveChatResponse>(url, { archive_if_unchanged: options.archive_if_unchanged })
         : await api.post<ArchiveChatResponse>(url)
     } catch (e) {
-      // Roll back optimistic mutation: chat reappears in the sidebar / home
-      // active lanes and its socket is put back so streaming resumes.
-      const c = chats.value.find(ch => ch.chat_id === chatId)
-      if (c) c.archived = prevArchived
-      delete archivingChats.value[chatId]
-      pendingArchived.value.delete(chatId)
-      if (hadSocket) connectWs(chatId)
-      if (wasBeside) void attachBesideChat(chatId)
-      if (wasActive && activeChatId.value === null) {
-        activeChatId.value = chatId
-        persistState()
-        import('../router').then(({ router }) => {
-          if (!router.currentRoute.value.params.chatId) router.push(`/chat/${chatId}`)
-        }).catch(() => {})
-      }
+      await rollback()
+      const c = chatById(chatId)
       pushErrorToast(t('Could not archive chat'), `${errorMessage(e)}`, { source: { chatId } })
       if (options.archive_if_unchanged && (e as { status?: number })?.status === 409) {
         rejectedArchiveVersions.value.set(chatId, options.archive_if_unchanged)
@@ -3743,6 +3875,7 @@ export const useProjectStore = defineStore('projects', () => {
     }
 
     lastArchivedChatId.value = chatId
+    confirmedArchives.delete(chatId)
     if (archiveWorkspace && !chatIsMemoryPass(chatId)) acknowledgeArchive(archiveWorkspace)
     if (res?.postprocess) {
       const c = chats.value.find(ch => ch.chat_id === chatId)
@@ -3765,10 +3898,7 @@ export const useProjectStore = defineStore('projects', () => {
   async function continueArchivedChat(chatId: string) {
     const readStart = chatReadStart()
     const c = await api.post<ChatInfo>(`/api/chats/${chatId}/continue`)
-    chats.value.push(c)
-    // A continued chat starts with no needs-you actions: they belonged to the
-    // archived conversation, and are not copied into the new one.
-    applyChatActionsFromChatInfo(c, readStart)
+    replaceChat(c, readStart)
     messages.value[c.chat_id] = []
     switchChat(c.chat_id)
     return c
@@ -3962,10 +4092,14 @@ export const useProjectStore = defineStore('projects', () => {
   }
 
   function replaceChat(incoming: ChatInfo, readStartedAt: number = chatReadClock) {
-    const chat = keepLivePendingQuestion(incoming, readStartedAt)
+    const live = keepLivePendingQuestion(incoming, readStartedAt)
+    const chat = isArchiving(live.chat_id) && !live.archived ? { ...live, archived: true } : live
     const idx = chats.value.findIndex(x => x.chat_id === chat.chat_id)
     if (idx >= 0) chats.value[idx] = chat
-    else chats.value.push(chat)
+    else {
+      chatAddedClock.set(chat.chat_id, nextChatReadClock())
+      chats.value.push(chat)
+    }
     applyChatPinFromChatInfo(chat)
     applyChatActionsFromChatInfo(chat, readStartedAt)
     hydrateParkedQueues([chat])
@@ -4083,9 +4217,11 @@ export const useProjectStore = defineStore('projects', () => {
         confirmedEmptyHistory.value.add(chatId)
       }
       if (opts?.waitForSettledReply && messageLoadGenerations.get(chatId) === generation) {
-        // The current read has replaced the stale cache. If a stream starts
-        // during the wait, ChatPanel can now show its live turn immediately.
-        if (applied) delete staleHistoryHidden.value[chatId]
+        // Show what this read brought (or the cache, if it failed) now. The
+        // waits below only look for a late reply, which appends when it lands:
+        // a chat whose last turn ended without one must not hide its text.
+        delete staleHistoryHidden.value[chatId]
+        delete loadingMessages.value[chatId]
         if (isChatStreaming(chatId) || hasSettledHistory(chatId)) return
         // A direct chat link starts history and metadata in parallel. Wait for
         // the small catalog/detail response before deciding whether a missing
@@ -5203,6 +5339,7 @@ export const useProjectStore = defineStore('projects', () => {
     listen(document, 'visibilitychange', () => {
       documentVisible.value = document.visibilityState === 'visible'
       if (document.visibilityState === 'visible') {
+        dismissOverdueToasts()
         // iOS Safari / WKWebView suspends JS and sockets when the PWA
         // is backgrounded (screen lock, home button). On resume the
         // WebSockets can be silently dead — `readyState` may still
@@ -5229,6 +5366,7 @@ export const useProjectStore = defineStore('projects', () => {
     // case, so force-refresh here too.
     listen(window, 'pageshow', ((ev: Event) => {
       if ((ev as PageTransitionEvent).persisted || document.visibilityState === 'visible') {
+        dismissOverdueToasts()
         resumeActiveChat()
         checkPendingTarget()
       }
@@ -5801,6 +5939,7 @@ export const useProjectStore = defineStore('projects', () => {
         break
       }
       case 'chat_archived': {
+        if (isArchiving(msg.chat_id)) confirmedArchives.add(msg.chat_id)
         lastArchivedChatId.value = msg.chat_id
         disconnectWs(msg.chat_id)
         dropBesideChat(msg.chat_id)
@@ -6111,8 +6250,9 @@ export const useProjectStore = defineStore('projects', () => {
     text: string,
     prepared?: PreparedMessage,
     onSent?: () => void,
-    corrections?: LiveDictation['corrections'],
+    corrections?: VoiceCorrection[],
     spoken = false,
+    interaction?: SuggestionSelection | 'typed' | 'edited',
     _deferredAttempt = 0,
   ): boolean {
     if (needsImageReview(chatId)) return false
@@ -6190,7 +6330,7 @@ export const useProjectStore = defineStore('projects', () => {
       }
       connectWs(chatId)
       scheduleTimer(
-        () => sendMessage(chatId, text, message, onSent, corrections, spoken, _deferredAttempt + 1),
+        () => sendMessage(chatId, text, message, onSent, corrections, spoken, interaction, _deferredAttempt + 1),
         500,
       )
       // Accepted, not sent: the bubble is on screen and the composer is
@@ -6206,7 +6346,14 @@ export const useProjectStore = defineStore('projects', () => {
     const sendId = message.sendId ?? newSendId()
     // Attach spelling hints on the wire only, never to persisted retry frames.
     const pairs = corrections?.length && !origin ? spellingHints(text, corrections) : []
-    const hints = pairs.length ? { voice_corrections: pairs } : undefined
+    // Only explicit, text-only composer sends carry a source. Keep it off
+    // persisted retries; a selected suggestion must retain its revision guard.
+    const selection = typeof interaction === 'object' ? interaction : undefined
+    const hints = {
+      ...(pairs.length && { voice_corrections: pairs }),
+      ...(typeof interaction === 'string' && !origin && !imageRefs?.length && composed === text
+        && { interaction_source: interaction }),
+    }
     if (alreadyStreaming) {
       // Queue: don't push to the main messages list yet. Queued messages live
       // in queuedMessages until the server echoes them.
@@ -6223,7 +6370,7 @@ export const useProjectStore = defineStore('projects', () => {
       const queueId = sendId
       queuedMessages.value[chatId].push({ id: queueId, text: composed, images: imageRefs })
       const payload: SendFrame = {
-        text: composed, mode: 'queue', send_id: sendId,
+        text: composed, mode: 'queue', send_id: sendId, ...selection,
       }
       if (imageRefs) payload.images = imageRefs
       if (origin) payload.origin = origin
@@ -6275,14 +6422,14 @@ export const useProjectStore = defineStore('projects', () => {
     persistStreamStartedAt()
     delete liveUsage.value[chatId]
 
-    const payload: SendFrame = { text: composed, send_id: sendId }
+    const payload: SendFrame = { text: composed, send_id: sendId, ...selection }
     if (spoken) payload.voice = true
     if (imageRefs) payload.images = imageRefs
     // A deliberate retry is tagged on the wire, so the engine records the
     // turn as a retry and echoes the tag back.
     if (origin) payload.origin = origin
     if (tracked && tracked.id !== sendId) retainFrame(chatId, frameForUnacked(tracked))
-    unackedSends[chatId] = { id: sendId, text: composed, images: imageRefs, origin, ...(spoken ? { voice: true } : {}) }
+    unackedSends[chatId] = { id: sendId, text: composed, images: imageRefs, origin, ...selection, ...(spoken ? { voice: true } : {}) }
     persistUnackedSends()
     ws.send(JSON.stringify(runInput(chatId, { ...payload, ...hints })))
     onSent?.()
@@ -7459,7 +7606,7 @@ export const useProjectStore = defineStore('projects', () => {
     streamingTextFor, isCommentaryFor, liveSubagentActivityFor, streamingThinkingFor, queuedFor, lastQueueStart, timelineFor,
     deniedToolUseIdsFor, streamStartedAtFor, pendingImagesFor, pendingFilesFor, pendingCommentsFor, pendingChatCommentsFor,
     isStreaming, currentStreamingText, currentStreamingThinking, currentQueued, currentActivity, currentTimeline, currentDeniedToolUseIds, currentLiveUsage, currentStreamStartedAt, projectChats,
-    chatUnread, chatNeedsInput, chatFailed, chatNeedsManualRetry, chatNeedsYou, chatPendingQuestion, chatLastSnippet, chatIsAttentionItem, projectNeedsInput, projectUnread, workspaceUnread, workspaceNeedsInput, totalUnread, attentionChatCount, clearUnread, markRead, markUnread, markAllRead,
+    chatUnread, chatNeedsInput, chatFailed, chatNeedsManualRetry, chatNeedsYou, chatPendingQuestion, chatLastSnippet, chatIsAttentionItem, projectNeedsInput, projectUnread, workspaceUnread, workspaceNeedsInput, totalUnread, attentionChatCount, clearUnread, markRead, markUnread, markAllRead, changeChatRead,
     recentChats, activeChatsAll, projectIsStreaming, isChatStreaming, chatIsWorking, chatReplyPending, chatIsRunning, chatRunningShells, chatRunningAgents, runningAgents, stalledTurns, chatStalled, workspaceIsStreaming, projectFor,
     chatPostprocess,
     memoryPassNeedsAttention, memoryInsightRows,
@@ -7473,15 +7620,13 @@ export const useProjectStore = defineStore('projects', () => {
     createProject, updateProject, reorderProjects, reorderableProjects, projectOrderEpoch, deleteProject, completeProject,
     fetchCompletedProjects, restoreProject,
     generalProject,
-    createChat, recoverDiscussionDraft, newChatInGeneral, newChatInProject, renameChat, updateChat, handoverChat, forkChat, moveChat, deleteChat, discardEmptyChat, closeChat, clearActiveChatView, archiveChat, continueArchivedChat, newSession,
+    createChat, recoverDiscussionDraft, newChatInGeneral, newChatInProject, renameChat, updateChat, handoverChat, forkChat, moveChat, deleteChat, discardEmptyChat, closeChat, clearActiveChatView, beginArchive, archiveChat, continueArchivedChat, newSession,
     setChatRetry, stopChatRetry, stopRecovery, tryChatRetryNow, continueRecovery, resendFailedTurn, checkRecoveryStatus, acknowledgeRecoveryReconciled, unknownRecoveryOutcomes, recoveryInFlight, recoveryOutcomeStorageUnavailable,
     switchChat, attachBesideChat, ensureChatInfo, switchWorkspace, setWorkspaceSwitchGuard, clearWorkspaceSwitchGuard, registerWorkspaceSwitchGuard, registerHomeDraftGuard, hasHomeDraft, registerMountedChat, openChatFromDeepLink, ensureWorkspaceForChat,
     syncLatest, reconcileChatList,
     sendMessage, stopChat, compactChat, compactRequests, compactState, contextReports, respondPermission, respondQuestion, respondCapability, markResolvedQuestion, uploadImagesUnstaged, stageImageUpload, submitPrompt, uploadImageRefs, pushUploadNotice, addPendingImageRefs, removePendingImage, clearPendingImages, addPendingFiles, removePendingFile,
     addPendingComment, removePendingComment, clearPendingComments,
     addPendingChatComment, removePendingChatComment, clearPendingChatComments, updatePendingChatComment,
-    addPendingChatCommentImage, removePendingChatCommentImage,
-    addFileCommentImage, removeFileCommentImage,
     fileCommentsFor, removeFileComment, updateFileComment,
     pinFile, unpinFile, pinnedFileFor, chatPinRevision, applyChatPinState, applyChatPinsSnapshot, dropChatPinState, pruneChatPins, isChatPinPending,
     chatReadStart,

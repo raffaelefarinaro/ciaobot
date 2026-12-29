@@ -24,6 +24,13 @@ struct ServerSwitcherView: View {
                 if model.servers.count > 1 {
                     NavigationLink(tr("Manage server order")) { ServersView() }
                 }
+                Section {
+                    NavigationLink {
+                        AppLockSettings()
+                    } label: {
+                        Label(tr("App security"), systemImage: "lock")
+                    }
+                }
             }
             .navigationTitle(tr("Servers"))
             .toolbar {

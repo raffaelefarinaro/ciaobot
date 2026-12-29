@@ -4,14 +4,12 @@ import Combine
 import OSLog
 import WebKit
 
-/// Only a real transcript can arm a hands-free reply. Playback itself is
-/// available to read-aloud callers and must never grant microphone access.
+/// A manual voice conversation's last words authorize one more manual listen.
+/// Playback itself is available to read-aloud callers and must never grant
+/// microphone access.
 struct VoiceActivation {
     private let gesture = DocumentClickGesture()
-    private var followUp: Date?
-    private var renewAfterPlayback = false
     private var manualTurn: Date?
-    private static let followUpInterval: TimeInterval = 300
     /// A manual turn's answer can take a long task to arrive.
     private static let manualTurnInterval: TimeInterval = 1800
 
@@ -19,34 +17,15 @@ struct VoiceActivation {
         gesture.record(generation: 0, now: now)
     }
 
-    mutating func beginPlayback(conversational: Bool, now: Date = Date()) {
-        renewAfterPlayback = conversational && canMonitor(now: now)
-    }
-
-    mutating func completed(_ type: String?, text: String? = nil, now: Date = Date()) {
-        switch type {
-        case "interrupt":
-            clear()
-        case "final":
-            followUp = text?.isEmpty == false ? now : nil
-        case "end":
-            if renewAfterPlayback { followUp = now }
-            renewAfterPlayback = false
-        case "error": renewAfterPlayback = false
-        default: break
-        }
-    }
-
     mutating func consume(now: Date = Date()) -> Bool {
         defer { clear() }
-        if gesture.isPending(generation: 0, now: now) { return true }
-        return canMonitor(now: now)
+        return gesture.isPending(generation: 0, now: now)
     }
 
     mutating func endManualTurn() { manualTurn = nil }
 
     /// The person sent words in a manual turn, so one manual recording may
-    /// follow its answer. It never allows hands-free or monitored capture.
+    /// follow its answer.
     mutating func manualTurnSent(now: Date = Date()) {
         manualTurn = now
     }
@@ -56,25 +35,13 @@ struct VoiceActivation {
         return (0...Self.manualTurnInterval).contains(now.timeIntervalSince(manualTurn))
     }
 
-    func canMonitor(now: Date = Date()) -> Bool {
-        guard let followUp else { return false }
-        return (0...Self.followUpInterval).contains(now.timeIntervalSince(followUp))
-    }
-
     mutating func interrupt(_ op: String) {
-        // Interrupt and language changes can immediately listen on the same click.
-        if op == "cancel" || op == "stop" {
-            followUp = nil
-            renewAfterPlayback = false
-        }
         // Skipping an answer keeps the turn; dropping a recording ends it.
         if op == "cancel" { manualTurn = nil }
     }
 
     mutating func clear() {
         gesture.clear()
-        followUp = nil
-        renewAfterPlayback = false
         manualTurn = nil
     }
 }
@@ -89,13 +56,13 @@ protocol VoiceSessionOwner: AnyObject {
 /// The Mac has one microphone and one speaker, so only one web view (the main
 /// window or the New Chat panel) runs native voice at a time. `admit` is asked
 /// after a request validated, just before it starts. An activated request (a
-/// `listen` within a second of a click, or a `speak` while a voice turn may
-/// follow up) claims the voice and stops the previous owner first. An
-/// unactivated `speak` (read-aloud, or a reply after the follow-up lapsed)
-/// starts only when no other view holds the voice, and is refused otherwise,
-/// so it never plays into another view's capture. An owner keeps the voice
-/// through a voice-mode turn and releases it on `end` (or a reset) once nothing
-/// is live and no follow-up is due, as after a read-aloud.
+/// `listen` within a second of a click, quick action or manual follow-up, or
+/// resuming a paused dictation) claims the voice and stops the previous owner
+/// first. An unactivated `speak` (read-aloud or a conversation reply) starts
+/// only when no other view holds the voice, and is refused otherwise, so it
+/// never plays into another view's capture. An owner keeps the voice while a
+/// request is live and releases it when nothing is live after `end`, `error`,
+/// `final` or `stopped`, on `end` and on any reset.
 @MainActor
 final class VoiceOwnership {
     static let shared = VoiceOwnership()
@@ -136,6 +103,9 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler, VoiceSessionOwner {
     private var voice: NativeVoice?
     private var panel: BackgroundVoicePanel?
     private var backgroundID: String?
+    // Only the page knows which chat owns the request. Keep its return action
+    // while another chat is selected, without passing chat metadata to AppKit.
+    private(set) var returnToSource: (() -> Void)?
     private var readingID: String?
     private var continuationID: String?
     private var continuationExpiry: Task<Void, Never>?
@@ -156,7 +126,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler, VoiceSessionOwner {
         self.makeVoice = makeVoice ?? { NativeVoice(emit: $0) }
         super.init()
         controller.add(self, name: "ciaoVoice")
-        controller.addUserScript(WKUserScript(source: "window.ciaoVoicePhrases = true; window.ciaoManualVoice = true; window.ciaoVoiceTurns = true; window.ciaoVoicePause = true; window.ciaoBackgroundVoice = true",
+        controller.addUserScript(WKUserScript(source: "window.ciaoVoicePhrases = true; window.ciaoManualVoice = true; window.ciaoVoiceTurns = true; window.ciaoVoicePause = true; window.ciaoBackgroundVoice = true; window.ciaoVoiceSourceFocus = true",
                                               injectionTime: .atDocumentStart, forMainFrameOnly: true))
         // Page scripts cannot manufacture activation by posting to the intent
         // handler. Record only actual clicks and the PWA's voice shortcut.
@@ -206,8 +176,8 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler, VoiceSessionOwner {
         }
     }
 
-    /// Losing visibility revokes gestures and conversational follow-up. Only
-    /// an already admitted standalone request can keep running.
+    /// Losing visibility revokes gestures and manual follow-up. Only an
+    /// already admitted standalone request can keep running.
     func covered() {
         activation.clear()
         manualKey.clear()
@@ -221,6 +191,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler, VoiceSessionOwner {
         continuationExpiry = nil
         continuationID = nil
         backgroundID = nil
+        returnToSource = nil
         readingID = nil
         panel?.orderOut(nil)
         panel = nil
@@ -249,6 +220,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler, VoiceSessionOwner {
             // Mac speech is chunked by the page. Only the immediate successor
             // of a completed chunk may start in a hidden window.
             backgroundID = nil
+            returnToSource = nil
             readingID = nil
             continuationID = id
             panel?.orderOut(nil)
@@ -266,7 +238,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler, VoiceSessionOwner {
     private func refreshPanel() {
         guard let voice, let id = backgroundID, voice.backgroundID == id,
               let window = coordinator?.webView?.window,
-              !window.isKeyWindow || (!NSApp.isActive && !(window is QuickEntryPanel)) ||
+              returnToSource != nil || !window.isKeyWindow || (!NSApp.isActive && !(window is QuickEntryPanel)) ||
                 !window.isVisible || window.isMiniaturized ||
                 NSApp.isHidden || !window.occlusionState.contains(.visible) else {
             panel?.orderOut(nil)
@@ -278,10 +250,12 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler, VoiceSessionOwner {
             showSource: { [weak self, weak window] in
                 guard let self, self.backgroundID == id, let window else { return }
                 NSApp.unhide(nil)
+                defer { self.voice?.revealReading() }
                 if let quick = self.coordinator?.quickPanel { quick.showSource(); return }
                 NSApp.activate(ignoringOtherApps: true)
                 if window.isMiniaturized { window.deminiaturize(nil) }
                 window.makeKeyAndOrderFront(nil)
+                self.returnToSource?()
             }, toggle: { [weak self] in
                 guard let self, self.backgroundID == id else { return }
                 self.voice?.backgroundToggle()
@@ -295,7 +269,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler, VoiceSessionOwner {
         else {
             let floating = BackgroundVoicePanel(controls: controls)
             panel = floating
-            floating.present(on: window.screen ?? NSScreen.main)
+            floating.present()
         }
     }
 
@@ -373,6 +347,13 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler, VoiceSessionOwner {
     /// `ciao-voice` detail to that page; it is captured by the first request.
     func handle(_ messageBody: Any, visible: Bool, deliver: @escaping ([String: String]) -> Void) {
         guard var body = messageBody as? [String: Any], let op = body["op"] as? String else { return }
+        if op == "sourceFocus" {
+            guard let id = backgroundID, body["id"] as? String == id,
+                  let focused = body["focused"] as? Bool else { return }
+            returnToSource = focused ? nil : { deliver(["id": id, "type": "showSource"]) }
+            refreshPanel()
+            return
+        }
         if op == "conversation" {
             if body["active"] as? Bool == false {
                 voice?.leaveConversation()
@@ -389,17 +370,11 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler, VoiceSessionOwner {
             let voice = makeVoice { [weak self] detail in
                 guard let self else { return }
                 self.backgroundEvent(detail)
-                let conversational = self.voice?.emittingConversationFinal == true
-                self.activation.completed(detail["type"], text: conversational ? detail["text"] : nil)
                 if detail["type"] == "final", detail["text"]?.isEmpty == false, self.voice?.manualConversation == true {
                     self.activation.manualTurnSent()
                 }
-                if detail["type"] == "final" || detail["type"] == "end" {
-                    Self.log.notice("Voice turn finished; follow-up authorized: \(self.activation.canMonitor())")
-                }
                 // Dictation and empty finals, like finished read-aloud, free the voice.
-                if ["end", "error", "final", "stopped"].contains(detail["type"]), self.voice?.isLive != true,
-                   !self.activation.canMonitor() {
+                if ["end", "error", "final", "stopped"].contains(detail["type"]), self.voice?.isLive != true {
                     self.ownership.release(self)
                 }
                 deliver(detail)
@@ -411,7 +386,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler, VoiceSessionOwner {
         if op == "listen" || op == "speak", let backgroundID, body["id"] as? String == backgroundID { return }
         if op == "resume" && !visible { return }
         if op == "speak" && !visible {
-            guard body["background"] as? Bool == true, body["monitor"] == nil,
+            guard body["background"] as? Bool == true,
                   let previous = body["previousId"] as? String, previous == continuationID else {
                 if body["background"] as? Bool == true, let id = body["id"] as? String, id.utf8.count <= 128 {
                     deliver(["id": id, "type": "stopped"])
@@ -428,7 +403,6 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler, VoiceSessionOwner {
             if op == "listen" || op == "speak" { self.admitted(id: requestedID, reading: op == "speak") }
             return true
         }
-        if op == "speak" { activation.beginPlayback(conversational: body["monitor"] != nil) }
         let widgetListen = op == "listen" && visible ? widgetActivation?(body["continuous"] as? Bool == true) : nil
         // An answer that ends while another view records must not take its microphone.
         let again = body["manual"] as? Bool == true && activation.canListenAgain()
@@ -440,8 +414,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler, VoiceSessionOwner {
             widgetActivation = nil
         }
         let activated = visible && (op == "listen" ? activation.consume() || widgetListen != nil || manual :
-            op == "resume" && voice?.backgroundDictating == true ? activation.consume() :
-            (op == "speak" || op == "monitor") && activation.canMonitor())
+            op == "resume" && voice?.backgroundDictating == true ? activation.consume() : false)
         activation.interrupt(op)
         if op == "listen" || op == "speak" || op == "cancel" || op == "stop" {
             Self.log.notice("Voice \(op, privacy: .public); visible: \(visible); authorized: \(activated)")
@@ -449,7 +422,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler, VoiceSessionOwner {
         voice?.receive(body, activated: activated, mayStart: widgetListen)
         if !((voice?.isLive ?? false) || continuationID != nil) {
             clearBackground()
-            if !activation.canMonitor() { ownership.release(self) }
+            ownership.release(self)
         }
         refreshPanel()
     }

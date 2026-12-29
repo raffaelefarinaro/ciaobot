@@ -237,11 +237,11 @@
       <!-- 'chat-selected' is a misnomer here: it is the event ChatLayout already
            maps to collapsing the mobile drawer. -->
       <NotificationBell class="sidebar-rail-bell" @navigate="emit('chat-selected')" />
-      <button type="button" class="sidebar-search-rail touch-hit" :aria-label="t('Search chats')" :title="t('Search chats')" @click="chatSearchOpen = true">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 5 5" /></svg>
-      </button>
+      <ListSearch class="sidebar-search-rail touch-hit" scope="chats" sidebar />
     </div>
-    <ChatSearchDialog v-if="chatSearchMounted" :open="chatSearchOpen" :workspace="store.activeWorkspace" :ask-busy="chatSearchAsking" :ask-error="chatSearchError" @close="chatSearchOpen = false" @select="openSearchedChat" @ask="askAboutSearch" />
+    <ChatSearchDialog v-if="chatSearchMounted" :open="chatSearchOpen" :initial-scope="searchScope" :workspace="store.activeWorkspace"
+      :is-archiving="store.isArchiving" :ask-busy="chatSearchAsking" :ask-error="chatSearchError"
+      @close="chatSearchOpen = false" @select="openSearchedChat" @navigate="openSearchResult" @ask="askAboutSearch" />
 
     <div v-if="!collapsed" ref="contextListEl" class="sidebar-context">
     <!-- Automations: the create action on the group label (as New sits on
@@ -451,15 +451,7 @@
         <!-- Project list -->
         <div class="sidebar-label-row project-list-heading">
           <h2 class="sidebar-list-label">{{ t('Projects') }}</h2>
-          <button
-            type="button"
-            class="sidebar-label-icon sidebar-search-item"
-            :aria-label="t('Search chats')"
-            :title="t('Search chats')"
-            @click="chatSearchOpen = true"
-          >
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 5 5" /></svg>
-          </button>
+          <ListSearch class="sidebar-label-icon sidebar-search-item" scope="chats" sidebar />
           <button
             type="button"
             class="sidebar-label-icon"
@@ -654,13 +646,14 @@
             <!-- Chats in project -->
             <TransitionGroup
               v-if="expandedProjects.has(project.project_id)"
+              v-chat-rise="!dragChatId && !projectDrag.drag.value && expandedChats[project.project_id]"
               tag="div"
               class="chat-list"
               :css="false"
               @leave="leaveChatRow"
             >
               <div
-                v-for="chat in store.projectChats(project.project_id)"
+                v-for="chat in expandedChats[project.project_id]"
                 :key="chat.chat_id"
                 :data-chat-id="chat.chat_id"
               >
@@ -784,7 +777,7 @@
                         <button @click="setRetry(chatMenu!)">{{ t('Schedule literal rerun…') }}</button>
                       </DropdownMenuItem>
                       <DropdownMenuItem v-if="chatMenuChat && !chatMenuChat.archived" as-child>
-                        <button @click="doMarkUnread(chatMenu!)">{{ t('Mark unread') }}</button>
+                        <button @click="doToggleRead(chatMenuChat)">{{ store.chatUnread(chatMenuChat.chat_id) ? t('Mark read') : t('Mark unread') }}</button>
                       </DropdownMenuItem>
                       <DropdownMenuItem as-child>
                         <button @click="doArchiveChat(chatMenu!)">
@@ -944,8 +937,12 @@ import {
   DropdownMenuTrigger,
 } from 'reka-ui'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
+import { useEventBus } from '@vueuse/core'
+import { openListSearch, type SearchScope } from '../lib/listSearch'
+import ListSearch from './ListSearch.vue'
 import { useProjectStore } from '../stores/projects'
 import { useHistoryNav } from '../composables/useHistoryNav'
+import { vChatRise } from '../lib/chatRise'
 import { errorMessage } from '../lib/errorMessage'
 import { useTaskStore } from '../stores/tasks'
 import { chunkError } from './chunkError'
@@ -954,6 +951,7 @@ import { useFileViewerStore } from '../stores/fileViewer'
 import { useMemoryMapStore, memorySectionPath, type MemorySection } from '../stores/memoryMap'
 import { useTaskSignalsStore } from '../stores/taskSignals'
 import { useUnsureStore } from '../stores/unsure'
+import { useHomeQueueStore } from '../stores/homeQueue'
 import { useMemoryProposalsStore } from '../stores/skillProposals'
 import { isMemoryQueueRoute, proposalScopeBlocked } from '../lib/careReport'
 import ChatSignals from './ChatSignals.vue'
@@ -1022,11 +1020,24 @@ function canOpenChatBeside(chat: { chat_id: string; local?: boolean }): boolean 
 const store = useProjectStore()
 const chatActions = useChatActions()
 const chatSearchOpen = ref(false)
+const searchScope = ref<SearchScope>('chats')
+useEventBus(openListSearch).on(scope => {
+  searchScope.value = scope
+  chatSearchOpen.value = true
+})
+function openSearchResult(path: string) {
+  chatSearchOpen.value = false
+  void router.push(path)
+  emit('chat-selected')
+}
 const chatSearchMounted = ref(false)
 watch(chatSearchOpen, open => { if (open) chatSearchMounted.value = true }, { flush: 'sync' })
 const chatSearchAsking = ref(false)
 const chatSearchError = ref('')
-watch(chatSearchOpen, () => { chatSearchError.value = '' })
+watch(chatSearchOpen, open => {
+  chatSearchError.value = ''
+  if (!open) searchScope.value = 'chats'
+})
 async function askAboutSearch(query: string, workspace: string) {
   if (chatSearchAsking.value || workspace !== store.activeWorkspace) return
   chatSearchError.value = ''
@@ -1073,41 +1084,56 @@ async function askAboutSearch(query: string, workspace: string) {
 }
 async function openSearchedChat(chatId: string) {
   chatSearchOpen.value = false
+  if (store.isArchiving(chatId)) return
   await store.openChatFromDeepLink(chatId)
   emit('chat-selected')
 }
-const { archiveChatWithTaskCheck } = useArchiveChat()
+const { archiveChatWithTaskCheck, toggleReadWithUndo } = useArchiveChat()
 const taskStore = useTaskStore()
 const housekeeping = useHousekeepingStore()
 const fileViewer = useFileViewerStore()
 const mm = useMemoryMapStore()
 const taskSignals = useTaskSignalsStore()
 const unsure = useUnsureStore()
+const managed = useHomeQueueStore()
+const route = useRoute()
+// Opening straight into a chat: its messages go first. These counts would
+// otherwise fill the browser's few connections and hold the text back.
+const sideReadsReady = ref(!route.params?.chatId)
+watch(() => store.bootstrapped && !store.messageHistoryLoading, ready => {
+  if (ready) sideReadsReady.value = true
+}, { immediate: true })
+const sideReadsWorkspace = computed(() => sideReadsReady.value ? store.activeWorkspace : '')
+watch(sideReadsWorkspace, ws => { if (ws) void managed.refresh(ws) }, { immediate: true })
 // The Unsure list is one small file read per workspace switch (and after each
 // row action, which answers the list as written), so its count is live.
-watch(() => store.activeWorkspace, ws => unsure.show(ws), { immediate: true })
+watch(sideReadsWorkspace, ws => unsure.show(ws), { immediate: true })
 /** Unsure lines waiting for the person in the selected workspace; 0 while unknown. */
 const unsureWaiting = computed(() => (
   unsure.list && unsure.list.workspace === store.activeWorkspace ? unsure.list.counts.waiting : 0
 ))
 const skillProposals = useMemoryProposalsStore()
-const route = useRoute()
 const proposalReadsBlocked = computed(() => isMemoryQueueRoute(route)
   && proposalScopeBlocked(route.query.proposal, route.query.workspace, store.activeWorkspace, store.workspaceScopeReady))
-watch(() => proposalReadsBlocked.value ? '' : store.activeWorkspace,
+watch(() => proposalReadsBlocked.value ? '' : sideReadsWorkspace.value,
   ws => skillProposals.show(ws), { immediate: true })
 /** Skill suggestions waiting in the selected workspace; 0 while unknown. */
 const skillsWaiting = computed(() => (
   !proposalReadsBlocked.value && skillProposals.list?.workspace === store.activeWorkspace
     ? skillProposals.list.counts.waiting : 0
 ))
+const visibleQueue = computed(() => managed.visibleQueue?.workspace === store.activeWorkspace ? managed.visibleQueue : undefined)
 const memoryIncomplete = computed(() => {
+  if (visibleQueue.value) return visibleQueue.value.partial
   const workspace = store.activeWorkspace
   const skills = skillProposals.list
   return proposalReadsBlocked.value || !workspace || unsure.list?.workspace !== workspace || skills?.workspace !== workspace ||
+      managed.workspace !== workspace || managed.incomplete ||
       !!unsure.error || !!skillProposals.error || (!skills.found && skills.folder_state !== 'missing') || !!skills.skipped || skills.truncated
 })
-const memoryWaiting = computed(() => (unsure.error ? 0 : unsureWaiting.value) + (skillProposals.error ? 0 : skillsWaiting.value))
+const memoryWaiting = computed(() => visibleQueue.value?.count ?? (
+  (unsure.error ? 0 : unsureWaiting.value) + (skillProposals.error ? 0 : skillsWaiting.value)
+  + (managed.workspace === store.activeWorkspace ? managed.verifiedWaiting : 0)))
 
 // Memory's sections. Scoped counts come from the stores so they use the same
 // workspace rule as each page's list — a count that disagreed with the rows
@@ -1117,9 +1143,8 @@ const MEMORY_GUIDE_URL = 'https://www.raffaelefarinaro.com/ciaobot/memory.html'
 type MemoryNavItem = { section: MemorySection; label: string }
 const MEMORY_NAV: { label?: string; items: MemoryNavItem[] }[] = [
   { items: [
-    // The list of what Ciaobot could not settle; its count is the lines still
-    // waiting (not the approved ones the next care run applies).
     { section: 'queue', label: 'Queue' },
+    { section: 'activity', label: 'Captured activity' },
     // What Ciaobot changed on its own: a record to read, not a queue, so no count.
     { section: 'changes', label: 'Changes' },
   ] },
@@ -1140,6 +1165,7 @@ function memoryNavCount(section: MemorySection): number | null {
     case 'queue': return memoryWaiting.value || null
     case 'unsure': return unsureWaiting.value || null
     case 'skills': return skillsWaiting.value || null
+    case 'activity':
     case 'changes': return null
     case 'care': return null
   }
@@ -1185,7 +1211,7 @@ const memoryNavSummary = computed(() => {
 })
 
 onMounted(() => {
-  housekeeping.init()
+  watch(sideReadsReady, ready => { if (ready) housekeeping.init() }, { immediate: true })
   document.addEventListener('click', closeWorkspaceMenuOnOutside)
 })
 
@@ -1690,6 +1716,9 @@ function selectChat(chatId: string) {
 // projects with native HTML drag and drop.
 const PROJECTS_SCOPE = 'projects'
 const dragChatId = ref<string | null>(null)
+const expandedChats = computed(() => Object.fromEntries(
+  [...expandedProjects].map(id => [id, store.projectChats(id)]),
+))
 const dragChatProjectId = ref<string | null>(null)
 const dragOverProjectId = ref<string | null>(null)
 
@@ -2036,9 +2065,9 @@ async function copyChatId(chatId: string) {
   await chatActions.copyChatId(chatId)
 }
 
-async function doMarkUnread(chatId: string) {
+async function doToggleRead(chat: ChatInfo) {
   closeChatMenus()
-  await store.markUnread(chatId)
+  await toggleReadWithUndo(chat)
 }
 
 // Both optimistic archives and socket events set archived. Moving, deleting
@@ -2063,8 +2092,6 @@ function leaveChatRow(element: Element, done: () => void) {
 
 async function doArchiveChat(chatId: string) {
   closeChatMenus()
-  // This path never asked for confirmation, unlike the chat header's archive
-  // button, so archiving from the sidebar menu was a single misclick.
   const chat = store.chats.find(c => c.chat_id === chatId)
   if (!chat) return
   try {

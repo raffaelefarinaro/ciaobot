@@ -104,7 +104,7 @@ describe('HomeIntake', () => {
     expect(input.element.value.indexOf('"/tmp/a.txt"')).toBeLessThan(input.element.value.indexOf('now'))
     await wrapper.get('form').trigger('submit')
     await flushPromises()
-    expect(send).toHaveBeenCalledWith('home', expect.stringContaining('"/tmp/a.txt"'))
+    expect(send).toHaveBeenCalledWith('home', expect.stringContaining('"/tmp/a.txt"'), undefined, undefined, undefined, false, 'typed')
     wrapper.unmount()
   })
 
@@ -227,7 +227,7 @@ describe('HomeIntake', () => {
     expect(openPicker).not.toHaveBeenCalled()
     // Default title leaves the sent prompt eligible for auto-titling.
     expect(create).toHaveBeenCalledWith('general')
-    expect(send).toHaveBeenCalledWith('new-chat', 'Turn the research notes into a decision brief')
+    expect(send).toHaveBeenCalledWith('new-chat', 'Turn the research notes into a decision brief', undefined, undefined, undefined, false, 'typed')
     expect(wrapper.get<HTMLTextAreaElement>('#home-intake-prompt').element.value).toBe('')
     wrapper.unmount()
   })

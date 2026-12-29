@@ -4,7 +4,7 @@ import { onMounted, ref, watch } from 'vue'
 import NeedsYouCard from './NeedsYouCard.vue'
 import type { ChatAction } from '../lib/types'
 
-const props = defineProps<{ chatId: string; actions: ChatAction[] }>()
+const props = defineProps<{ chatId: string; actions: ChatAction[]; numberedId?: string }>()
 const stackEl = ref<HTMLElement | null>(null)
 
 /** Room left between the revealed control and the stack's edge. */
@@ -61,7 +61,7 @@ watch(() => props.actions.map(a => `${a.id}:${a.state}`).join('|'), () => reveal
 
 <template>
   <div v-if="actions.length" ref="stackEl" class="needs-you-stack">
-    <NeedsYouCard v-for="action in actions" :key="action.id" :chat-id="chatId" :action="action" />
+    <NeedsYouCard v-for="action in actions" :key="action.id" :chat-id="chatId" :action="action" :numbered="action.id === numberedId" />
   </div>
 </template>
 

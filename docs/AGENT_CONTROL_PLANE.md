@@ -166,6 +166,17 @@ Managed MCP discovery exposes thirteen tools. For the eleven below, pass `action
 alongside its fields, e.g. `task {action:'get', task_id:'…'}`. `request_input`
 and `file_surface` take their own arguments without an action.
 
+`request_input` returns a pending receipt. The answer arrives in a later turn
+and cannot grant permission. Headless Claude's `AskUserQuestion` also resumes
+on a later turn, so the Claude ACP adapter adds it to `disallowedTools` for
+attended normal, auto and bypass chats with a managed grant registry and form
+completion hook. Plan mode, compaction, unattended requests and workspace
+denials of the server or `request_input` keep the original tool policy.
+Explicit workspace denies always stand. The decision uses the managed catalog
+and request policy at session setup; it cannot detect later CLI-side failures.
+Codex, OpenCode and Antigravity have no equivalent per-tool filter in their
+ACP adapters. Their native question, plan and approval flows remain unchanged.
+
 | Tool | Actions |
 | --- | --- |
 | `chat` | list, get, create, update, send, follow_up, archive, continue, stop, handover, reload, retry, delete |

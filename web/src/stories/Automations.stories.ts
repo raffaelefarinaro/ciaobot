@@ -282,6 +282,7 @@ export const SidebarSection: Story = {
     { method: 'GET', path: '/api/workspace-health', respond: neverSettles },
     { method: 'GET', path: '/api/memory/unsure?workspace=personal', respond: () => json(unsureFixtureList('personal', [])) },
     { method: 'GET', path: '/api/memory/proposals?workspace=personal', respond: () => json(skillFixtureList('personal')) },
+    { method: 'GET', path: '/api/memory/managed-queue?workspace=personal&summary=1', respond: () => json({ workspace: 'personal', actionable_proposals: 0, questions: [] }) },
   ] } },
   render: () => routedSidebar(seedFullWorkspace),
   play: async ({ canvas }) => {
@@ -501,6 +502,7 @@ export const SidebarFailedSlot: Story = {
     { method: 'GET', path: '/api/workspace-health', respond: neverSettles },
     { method: 'GET', path: '/api/memory/unsure?workspace=personal', respond: () => json(unsureFixtureList('personal', [])) },
     { method: 'GET', path: '/api/memory/proposals?workspace=personal', respond: () => json(skillFixtureList('personal')) },
+    { method: 'GET', path: '/api/memory/managed-queue?workspace=personal&summary=1', respond: () => json({ workspace: 'personal', actionable_proposals: 0, questions: [] }) },
   ] } },
   render: () => routedSidebar(seedFailedSlot),
   play: async ({ canvas }) => {

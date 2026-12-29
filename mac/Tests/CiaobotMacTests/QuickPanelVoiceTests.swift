@@ -46,7 +46,8 @@ final class QuickPanelVoiceTests: XCTestCase {
 
     func testYieldWhileIdleSaysNothing() {
         var events = [[String: String]]()
-        let voice = NativeVoice(emit: { events.append($0) }, listen: { _, _ in Recording() })
+        let voice = NativeVoice(emit: { events.append($0) }, listen: { _, _ in Recording() },
+                                fluid: { _, _ in nil })
         voice.yield("Moved.")
         XCTAssertTrue(events.isEmpty)
 
@@ -55,8 +56,9 @@ final class QuickPanelVoiceTests: XCTestCase {
         let done = NativeVoice(emit: { events.append($0) }, listen: { _, handler in
             callback = handler
             return Recording()
-        })
-        done.receive(["op": "listen", "id": "b", "language": "auto"], activated: true)
+        }, fluid: { _, _ in nil })
+        done.receive(["op": "listen", "id": "b", "language": "auto", "manual": true], activated: true)
+        callback?(.recording)
         callback?(.error("No speech detected."))
         let count = events.count
         done.yield("Moved.")
@@ -120,7 +122,6 @@ final class QuickPanelVoiceTests: XCTestCase {
             self.event = event
             event(.ready)
         }
-        func monitor(language: String, result: @escaping NativeVoice.RecognitionCallback) -> VoiceRecording? { nil }
         var pauses = [Bool]()
         func setPaused(_ paused: Bool) { pauses.append(paused) }
         func stop() { stopped = true }
@@ -163,17 +164,35 @@ final class QuickPanelVoiceTests: XCTestCase {
 
         func listen(_ id: String, extra: [String: Any] = [:]) {
             bridge.activate()
-            send(["op": "listen", "id": id, "language": "auto"].merging(extra) { $1 })
+            var body: [String: Any] = ["op": "listen", "id": id, "language": "auto"]
+            if extra["continuous"] == nil && extra["manual"] == nil { body["manual"] = true }
+            send(body.merging(extra) { $1 })
         }
 
         func speak(_ id: String) {
-            send(["op": "speak", "id": id, "language": "auto", "text": "Hello", "monitor": true])
+            send(["op": "speak", "id": id, "language": "auto", "text": "Hello"])
         }
     }
 
     private func sides() -> (VoiceOwnership, Side, Side) {
         let ownership = VoiceOwnership()
         return (ownership, Side(ownership: ownership, origin: origin), Side(ownership: ownership, origin: origin))
+    }
+
+    func testVoicePanelFollowsDisplayChangesIncludingPointerOverDock() {
+        let main = NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let left = NSRect(x: -1920, y: -180, width: 1920, height: 1080)
+        let visible = NSRect(x: -1920, y: -100, width: 1920, height: 980)
+        var placement = VoicePanelPlacement()
+        func move(_ x: CGFloat, _ y: CGFloat) -> NSPoint? {
+            placement.origin(pointer: NSPoint(x: x, y: y), screens: [(main, main), (left, visible)],
+                             fallback: main, width: 328)
+        }
+        XCTAssertEqual(move(-500, -150), NSPoint(x: -1124, y: -84))
+        XCTAssertNil(move(-120, 300))
+        XCTAssertEqual(move(200, 300), NSPoint(x: 556, y: 16))
+        XCTAssertNil(move(400, 500))
+        XCTAssertEqual(move(-500, 200), NSPoint(x: -1124, y: -84))
     }
 
     func testFloatingPanelLeavesKeyboardInTheCurrentApp() {
@@ -196,10 +215,10 @@ final class QuickPanelVoiceTests: XCTestCase {
         main.bridge.activate()
         main.bridge.covered()
         XCTAssertFalse(main.recordings[0].cancelled)
-        main.send(["op": "listen", "id": "draft", "language": "auto"])
+        main.send(["op": "listen", "id": "draft", "language": "auto", "manual": true])
         XCTAssertFalse(main.events.contains { $0["type"] == "error" })
         XCTAssertTrue(ownership.current === main.bridge)
-        main.send(["op": "listen", "id": "untrusted", "language": "auto"])
+        main.send(["op": "listen", "id": "untrusted", "language": "auto", "manual": true])
         XCTAssertEqual(main.recordings.count, 1)
         XCTAssertEqual(main.events.last?["reason"], "activation")
         panel.listen("other")
@@ -207,6 +226,31 @@ final class QuickPanelVoiceTests: XCTestCase {
         panel.bridge.covered()
         XCTAssertTrue(panel.recordings[0].cancelled)
         XCTAssertNil(ownership.current)
+    }
+
+    func testSourceFocusTracksOnlyCurrentStandaloneRequest() {
+        let (_, main, _) = sides()
+        func focus(_ id: String, _ focused: Bool) {
+            main.send(["op": "sourceFocus", "id": id, "focused": focused])
+        }
+        main.listen("draft", extra: ["continuous": true, "background": true])
+        focus("draft", false)
+        focus("other", true)
+        main.bridge.returnToSource?()
+        XCTAssertEqual(main.events.last, ["id": "draft", "type": "showSource"])
+        focus("draft", true)
+        XCTAssertNil(main.bridge.returnToSource)
+        XCTAssertFalse(main.recordings[0].cancelled)
+        focus("draft", false)
+        main.bridge.reset()
+        XCTAssertNil(main.bridge.returnToSource)
+        main.send(["op": "speak", "id": "read", "language": "auto", "text": "Hello", "background": true])
+        focus("draft", false)
+        XCTAssertNil(main.bridge.returnToSource)
+        focus("read", false)
+        XCTAssertNotNil(main.bridge.returnToSource)
+        main.playback.event?(.end)
+        XCTAssertNil(main.bridge.returnToSource)
     }
 
     func testLegacyDictationStillStopsWhenHidden() {
@@ -272,7 +316,7 @@ final class QuickPanelVoiceTests: XCTestCase {
     func testAnUnclickedListenTakesNothing() {
         let (ownership, main, panel) = sides()
         main.listen("m1")
-        panel.send(["op": "listen", "id": "p1", "language": "auto"])
+        panel.send(["op": "listen", "id": "p1", "language": "auto", "manual": true])
         XCTAssertTrue(panel.recordings.isEmpty)
         XCTAssertEqual(panel.events.last?["reason"], "activation")
         XCTAssertFalse(main.recordings[0].cancelled)
@@ -281,7 +325,7 @@ final class QuickPanelVoiceTests: XCTestCase {
 
     func testWidgetAuthorizesOneCurrentListenAndResetRevokesIt() {
         let (_, main, _) = sides()
-        func listen(_ id: String) { main.send(["op": "listen", "id": id, "language": "auto"]) }
+        func listen(_ id: String) { main.send(["op": "listen", "id": id, "language": "auto", "manual": true]) }
         main.bridge.activateQuickAction(.voice) { false }
         listen("stale")
         XCTAssertTrue(main.recordings.isEmpty)
@@ -311,7 +355,7 @@ final class QuickPanelVoiceTests: XCTestCase {
         let (_, main, _) = sides()
         var current = true
         main.bridge.activateQuickAction(.voice) { current }
-        main.send(["op": "listen", "id": "waiting", "language": "auto"])
+        main.send(["op": "listen", "id": "waiting", "language": "auto", "manual": true])
         let mayStart = try XCTUnwrap(main.recordings.first?.mayStart)
         XCTAssertTrue(mayStart())
         current = false
@@ -391,19 +435,21 @@ final class QuickPanelVoiceTests: XCTestCase {
         XCTAssertEqual(main.recordings.count, 2)
     }
 
-    func testOnlyConversationFinalAllowsFollowUp() throws {
+    func testOnlyManualConversationFinalAllowsFollowUpAndFreesTheVoice() throws {
         for dictating in [true, false] {
             let (ownership, main, _) = sides()
             main.bridge.activateQuickAction(dictating ? .dictate : .voice) { true }
-            main.send(["op": "listen", "id": "first", "language": "auto", "continuous": dictating])
-            if dictating { main.callbacks.first?(.recording) }
+            main.send(["op": "listen", "id": "first", "language": "auto",
+                       "continuous": dictating, "manual": !dictating])
+            main.callbacks.first?(.recording)
             // An unadmitted listen must not change how the first capture ends.
-            main.send(["op": "listen", "id": "spoof", "language": "auto", "continuous": !dictating])
+            main.send(["op": "listen", "id": "spoof", "language": "auto",
+                       "continuous": !dictating, "manual": dictating])
             main.send(["op": "finish", "id": "first"])
             try XCTUnwrap(main.callbacks.first)(.final("book a table"))
             XCTAssertEqual(main.events.last?["type"], "final")
-            XCTAssertEqual(ownership.current === main.bridge, !dictating)
-            main.send(["op": "listen", "id": "next", "language": "auto"])
+            XCTAssertNil(ownership.current, "A finished capture frees the voice")
+            main.send(["op": "listen", "id": "next", "language": "auto", "manual": true])
             XCTAssertEqual(main.recordings.count, dictating ? 1 : 2)
             if dictating { XCTAssertEqual(main.events.last?["reason"], "activation") }
         }
@@ -413,7 +459,7 @@ final class QuickPanelVoiceTests: XCTestCase {
         let (ownership, main, panel) = sides()
         main.listen("m1")
         panel.bridge.activate()
-        panel.send(["op": "listen", "id": "p1", "language": "not a language"])
+        panel.send(["op": "listen", "id": "p1", "language": "not a language", "manual": true])
         panel.listen("p2", extra: ["bogus": 1])
         XCTAssertTrue(panel.recordings.isEmpty)
         XCTAssertFalse(main.recordings[0].cancelled)
@@ -425,7 +471,7 @@ final class QuickPanelVoiceTests: XCTestCase {
     /// the panel dictates must not play into the panel's microphone.
     func testAnUnactivatedReplyIsRefusedWhileAnotherViewDictates() {
         let (ownership, main, panel) = sides()
-        panel.listen("p1")
+        panel.listen("p1", extra: ["continuous": true])
         main.speak("m1")
         XCTAssertEqual(main.playback.started, 0)
         XCTAssertEqual(main.events.last, ["id": "m1", "type": "error", "reason": "busy", "text": NativeVoice.busyText])
@@ -460,10 +506,11 @@ final class QuickPanelVoiceTests: XCTestCase {
     func testAReplyAfterThePanelTookTheVoiceIsRefused() throws {
         let (ownership, main, panel) = sides()
         main.listen("m1")
+        try XCTUnwrap(main.callbacks.first)(.recording)
         main.send(["op": "finish", "id": "m1"])
         try XCTUnwrap(main.callbacks.first)(.final("book a table"))
         XCTAssertEqual(main.events.last?["type"], "final")
-        XCTAssertTrue(ownership.current === main.bridge, "A view keeps the voice while its follow-up is due")
+        XCTAssertNil(ownership.current, "A finished capture frees the voice")
 
         panel.listen("p1")
         XCTAssertTrue(ownership.current === panel.bridge)
@@ -471,19 +518,6 @@ final class QuickPanelVoiceTests: XCTestCase {
         XCTAssertEqual(main.playback.started, 0)
         XCTAssertEqual(main.events.last?["reason"], "busy")
         XCTAssertFalse(panel.recordings[0].cancelled)
-    }
-
-    func testAnActivatedReplyInTheOwningViewPlaysAndKeepsTheVoice() throws {
-        let (ownership, main, _) = sides()
-        main.listen("m1")
-        main.send(["op": "finish", "id": "m1"])
-        try XCTUnwrap(main.callbacks.first)(.final("book a table"))
-        main.speak("m2")
-        XCTAssertEqual(main.playback.started, 1)
-        try XCTUnwrap(main.playback.event)(.end)
-        XCTAssertTrue(ownership.current === main.bridge, "The reply's follow-up listen is still due")
-        main.send(["op": "end"])
-        XCTAssertNil(ownership.current)
     }
 
     func testOwnershipHoldsItsOwnerWeakly() {

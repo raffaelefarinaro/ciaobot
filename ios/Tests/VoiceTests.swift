@@ -1,53 +1,137 @@
 import AVFoundation
+import MediaPlayer
 import XCTest
 import WebKit
 @testable import Ciaobot
 
 final class VoiceTests: XCTestCase {
     private final class ReadingPage: WKWebView {
-        override var url: URL? { URL(string: "https://mac.local/chat") }
+        var route = URL(string: "https://mac.local/chat")
+        override var url: URL? { route }
+    }
+
+    @MainActor
+    func testSystemListenControlsFollowRoutesAndQueueBackgroundCommands() throws {
+        let bridge = VoiceBridge(server: Server(origin: ServerOrigin("https://mac.local")!))
+        defer { bridge.stop() }
+        let page = ReadingPage()
+        let body: [String: Any] = ["op": "speak", "id": "read", "text": "Private text.",
+                                   "standalone": true, "output": "apple", "remaining": ["Next."]]
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 24000, channels: 1))
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 2400))
+        buffer.frameLength = 2400
+        let center = MPNowPlayingInfoCenter.default()
+        bridge.handle(body, from: page, foreground: true)
+        bridge.enqueue(buffer)
+        let reading = try XCTUnwrap(bridge.playbackEvents.reading)
+        let info = try XCTUnwrap(center.nowPlayingInfo)
+        XCTAssertEqual(info[MPMediaItemPropertyTitle] as? String, "Ciaobot")
+        XCTAssertEqual(Set(info.keys), [MPMediaItemPropertyTitle, MPNowPlayingInfoPropertyPlaybackRate])
+        bridge.recordActivation()
+        page.route = URL(string: "https://mac.local/chat/another")
+        bridge.locationChanged(to: page.url)
+        XCTAssertTrue(bridge.isRequestActive)
+        bridge.handle(["op": "listen", "id": "capture", "continuous": true], from: page, foreground: true)
+        XCTAssertEqual(bridge.playbackEvents.reading, reading)
+        bridge.handle(["op": "pause", "id": "read"], from: page, foreground: true)
+        XCTAssertEqual(center.nowPlayingInfo?[MPNowPlayingInfoPropertyPlaybackRate] as? Double, 0)
+        bridge.background()
+        let controls = ListenControls.shared
+        controls.send(.play, reading: reading)
+        XCTAssertFalse(bridge.queue.paused)
+        XCTAssertEqual(center.nowPlayingInfo?[MPNowPlayingInfoPropertyPlaybackRate] as? Double, 1)
+        bridge.chunkFinished()
+        controls.send(.pause, reading: reading)
+        controls.send(.pause, reading: reading)
+        XCTAssertTrue(bridge.queue.paused)
+        controls.send(.toggle, reading: reading)
+        controls.send(.stop, reading: reading)
+        XCTAssertFalse(bridge.isRequestActive)
+        XCTAssertNil(center.nowPlayingInfo)
+        page.route = URL(string: "https://mac.local/")
+        bridge.locationChanged(to: page.url)
+        XCTAssertEqual(bridge.playbackEvents.pending.map { $0["type"] },
+                       ["paused", "resumed", "chunk", "paused", "resumed", "stopped"])
+        XCTAssertTrue(bridge.playbackEvents.pending.allSatisfy { $0["id"] == "read" })
+        bridge.handle(body, from: page, foreground: true)
+        bridge.enqueue(buffer)
+        controls.send(.stop, reading: reading)
+        XCTAssertTrue(bridge.isRequestActive)
+        bridge.chunkFinished()
+        bridge.chunkFinished()
+        XCTAssertNil(center.nowPlayingInfo)
+        XCTAssertEqual(bridge.playbackEvents.pending.last?["type"], "end")
+        bridge.handle(body, from: page, foreground: true)
+        bridge.enqueue(buffer)
+        let replaced = try XCTUnwrap(bridge.playbackEvents.reading)
+        bridge.stop() // A full navigation can reload the same URL.
+        XCTAssertNil(center.nowPlayingInfo)
+        XCTAssertTrue(bridge.playbackEvents.pending.isEmpty)
+        bridge.setConversation(true, at: page.url)
+        bridge.handle(body, from: page, foreground: true)
+        bridge.enqueue(buffer)
+        XCTAssertNil(bridge.playbackEvents.reading)
+        XCTAssertNil(center.nowPlayingInfo)
+        controls.send(.pause, reading: replaced)
+        XCTAssertFalse(bridge.queue.paused)
+    }
+
+    @MainActor
+    func testOnlyExplicitUnmonitoredListenSurvivesPairedRouteChange() {
+        for extra in [[:], ["standalone": false], ["standalone": true, "monitor": false],
+                      ["standalone": true, "monitor": true], ["standalone": true]] {
+            let bridge = VoiceBridge(server: Server(origin: ServerOrigin("https://mac.local")!))
+            defer { bridge.stop() }
+            let page = ReadingPage()
+            var body: [String: Any] = ["op": "speak", "id": "read", "text": "One.", "output": "apple"]
+            for (key, value) in extra { body[key] = value }
+            bridge.handle(body, from: page, foreground: true)
+            page.route = URL(string: "https://mac.local/chat/b")
+            bridge.locationChanged(to: page.url)
+            XCTAssertEqual(bridge.isRequestActive, extra == ["standalone": true])
+            page.route = URL(string: "https://other.local/chat/b")
+            bridge.locationChanged(to: page.url)
+            XCTAssertFalse(bridge.isRequestActive)
+            XCTAssertTrue(bridge.playbackEvents.pending.isEmpty)
+        }
     }
 
     @MainActor
     func testBackgroundReadingDrainsOnlyForegroundChunksAndKeepsOneCompletion() throws {
         XCTAssertTrue((Bundle.main.object(forInfoDictionaryKey: "UIBackgroundModes") as? [String])?.contains("audio") == true)
-        for monitor in [nil, true] as [Bool?] {
-            let bridge = VoiceBridge(server: Server(origin: ServerOrigin("https://mac.local")!))
-            defer { bridge.stop() }
-            let page = ReadingPage()
-            var body: [String: Any] = ["op": "speak", "id": "reply", "text": "First.",
-                                       "output": "apple", "remaining": ["Second."]]
-            body["monitor"] = monitor
-            bridge.handle(body, from: page, foreground: true)
-            let append: [String: Any] = ["op": "appendSpeech", "id": "reply", "remaining": ["Third."]]
-            bridge.handle(append, from: page, foreground: true)
-            bridge.handle(append.merging(["id": "old"]) { _, new in new }, from: page, foreground: true)
-            // Drive the graph synchronously before the Apple renderer calls back.
-            let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 24000, channels: 1))
-            let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 2400))
-            buffer.frameLength = 2400
-            bridge.enqueue(buffer)
-            bridge.recordActivation()
-            bridge.background()
-            XCTAssertTrue(bridge.isRequestActive)
-            XCTAssertFalse(UIApplication.shared.isIdleTimerDisabled)
-            XCTAssertEqual(AVAudioSession.sharedInstance().category, .playback)
-            XCTAssertFalse(bridge.activation.canMonitor())
-            bridge.handle(append, from: page, foreground: false)
-            bridge.handle(["op": "listen", "id": "mic"], from: page, foreground: false)
-            bridge.handle(["op": "speak", "id": "other", "text": "No."], from: page, foreground: false)
-            bridge.chunkFinished()
-            bridge.background() // Between the next render and its first buffer.
-            bridge.chunkFinished()
-            XCTAssertTrue(bridge.isRequestActive)
-            bridge.chunkFinished()
-            bridge.chunkFinished()
-            XCTAssertFalse(bridge.isRequestActive)
-            XCTAssertEqual(bridge.playbackEvents.pending.map { $0["type"] }, ["chunk", "chunk", "end"])
-            XCTAssertTrue(bridge.playbackEvents.pending.allSatisfy { $0["id"] == "reply" })
-            bridge.locationChanged(to: nil)
-            XCTAssertTrue(bridge.playbackEvents.pending.isEmpty)
-        }
+        let bridge = VoiceBridge(server: Server(origin: ServerOrigin("https://mac.local")!))
+        defer { bridge.stop() }
+        let page = ReadingPage()
+        let body: [String: Any] = ["op": "speak", "id": "reply", "text": "First.",
+                                   "output": "apple", "remaining": ["Second."]]
+        bridge.handle(body, from: page, foreground: true)
+        let append: [String: Any] = ["op": "appendSpeech", "id": "reply", "remaining": ["Third."]]
+        bridge.handle(append, from: page, foreground: true)
+        bridge.handle(append.merging(["id": "old"]) { _, new in new }, from: page, foreground: true)
+        // Drive the graph synchronously before the Apple renderer calls back.
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 24000, channels: 1))
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 2400))
+        buffer.frameLength = 2400
+        bridge.enqueue(buffer)
+        bridge.recordActivation()
+        bridge.background()
+        XCTAssertTrue(bridge.isRequestActive)
+        XCTAssertFalse(UIApplication.shared.isIdleTimerDisabled)
+        XCTAssertEqual(AVAudioSession.sharedInstance().category, .playback)
+        bridge.handle(append, from: page, foreground: false)
+        bridge.handle(["op": "listen", "id": "mic"], from: page, foreground: false)
+        bridge.handle(["op": "speak", "id": "other", "text": "No."], from: page, foreground: false)
+        bridge.chunkFinished()
+        bridge.background() // Between the next render and its first buffer.
+        bridge.chunkFinished()
+        XCTAssertTrue(bridge.isRequestActive)
+        bridge.chunkFinished()
+        bridge.chunkFinished()
+        XCTAssertFalse(bridge.isRequestActive)
+        XCTAssertEqual(bridge.playbackEvents.pending.map { $0["type"] }, ["chunk", "chunk", "end"])
+        XCTAssertTrue(bridge.playbackEvents.pending.allSatisfy { $0["id"] == "reply" })
+        bridge.locationChanged(to: nil)
+        XCTAssertTrue(bridge.playbackEvents.pending.isEmpty)
     }
 
     @MainActor
@@ -261,13 +345,13 @@ final class VoiceTests: XCTestCase {
     }
 
     @MainActor
-    func testStandaloneFluidUsesOnlyMicrophonePermission() async throws {
+    func testDictationFluidUsesOnlyMicrophonePermission() async throws {
         for language in ["auto", "it-IT"] {
             let source = try await VoiceRecognition.prepare(
-                locale: .current, monitoring: false, modern: false, dictationLanguage: language,
+                locale: .current, modern: false, dictationLanguage: language,
                 decoder: { { _ in "Ciao" } },
-                microphone: { prompt in XCTAssertTrue(prompt); return true },
-                speech: { _ in XCTFail("Unexpected speech access"); return false },
+                microphone: { true },
+                speech: { XCTFail("Unexpected speech access"); return false },
                 start: { _, _ in XCTFail("Unexpected analyzer"); return nil }, result: { _ in })
             guard case .fluid(let decode) = source else { return XCTFail("Expected Fluid") }
             let text = try await decode([])
@@ -276,21 +360,21 @@ final class VoiceTests: XCTestCase {
     }
 
     @MainActor
-    func testAppleHandlesConversationMonitoringUnsupportedAndUnavailableFluid() async {
-        for (language, monitoring, loads) in [(nil as String?, false, false), ("en", true, false),
-                                              ("tr-TR", false, false), ("auto", false, true), ("it", false, true)] {
+    func testUnsupportedAndUnavailableFluidFallsBackToApple() async {
+        for (language, loads) in [(nil as String?, false), ("tr-TR", false),
+                                  ("auto", true), ("it", true)] {
             var attempted = false
             var apple = false
             do {
                 _ = try await VoiceRecognition.prepare(
-                    locale: .current, monitoring: monitoring, modern: true, dictationLanguage: language,
+                    locale: .current, modern: true, dictationLanguage: language,
                     decoder: {
                         attempted = true
                         if language == "it" { throw CocoaError(.fileReadCorruptFile) }
                         return nil
                     },
-                    microphone: { prompt in XCTAssertEqual(prompt, !monitoring); return true },
-                    speech: { _ in XCTFail("Unexpected speech access"); return false },
+                    microphone: { true },
+                    speech: { XCTFail("Unexpected speech access"); return false },
                     start: { _, _ in apple = true; return nil }, result: { _ in })
                 XCTFail("Expected unavailable Apple model")
             } catch {
@@ -325,7 +409,7 @@ final class VoiceTests: XCTestCase {
             defer { finished.fulfill() }
             do {
                 _ = try await VoiceRecognition.prepare(
-                    locale: .current, monitoring: false, modern: true, dictationLanguage: "auto",
+                    locale: .current, modern: true, dictationLanguage: "auto",
                     decoder: {
                         waiting.fulfill()
                         await load.value
@@ -334,12 +418,11 @@ final class VoiceTests: XCTestCase {
                         return { _ in "late" }
                     },
                     waitForFluidDeadline: { for await _ in clock { break } },
-                    microphone: { prompt in
-                        XCTAssertTrue(prompt)
+                    microphone: {
                         microphoneRequests += 1
                         return true
                     },
-                    speech: { _ in XCTFail("Unexpected legacy prompt"); return false },
+                    speech: { XCTFail("Unexpected legacy prompt"); return false },
                     start: { _, _ in appleStarts += 1; return nil }, result: { _ in })
                 XCTFail("Stalled Fluid should not start recording")
             } catch is CancellationError {
@@ -363,13 +446,13 @@ final class VoiceTests: XCTestCase {
     func testCancelledFluidPreparationDoesNotStartAppleRecognition() async {
         let preparation = Task { @MainActor in
             try await VoiceRecognition.prepare(
-                locale: .current, monitoring: false, modern: false, dictationLanguage: "auto",
+                locale: .current, modern: false, dictationLanguage: "auto",
                 decoder: {
                     withUnsafeCurrentTask { $0?.cancel() }
                     return nil
                 },
-                microphone: { _ in true },
-                speech: { _ in XCTFail("Unexpected speech permission prompt"); return false },
+                microphone: { true },
+                speech: { XCTFail("Unexpected speech permission prompt"); return false },
                 result: { _ in })
         }
         do {
@@ -400,34 +483,32 @@ final class VoiceTests: XCTestCase {
 
     @MainActor
     func testMissingModernModelNeverRequestsSpeechOrFallsBack() async {
-        for monitoring in [false, true] {
-            var attempted = false
-            do {
-                _ = try await VoiceRecognition.prepare(
-                    locale: Locale(identifier: "it-IT"), monitoring: monitoring, modern: true,
-                    microphone: { prompt in XCTAssertEqual(prompt, !monitoring); return true },
-                    speech: { _ in XCTFail("Legacy authorization"); return true },
-                    start: { locale, _ in
-                        XCTAssertEqual(locale.identifier, "it-IT")
-                        attempted = true
-                        return nil
-                    }, result: { _ in })
-                XCTFail("Expected unavailable language")
-            } catch {
-                XCTAssertTrue(attempted)
-                XCTAssertTrue(error.localizedDescription.contains("it-IT"))
-            }
+        var attempted = false
+        do {
+            _ = try await VoiceRecognition.prepare(
+                locale: Locale(identifier: "it-IT"), modern: true,
+                microphone: { true },
+                speech: { XCTFail("Legacy authorization"); return true },
+                start: { locale, _ in
+                    XCTAssertEqual(locale.identifier, "it-IT")
+                    attempted = true
+                    return nil
+                }, result: { _ in })
+            XCTFail("Expected unavailable language")
+        } catch {
+            XCTAssertTrue(attempted)
+            XCTAssertTrue(error.localizedDescription.contains("it-IT"))
         }
     }
 
     @MainActor
-    func testPlaybackWithoutMicrophoneGrantDoesNotPromptOrStartRecognition() async {
+    func testMicrophoneDenialDoesNotRequestSpeechRecognition() async {
         for modern in [false, true] {
             do {
                 _ = try await VoiceRecognition.prepare(
-                    locale: .current, monitoring: true, modern: modern,
-                    microphone: { prompt in XCTAssertFalse(prompt); return false },
-                    speech: { _ in XCTFail("Unexpected speech access"); return false },
+                    locale: .current, modern: modern,
+                    microphone: { false },
+                    speech: { XCTFail("Unexpected speech access"); return false },
                     start: { _, _ in XCTFail("Unexpected analyzer"); return nil }, result: { _ in })
                 XCTFail("Expected microphone denial")
             } catch {
@@ -437,62 +518,45 @@ final class VoiceTests: XCTestCase {
     }
 
     @MainActor
-    func testLegacySpeechPermissionOnlyPromptsForExplicitCapture() async {
-        for monitoring in [false, true] {
-            do {
-                _ = try await VoiceRecognition.prepare(
-                    locale: .current, monitoring: monitoring, modern: false,
-                    microphone: { _ in true },
-                    speech: { prompt in XCTAssertEqual(prompt, !monitoring); return false },
-                    start: { _, _ in XCTFail("Unexpected analyzer"); return nil }, result: { _ in })
-                XCTFail("Expected speech denial")
-            } catch {
-                XCTAssertTrue(error.localizedDescription.contains("speech recognition"))
-            }
+    func testLegacySpeechPermissionPromptsForCapture() async {
+        do {
+            _ = try await VoiceRecognition.prepare(
+                locale: .current, modern: false,
+                microphone: { true },
+                speech: { false },
+                start: { _, _ in XCTFail("Unexpected analyzer"); return nil }, result: { _ in })
+            XCTFail("Expected speech denial")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("speech recognition"))
         }
     }
 
-    func testAnalyzerKeepsPlaybackOutOfRevisedCaptionsAndFinal() {
-        var gate = SpeechGate(spoken: "Here is your answer.")
-        var captions = LiveCaptions()
-        gate.heard(captions.update("Here is your answer.", final: true))
-        gate.sample(level: 0.5, seconds: 1)
-        XCTAssertNil(gate.interruption)
-        gate.heard(captions.update(" Wait please", final: false))
-        gate.sample(level: 0.5, seconds: 1)
-        XCTAssertEqual(gate.interruption, "Wait please")
-        XCTAssertEqual(gate.transcript(captions.update(" Wait please, stop.", final: true)), "Wait please, stop.")
-        XCTAssertEqual(gate.transcript(captions.settled), "Wait please, stop.")
-    }
-
-    func testListenAcceptsLanguageAndOptionalContinuousFlag() {
-        let body: [String: Any] = ["op": "listen", "id": "turn", "language": "it-IT"]
-        XCTAssertEqual(VoiceBridge.listenLanguage(body), "it-IT")
-        XCTAssertEqual(VoiceBridge.listenLanguage(body.merging(["continuous": true]) { _, new in new }), "it-IT")
-        XCTAssertNil(VoiceBridge.listenLanguage(["continuous": "true"]))
-        let manual = body.merging(["manual": true]) { _, new in new }
+    func testListenRequiresExactlyOneOfManualOrContinuous() {
+        let continuous: [String: Any] = ["op": "listen", "id": "dictation", "language": "it-IT", "continuous": true]
+        XCTAssertEqual(VoiceBridge.listenLanguage(continuous), "it-IT")
+        let manual: [String: Any] = ["op": "listen", "id": "turn", "language": "it-IT", "manual": true]
         XCTAssertEqual(VoiceBridge.listenLanguage(manual), "it-IT")
         XCTAssertTrue(VoiceBridge.manual(manual))
-        XCTAssertFalse(VoiceBridge.manual(body))
-        XCTAssertNil(VoiceBridge.listenLanguage(["manual": "true"]))
+        XCTAssertFalse(VoiceBridge.manual(continuous))
+        XCTAssertEqual(VoiceBridge.listenLanguage(manual.merging(["continuous": false]) { _, new in new }), "it-IT")
+        XCTAssertEqual(VoiceBridge.listenLanguage(["op": "listen", "id": "turn", "manual": true]), "auto")
+        XCTAssertNil(VoiceBridge.listenLanguage(["op": "listen", "id": "turn"]))
+        XCTAssertNil(VoiceBridge.listenLanguage(["op": "listen", "id": "turn", "continuous": false]))
+        XCTAssertNil(VoiceBridge.listenLanguage(["op": "listen", "id": "turn", "manual": false]))
         XCTAssertNil(VoiceBridge.listenLanguage(manual.merging(["continuous": true]) { _, new in new }))
-        XCTAssertEqual(VoiceBridge.listenLanguage(["op": "listen", "id": "turn"]), "auto")
-        XCTAssertNil(VoiceBridge.listenLanguage(body.merging(["recognizer": "apple"]) { _, new in new }))
-        XCTAssertNil(VoiceBridge.listenLanguage(["op": "listen", "id": "turn", "language": 1]))
+        XCTAssertNil(VoiceBridge.listenLanguage(["continuous": "true"]))
+        XCTAssertNil(VoiceBridge.listenLanguage(["manual": "true"]))
+        XCTAssertNil(VoiceBridge.listenLanguage(continuous.merging(["recognizer": "apple"]) { _, new in new }))
+        XCTAssertNil(VoiceBridge.listenLanguage(["op": "listen", "id": "turn", "manual": true, "language": 1]))
     }
 
-    func testAppleTimeoutNeverPromotesStandalonePartialsToFinal() {
+    func testStandaloneFinishWaitsEightSecondsForFinalResult() {
         let now = ContinuousClock.now
-        var standalone = DictationPhase.continuous
-        XCTAssertEqual(standalone.finish(at: now), .endAudio)
-        XCTAssertEqual(standalone.deadline, now + .seconds(8))
-        XCTAssertNil(standalone.timeoutTranscript("unfinished replacement"))
-        XCTAssertNil(standalone.timeoutTranscript(""))
-
-        var conversation = DictationPhase.recording(started: now)
-        XCTAssertEqual(conversation.finish(at: now), .endAudio)
-        XCTAssertEqual(conversation.timeoutTranscript("visible caption"), "visible caption")
-        XCTAssertNil(conversation.timeoutTranscript(""))
+        var phase = DictationPhase.continuous
+        XCTAssertNil(phase.deadline)
+        XCTAssertEqual(phase.finish(at: now), .endAudio)
+        XCTAssertEqual(phase.deadline, now + .seconds(8))
+        XCTAssertEqual(phase.finish(at: now), .waitForResult)
     }
 
     func testFailedAppleTaskCannotFinalizeAPartialAfterACompletedPhrase() {
@@ -510,23 +574,17 @@ final class VoiceTests: XCTestCase {
         XCTAssertEqual(words.terminal(final: false, phase: phase, at: now, noSpeech: true), .failure)
     }
 
-    func testStandaloneKeepsRecordingPastSilenceAndCapUntilFinish() {
+    func testStandaloneKeepsRecordingUntilFinish() {
         let start = ContinuousClock.now
         var phase = DictationPhase.continuous
-        XCTAssertFalse(phase.sharesPartials)
         var words = DictationWords()
-        var progress = SilenceProgress()
         _ = words.update(.init(text: "one", start: 0, end: 1, settled: true))
-        XCTAssertNil(phase.partial(words.text, at: start))
-        phase.sample(level: 0.5, at: start)
         XCTAssertNil(phase.deadline)
-        XCTAssertNil(progress.update(phase, at: start))
         let later = start + .seconds(120)
         XCTAssertEqual(words.terminal(final: true, phase: phase, at: later), .rearm("one"))
         XCTAssertEqual(words.terminal(final: false, phase: phase, at: later, noSpeech: true), .rearm("one"))
         XCTAssertEqual(words.update(.init(text: "two", start: 0, end: 1, settled: true)), "one two")
         XCTAssertEqual(phase.finish(at: later), .endAudio)
-        XCTAssertFalse(phase.sharesPartials)
         XCTAssertEqual(words.update(.init(text: "two more", start: 0, end: 2, settled: true)), "one two more")
         XCTAssertEqual(phase.deadline, later + .seconds(8))
         XCTAssertEqual(words.terminal(final: true, phase: phase, at: later), .finish("one two more"))
@@ -555,7 +613,7 @@ final class VoiceTests: XCTestCase {
         XCTAssertFalse(UIApplication.shared.isIdleTimerDisabled)
         send(["op": "conversation", "active": true])
         bridge.recordActivation()
-        send(["op": "listen", "id": "c"])
+        send(["op": "listen", "id": "c", "manual": true])
         send(["op": "finish", "id": "c"])
         XCTAssertTrue(UIApplication.shared.isIdleTimerDisabled)
         send(["op": "conversation", "active": false])
@@ -574,23 +632,6 @@ final class VoiceTests: XCTestCase {
         XCTAssertTrue(bridge.isRequestActive)
     }
 
-    func testInterruptedPlaybackNeedsANewTranscriptBeforeConversationalFollowUp() {
-        for monitored in [false, true] {
-            var gate = VoiceActivation()
-            let chat = URL(string: "https://studio.local/chat/abc")!
-            gate.record(.voice, at: chat)
-            XCTAssertTrue(gate.consume(at: chat, conversational: true))
-            gate.captureStarted()
-            gate.completed("final", text: "First question")
-            gate.beginPlayback(conversational: monitored)
-            gate.completed("interrupt", text: "Wait")
-            XCTAssertFalse(gate.canMonitor())
-            gate.completed("final", text: "Wait, what about tomorrow?")
-            XCTAssertEqual(gate.consume(at: chat, conversational: true), monitored)
-            XCTAssertFalse(gate.consume(at: chat, conversational: true))
-        }
-    }
-
     func testRefusedListenTellsThePageToAskForATap() {
         let detail = VoiceBridge.refusal("turn")
         XCTAssertEqual(detail["id"], "turn")
@@ -598,17 +639,16 @@ final class VoiceTests: XCTestCase {
         XCTAssertEqual(detail["reason"], "activation")
     }
 
-    func testManualTurnNeverAuthorizesTheNextOneOrASpokenInterruption() {
+    func testNonManualCaptureDoesNotAuthorizeAManualFollowUp() {
         let now = Date()
         var gate = VoiceActivation()
         gate.record(now: now)
-        // The bridge passes `conversational: false` for a manual turn.
-        XCTAssertTrue(gate.consume(conversational: false, now: now))
+        XCTAssertTrue(gate.consume(now: now))
         gate.completed("final", text: "Hello", now: now)
-        XCTAssertFalse(gate.canMonitor(now: now))
-        XCTAssertFalse(gate.consume(conversational: false, now: now))
+        XCTAssertFalse(gate.canListenAgain(now: now))
+        XCTAssertFalse(gate.consume(manual: true, now: now))
         gate.record(now: now)
-        XCTAssertTrue(gate.consume(conversational: false, now: now))
+        XCTAssertTrue(gate.consume(now: now))
     }
 
     func testWordsInAManualTurnAllowOneMoreManualRecording() {
@@ -627,7 +667,7 @@ final class VoiceTests: XCTestCase {
         // The answer plays, or is skipped, before the next turn.
         gate.interrupt("stop")
         gate.completed("end", now: now)
-        XCTAssertFalse(gate.canMonitor(now: now), "It never allows listening during playback")
+        XCTAssertTrue(gate.canListenAgain(now: now))
         XCTAssertFalse(gate.canListenAgain(now: now.addingTimeInterval(1801)))
         let later = now.addingTimeInterval(1200)
         XCTAssertTrue(gate.consume(manual: true, now: later))
@@ -642,7 +682,7 @@ final class VoiceTests: XCTestCase {
         gate.record(now: now)
         XCTAssertTrue(gate.consume(manual: true, now: now))
         gate.completed("final", text: "hello", now: now)
-        XCTAssertFalse(gate.consume(conversational: true, now: now), "Nor hands-free capture")
+        XCTAssertFalse(gate.consume(now: now), "Nor continuous capture")
     }
 
     func testVoiceActivationNeedsOneGestureAndARealTranscript() {
@@ -650,26 +690,19 @@ final class VoiceTests: XCTestCase {
         let now = Date()
         XCTAssertFalse(gate.consume(now: now))
         gate.record(now: now)
-        XCTAssertFalse(gate.canMonitor(now: now))
         XCTAssertTrue(gate.consume(now: now))
         XCTAssertFalse(gate.consume(now: now))
         gate.record(now: now)
         XCTAssertFalse(gate.consume(now: now.addingTimeInterval(2)))
         gate.completed("final", text: "", now: now)
-        XCTAssertFalse(gate.canMonitor(now: now))
         gate.record(now: now)
-        XCTAssertTrue(gate.consume(conversational: true, now: now))
+        XCTAssertTrue(gate.consume(manual: true, now: now))
         gate.completed("final", text: "hello", now: now)
-        XCTAssertTrue(gate.canMonitor(now: now))
-        XCTAssertTrue(gate.consume(conversational: true, now: now))
-        XCTAssertFalse(gate.consume(now: now))
+        XCTAssertTrue(gate.canListenAgain(now: now))
+        XCTAssertTrue(gate.consume(manual: true, now: now))
+        XCTAssertFalse(gate.consume(manual: true, now: now))
         gate.completed("final", text: "hello", now: now)
-        XCTAssertFalse(gate.canMonitor(now: now.addingTimeInterval(301)))
-        gate.record(now: now)
-        gate.beginPlayback(conversational: true, now: now)
-        gate.completed("end", now: now)
-        gate.completed("interrupt", now: now)
-        XCTAssertFalse(gate.canMonitor(now: now))
+        XCTAssertFalse(gate.canListenAgain(now: now.addingTimeInterval(1801)))
     }
 
     @MainActor
@@ -689,18 +722,6 @@ final class VoiceTests: XCTestCase {
         bridge.setConversation(true, at: url)
         bridge.setConversation(false, at: url)
         XCTAssertFalse(UIApplication.shared.isIdleTimerDisabled)
-    }
-
-    func testMonitorStartFailureRetriesSameAudioWithoutInput() throws {
-        var attempts: [Bool] = []
-        try VoicePlayback.start(monitored: true) { monitored in
-            attempts.append(monitored)
-            if monitored { throw CocoaError(.featureUnsupported) }
-        }
-        XCTAssertEqual(attempts, [true, false])
-        XCTAssertThrowsError(try VoicePlayback.start(monitored: false) { _ in
-            throw CocoaError(.featureUnsupported)
-        })
     }
 
     func testListenPhrasesMustExactlyReconstructBoundedText() {
@@ -756,14 +777,12 @@ final class VoiceTests: XCTestCase {
     }
 
     @MainActor
-    func testPauseOnlyControlsCurrentStandaloneReadingAndStopClearsIt() {
+    func testPauseControlsCurrentPlaybackAndStopClearsIt() {
         let bridge = VoiceBridge(server: Server(origin: ServerOrigin("https://mac.local")!))
         defer { bridge.stop() }
         let page = WKWebView()
-        func send(_ op: String, id: String = "read", foreground: Bool = true, monitor: Bool? = nil) {
-            var body: [String: Any] = ["op": op, "id": id, "text": "Hello", "output": "apple"]
-            if let monitor { body["monitor"] = monitor }
-            bridge.handle(body, from: page, foreground: foreground)
+        func send(_ op: String, id: String = "read", foreground: Bool = true) {
+            bridge.handle(["op": op, "id": id, "text": "Hello", "output": "apple"], from: page, foreground: foreground)
         }
         send("speak")
         send("pause", id: "old")
@@ -778,12 +797,11 @@ final class VoiceTests: XCTestCase {
         send("stop")
         XCTAssertFalse(bridge.queue.paused)
         XCTAssertTrue(bridge.queue.isEmpty)
-        for enabled in [false, true] {
-            send("speak", monitor: enabled)
-            send("pause")
-            XCTAssertFalse(bridge.queue.paused)
-            send("stop")
-        }
+        send("speak")
+        send("pause")
+        XCTAssertTrue(bridge.queue.paused)
+        send("stop")
+        XCTAssertFalse(bridge.queue.paused)
     }
 
     func testPhononSelectionAndSpeed() {
@@ -871,117 +889,6 @@ final class VoiceTests: XCTestCase {
         XCTAssertEqual(result, .cancelled)
     }
 
-    func testPlaybackControlsDuringInterruptDelivery() {
-        let promoted = PlaybackPhase(speaking: false, conversational: true)
-        XCTAssertEqual(promoted.control("stop"), .end)
-        XCTAssertEqual(promoted.control("monitor", enabled: false), .end)
-        XCTAssertNil(promoted.control("monitor", enabled: true))
-        let speaking = PlaybackPhase(speaking: true, conversational: true)
-        XCTAssertEqual(speaking.control("monitor", enabled: false), .monitor(false))
-        XCTAssertEqual(speaking.control("monitor", enabled: true), .monitor(true))
-        let standalone = PlaybackPhase(speaking: true, conversational: false)
-        XCTAssertNil(standalone.control("monitor", enabled: true))
-        XCTAssertNil(standalone.control("monitor", enabled: false))
-        XCTAssertEqual(standalone.control("stop"), .end)
-        let dictating = PlaybackPhase(speaking: false, conversational: false)
-        XCTAssertNil(dictating.control("monitor", enabled: false))
-        XCTAssertNil(dictating.control("stop"))
-    }
-
-    @MainActor
-    func testRejectedFinalAndTransientErrorRearmUntilRetryLimit() async {
-        let recovery = MonitorRecovery()
-        var starts = 0
-        recovery.restart(failed: false) { starts += 1 }
-        XCTAssertEqual(starts, 1)
-        let retry = recovery.restart(failed: true) { starts += 1 }
-        XCTAssertEqual(starts, 1)
-        await retry?.value
-        XCTAssertEqual(starts, 2)
-        for _ in 0..<5 { recovery.restart(failed: false) { starts += 1 } }
-        XCTAssertEqual(starts, 3)
-        recovery.reset()
-        recovery.restart(failed: false) { starts += 1 }
-        XCTAssertEqual(starts, 4)
-    }
-
-    @MainActor
-    func testMuteOrPlaybackEndCancelsPendingRestart() async {
-        let recovery = MonitorRecovery()
-        let retry = recovery.restart(failed: true) { XCTFail("Opened mic after stop") }
-        recovery.reset()
-        await retry?.value
-        XCTAssertTrue(retry?.isCancelled == true)
-    }
-
-    func testInterruptionRequiresOneFullSecond() {
-        var gate = SpeechGate(spoken: "Your answer")
-        gate.heard("wait please")
-        gate.sample(level: 0.5, seconds: 0.99)
-        XCTAssertNil(gate.interruption)
-        gate.sample(level: 0.5, seconds: 0.01)
-        XCTAssertEqual(gate.interruption, "wait please")
-    }
-
-    func testQuietSpeechBridgesOnlyInternalWordGaps() {
-        var gate = SpeechGate(spoken: "Your answer")
-        gate.sample(level: 0.10, seconds: 0.38)
-        gate.sample(level: 0, seconds: 0.18)
-        gate.heard("actually wait")
-        gate.sample(level: 0.10, seconds: 0.42)
-        XCTAssertNil(gate.interruption)
-        gate.sample(level: 0.10, seconds: 0.06)
-        XCTAssertEqual(gate.interruption, "actually wait")
-    }
-
-    func testTrailingSilenceAndSparseNoiseDoNotCompleteASecond() {
-        var gate = SpeechGate(spoken: "Your answer")
-        gate.sample(level: 0.5, seconds: 0.85)
-        gate.sample(level: 0, seconds: 0.2)
-        gate.heard("actually wait")
-        XCTAssertNil(gate.interruption)
-        gate.sample(level: 0, seconds: 0.5)
-        for _ in 0..<4 {
-            gate.sample(level: 0.5, seconds: 0.1)
-            gate.sample(level: 0, seconds: 0.25)
-        }
-        gate.heard("please stop")
-        XCTAssertNil(gate.interruption)
-    }
-
-    func testRecognitionLagDoesNotJoinSeparateBursts() {
-        var gate = SpeechGate(spoken: "Your answer")
-        gate.sample(level: 0.5, seconds: 1.1)
-        gate.sample(level: 0, seconds: 0.42)
-        gate.heard("change my order")
-        XCTAssertEqual(gate.interruption, "change my order")
-        gate.sample(level: 0, seconds: 0.3)
-        gate.heard("change my order please")
-        XCTAssertNil(gate.interruption)
-        gate.sample(level: 0.5, seconds: 0.6)
-        gate.heard("change my order please wait a second")
-        XCTAssertNil(gate.interruption)
-        gate.sample(level: 0.5, seconds: 0.4)
-        XCTAssertEqual(gate.interruption, "wait a second")
-    }
-
-    func testStaleWordsAndLowNoiseCannotInterrupt() {
-        var gate = SpeechGate(spoken: "Your answer")
-        gate.sample(level: 0.07, seconds: 2)
-        gate.heard("wait please")
-        XCTAssertNil(gate.interruption)
-        gate.sample(level: 0.5, seconds: 1.2)
-        XCTAssertNil(gate.interruption)
-    }
-
-    func testBriefWordFollowedByContinuousNoiseCannotInterrupt() {
-        var gate = SpeechGate(spoken: "Your answer")
-        gate.sample(level: 0.5, seconds: 0.2)
-        gate.heard("hey")
-        for _ in 0..<20 { gate.sample(level: 0.6, seconds: 0.1) }
-        XCTAssertNil(gate.interruption)
-    }
-
     func testLevelsReflectActualAudio() {
         let format = AVAudioFormat(standardFormatWithSampleRate: 24000, channels: 1)!
         let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 256)!
@@ -993,71 +900,6 @@ final class VoiceTests: XCTestCase {
         XCTAssertEqual(level(0), 0)
         XCTAssertLessThan(level(0.01), level(0.1))
         XCTAssertEqual(level(1), 1)
-        var gate = SpeechGate(spoken: "Your answer")
-        for _ in 0..<10 { gate.sample(level: level(0.002), seconds: 0.1) }
-        gate.heard("please stop")
-        XCTAssertEqual(gate.interruption, "please stop")
-    }
-
-    func testContinuousEchoCannotFundAnInterruption() {
-        var gate = SpeechGate(spoken: "Here is your answer.")
-        gate.sample(level: 0.6, seconds: 1.2)
-        gate.heard("Here is your answer")
-        XCTAssertNil(gate.interruption)
-        gate.heard("Here is your answer please change the topic")
-        gate.sample(level: 0.6, seconds: 0.99)
-        XCTAssertNil(gate.interruption)
-        gate.heard("Here is your answer please change the topic now")
-        gate.sample(level: 0.6, seconds: 0.01)
-        XCTAssertEqual(gate.interruption, "please change the topic now")
-        XCTAssertEqual(gate.transcript("Here is your answer. Please change the topic now."), "Please change the topic now.")
-    }
-
-    func testLateUserTranscriptAfterEchoAndSilenceKeepsFreshAudio() {
-        var gate = SpeechGate(spoken: "Here is your answer.")
-        gate.heard("Here is your answer")
-        gate.sample(level: 0, seconds: 0.4)
-        gate.sample(level: 0.6, seconds: 1)
-        gate.heard("Here is your answer please stop")
-        XCTAssertEqual(gate.interruption, "please stop")
-    }
-
-    func testFirstMixedHypothesisDropsAudioAndExtendsDiscardedPrefix() {
-        var gate = SpeechGate(spoken: "Here is your answer.")
-        gate.heard("old words")
-        gate.sample(level: 0, seconds: 0.7)
-        gate.sample(level: 0.6, seconds: 1.4)
-        gate.heard("old words Here is your answer tell me about tomorrow")
-        XCTAssertNil(gate.interruption)
-        gate.sample(level: 0.6, seconds: 1)
-        XCTAssertEqual(gate.interruption, "tell me about tomorrow")
-        XCTAssertEqual(gate.transcript("old words Here is your answer tell me about next week"), "tell me about next week")
-    }
-
-    func testNoiseEchoAndShortSpeechCannotInterrupt() {
-        var gate = SpeechGate(spoken: "Here is your answer.")
-        for _ in 0..<15 { gate.sample(level: 0.7, seconds: 0.1) }
-        XCTAssertNil(gate.interruption)
-        gate.heard("Here is your answer")
-        XCTAssertNil(gate.interruption)
-        gate.sample(level: 0, seconds: 0.5)
-        gate.heard("wait please")
-        for _ in 0..<5 { gate.sample(level: 0.7, seconds: 0.1) }
-        XCTAssertNil(gate.interruption)
-        gate.sample(level: 0, seconds: 0.5)
-        for _ in 0..<15 { gate.sample(level: 0.7, seconds: 0.1) }
-        XCTAssertNil(gate.interruption)
-    }
-
-    func testSustainedSpeechPreservesOpeningWordsAcrossBriefPause() {
-        var gate = SpeechGate(spoken: "Here is your answer.")
-        for _ in 0..<5 { gate.sample(level: 0.5, seconds: 0.1) }
-        gate.heard("Actually")
-        gate.sample(level: 0, seconds: 0.15)
-        gate.heard("Actually I meant")
-        XCTAssertNil(gate.interruption)
-        for _ in 0..<6 { gate.sample(level: 0.5, seconds: 0.1) }
-        XCTAssertEqual(gate.interruption, "Actually I meant")
     }
 
     func testFinishDuringPermissionDoesNotWaitForAudio() {
@@ -1067,93 +909,10 @@ final class VoiceTests: XCTestCase {
 
     func testRepeatedFinishPreservesPendingTranscript() {
         let start = ContinuousClock.now
-        var phase = DictationPhase.recording(started: start)
-        XCTAssertTrue(phase.sharesPartials)
+        var phase = DictationPhase.continuous
         XCTAssertEqual(phase.finish(at: start), .endAudio)
-        XCTAssertTrue(phase.sharesPartials)
         XCTAssertEqual(phase.finish(at: start + .seconds(3)), .waitForResult)
-        XCTAssertNil(phase.partial("late", at: start + .seconds(4)))
         XCTAssertEqual(phase.deadline, start + .seconds(8))
-    }
-
-    func testSilenceResetsWithoutExtendingRecordingLimit() {
-        let start = ContinuousClock.now
-        var phase = DictationPhase.recording(started: start)
-        XCTAssertEqual(phase.deadline, start + .seconds(60))
-        XCTAssertEqual(phase.partial("one", at: start), start + .milliseconds(3350))
-        XCTAssertEqual(phase.partial("one two", at: start + .seconds(1)), start + .milliseconds(4350))
-        XCTAssertNil(phase.partial("", at: start + .seconds(2)))
-        XCTAssertEqual(phase.deadline, start + .milliseconds(4350))
-        XCTAssertEqual(phase.partial("last", at: start + .seconds(59)), start + .seconds(60))
-    }
-
-    func testSilenceReportsOnlyChangedDeadlinesAndClearsOnce() {
-        let start = ContinuousClock.now
-        var phase = DictationPhase.recording(started: start)
-        var progress = SilenceProgress()
-        XCTAssertNil(progress.update(phase, at: start))
-        _ = phase.partial("one", at: start)
-        XCTAssertEqual(progress.update(phase, at: start), "3350")
-        phase.sample(level: 0.5, at: start + .milliseconds(30))
-        XCTAssertEqual(progress.update(phase, at: start + .milliseconds(40)), "3340")
-        XCTAssertNil(progress.update(phase, at: start + .seconds(1)))
-        _ = phase.finish(at: start + .seconds(1))
-        XCTAssertEqual(progress.update(phase, at: start + .seconds(1)), "0")
-        XCTAssertNil(progress.update(nil, at: start + .seconds(2)))
-    }
-
-    func testExtendRequiresWordsAndResetsIdleLimitButNotRecordingLimit() {
-        let start = ContinuousClock.now
-        var phase = DictationPhase.authorizing
-        XCTAssertFalse(phase.extend(at: start))
-        phase = .recording(started: start)
-        XCTAssertFalse(phase.extend(at: start))
-        _ = phase.partial("one", at: start)
-        phase.sample(level: 0.5, at: start + .seconds(2))
-        phase.sample(level: 0.5, at: start + .seconds(4))
-        XCTAssertTrue(phase.extend(at: start + .seconds(5)))
-        XCTAssertEqual(phase.deadline, start + .milliseconds(8350))
-        XCTAssertNil(phase.partial("one", at: start + .seconds(6)))
-        phase.sample(level: 0.5, at: start + .seconds(7))
-        XCTAssertEqual(phase.deadline, start + .milliseconds(10350))
-        _ = phase.finish(at: start + .seconds(8))
-        XCTAssertFalse(phase.extend(at: start + .seconds(9)))
-
-        phase = .recording(started: start)
-        _ = phase.partial("last", at: start + .seconds(57))
-        XCTAssertTrue(phase.extend(at: start + .seconds(59)))
-        XCTAssertEqual(phase.deadline, start + .seconds(60))
-        var progress = SilenceProgress()
-        XCTAssertEqual(progress.update(phase, at: start + .seconds(59)), "1000")
-    }
-
-    func testQuietResumptionBeforeExpiryBridgesDelayedWords() {
-        let start = ContinuousClock.now
-        var phase = DictationPhase.recording(started: start)
-        _ = phase.partial("one", at: start)
-        phase.sample(level: 0.10, at: start + .milliseconds(3200))
-        XCTAssertEqual(phase.deadline, start + .seconds(6))
-        XCTAssertEqual(phase.partial("one two", at: start + .seconds(4)), start + .milliseconds(7350))
-    }
-
-    func testEarlyFinalStartsNewTimelineWithoutResettingSilenceOrCap() {
-        let start = ContinuousClock.now
-        var phase = DictationPhase.recording(started: start)
-        var words = DictationWords()
-        let first = VoiceTranscript.Hypothesis(text: "one", start: 0, end: 1, settled: true)
-        _ = phase.partial(words.update(first), at: start)
-        XCTAssertEqual(words.terminal(final: true, phase: phase, at: start + .seconds(1)), .rearm("one"))
-        XCTAssertNil(phase.partial(words.text, at: start + .seconds(1)))
-        XCTAssertEqual(words.terminal(final: true, phase: phase, at: start + .seconds(2)), .rearm("one"))
-        XCTAssertEqual(phase.deadline, start + .milliseconds(3350))
-        for tick in 1...73 {
-            XCTAssertTrue(phase.extend(at: start + .milliseconds(800 * tick)))
-        }
-        XCTAssertEqual(words.update(.init(text: "to", start: 0, end: 0.4, settled: false)), "one to")
-        XCTAssertEqual(words.update(.init(text: "two", start: 0, end: 0.6, settled: true)), "one two")
-        XCTAssertEqual(words.terminal(final: true, phase: phase, at: start + .seconds(59)), .rearm("one two"))
-        XCTAssertEqual(phase.deadline, start + .seconds(60))
-        XCTAssertEqual(words.terminal(final: true, phase: phase, at: start + .seconds(60)), .finish("one two"))
     }
 
     func testTaskSwapReplaysOnlyUnrecognizedTailBeforeLiveAudio() {
@@ -1172,46 +931,15 @@ final class VoiceTests: XCTestCase {
         XCTAssertEqual(samples, [9, 10, 11])
     }
 
-    func testManualFinishAndSilentReplacementKeepPromotedOpening() {
-        var phase = DictationPhase.recording(started: .now)
+    func testFinishAndSilentReplacementKeepsCommittedWords() {
         var words = DictationWords()
         _ = words.update(.init(text: "echo wait", start: 0, end: 2, settled: true), text: "wait")
+        var phase = DictationPhase.continuous
         XCTAssertEqual(words.terminal(final: true, phase: phase, at: .now), .rearm("wait"))
         XCTAssertEqual(phase.finish(at: .now), .endAudio)
-        XCTAssertEqual(words.terminal(final: false, phase: phase, at: .now), .finish("wait"))
+        XCTAssertEqual(words.terminal(final: false, phase: phase, at: .now, noSpeech: true), .finish("wait"))
         XCTAssertEqual(words.update(.init(text: "please", start: 0, end: 1, settled: true)), "wait please")
         XCTAssertEqual(words.terminal(final: true, phase: phase, at: .now), .finish("wait please"))
-    }
-
-    func testSpeechBridgesRecognitionLagButNoiseCannotHoldTheMicOpen() {
-        let start = ContinuousClock.now
-        var phase = DictationPhase.recording(started: start)
-        phase.sample(level: 0.5, at: start)
-        XCTAssertEqual(phase.deadline, start + .seconds(60))
-        _ = phase.partial("one", at: start)
-        phase.sample(level: 0.05, at: start + .seconds(1))
-        XCTAssertEqual(phase.deadline, start + .milliseconds(3350))
-        phase.sample(level: 0.5, at: start + .seconds(2))
-        XCTAssertEqual(phase.deadline, start + .milliseconds(5350))
-        phase.sample(level: 0.5, at: start + .seconds(4))
-        XCTAssertNil(phase.partial("one", at: start + .seconds(4)))
-        XCTAssertEqual(phase.deadline, start + .seconds(6))
-        _ = phase.partial("one two", at: start + .seconds(4))
-        XCTAssertEqual(phase.deadline, start + .milliseconds(7350))
-        XCTAssertEqual(phase.finish(at: start + .seconds(4)), .endAudio)
-        phase.sample(level: 0.5, at: start + .seconds(5))
-        XCTAssertEqual(phase.deadline, start + .seconds(12))
-    }
-
-    func testPromotedWordsSurviveRecognitionResetWithoutPlaybackEcho() throws {
-        var gate = SpeechGate(spoken: "Here is your answer.")
-        gate.heard("Here is your answer wait please")
-        gate.sample(level: 0.5, seconds: 1)
-        var transcript = VoiceTranscript()
-        let first = try XCTUnwrap(gate.interruption)
-        XCTAssertEqual(transcript.update(first, start: 0, end: 2), "wait please")
-        XCTAssertEqual(transcript.update(gate.transcript("Change the topic."), start: 3, end: 4),
-                       "wait please Change the topic.")
     }
 
     func testOnlyPairedMainFrameCanUseVoice() {

@@ -18,6 +18,7 @@ import ProjectSidebar from '../ProjectSidebar.vue'
 import { useProjectStore } from '../../stores/projects'
 import { api } from '../../lib/api'
 import { useMemoryMapStore } from '../../stores/memoryMap'
+import { useHomeQueueStore } from '../../stores/homeQueue'
 import { useNotificationInboxStore } from '../../stores/notificationInbox'
 import { useHousekeepingStore } from '../../stores/housekeeping'
 import { useTaskStore } from '../../stores/tasks'
@@ -322,20 +323,22 @@ describe('ProjectSidebar memory section', () => {
     expect(nav.findAll('.sidebar-list-label').map(h => h.text())).toEqual(['Explore'])
     const items = nav.findAll('.memory-nav-item')
     expect(items.map(i => i.attributes('href'))).toEqual([
-      '/memory/queue', '/memory/changes', '/memory/map', '/memory/categories',
+      '/memory/queue', '/memory/activity', '/memory/changes', '/memory/map', '/memory/categories',
       'https://www.raffaelefarinaro.com/ciaobot/memory.html',
     ])
     expect(items[0].text()).toContain('Queue')
-    expect(items[1].text()).toContain('Changes')
+    expect(items[1].text()).toContain('Captured activity')
+    expect(items[2].text()).toContain('Changes')
     // Explore holds the map, then the list of what the map is drawing.
-    expect(items[2].text()).toContain('Map')
-    expect(items[3].text()).toContain('Categories')
+    expect(items[3].text()).toContain('Map')
+    expect(items[4].text()).toContain('Categories')
     // The queue is clear; Changes and Categories never carry counts.
-    for (const i of [0, 1, 3]) expect(items[i].find('.memory-nav-count').exists()).toBe(false)
+    for (const i of [0, 1, 2, 4]) expect(items[i].find('.memory-nav-count').exists()).toBe(false)
     expect(items[0].attributes('aria-label')).toBe('Queue')
-    expect(items[1].attributes('aria-label')).toBe('Changes')
+    expect(items[1].attributes('aria-label')).toBe('Captured activity')
+    expect(items[2].attributes('aria-label')).toBe('Changes')
     // How memory works is the last row: a quiet link to the site that opens outside the app.
-    const help = items[4]
+    const help = items[5]
     expect(help.element.tagName).toBe('A')
     expect(help.text()).toContain('How memory works')
     expect(help.attributes('target')).toBe('_blank')
@@ -354,12 +357,17 @@ describe('ProjectSidebar memory section', () => {
     expect(manage.attributes('href')).toBe('/memory/categories')
   })
 
-  it('counts the Unsure lines waiting, on the Unsure row and the Memory link, and follows the list', async () => {
+  it('counts waiting Unsure lines on Queue and the Memory link and follows the list', async () => {
     const list = (waiting: number, workspace = 'personal') => ({
       workspace, path: `memory-vault/${workspace}/Workspace/Unsure.md`, found: true, items: [],
       counts: { waiting, ticked: 2 },
     })
-    apiGet.mockImplementation(async (path: string) => String(path).startsWith('/api/memory/unsure') ? list(3) : String(path).startsWith('/api/memory/proposals') ? { workspace: 'personal', found: true, items: [], counts: { waiting: 0 }, skipped: 0, truncated: false } : { rows: [] })
+    apiGet.mockImplementation(async (path: string) => {
+      if (path.startsWith('/api/memory/unsure')) return list(3)
+      if (path.startsWith('/api/memory/proposals')) return { workspace: 'personal', found: true, items: [], counts: { waiting: 0 }, skipped: 0, truncated: false }
+      if (path.startsWith('/api/memory/managed-queue')) return { workspace: 'personal', actionable_proposals: 0, questions: [] }
+      return { rows: [] }
+    })
     useMemoryMapStore().setSection('queue')
     const wrapper = await mountSidebar()
     await vi.waitFor(() => expect(wrapper.get('a[href="/memory"]').attributes('data-count')).toBe('3'))
@@ -379,20 +387,65 @@ describe('ProjectSidebar memory section', () => {
     apiGet.mockResolvedValue({ rows: [] })
   })
 
-  it('counts the skill suggestions waiting, on the Skills row and in the Memory link\'s total', async () => {
+  it('counts each actionable source once and refreshes after a decision', async () => {
     const unsure = { workspace: 'personal', path: 'memory-vault/personal/Workspace/Unsure.md', found: true, items: [], counts: { waiting: 2, ticked: 0 } }
     const skills = { workspace: 'personal', found: true, items: [], counts: { waiting: 3 }, skipped: 0, truncated: false }
+    let managed = 4
     apiGet.mockImplementation(async (path: string) => {
       if (String(path).startsWith('/api/memory/unsure')) return unsure
       if (String(path).startsWith('/api/memory/proposals')) return skills
+      if (path.startsWith('/api/memory/managed-queue')) return {
+        workspace: 'personal', actionable_proposals: managed, questions: [
+          { status: 'open', item_id: 'bound', binding_current: true },
+          { status: 'open', item_id: 'old', binding_current: false },
+          { status: 'open' }, { status: 'answered' },
+        ],
+      }
       return { rows: [] }
     })
     const wrapper = await mountSidebar()
-    await vi.waitFor(() => expect(wrapper.get('a[href="/memory"]').attributes('data-count')).toBe('5'))
+    await vi.waitFor(() => expect(wrapper.get('a[href="/memory"]').attributes('data-count')).toBe('11'))
     expect(apiGet).toHaveBeenCalledWith('/api/memory/proposals?workspace=personal')
     const row = wrapper.get('a[href="/memory/queue"]')
-    expect(row.get('.memory-nav-count').text()).toBe('5')
-    expect(row.attributes('aria-label')).toBe('Queue, 5 waiting')
+    expect(row.get('.memory-nav-count').text()).toBe('11')
+    expect(row.attributes('aria-label')).toBe('Queue, 11 waiting')
+    expect(wrapper.get('a[href="/memory/activity"]').find('.memory-nav-count').exists()).toBe(false)
+    managed--
+    await useHomeQueueStore().refresh('personal', { force: true })
+    expect(row.get('.memory-nav-count').text()).toBe('10')
+    apiGet.mockResolvedValue({ rows: [] })
+  })
+
+  it('qualifies partial managed counts, ignores superseded reads and recovers on refresh', async () => {
+    let resolve!: (value: unknown) => void
+    const pending = new Promise(res => { resolve = res })
+    let state = 'pending'
+    apiGet.mockImplementation(async (path: string) => {
+      const base = { workspace: 'personal', found: true, items: [], counts: { waiting: 1 } }
+      if (path.startsWith('/api/memory/unsure') || path.startsWith('/api/memory/proposals')) return base
+      if (!path.startsWith('/api/memory/managed-queue')) return { rows: [] }
+      if (state === 'pending') return pending
+      if (state === 'failed' || path.includes('questions_after')) throw new Error('Offline')
+      return { workspace: 'personal', actionable_proposals: 2, questions: [],
+        next_questions_after: state === 'partial' ? 'more' : null }
+    })
+    const wrapper = await mountSidebar()
+    const queue = useHomeQueueStore()
+    const count = () => wrapper.get('a[href="/memory"]').attributes('data-count')
+    await vi.waitFor(() => expect(count()).toBe('2+'))
+    state = 'partial'
+    await queue.refresh('personal', { force: true })
+    expect(count()).toBe('4+')
+    resolve({ workspace: 'personal', actionable_proposals: 20, questions: [] })
+    await nextTick()
+    expect(count()).toBe('4+')
+    state = 'failed'
+    await queue.refresh('personal')
+    expect(count()).toBe('2+')
+    state = 'ready'
+    await queue.refresh('personal')
+    expect(count()).toBe('4')
+    wrapper.unmount()
     apiGet.mockResolvedValue({ rows: [] })
   })
 
@@ -435,6 +488,7 @@ describe('ProjectSidebar memory section', () => {
     apiGet.mockImplementation(async (path: string) => {
       if (path.startsWith('/api/memory/unsure')) return { workspace: 'personal', items: [], counts: { waiting: 2, ticked: 0 } }
       if (path.startsWith('/api/memory/proposals')) return { workspace: 'personal', found: false, folder_state: 'missing', items: [], counts: { waiting: 0 }, skipped: 0, truncated: false }
+      if (path.startsWith('/api/memory/managed-queue')) return { workspace: 'personal', actionable_proposals: 0, questions: [] }
       return { rows: [] }
     })
     const wrapper = await mountSidebar()

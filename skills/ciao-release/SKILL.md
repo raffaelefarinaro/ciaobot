@@ -5,7 +5,7 @@ description: How to cut a Ciaobot release — the patch/minor/major convention, 
 
 # Ciaobot Release
 
-> Contributor/project skill — lives in the repo's workspace `skills/` folder, **not** `ciao/stock/skills/`. It is for people working *on* Ciaobot and is deliberately not packaged or shipped to end-user installs. `ciao sync-skills` mirrors it into the runtime-discovered `.claude/skills/` catalog. Don't move it into `ciao/stock/`.
+> Contributor skill. The project picker reads it directly from the linked checkout. Keep it out of stock skills and workspace sync.
 
 Authoritative procedure for cutting a Ciaobot release. `develop` is the source
 line; `main` is publish-only — **merging a release PR into `main` is the
@@ -38,6 +38,15 @@ release PR opens. Keep the same version and update the existing PR in place.
    Repeat affected checks and any incomplete ones. Without a recorded
    baseline, run the full pass. Route fixes and upgrades through separate
    reviewed `develop` PRs. Keep advisory findings visible.
+   Start the mandatory [release coverage table](../ciao-upkeep/SKILL.md#release-coverage)
+   before cutting. Copy it into the release PR and maintain it through publication.
+   Require a row per user-facing change. Before each cut or refresh verify source
+   coverage, translations and draft notes. Before merge require candidate checks,
+   language and layout review, website and demo evidence. Check native builds
+   before their promotion or submission and live links and notes after publication.
+   Mark later checks pending with their due stage. Stop at each stage unless
+   every due check is verified, justified as inapplicable or explicitly deferred
+   by the maintainer. This does not waive required CI or operator approvals.
 2. Run `/ciao-release-notes` over the full version range. Check every new
    user-facing change against `CHANGELOG.md`, `site/releases.html`,
    `site/features.html`, the release PR body and applicable iOS notes.

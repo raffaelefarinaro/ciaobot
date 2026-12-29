@@ -2,7 +2,7 @@
 import { t } from '@/i18n'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { enablePush, isPushEnabled, pushSupported } from '../lib/push'
-import { isAndroid, isDesktopClient, isIos, isIosClient, isIpadDesktopMode, isStandalone, SETUP_CARD_DISMISSED_KEY } from '../lib/pwaPlatform'
+import { isAndroid, isDesktopClient, isIos, isIpadDesktopMode, isNativeMobileClient, isStandalone, SETUP_CARD_DISMISSED_KEY } from '../lib/pwaPlatform'
 import { canPromptInstall, installed, installedAppProbed, installedOnDevice, promptInstall } from '../lib/installPrompt'
 import { IOS_APP_STORE_URL, MAC_DOWNLOAD_URL, nativeAppForDevice } from '../lib/nativeApps'
 import { isLoopbackPage } from '../lib/loopback'
@@ -70,11 +70,10 @@ watch(() => touched.value && complete.value, done => {
 })
 onBeforeUnmount(() => clearTimeout(finishTimer))
 
-const desktop = isDesktopClient() || isIosClient()
+const inNativeApp = isDesktopClient() || isNativeMobileClient()
 const visible = computed(() => {
-  // Ciaobot for Mac and the iOS app are installed apps that notify natively;
-  // phone setup lives in Settings.
-  if (desktop) return false
+  // Browser installation and Web Push setup don't apply inside the apps.
+  if (inNativeApp) return false
   if (dismissed.value || finished.value) return false
   // Neither install prompts nor push subscriptions exist without a secure
   // origin, so the steps would be instructions for something impossible.

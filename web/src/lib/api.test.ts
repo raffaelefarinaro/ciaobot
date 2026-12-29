@@ -84,6 +84,8 @@ describe('session expiry', () => {
       expect(assign).not.toHaveBeenCalled()
 
       vi.stubGlobal('location', { ...window.location, pathname: '/', assign })
+      await expect(api.post('/api/auth/logout')).rejects.toMatchObject({ status: 401 })
+      expect(assign).not.toHaveBeenCalled()
       await expect(api.get('/api/projects')).rejects.toMatchObject({ status: 401 })
       expect(assign).toHaveBeenCalledWith('/login')
       expect(raised).toHaveBeenCalledTimes(1)

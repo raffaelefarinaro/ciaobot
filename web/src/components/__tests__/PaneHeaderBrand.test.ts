@@ -148,10 +148,10 @@ describe('PaneHeader page tag, title and controls', () => {
     wrapper.unmount()
   })
 
-  it('opens the current iOS picker from Home alone without legacy server metadata', async () => {
+  it.each(['ios', 'android'])('opens the %s picker from Home alone without server metadata', async platform => {
     const switchServer = vi.fn()
     const serverLabel = vi.fn().mockResolvedValue('Studio')
-    vi.stubGlobal('ciaobotNative', { platform: 'ios', switchServer, serverLabel })
+    vi.stubGlobal('ciaobotNative', { platform, switchServer, serverLabel })
     try {
       const home = mount(PaneHeader, { props: { pageTag: 'Inizio', compactDesktop: true, homeServerSwitcher: true } })
       await vi.waitFor(() => expect(home.get('.header-center .server-name').text()).toBe('Studio'))

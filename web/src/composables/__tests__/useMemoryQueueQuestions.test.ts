@@ -2,6 +2,8 @@
 
 import { flushPromises } from '@vue/test-utils'
 import { effectScope, ref } from 'vue'
+import { createPinia, setActivePinia } from 'pinia'
+import { useProjectStore } from '../../stores/projects'
 import { describe, expect, it, vi } from 'vitest'
 import { api } from '../../lib/api'
 import { useMemoryQueueQuestions, type QueueQuestion } from '../useMemoryQueueQuestions'
@@ -14,6 +16,32 @@ const question: QueueQuestion = {
 }
 
 describe('useMemoryQueueQuestions', () => {
+  it.each(['work', 'other'])('refreshes after an unmounted answer only if still in its workspace (%s)', async active => {
+    setActivePinia(createPinia())
+    const projects = useProjectStore()
+    projects.activeWorkspace = 'work'
+    const scope = effectScope()
+    let finish!: () => void
+    vi.mocked(api.get).mockClear().mockResolvedValueOnce({ workspace: 'work', questions: [question] })
+      .mockResolvedValue({ workspace: 'work', actionable_proposals: 0, questions: [] })
+    vi.mocked(api.post).mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve }))
+    try {
+      const queue = scope.run(() => useMemoryQueueQuestions(() => projects.activeWorkspace))!
+      await flushPromises()
+      const saving = queue.answer(question, { choiceId: 'keep', comment: '' })
+      scope.stop()
+      projects.activeWorkspace = active
+      finish()
+      await saving
+      expect(api.get).toHaveBeenCalledTimes(active === 'work' ? 2 : 1)
+      if (active === 'work') expect(api.get).toHaveBeenLastCalledWith('/api/memory/managed-queue?workspace=work&summary=1')
+      expect(queue.questions.value).toEqual([])
+    } finally {
+      scope.stop()
+      setActivePinia(undefined)
+    }
+  })
+
   it('submits context with the shown question revision and retains the answer on that item', async () => {
     const scope = effectScope()
     const answered: QueueQuestion = { ...question, status: 'answered', revision: 2, answer: { choice: 'keep', comment: 'For history' } }

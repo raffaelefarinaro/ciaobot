@@ -32,12 +32,12 @@ function delegatedTask(overrides: Partial<Task> = {}): Task {
   } as Task
 }
 
-async function mountSidebar(realTransitions = false) {
+async function mountSidebar(realTransitions = false, path = '/') {
   const router = createRouter({
     history: createMemoryHistory(),
-    routes: [{ path: '/', component: { template: '<div />' } }],
+    routes: [{ path: '/', component: { template: '<div />' } }, { path: '/chat/:chatId', component: { template: '<div />' } }],
   })
-  await router.push('/')
+  await router.push(path)
   await router.isReady()
   return mount(ProjectSidebar, {
     attachTo: document.body,
@@ -83,6 +83,28 @@ describe('ProjectSidebar chat actions', () => {
     document.body.innerHTML = ''
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
+  })
+
+  it('lets an opening chat load its messages before the sidebar counts', async () => {
+    const reads: string[] = []
+    vi.spyOn(api, 'get').mockImplementation(async (path: string) => { reads.push(path); return {} as never })
+    const side = () => reads.filter(path => /memory\/|housekeeping|workspace-health/.test(path))
+    const store = useProjectStore()
+    store.activeWorkspace = 'personal'
+    store.activeChatId = chatId
+    let answer!: (value: unknown) => void
+    vi.mocked(api.get).mockImplementationOnce(() => new Promise(resolve => { answer = resolve }) as never)
+    const opening = store.loadMessages(chatId)
+    const wrapper = await mountSidebar(false, `/chat/${chatId}`)
+    store.bootstrapped = true
+    await flushPromises()
+    expect(side()).toEqual([])
+    answer([])
+    await opening
+    await flushPromises()
+    expect(side().some(path => path.includes('/memory/unsure'))).toBe(true)
+    expect(side()).toContain('/api/housekeeping')
+    wrapper.unmount()
   })
 
   it.each(['archive', 'rollback', 'reduced', 'move', 'delete'] as const)(
@@ -1621,7 +1643,10 @@ describe('ProjectSidebar accessible context menus', () => {
       await flushPromises()
       Array.from(document.body.querySelectorAll<HTMLButtonElement>('[data-reka-menu-content] button'))
         .find(button => button.textContent?.trim() === 'Rename')!.click()
-      await vi.waitFor(() => expect(wrapper.find('.edit-input ~ .field-mic button').exists()).toBe(true))
+      // FieldMicrophone is a lazy component; wait for its module, including on a cold build.
+      await flushPromises()
+      await vi.dynamicImportSettled()
+      expect(wrapper.find('.edit-input ~ .field-mic button').exists()).toBe(true)
       const input = wrapper.get<HTMLInputElement>('.edit-input')
       input.element.focus()
       input.element.select()

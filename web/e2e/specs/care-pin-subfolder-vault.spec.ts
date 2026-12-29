@@ -166,13 +166,14 @@ test.describe('chats that pin a file, on a subfolder vault', () => {
     expect(seen.messages).toHaveLength(0)
   })
 
-  test('Approve on a proposal pins the proposal file', async ({ page }) => {
+  test('Approve pins the proposal and sends once without pressing Enter', async ({ page }) => {
     const seen = await engine(page)
     await boot(page, '/memory/care', '.mc-need')
     await page.getByRole('button', { name: /^Review proposal: / }).click()
     await page.getByRole('button', { name: 'Approve in a chat: Trim the guide' }).click()
     await settled(page, seen, `${INSTALL}/${VAULT}/${CARE_PROPOSAL_PATH}`)
-    await expect(page.locator('textarea.chat-input')).toHaveValue(new RegExp('I approve this proposal:'))
+    await expect.poll(() => seen.messages).toEqual([expect.stringContaining(`I approve this proposal: ${VAULT}/${CARE_PROPOSAL_PATH}`)])
+    await expect(page.locator('textarea.chat-input')).toHaveValue('')
   })
 
   test('approval keeps navigation when the chat route is delayed', async ({ page }) => {
@@ -198,11 +199,11 @@ test.describe('chats that pin a file, on a subfolder vault', () => {
     await approve.click()
     await expect.poll(() => page.evaluate(() => (window as unknown as { chatNavigationHeld: boolean }).chatNavigationHeld)).toBe(true)
     await settled(page, seen, `${INSTALL}/${VAULT}/${CARE_PROPOSAL_PATH}`)
-    const claimedOpen = await page.getByText('A new chat is open with the request. Read it, then press Send.').count()
+    expect(seen.messages).toHaveLength(0)
     await page.evaluate(() => (window as unknown as { releaseChatNavigation: () => void }).releaseChatNavigation())
     await expect(page).toHaveURL(/\/chat\/care-fix$/)
-    expect(claimedOpen).toBe(0)
-    await expect(page.locator('textarea.chat-input')).toHaveValue(/I approve this proposal:/)
+    await expect.poll(() => seen.messages).toEqual([expect.stringContaining('I approve this proposal:')])
+    await expect(page.locator('textarea.chat-input')).toHaveValue('')
     await page.goBack()
     await expect(page).toHaveURL(/\/memory\/queue\?section=skills$/)
   })
@@ -249,6 +250,7 @@ test.describe('chats that pin a file, on a subfolder vault', () => {
     expect(await active()).toBe('alpha-chat-2')
     expect(sockets.some(s => s.url.includes('/ws/chat/alpha-chat-2') && !s.closed)).toBe(true)
     expect(sockets.some(s => s.url.includes('/ws/chat/care-fix'))).toBe(false)
+    expect(seen.messages).toHaveLength(0)
   })
 
   test('lost workspace authority while navigation is held prevents the chat route', async ({ page }) => {
@@ -283,6 +285,7 @@ test.describe('chats that pin a file, on a subfolder vault', () => {
     })
     await expect.poll(() => page.evaluate(() => (window as unknown as { finished: boolean }).finished)).toBe(true)
     await expect(page).toHaveURL(/\/memory\/queue\?section=skills$/)
+    expect(seen.messages).toHaveLength(0)
   })
 
   test('Optimize pins the workspace guide', async ({ page }) => {

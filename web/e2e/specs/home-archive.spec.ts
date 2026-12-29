@@ -36,7 +36,7 @@ for (const reducedMotion of ['no-preference', 'reduce'] as const) {
       return frames
     })
     await page.getByRole('button', { name: 'Archive chat', exact: true }).click()
-    await page.getByRole('dialog', { name: 'Archive chat' }).getByRole('button', { name: 'Archive', exact: true }).click()
+    await expect(page.locator('.toast').getByRole('button', { name: 'Undo' })).toBeVisible()
     await expect(row).toHaveCount(0)
     await expect(next).toBeVisible()
     const frames = await observed.jsonValue()
@@ -68,7 +68,7 @@ for (const timing of ['delayed', 'immediate'] as const) {
     await boot(page, '/chat/alpha-chat-1', COMPOSER)
     await page.getByRole('button', { name: 'Archive chat', exact: true }).click()
     const post = page.waitForRequest(req => req.method() === 'POST' && req.url().endsWith(endpoint))
-    await page.getByRole('dialog', { name: 'Archive chat' }).getByRole('button', { name: 'Archive', exact: true }).click()
+    await page.locator('.toast').filter({ hasText: 'Undo' }).getByRole('button', { name: 'Dismiss' }).click()
     await post
     const glance = page.getByRole('region', { name: 'At a glance' })
     const glanceToggle = glance.getByRole('button', { name: 'At a glance', exact: true })
@@ -93,3 +93,28 @@ for (const timing of ['delayed', 'immediate'] as const) {
     await expect(footer).toBeInViewport()
   })
 }
+
+test('the Undo toast stays one row tall with full touch targets on a phone', async ({ page }, info) => {
+  await isolate(page, `undo-toast-${info.testId}`)
+  await page.setViewportSize({ width: 320, height: 700 })
+  await seedInbox(page, { chats: { 'alpha-chat-1': { title: 'A long chat title that cannot fit on a phone in one line' } } })
+  await boot(page, '/chat/alpha-chat-1', COMPOSER)
+  const archive = page.getByRole('button', { name: 'Archive chat', exact: true })
+  const tapped = (await archive.boundingBox())!
+  await archive.click()
+  const toast = page.locator('.toast')
+  // A repeated tap on Archive must not reach the toast.
+  expect((await toast.boundingBox())!.y).toBeGreaterThanOrEqual(tapped.y + tapped.height)
+  const text = (await toast.locator('.toast-body').boundingBox())!
+  const undo = (await toast.getByRole('button', { name: 'Undo' }).boundingBox())!
+  const close = (await toast.getByRole('button', { name: 'Dismiss' }).boundingBox())!
+  // Layout can land a hair under a whole pixel.
+  for (const box of [undo, close]) {
+    expect(box.width).toBeGreaterThan(43.9)
+    expect(box.height).toBeGreaterThan(43.9)
+  }
+  expect(text.x + text.width).toBeLessThanOrEqual(undo.x)
+  expect(undo.x + undo.width).toBeLessThanOrEqual(close.x)
+  expect((await toast.boundingBox())!.height).toBeLessThan(110)
+  await page.screenshot({ path: info.outputPath('undo-toast.png') })
+})

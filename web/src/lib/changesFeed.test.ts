@@ -10,6 +10,15 @@ const [care, day] = changesFeed.groups
 const byId = (id: string): ChangeEntry => changesFeed.groups.flatMap(g => g.entries).find(e => e.id === id)!
 
 describe('entry wording', () => {
+  it('opens command and preference proposals through the existing review flow', () => {
+    const command = { ...byId('p-1'), kind: 'command-suggestion' as const }
+    const preference = { ...command, kind: 'preference-suggestion' as const }
+    expect(entrySentence(command)).toBe('Command change: /weekly-summary')
+    expect(entrySentence(preference)).toBe('Interaction preference')
+    expect(canReviewSuggestion(command)).toBe(true)
+    expect(canReviewSuggestion(preference)).toBe(true)
+    expect(canReviewSuggestion({ ...command, status: 'rejected' })).toBe(false)
+  })
   it('says what the undo log says, without guessing replaced or removed', () => {
     expect(entrySentence(byId('u-1'))).toBe('Replaced or removed “Standup moved to 09:30 for the autumn” in always-loaded memory')
     expect(entrySentence(byId('u-2'))).toBe('Merged “Prefers Friday check-ins” out of People/Sample-Person.md')

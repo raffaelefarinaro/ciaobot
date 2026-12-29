@@ -85,6 +85,21 @@ def test_a_raised_action_is_published_once_and_lands_in_the_chat_payload(tmp_pat
     assert chat.to_dict()["actions"] == [payload]
 
 
+def test_distinct_commands_remain_independently_actionable(tmp_path: Path) -> None:
+    manager = make_manager(tmp_path)
+    chat = _one_chat(manager)
+    remote = {"command": "ssh mac2 hostname", "note": "Remote"}
+    local = {"command": "hostname", "note": "Local"}
+    with _record_events(manager) as published:
+        first = manager.raise_action(chat.chat_id, "command", remote, origin="agent")
+        second = manager.raise_action(chat.chat_id, "command", local, origin="agent")
+    assert first and second and first["id"] != second["id"]
+    assert _action_events(published)[-1]["actions"] == [first, second]
+    assert manager.raise_action(chat.chat_id, "command", remote, origin="agent") == first
+    manager.remove_action(chat.chat_id, second["id"])
+    assert chat.to_dict()["actions"] == [first]
+
+
 def test_raising_the_same_key_and_params_is_a_no_op(tmp_path: Path) -> None:
     manager = make_manager(tmp_path)
     chat = _one_chat(manager)

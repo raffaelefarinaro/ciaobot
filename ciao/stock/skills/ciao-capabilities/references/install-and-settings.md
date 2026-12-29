@@ -1,9 +1,29 @@
 # App, settings and installation
 
+## Android companion (development build)
+
+The Android app connects to the computer running Ciaobot. In **Settings → Devices & access** on the computer, find the HTTPS QR code or address. Scan it or enter the address on Android, check the server name, tap **Connect**, then sign in. Use the Tailscale HTTPS address for private access. If prompted, update Android System WebView for separate server sessions.
+
+Tap the server name in the Home header to switch computers, forget a sign-in or manage notifications. Android schedules background checks, so alerts may be delayed. Chats, Tasks and Usage widgets follow the active server. Tasks and Usage show its first workspace. The Android share sheet opens a review screen before sending. Dictation requires Android 12 or newer and an installed on-device recognizer. Playback needs a local Android voice. This build does not install Mac voice models.
+
+## Voice and dictation
+
+In the native Mac or iPhone app, open **Settings → Voice**.
+
+- **Dictation** turns speech into a draft. Apple is the default. Choose **Fluid Speech Pro** for offline dictation in supported languages (about 652 MB). Audio stays on the device. Apple still handles unsupported languages and voice mode input.
+- **Voice models** controls spoken output. Choose Apple or a **Phonon** model for the language. For additional Phonon downloads on Mac, follow the Hugging Face setup shown there. Enter a read token only at the Terminal prompt, review the model terms with the same account, then choose **Recheck** and **Download and use**.
+- **Voice settings** holds **Spoken replies**, **Listen after replies** (when the app supports it), **Language** and **Speech rate**. These persistent preferences live in **Settings → Voice**, not in the chat composer; the composer keeps only session controls such as mute and Send.
+- **Transfer to iPhone**: download the Fluid Speech Pro or Phonon model in Ciaobot on the Mac first. Connect the iPhone to that Mac over HTTPS, for example through Tailscale. On iPhone, open the corresponding section, select the same model and tap **Recheck** if it was missing. Confirm the download from that Mac. The phone keeps its own copy and can run it offline. If the app asks for an update, update Ciaobot on iPhone first.
+- **Floating voice controls on Mac**: switch to another app during dictation or Read Aloud. The floating panel lets you return to Ciaobot, pause or resume when available, or stop.
+
+## Widgets
+
+Open the widget gallery on the Mac desktop or iPhone Home Screen and search for Ciaobot. **Ciaobot Usage** shows today's workspace activity in small, medium or large sizes. **Ciaobot Tasks** puts reviews first, **Ciaobot Chats** shows conversations needing attention and **Quick Actions** starts a chat, voice conversation or dictated draft. On Mac, open **Settings** from the Ciaobot menu bar icon and choose **Widget Workspace**.
+
 ## App and system surface
 
 - Use scoped `chat {action:'reload'}` after changing tools; report a refusal instead of claiming success. Operator and provider CLI utilities remain separate.
-- **Settings links:** Help & resources links to **Documentation**, **Tool pairing** and **Open source releases**. Open **About Ciaobot** for **What can Ciaobot do?**.
+- In Settings, the **Help & resources** group links to **Documentation**, **Tool pairing** and **Open source releases**. **Settings → About Ciaobot → What can Ciaobot do?** suggests asking “What can you do?” in any chat for a tour.
 - **Interface language:** During setup or in **Settings → Appearance & language → Interface language**, choose **Auto (device language)**, English, Italian, German, French, Spanish or Turkish. The choice is saved in this browser.
 - **Colour themes:** **Settings → Appearance & language → Colour theme** offers 14 named themes beside the default, each with a light and a dark side. **New theme…** copies the selected one so you can change its colours, body font and text contrast. Settings changed before 2.3 are kept as **My theme**.
 - **Search Settings** by section or control name. On a phone, use Back to return to the filtered list.
@@ -43,3 +63,4 @@
 - **Forgotten password**: the installer generates a random one. On the host, the login page's **Sign in on this computer** opens a signed-in tab, and Settings → Devices & access → Password then sets a new one without the old password (only in a browser on the host; other devices still need the current one). Otherwise the password is `PWA_AUTH_TOKEN` in the workspace `.env` (default `~/Ciaobot/.env`), or `ciao setup-url --workspace <folder>` prints a one-time localhost login link. Nobody can reset it from another device.
 - **Linux/VPS hosting**: the engine and PWA run on Ubuntu 24.04 (a similar distribution works) as a systemd service under a dedicated account, whose workspace stays private; the one-line install puts the engine in the account's own uv tool directory, while a source checkout keeps application code administrator-owned. Use any browser or installed PWA as the client; agents execute on the server with its files and credentials. Setup details: `docs/LINUX.md` in the Ciaobot GitHub repo.
 - **Local HTTP API**: the app serves an API for the PWA and the operator, behind the PWA session cookie; it is not a surface an in-chat agent drives. Agents discover the scoped ciaobot MCP tools, which apply workspace confinement and plan-mode gates. The API recipes for operators are in `PWA_API.md` in the Ciaobot GitHub repo (`raffaelefarinaro/ciaobot`).
+- **iPhone and iPad sign-in**: In the native app, sign in with the server password over HTTPS and accept the Face ID or Touch ID prompt. When you need to sign in again, use biometrics or cancel and enter the password. After signing out explicitly, tap the biometric button to start. The credential expires after 90 days. Changing the server password or enrolled biometrics also requires password sign-in again. In **Servers → App security**, disable biometric sign-in per server or enable **App lock** separately. App lock uses biometrics or the device passcode on launch and after leaving the app (immediately or after 1, 5 or 15 minutes). Widgets, notifications and extensions remain separate.

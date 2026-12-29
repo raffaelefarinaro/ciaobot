@@ -1177,7 +1177,9 @@ async def _op_chat_needs_action(
     - command: {command, note?}. A shell command you cannot run yourself
       (sudo, an interactive login, a GUI prompt). For an executable CLI,
       invoke its path directly with arguments; avoid an extra interpreter
-      or a compound command. The card types it into
+      or a compound command. Distinct commands have separate cards. For
+      dependent steps, verify the first result before requesting the next.
+      The card types it into
       this chat's terminal without pressing Enter. At most 4096 bytes, no
       control characters except newline/tab. Never a secret: use placeholders.
       `status: dismissed` means the user already declined this command.
@@ -1259,6 +1261,41 @@ async def _op_chat_follow_up(service: CiaoMcpService) -> dict[str, Any]:
         "chat_follow_up", lambda cp, p: cp.request_managed_chat_archive(p, after_background=True, follow_up=True),
         mutating=True, managed_write=True,
     )
+
+
+async def _op_chat_interaction(
+    service: CiaoMcpService, workflow: str = "", situation: str = "", candidates: list[str] | None = None,
+) -> dict[str, Any]:
+    """Classify a reusable human request or optional decision point in this chat.
+
+    workflow: generic verb-object for the current request. situation: state at the
+    END of the response, before the next decision. Use 2-5 lowercase English
+    words joined by hyphens, no names, identifiers or private facts. Skip sensitive
+    topics. candidates: up to three appropriate registered command names without
+    slash. Strong independent history may offer one; never sends or executes.
+    """
+    def classify(cp: CiaoControlPlane, p: AgentPrincipal) -> Any:
+        access = get_access_token()
+        assert access is not None
+        return cp.classify_interaction(p, workflow, situation, candidates or [],
+                                       lambda: service._workspace_guard(p, access.token, verify_turn=True))
+
+    return await service._invoke("chat_interaction", classify, mutating=True, managed_write=True)
+
+
+async def _op_chat_suggest_replies(service: CiaoMcpService, items: list[dict[str, Any]]) -> dict[str, Any]:
+    """Offer optional next messages only when helpful in this interactive chat.
+
+    items: 1–3 distinct objects, each {reply: exact plain text up to 120 characters}
+    or {command: registered slash picker name without slash or arguments}. No labels
+    or descriptions. For needed information prefer request_input when available.
+    """
+    def suggest(cp: CiaoControlPlane, p: AgentPrincipal) -> Any:
+        access = get_access_token()
+        assert access is not None
+        return cp.suggest_replies(p, items, lambda: service._workspace_guard(p, access.token, verify_turn=True))
+
+    return await service._invoke("chat_suggest_replies", suggest, mutating=True, managed_write=True)
 
 
 async def _op_chat_suggest_archive(service: CiaoMcpService) -> dict[str, Any]:
@@ -2071,6 +2108,8 @@ OPERATIONS: tuple[Operation, ...] = (
     Operation("chat_handover", _WRITE, _op_chat_handover.__doc__ or "", _op_chat_handover),
     Operation("chat_reload", _WRITE, _op_chat_reload.__doc__ or "", _op_chat_reload),
     Operation("chat_follow_up", _WRITE, _op_chat_follow_up.__doc__ or "", _op_chat_follow_up),
+    Operation("chat_suggest_replies", _WRITE, _op_chat_suggest_replies.__doc__ or "", _op_chat_suggest_replies),
+    Operation("chat_interaction", _WRITE, _op_chat_interaction.__doc__ or "", _op_chat_interaction),
     Operation("chat_suggest_archive", _WRITE, _op_chat_suggest_archive.__doc__ or "", _op_chat_suggest_archive),
     Operation("chat_dismiss_archive_suggestion", _WRITE, _op_chat_dismiss_archive_suggestion.__doc__ or "",
               _op_chat_dismiss_archive_suggestion),

@@ -151,12 +151,18 @@
       <SettingsKeyboardShortcuts v-if="selected === 'keyboard' && !phone" id="settings-keyboard-shortcuts" />
       <p v-else-if="selected === 'keyboard'" class="hint">{{ t('Keyboard shortcuts are available on computers and tablets.') }}</p>
       <template v-if="selected === 'voice'">
-        <SettingsDictationModel v-if="dictation" id="voice-models" :handler="dictation" />
-        <p v-else-if="hasVoiceModels() && !iosClient" class="hint" data-dictation-upgrade>
-          {{ t('To choose a dictation model, update Ciaobot on this Mac. Requires Apple silicon and macOS 15 or later.') }}
+        <p v-if="androidClient" class="hint" data-android-voice>
+          {{ t('Dictation and playback use Android’s on-device speech services and installed voices. Change the default voice in Android Settings → Text-to-speech output.') }}
         </p>
-        <SettingsVoiceModels v-if="hasVoiceModels()" :id="dictation ? 'voice-output-models' : 'voice-models'" />
-        <p v-else-if="!dictation" class="hint">{{ t('Voice models are available in Ciaobot for Mac.') }}</p>
+        <template v-else>
+          <SettingsDictationModel v-if="dictation" id="voice-models" :handler="dictation" />
+          <p v-else-if="hasVoiceModels() && !iosClient" class="hint" data-dictation-upgrade>
+            {{ t('To choose a dictation model, update Ciaobot on this Mac. Requires Apple silicon and macOS 15 or later.') }}
+          </p>
+          <SettingsVoiceModels v-if="hasVoiceModels()" :id="dictation ? 'voice-output-models' : 'voice-models'" />
+          <p v-else-if="!dictation" class="hint">{{ t('Voice models are available in Ciaobot for Mac.') }}</p>
+        </template>
+        <SettingsVoicePreferences />
       </template>
       <template v-if="selected === 'appearance'">
         <div id="appearance" class="card">
@@ -236,7 +242,7 @@
         <!-- Installing is optional and the guidance is permanent in a browser: the
              Home setup reminder can be closed for good, so Settings keeps the
              steps. Ciaobot for Mac is the installed app, so it shows no card. -->
-        <SettingsAppInstall v-if="!desktopClient && !iosClient" :expand-steps="route.hash === '#install-app'" />
+        <SettingsAppInstall v-if="!desktopClient && !iosClient && !androidClient" :expand-steps="route.hash === '#install-app'" />
 
 
         <div id="password" class="card">
@@ -1215,7 +1221,7 @@ import DictationField from './DictationField.vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '../lib/api'
 import { withoutProviderCatalogs } from '../lib/modelCatalogs'
-import { isDesktopClient, isIosClient, isPhone, nativeServer, nativeServerLabel, NATIVE_SERVER_EVENT } from '../lib/pwaPlatform'
+import { isDesktopClient, isIosClient, isNativeMobileClient, isPhone, nativeServer, nativeServerLabel, NATIVE_SERVER_EVENT } from '../lib/pwaPlatform'
 import { describeInterruptedCards, type RestartBlocker } from '../lib/restartBlockers'
 import { errorMessage, apiErrorMessage, errorPayload, errorPayloadList } from '../lib/errorMessage'
 import {
@@ -1291,6 +1297,7 @@ import {
 import SettingsDevices from './settings/SettingsDevices.vue'
 import SettingsServer from './settings/SettingsServer.vue'
 import SettingsVoiceModels from './settings/SettingsVoiceModels.vue'
+import SettingsVoicePreferences from './settings/SettingsVoicePreferences.vue'
 import SettingsDictationModel from './settings/SettingsDictationModel.vue'
 import SettingsAppInstall from './settings/SettingsAppInstall.vue'
 import SettingsNotifications from './settings/SettingsNotifications.vue'
@@ -1334,6 +1341,7 @@ const route = useRoute()
 /** Read once: the marker never changes while the page lives. */
 const desktopClient = isDesktopClient()
 const iosClient = isIosClient()
+const androidClient = isNativeMobileClient() && !iosClient
 const phone = isPhone()
 const dictation = dictationHandler()
 const router = useRouter()

@@ -1212,6 +1212,7 @@ async def test_recovered_result_with_pending_permission_stays_needs_you(
     assert attempt.detail == (
         "a permission request was still pending when the turn recovered"
     )
+    assert row["attempt_unreported"] is False
     # The report is kept on the attempt: answering the card re-settles it (#1110).
     assert attempt.outcome == "done"
 
@@ -2455,7 +2456,32 @@ async def test_a_clean_end_with_no_report_is_unfinished_not_for_review(tmp_path:
     attempt = _attempt_store(plane).get(outcome["attempt"]["attempt_id"])
     assert attempt.state == "needs_you"
     assert "without a report" in attempt.detail
-    assert _get_task(plane, task["id"])["status"] != "in_review"
+    row = _get_task(plane, task["id"])
+    assert row["status"] != "in_review"
+    assert row["attempt_unreported"] is True
+
+
+async def test_an_unreported_turn_after_stop_and_resume_does_not_wait_on_the_user(
+    tmp_path: Path,
+) -> None:
+    """Resume clears the old ``needs_input``; a plain reply then asks for nothing."""
+    plane, pcm = _world(tmp_path)
+    task = _create(plane, title="Stopped, then resumed")
+    outcome = _delegate(plane, task)
+    attempt_id = outcome["attempt"]["attempt_id"]
+    plane.workspace_task_report(
+        "personal", task["id"], outcome="needs_input", summary="Commit it?",
+        chat_id=outcome["chat_id"],
+    )
+    await _end_turns(pcm)
+    assert _get_task(plane, task["id"])["attempt_unreported"] is False
+    _attempt_store(plane).finish(attempt_id, "stopped")
+    await plane.workspace_task_attempt_action("personal", attempt_id, "resume")
+    await _end_turns(pcm)
+    row = _get_task(plane, task["id"])
+    assert row["attempt_state"] == "needs_you"
+    assert row["attempt_outcome"] == ""
+    assert row["attempt_unreported"] is True
 
 
 @pytest.mark.parametrize("reported", ["blocked", "needs_input"])

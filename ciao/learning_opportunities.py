@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from ciao.config import CiaoConfig
+from ciao.interaction_learning import interaction_digest
 from ciao.skill_proposals import OPEN_STATUSES, learning_history
 from ciao.task_learning import WINDOW_DAYS, task_learning_digest
 
@@ -51,6 +52,12 @@ def _feedback(history: dict[str, Any], today: date) -> dict[str, Any]:
             "skill_proposed": proposed("skill-edit"),
             "skill_applied": counts["skill-edit", "applied"],
             "skill_rejected": counts["skill-edit", "rejected"],
+            "command_proposed": proposed("command-edit"),
+            "command_applied": counts["command-edit", "applied"],
+            "command_rejected": counts["command-edit", "rejected"],
+            "preference_proposed": proposed("interaction-preference"),
+            "preference_applied": counts["interaction-preference", "applied"],
+            "preference_rejected": counts["interaction-preference", "rejected"],
             "automation_proposed": proposed("automation"),
             "automation_applied": counts["automation", "applied"],
             "automation_dismissed": counts["automation", "rejected"],
@@ -58,7 +65,8 @@ def _feedback(history: dict[str, Any], today: date) -> dict[str, Any]:
     }
 
 
-def _shortlist(tasks: dict[str, Any], feedback: dict[str, Any]) -> list[dict[str, Any]]:
+def _shortlist(tasks: dict[str, Any], feedback: dict[str, Any],
+               interactions: dict[str, Any]) -> list[dict[str, Any]]:
     """Rank leads for corroboration. No schedule, model call or proposal write."""
     if not feedback["remaining"]:
         return []
@@ -85,10 +93,35 @@ def _shortlist(tasks: dict[str, Any], feedback: dict[str, Any]) -> list[dict[str
             "rule": rule, "hint": pattern["hint"], "priority": 2 if pattern["rejected"] else 1,
             "task_ids": [e["task_id"] for e in pattern["examples"]],
         })
+    seen: set[str] = set()
+    for pattern in interactions["patterns"]:
+        kind = pattern["kind"]
+        target = pattern["target"].removeprefix("/").replace(":", "-").replace(" ", "-")
+        if not target or target in seen or not pattern["project_id"] or pattern["chat_count"] < 2:
+            continue
+        kinds: tuple[str, ...]
+        if kind == "command-improvement":
+            kinds, check = ("command-edit",), "verify_command_change"
+        elif kind == "interaction-preference":
+            kinds, check = ("interaction-preference",), "verify_preference"
+        elif kind == "recurring-prompt":
+            kinds, check = ("command-edit", "skill-edit"), "compare_commands_and_skills"
+        else:
+            continue  # Command use alone cannot establish a needed change.
+        rules = {prior.get((name, target), "review") for name in kinds}
+        if rules & {"skip_open", "explicit_request_only"}:
+            continue
+        seen.add(target)
+        leads.append({
+            "project_id": pattern["project_id"], "target": target, "check": check,
+            "rule": "new_evidence_required" if "new_evidence_required" in rules else "review",
+            "priority": 2 if kind == "command-improvement" else 1,
+            "chat_count": pattern["chat_count"],
+        })
     return sorted(leads, key=lambda lead: -lead["priority"])[:feedback["remaining"]]
 
 
-def learning_digest(config: CiaoConfig, workspace: str) -> dict[str, Any]:
+def _review_inputs(config: CiaoConfig, workspace: str) -> tuple[dict[str, Any], dict[str, Any]]:
     if not workspace or config.workspace(workspace) is None:
         raise ValueError("Unknown workspace")
     today = datetime.now(UTC).date()
@@ -97,15 +130,22 @@ def learning_digest(config: CiaoConfig, workspace: str) -> dict[str, Any]:
     tasks = task_learning_digest(config, workspace)
     if tasks["incomplete"]:
         feedback["remaining"] = 0
+    return tasks, feedback
+
+
+def learning_digest(config: CiaoConfig, workspace: str) -> dict[str, Any]:
+    tasks, feedback = _review_inputs(config, workspace)
+    interactions = interaction_digest(config, workspace)
     return {"window_days": WINDOW_DAYS, "tasks": tasks, "feedback": feedback,
-            "shortlist": _shortlist(tasks, feedback)}
+            "interactions": interactions,
+            "shortlist": _shortlist(tasks, feedback, interactions)}
 
 
 def learning_summary(config: CiaoConfig, workspace: str) -> dict[str, Any]:
-    digest = learning_digest(config, workspace)
-    tasks, feedback = digest["tasks"], digest["feedback"]
+    # The Changes projection needs no interaction examples or archive scan.
+    tasks, feedback = _review_inputs(config, workspace)
     return {
-        "window_days": digest["window_days"],
+        "window_days": WINDOW_DAYS,
         **{k: None if tasks["incomplete"] else tasks[k]
            for k in ("tasks_examined", "repeated_patterns", "reuse_confirmed")},
         **{k: None if feedback["incomplete"] else n for k, n in feedback["counts"].items()},

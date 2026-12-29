@@ -3,7 +3,7 @@ import { t } from '../i18n'
 import { SHORTCUT_LABELS } from './keyboardShortcuts'
 import { MAC_APP_SETTINGS_CHANGED, readMacAppSettings, type MacAppSettings } from './macAppSettings'
 import { nativeAppForDevice } from './nativeApps'
-import { isDesktopClient, isIosClient } from './pwaPlatform'
+import { isDesktopClient, isIosClient, isNativeMobileClient } from './pwaPlatform'
 import { dictationHandler, hasVoiceModels } from './voiceModelBridge'
 
 export type SearchControl = [label: string, selector: string, aliases?: string]
@@ -87,13 +87,15 @@ export function settingsControls(mac: MacAppSettings | null): SearchIndex {
     ],
     about: [['Open source', '#settings-open-source'], ['What can Ciaobot do?', '#settings-what-can-ciaobot-do']],
   }
-  if (!isDesktopClient() && !isIosClient()) {
+  const mobileClient = isNativeMobileClient()
+  const androidClient = mobileClient && !isIosClient()
+  if (!isDesktopClient() && !mobileClient) {
     const app = nativeAppForDevice()
     index.devices.push([app === 'mac' ? 'Get Ciaobot for Mac' : app === 'ios' ? 'Get the iPhone app' : 'Use Ciaobot as an app',
       app ? '#install-app' : '.install-platforms', 'Install app'])
   }
-  if (hasVoiceModels()) index.voice.push(['Voice models', '[aria-labelledby="voice-models-title"]', 'Download Apple'])
-  if (dictationHandler()) index.voice.push(['Dictation', 'section[aria-labelledby="dictation-title"]', 'Apple'], ['Fluid Speech Pro', '[data-dictation-op="fluid"], [data-dictation-op="download"]', 'Download'])
+  if (!androidClient && hasVoiceModels()) index.voice.push(['Text-to-speech', '[aria-labelledby="voice-models-title"]', 'Download Apple Voice models'])
+  if (!androidClient && dictationHandler()) index.voice.push(['Dictation', 'section[aria-labelledby="dictation-title"]', 'Apple'], ['Fluid Speech Pro', '#dictation-picker, [data-dictation-op="download"]', 'Download'])
   if (mac?.newChatShortcut) index.keyboard.unshift(['New chat from anywhere', '#mac-global-shortcut', 'New chat shortcut global quick entry hotkey'])
   if (mac?.hideDockIcon != null) index.mac.push(['Hide Dock icon', '#mac-dock-detail'])
   if (mac?.keepAwake != null) index.mac.push(['Keep this Mac awake', '#mac-awake-detail'])

@@ -4162,7 +4162,7 @@ def build_parser() -> argparse.ArgumentParser:
     index_parser.add_argument("--related-to", dest="related_to", default=None)
     index_parser.add_argument("--neighbors", default=None)
     index_parser.add_argument("--depth", type=int, default=2)
-    index_parser.add_argument("--format", choices=["tsv", "md", "json"], default="tsv")
+    index_parser.add_argument("--format", choices=["tsv", "md", "json", "category-review"], default="tsv")
     index_parser.add_argument(
         "--write",
         action="store_true",
@@ -4334,7 +4334,7 @@ def build_parser() -> argparse.ArgumentParser:
     memory_audit_parser.set_defaults(func=_memory_audit_command)
 
     learning = subparsers.add_parser(
-        "learning-digest", help="Read-only JSON: task patterns and proposal feedback for this workspace."
+        "learning-digest", help="Read-only JSON: task and interaction patterns and proposal feedback for this workspace."
     )
     learning.set_defaults(func=_learning_digest_command)
 
@@ -4449,7 +4449,7 @@ def build_parser() -> argparse.ArgumentParser:
         "proposal-check",
         help="Check a Workspace/Proposals/<slug>.md file for the required format.",
         description=(
-            "Validates a proposal file (type skill-edit, automation, upstream-issue, guide-edit or "
+            "Validates a proposal file (type skill-edit, command-edit, interaction-preference, automation, upstream-issue, guide-edit or "
             "note-retire): front matter fields, values, evidence, body and credential-shaped "
             "text. Prints every problem so the file can be fixed; exit 0 valid, 1 problems, "
             "2 unreadable. Never edits the file."
