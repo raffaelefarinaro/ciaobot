@@ -370,6 +370,8 @@ enum VoicePlayback {
 /// A visibility notification can race a WebKit response. A late acknowledgment
 /// may only remove its own prefix, never a new request's events.
 struct PlaybackEvents {
+    // Same-document routing also applies to completion waiting for WebKit.
+    var reading: UUID?
     typealias Event = [String: String]
     private(set) var pending = [Event]()
     private var sending: (id: UUID, count: Int)?
@@ -596,7 +598,10 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
     }
 
     deinit {
-        Task { @MainActor [idleOwner] in VoiceBridge.holdIdleTimer(false, owner: idleOwner) }
+        Task { @MainActor [idleOwner, reading = playbackEvents.reading] in
+            VoiceBridge.holdIdleTimer(false, owner: idleOwner)
+            if let reading { ListenControls.shared.clear(reading) }
+        }
     }
     private var token = UUID()
     private var dictation: DictationPhase?
@@ -695,7 +700,10 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
         guard let op = body["op"] as? String else { return }
         if op == "conversation" {
             guard let active = body["active"] as? Bool, !active || foreground else { return }
-            if active { backgrounded = false }
+            if active {
+                if playbackEvents.reading != nil, speaker != nil { complete("stopped") }
+                backgrounded = false
+            }
             setConversation(active, at: page.url)
             return
         }
@@ -706,20 +714,9 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
             remaining.append(contentsOf: VoicePlayback.remaining(body, standalone: true))
         case "pause", "resume":
             guard foreground, key == id, speaker != nil else { return }
-            let pause = op == "pause"
-            guard pause != queue.paused else { return }
-            queue.paused = pause
-            if pause {
-                player?.pause()
-            } else if rendered && queue.isEmpty {
-                chunkFinished()
-            } else if !queue.isEmpty {
-                player?.play()
-                playbackStarted = true
-                if let index = queue.takeBoundary() { emit("phrase", text: String(index)) }
-            }
+            setPaused(op == "pause")
         case "stop" where key == id && speaker != nil:
-            complete("end")
+            complete(playbackEvents.reading == nil ? "end" : "stopped")
         case "finish" where key == id && speaker == nil:
             finish()
         case "cancel" where key == id && speaker == nil:
@@ -759,6 +756,10 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
                 }
             } else {
                 let text = body["text"] as? String ?? ""
+                // Older clients mark conversation replies with a monitor field.
+                if !conversation, !text.isEmpty, body["monitor"] == nil, body["standalone"] as? Bool == true {
+                    playbackEvents.reading = UUID()
+                }
                 let phrases = VoicePlayback.phrases(body["phrases"], text: text)
                 remaining = VoicePlayback.remaining(body, standalone: true)[...]
                 playbackRate = body["rate"] as? Float
@@ -767,6 +768,42 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
             }
         default: break
         }
+    }
+
+    func remoteControl(_ action: ListenControls.Action) {
+        guard playbackEvents.reading != nil, playbackStarted, speaker != nil, !conversation else { return }
+        switch action {
+        case .play: setPaused(false)
+        case .pause: setPaused(true)
+        case .toggle: setPaused(!queue.paused)
+        case .stop: complete("stopped")
+        }
+    }
+
+    private func setPaused(_ pause: Bool) {
+        guard pause != queue.paused else { return }
+        queue.paused = pause
+        if let reading = playbackEvents.reading {
+            ListenControls.shared.update(reading, paused: pause)
+            emit(pause ? "paused" : "resumed")
+        }
+        if pause {
+            player?.pause()
+        } else if rendered && queue.isEmpty {
+            chunkFinished()
+        } else if !queue.isEmpty {
+            play()
+            if let index = queue.takeBoundary() { emit("phrase", text: String(index)) }
+        }
+    }
+
+    private func play() {
+        guard let player else { return }
+        if !player.isPlaying { player.play() }
+        if !playbackStarted, let reading = playbackEvents.reading {
+            ListenControls.shared.start(reading, bridge: self)
+        }
+        playbackStarted = true
     }
 
     /// Answer a listen that has no fresh tap, for example after Home created the
@@ -784,14 +821,23 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
     }
 
     func locationChanged(to url: URL?) {
-        if location != url { stop() }
+        guard location != url else { return }
+        // Provisional navigation and server changes independently call stop().
+        guard playbackEvents.reading != nil, !conversation, let url, server.origin.matches(url),
+              view?.url == url else { stop(); return }
+        activation.clear()
+        location = url
+        deliverPlaybackEvents(resuming: true)
     }
 
     private func emit(_ type: String, text: String? = nil, mic: Float? = nil, output: Float? = nil) {
-        guard let id, let view, let location, view.url == location else { return }
+        guard let id, let view, let location else { return }
+        // A command can arrive after pushState but before the URL observer runs.
+        // Queue it now; delivery still requires the updated, visible paired URL.
+        guard view.url == location || playbackEvents.reading != nil else { return }
         activation.completed(type, text: text)
         if speaker != nil || type == "chunk" {
-            if ["chunk", "phrase", "end", "error"].contains(type) {
+            if ["chunk", "phrase", "paused", "resumed", "stopped", "end", "error"].contains(type) {
                 var event = ["id": id, "type": type]
                 event["text"] = text
                 playbackEvents.append(event)
@@ -843,8 +889,8 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
             if id != nil { stop() }
             return
         }
-        // Don't start audio for a paused request or a model still warming up.
-        guard playbackStarted, !queue.paused else { complete("end"); return }
+        // Only an already audible Listen can be resumed from system controls.
+        guard playbackStarted, !queue.paused || playbackEvents.reading != nil else { complete("end"); return }
     }
 
     @objc private func resumeVoice() {
@@ -892,7 +938,10 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
     func stop() {
         activation.clear()
         setConversation(false, at: nil)
-        if id != nil { complete(speaker == nil ? "error" : "end") }
+        if id != nil {
+            let playbackExit = playbackEvents.reading == nil ? "end" : "stopped"
+            complete(speaker == nil ? "error" : playbackExit)
+        }
         // A new document at the same URL must never inherit the previous ID.
         playbackEvents = PlaybackEvents()
     }
@@ -908,6 +957,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
         timer = nil
         token = UUID()
         remaining = []
+        if let reading = playbackEvents.reading { ListenControls.shared.clear(reading) }
         playbackStarted = false
         preparing?.cancel()
         preparing = nil
@@ -1260,8 +1310,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
             if let index = self.queue.played() { self.emit("phrase", text: String(index)) }
             if self.rendered && self.queue.isEmpty && !self.queue.paused { self.chunkFinished() }
         }
-        if !queue.paused && !player.isPlaying { player.play() }
-        if !queue.paused { playbackStarted = true }
+        if !queue.paused { play() }
         if let starting { emit("phrase", text: String(starting)) }
     }
 

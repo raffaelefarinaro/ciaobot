@@ -6,6 +6,8 @@ import { flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import { applyKeyboardSettings } from '../../composables/useKeyboardSettings'
 import { useProjectStore } from '../../stores/projects'
+import { readChatDraft, writeChatDraft } from '../../lib/chatDrafts'
+import { voiceSource } from '../../lib/voiceSource'
 import type { ChatInfo } from '../../lib/types'
 
 const apiGet = vi.hoisted(() => vi.fn(() => Promise.reject(new Error('no server'))))
@@ -172,6 +174,83 @@ afterEach(() => {
 })
 
 describe('ChatPanel voice composer', () => {
+  it.each(['chat', 'project'])('stops detached dictation when deleting the source %s', async kind => {
+    vi.stubGlobal('ciaoBackgroundVoice', true)
+    vi.stubGlobal('ciaoVoiceSourceFocus', true)
+    const { wrapper, store } = await mountPanel()
+    await wrapper.get('[aria-label="Dictate"]').trigger('click')
+    const id = listenId()
+    wrapper.unmount()
+    store.activeChatId = null
+    expect(voiceSource.value?.chatId).toBe(CHAT_ID)
+    if (kind === 'chat') await store.deleteChat(CHAT_ID)
+    else await store.deleteProject('proj-1')
+    expect(voiceSource.value).toBeUndefined()
+    expect(postMessage).toHaveBeenCalledWith({ op: 'cancel', id })
+    window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id, type: 'final', text: 'late' } }))
+    expect(readChatDraft(CHAT_ID)).toBe('')
+  })
+
+  it('keeps a file added while the recording has no mounted composer', async () => {
+    vi.stubGlobal('ciaoBackgroundVoice', true)
+    vi.stubGlobal('ciaoVoiceSourceFocus', true)
+    const { wrapper } = await mountPanel()
+    await wrapper.get('[aria-label="Dictate"]').trigger('click')
+    const id = listenId()
+    wrapper.unmount()
+    voiceSource.value?.editDetached(text => `${text} @notes.txt`)
+    for (const type of ['finishDraft', 'final']) {
+      window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id, type, text: 'Read' } }))
+    }
+    expect(readChatDraft(CHAT_ID)).toContain('@notes.txt')
+    expect(readChatDraft(CHAT_ID)).toContain('Read')
+  })
+
+  it('keeps an empty New Chat while its first recording is still in progress', async () => {
+    vi.stubGlobal('ciaoBackgroundVoice', true)
+    vi.stubGlobal('ciaoVoiceSourceFocus', true)
+    const { wrapper, store } = await mountPanel()
+    store.chats[0].title = 'New Chat'
+    await wrapper.get('[aria-label="Dictate"]').trigger('click')
+    const id = listenId()
+    await store.closeChat()
+    expect(apiDel).not.toHaveBeenCalled()
+    wrapper.unmount()
+    for (const type of ['finishDraft', 'final']) {
+      window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { type, id, text: 'First draft' } }))
+    }
+    expect(readChatDraft(CHAT_ID)).toBe('First draft')
+  })
+
+  it.each([true, false])('keeps Mac dictation in the source chat (return before final: %s)', async returnFirst => {
+    vi.stubGlobal('ciaoBackgroundVoice', true)
+    vi.stubGlobal('ciaoVoiceSourceFocus', true)
+    writeChatDraft('other', 'untouched')
+    const { wrapper } = await mountPanel()
+    const input = wrapper.get<HTMLTextAreaElement>('textarea.chat-input')
+    await input.setValue('Bring today')
+    input.element.focus()
+    input.element.setSelectionRange(6, 6)
+    await wrapper.get('[aria-label="Dictate"]').trigger('click')
+    const id = listenId()
+    expect(wrapper.vm.confirmDictationExit()).toBeUndefined()
+    wrapper.unmount()
+    expect(postMessage).toHaveBeenLastCalledWith({ op: 'sourceFocus', id, focused: false })
+    const back = returnFirst ? await mountPanel() : undefined
+    if (back) {
+      expect(postMessage).toHaveBeenLastCalledWith({ op: 'sourceFocus', id, focused: true })
+      expect(back.wrapper.find('[aria-label="Stop dictation"]').exists()).toBe(true)
+    }
+    for (const type of ['finishDraft', 'final', 'final']) {
+      window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { type, id, text: 'milk' } }))
+    }
+    await nextTick()
+    expect(readChatDraft(CHAT_ID)).toBe('Bring milk today')
+    expect(readChatDraft('other')).toBe('untouched')
+    expect(send).not.toHaveBeenCalled()
+    back?.wrapper.unmount()
+  })
+
   it('releases the mic when the assistant archives the open chat', async () => {
     const { wrapper, store } = await mountPanel()
     openSocket(store)

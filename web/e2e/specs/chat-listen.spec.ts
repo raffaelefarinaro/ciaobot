@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 import { boot, COMPOSER, isolate } from '../support/app'
 import { snapshot, toolCall } from '../../src/test/agUiFixtures'
 
@@ -58,6 +58,152 @@ test('Listen stays reachable above a draft while reading earlier paragraphs', as
   await stop.click()
   await expect(page.locator(COMPOSER)).toHaveValue('Keep this note')
   await expect(controls).toHaveCount(0)
+})
+
+type MacVoiceOp = { op: string; id: string; focused?: boolean; background?: boolean }
+
+async function macVoiceBridge(page: Page) {
+  await page.addInitScript(() => {
+    const voiceOps: MacVoiceOp[] = []
+    const postMessage = (message: MacVoiceOp) => {
+      voiceOps.push(message)
+      if (message.op === 'listen') {
+        window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id: message.id, type: 'recording' } }))
+      }
+    }
+    Object.assign(window, {
+      ciaoBackgroundVoice: true, ciaoVoiceSourceFocus: true, ciaoVoicePause: true, voiceOps,
+      webkit: { messageHandlers: { ciaoVoice: { postMessage } } },
+    })
+  })
+  const ops = () => page.evaluate(() => (window as unknown as { voiceOps: MacVoiceOp[] }).voiceOps)
+  const emit = (id: string, type: 'showSource' | 'finishDraft' | 'final', text = '') =>
+    page.evaluate(detail => { window.dispatchEvent(new CustomEvent('ciao-voice', { detail })) }, { id, type, text })
+  async function switchAway(op: 'speak' | 'listen') {
+    await expect.poll(ops).toContainEqual(expect.objectContaining({ op, background: true, id: expect.any(String) }))
+    const { id } = (await ops()).find(message => message.op === op)!
+    await page.locator('.chat-item', { hasText: 'alpha second conversation' }).click()
+    await expect(page).toHaveURL(/\/chat\/alpha-chat-2$/)
+    await expect(page.locator(COMPOSER)).toBeVisible()
+    await expect.poll(async () => (await ops()).filter(m => m.op === 'sourceFocus' && m.id === id).at(-1))
+      .toMatchObject({ focused: false })
+    expect((await ops()).filter(m => m.id === id && ['cancel', 'stop', 'finish'].includes(m.op))).toEqual([])
+    return id
+  }
+  return { ops, emit, switchAway }
+}
+
+test.describe('Mac cross-chat voice', () => {
+  test.use({ viewport: { width: 1280, height: 800 } })
+
+  test('clicking the playback badge restores inline controls without restarting speech', async ({ page, browserName }) => {
+    await isolate(page, `listen-return-${browserName}`)
+    const { ops, emit, switchAway } = await macVoiceBridge(page)
+    await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: snapshot([
+      { role: 'user', content: 'Read the notes.', turn_index: 0 },
+      { role: 'assistant', content: 'Meet at the station.', turn_index: 0 },
+    ]) }))
+    await boot(page, '/chat/alpha-chat-1', COMPOSER)
+    await page.getByRole('button', { name: 'Listen to message' }).click()
+    const pause = page.locator('.composer-surface .listen-controls').getByRole('button', { name: 'Pause', exact: true })
+    await expect(pause).toBeVisible()
+    const id = await switchAway('speak')
+    await expect(page.locator('.listen-controls')).toBeHidden()
+    await emit(id, 'showSource')
+    await expect(page).toHaveURL(/\/chat\/alpha-chat-1$/)
+    await expect(pause).toBeVisible()
+    await expect(page.locator('.message-row').getByRole('button', { name: 'Stop reading' })).toBeVisible()
+    await expect.poll(async () => (await ops()).filter(m => m.op === 'sourceFocus' && m.id === id).at(-1))
+      .toMatchObject({ focused: true })
+    await pause.click()
+    await expect.poll(ops).toContainEqual(expect.objectContaining({ op: 'pause', id }))
+    expect((await ops()).filter(m => m.op === 'speak' || m.op === 'stop').map(m => m.op)).toEqual(['speak'])
+  })
+
+  test('dictation finished from the badge updates only the source draft', async ({ page, browserName }) => {
+    await isolate(page, `dictate-away-${browserName}`)
+    const { emit, switchAway } = await macVoiceBridge(page)
+    await boot(page, '/chat/alpha-chat-1', COMPOSER)
+    const composer = page.locator(COMPOSER)
+    await composer.fill('Remember to')
+    await composer.press('End')
+    await page.getByRole('button', { name: 'Dictate', exact: true }).click()
+    const stop = page.getByRole('button', { name: 'Stop dictation' })
+    await expect(stop).toBeVisible()
+    const id = await switchAway('listen')
+    await expect(stop).toBeHidden()
+    await expect(composer).toHaveValue('')
+    await composer.fill('Unrelated draft')
+    await emit(id, 'finishDraft')
+    await emit(id, 'final', 'buy milk')
+    await expect(page).toHaveURL(/\/chat\/alpha-chat-2$/)
+    await expect(composer).toHaveValue('Unrelated draft')
+    await page.locator('.chat-item', { hasText: 'alpha first conversation' }).click()
+    await expect(page).toHaveURL(/\/chat\/alpha-chat-1$/)
+    await expect(composer).toHaveValue('Remember to buy milk')
+    await expect(stop).toBeHidden()
+    await page.locator('.chat-item', { hasText: 'alpha second conversation' }).click()
+    await expect(page).toHaveURL(/\/chat\/alpha-chat-2$/)
+    await expect(composer).toHaveValue('Unrelated draft')
+  })
+})
+
+test('iPhone playback follows the chat switch and native controls without covering the composer', async ({ page, browserName }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await isolate(page, `ios-player-${browserName}`)
+  await page.addInitScript(() => {
+    const ops: { op: string; id: string; standalone?: boolean }[] = []
+    Object.assign(window, {
+      ciaobotNative: { platform: 'ios' }, ciaoVoicePause: true, ciaoBackgroundPlayback: true,
+      ciaoIOSPlaybackControls: true, ops,
+      webkit: { messageHandlers: { ciaoVoice: { postMessage: (message: typeof ops[number]) => ops.push(message) } } },
+    })
+  })
+  const ops = () => page.evaluate(() => (window as unknown as {
+    ops: { op: string; id: string; standalone?: boolean }[]
+  }).ops)
+  await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: snapshot([
+    { role: 'user', content: 'Read the notes.', turn_index: 0 },
+    { role: 'assistant', content: 'Meet at the station.', turn_index: 0 },
+  ]) }))
+  await boot(page, '/chat/alpha-chat-1', COMPOSER)
+  await page.getByRole('button', { name: 'Listen to message' }).click()
+  await expect.poll(ops).toContainEqual(expect.objectContaining({ op: 'speak', standalone: true }))
+  const { id } = (await ops()).find(m => m.op === 'speak')!
+  const remote = (type: string) => page.evaluate(detail => {
+    window.dispatchEvent(new CustomEvent('ciao-voice', { detail }))
+  }, { id, type })
+  const player = page.getByTestId('ios-mini-player')
+  await expect(player).toBeHidden()
+  await page.locator('.title-rail-item[aria-current="page"]').focus()
+  await page.keyboard.press('ArrowRight')
+  await expect(page).toHaveURL(/\/chat\/alpha-chat-2$/)
+  await expect(player).toBeInViewport({ ratio: 1 })
+  await page.locator(COMPOSER).fill('Independent draft')
+  for (const width of [390, 320]) {
+    await page.setViewportSize({ width, height: 650 })
+    await expect(player).toBeInViewport({ ratio: 1 })
+    await expect(page.locator(COMPOSER)).toBeInViewport({ ratio: 1 })
+    const box = (await player.boundingBox())!
+    const input = (await page.locator(COMPOSER).boundingBox())!
+    expect(box.y + box.height <= input.y || input.y + input.height <= box.y).toBeTruthy()
+    for (const button of await player.getByRole('button').all()) {
+      const target = (await button.boundingBox())!
+      expect(Math.min(target.width, target.height)).toBeGreaterThanOrEqual(44)
+    }
+  }
+  await remote('paused')
+  await player.getByRole('button', { name: /^(Play|Resume)$/ }).click()
+  await expect.poll(ops).toContainEqual(expect.objectContaining({ op: 'resume', id }))
+  await remote('resumed')
+  await expect(player.getByRole('button', { name: 'Pause', exact: true })).toBeVisible()
+  await player.locator('button').first().click()
+  await expect(page).toHaveURL(/\/chat\/alpha-chat-1$/)
+  await expect(player).toBeHidden()
+  await expect(page.locator('.listen-controls')).toBeVisible()
+  expect((await ops()).filter(m => ['speak', 'stop'].includes(m.op))).toHaveLength(1)
+  await remote('stopped')
+  await expect(page.locator('.listen-controls')).toBeHidden()
 })
 
 test('Mac Listen badge centers the spoken passage and allows seeking', async ({ page, browserName }) => {

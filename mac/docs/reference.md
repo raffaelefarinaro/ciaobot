@@ -788,7 +788,9 @@ The committed main frame on the selected origin posts to `window.webkit.messageH
 
 Clicking the playback status sends `revealReading` with the active speech request ID after raising the source window. The page centers the spoken passage once, preserving playback and pause state.
 
-**Background controls.** Switch apps, hide, minimize or cover the window during dictation or **Listen**. A floating panel appears above the Dock with Pause/Resume and Stop. Clicking the status returns to the source window. The panel shows no transcript or message content. Pausing dictation releases the microphone and finishes decoding that segment. Resume continues the draft. Stop keeps the words in the original composer without sending. Stopping playback drops the rest of the message. Closing the window, replacing the document or losing the WebKit process ends audio.
+**Background controls.** Switch chats or apps, hide, minimize or cover the window during dictation or **Listen**. A floating panel with Pause/Resume and Stop appears above the Dock on the display under the pointer. Moving the pointer to another display brings the controls there. Click the status to return to the original chat and its inline controls. The panel shows no transcript or message content.
+
+Pausing dictation releases the microphone and finishes decoding that segment. Resume continues the draft. Stop keeps the words in the original composer without sending, even if another chat is open. Stopping playback drops the rest of the message. Closing the window, replacing the document or losing the WebKit process ends audio. Conversational voice mode still pauses when you switch chats.
 
 With `window.ciaoBackgroundVoice`, the page opts in with `background:true` on a continuous `listen` or a `speak`. While hidden, only the next speech chunk with the just-finished `previousId` can continue. The panel reports `paused` and `resumed`, `finishDraft` before dictation finalization, or `stopped` for playback. A paused microphone needs a new trusted click to resume. Hiding clears activation and stops conversational audio and older pages' requests.
 
