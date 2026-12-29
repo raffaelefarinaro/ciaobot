@@ -2,12 +2,14 @@
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { mount } from '@vue/test-utils'
-import { defineComponent, nextTick, ref } from 'vue'
+import { defineComponent, nextTick, ref, type Ref } from 'vue'
 import { useTypeToComment } from '../useTypeToComment'
 
 type Harness = {
   opened: string[]
   images: File[][]
+  ready: Ref<boolean>
+  draft: Ref<object | null>
   active: ReturnType<typeof ref<boolean>>
 }
 
@@ -16,13 +18,17 @@ let wrapper: ReturnType<typeof mount> | null = null
 
 function mountHarness(): void {
   const active = ref(true)
-  harness = { opened: [], images: [], active }
+  harness = { opened: [], active, images: [], ready: ref(true), draft: ref<object | null>(null) }
   const Host = defineComponent({
     setup() {
       useTypeToComment({
         isActive: () => !!active.value,
-        open: (text: string) => { harness.opened.push(text) },
-        addImages: (files: File[]) => { harness.images.push(files) },
+        open: (text: string) => {
+          harness.opened.push(text)
+          harness.draft.value = { text }
+        },
+        draft: () => harness.draft.value,
+        popover: () => harness.ready.value ? { attach(files) { harness.images.push(files) } } : null,
       })
       return () => null
     },
@@ -109,12 +115,38 @@ describe('useTypeToComment', () => {
     expect(harness.opened).toEqual(['pasted note'])
   })
 
-  it('attaches pasted images to the new draft', () => {
+  it('passes pasted images to the newly opened popover after render', async () => {
     const png = new File(['x'], 'shot.png', { type: 'image/png' })
     const txt = new File(['x'], 'notes.txt', { type: 'text/plain' })
-    paste('', [png, txt])
+    expect(paste('', [png, txt])).toBe(true)
     expect(harness.opened).toEqual([''])
+    expect(harness.images).toEqual([])
+    await nextTick()
     expect(harness.images).toEqual([[png]])
+  })
+
+  it('waits for a lazy popover and attaches exactly once', async () => {
+    harness.ready.value = false
+    const png = new File(['x'], 'shot.png', { type: 'image/png' })
+    expect(paste('caption', [png])).toBe(true)
+    await nextTick()
+    expect(harness.opened).toEqual(['caption'])
+    expect(harness.images).toEqual([])
+    harness.ready.value = true
+    await nextTick()
+    harness.draft.value = {}
+    await nextTick()
+    expect(harness.images).toEqual([[png]])
+  })
+
+  it('never sends a cancelled seed into a replacement draft', async () => {
+    harness.ready.value = false
+    paste('', [new File(['x'], 'shot.png', { type: 'image/png' })])
+    await nextTick()
+    harness.draft.value = {}
+    harness.ready.value = true
+    await nextTick()
+    expect(harness.images).toEqual([])
   })
 
   it('ignores an empty paste', () => {

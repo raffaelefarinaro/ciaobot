@@ -282,26 +282,27 @@
         <!-- Inline comment edit popover -->
         <CommentComposePopover
           inline
+          :key="editingCommentId ?? undefined"
           :anchor="editingCommentId && editAnchor ? editAnchor : null"
           v-model="editDraftText"
-          :images="editingCommentImages"
+          v-model:images="editingCommentImages"
+          v-model:image-names="editingCommentImageNames"
+          :chat-id="projectsStore.activeChatId || null"
           @cancel="cancelEditComment"
           @save="saveEditComment(editingCommentId)"
-          @upload="handleEditImageUpload($event, editingCommentId)"
-          @remove-image="removeEditImage"
         />
 
         <!-- Inline comment draft popover -->
         <CommentComposePopover
           inline
-          ref="composeDraftRef"
+          ref="commentComposeDraftRef"
           :anchor="commentDraft && draftAnchor ? draftAnchor : null"
           v-model="composeText"
-          :images="commentDraftImages"
+          v-model:images="commentDraftImages"
+          v-model:image-names="commentDraftImageNames"
+          :chat-id="projectsStore.activeChatId || null"
           @cancel="artifactDraft ? cancelArtifactComment() : cancelComment()"
           @save="artifactDraft ? saveArtifactComment() : saveComment()"
-          @upload="handleDraftImageUpload"
-          @remove-image="removeDraftImage"
         />
 
         <!-- Floating "Comment" button anchored near the active selection. -->
@@ -790,7 +791,7 @@ function deletePopupComment(): void {
   if (c) comments.deleteFileComment(id)
 }
 
-function editFromPopup(c: { id: string; comment: string; images?: string[] }): void {
+function editFromPopup(c: { id: string; comment: string; images?: string[]; imageNames?: string[] }): void {
   const local = placedPopupAnchor.value
   skipPopupFocusRestore = true
   closePopupComment()
@@ -931,7 +932,7 @@ const isCommentable = computed(() =>
 )
 
 // Shared file-comment subsystem (selection anchoring, draft/edit state,
-// highlight helpers, image uploads) lives in useFileComments — the same
+// highlight helpers) lives in useFileComments — the same
 // logic PinnedFilePanel uses. Only the surface-specific inputs are wired
 // here. The absolute trigger lives inside .fv-main, whose clipping edge
 // starts below the header. Modal-relative coordinates push it off the bottom.
@@ -951,11 +952,12 @@ const comments = useFileComments({
 // the template-bound names are destructured here.
 const {
   selectionAnchor, draftAnchor, commentDraft, composeText, csvCellComments,
-  commentDraftImages, editingCommentId, editDraftText, editingCommentImages, editAnchor,
+  commentDraftImages, commentDraftImageNames, editingCommentId, editDraftText,
+  editingCommentImages, editingCommentImageNames, editAnchor,
   isHighlightedLine, commentIdForLine, commentLineLabel,
   onCsvCellSelect, onCsvCellActivate, openCommentForSelection, openCommentForCsvCell,
-  cancelComment, saveComment, handleDraftImageUpload, addDraftImages, removeDraftImage,
-  cancelEditComment, saveEditComment, handleEditImageUpload, removeEditImage,
+  cancelComment, saveComment,
+  cancelEditComment, saveEditComment,
 } = comments
 comments.setApplyHighlights(applyHighlights)
 
@@ -1051,6 +1053,7 @@ function onArtifactCompose(a: {
     wholeElement: a.wholeElement ?? false,
   }
   commentDraftImages.value = []
+  commentDraftImageNames.value = []
   artifactDraftHighlight.value = {
     id: comments.DRAFT_COMMENT_ID,
     selector: a.selector,
@@ -1090,10 +1093,12 @@ function saveArtifactComment(): void {
     artifactElementTag: artifactDraft.elementTag,
     artifactWholeElement: artifactDraft.wholeElement,
     images: commentDraftImages.value.length ? commentDraftImages.value : undefined,
+    imageNames: commentDraftImageNames.value,
   })
   commentDraft.value = null
   draftAnchor.value = null
   commentDraftImages.value = []
+  commentDraftImageNames.value = []
   artifactDraft = null
   artifactDraftHighlight.value = null
 }
@@ -1117,17 +1122,18 @@ function onArtifactOpenComment(p: { id: string; frameX: number; frameY: number }
   measurePopup()
 }
 
-const composeDraftRef = ref<InstanceType<typeof CommentComposePopover> | null>(null)
+const commentComposeDraftRef = ref<InstanceType<typeof CommentComposePopover> | null>(null)
 
 // Selecting text and typing (or pasting) opens the composer
 // directly, so the "Comment" pill is a hint rather than a required click.
 useTypeToComment({
-  isActive: () => !!selectionAnchor.value && !commentDraft.value,
+  draft: () => commentDraft.value,
+  popover: () => commentComposeDraftRef.value,
+  isActive: () => !!selectionAnchor.value && !commentDraft.value && !editingCommentId.value,
   open: (initialText: string) => {
     if (isCsv.value) openCommentForCsvCell(initialText)
     else openCommentForSelection(initialText)
   },
-  addImages: (files: File[]) => addDraftImages(files),
 })
 
 // ── Artifact selection → the same Comment button ─────────────────────
@@ -1325,12 +1331,15 @@ onBeforeUnmount(() => {
   detachBodyScrollListener()
 })
 
-// Reset draft + anchor whenever the file changes or the modal closes.
+// A draft's uploads belong to the chat that will receive the comment.
 watch(
-  () => store.loadToken,
+  [() => store.loadToken, () => projectsStore.activeChatId],
   () => {
     comments.selectionAnchor.value = null
     comments.commentDraft.value = null
+    commentDraftImages.value = []
+    commentDraftImageNames.value = []
+    cancelEditComment()
     artifactDraft = null
     artifactDraftHighlight.value = null
     comments.lastSelectionText = ''
@@ -1344,6 +1353,9 @@ watch(
     if (!open) {
       comments.selectionAnchor.value = null
       comments.commentDraft.value = null
+      commentDraftImages.value = []
+      commentDraftImageNames.value = []
+      cancelEditComment()
       artifactDraft = null
       artifactDraftHighlight.value = null
       comments.lastSelectionRange = null

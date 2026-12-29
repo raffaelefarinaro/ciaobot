@@ -233,6 +233,7 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
 - The message’s own **Stop** appears with its other actions on hover or keyboard focus. On touch screens, keep the actions visible.
 - With a mouse, the **Comment** button sits beside the end of the selection. On touch screens it is centred at the bottom of the reading area, or at the top when the selection is near the bottom, so the system's Copy menu never covers it.
 - While composing a comment on selected text, keep the box beside the selection as it scrolls. Clamp the box to the visible viewport and preserve the draft, focus and caret.
+- Drop, paste or pick images in the open comment. Pair each thumbnail with `[image: filename]` at the caret. Removing either removes both. Keep uploads local to the draft until Add comment; block submission while uploading or awaiting Retry or Dismiss. Cancel leaves the saved comment intact.
 
 - In a sent message, separate the last chat or document comment from the
   user's new text with one thin rule. Omit it when comments stand alone.

@@ -37,6 +37,7 @@ export type FileComment = {
   colIndex?: number | null
   colHeader?: string | null
   images?: string[]
+  imageNames?: string[]
   createdAt: string
 }
 
@@ -163,9 +164,11 @@ export function useFileComments(options: UseFileCommentsOptions) {
 
   // ── Edit-existing-comment state ────────────────────────────────────
   const commentDraftImages = ref<string[]>([])
+  const commentDraftImageNames = ref<string[]>([])
   const editingCommentId = ref<string | null>(null)
   const editDraftText = ref('')
   const editingCommentImages = ref<string[]>([])
+  const editingCommentImageNames = ref<string[]>([])
   const editAnchor = ref<Anchor | null>(null)
 
   // The components keep their own (divergent) highlight application so its
@@ -421,33 +424,12 @@ export function useFileComments(options: UseFileCommentsOptions) {
     commentDraft.value = null
     draftAnchor.value = null
     commentDraftImages.value = []
+    commentDraftImageNames.value = []
     lastSelectionText = ''
     lastSelectionLines = null
     lastSelectionRange = null
     lastCsvCell = null
     reapplyHighlights()
-  }
-
-  async function addDraftImages(files: File[]): Promise<void> {
-    const chatId = projectsStore.activeChatId
-    if (!chatId || !files.length) return
-    try {
-      const refs = await projectsStore.uploadImageRefs(chatId, files)
-      commentDraftImages.value.push(...refs)
-    } catch (err) {
-      console.error('Comment image upload failed:', err)
-    }
-  }
-
-  async function handleDraftImageUpload(e: Event): Promise<void> {
-    const input = e.target as HTMLInputElement
-    if (!input.files?.length) return
-    await addDraftImages(Array.from(input.files))
-    input.value = ''
-  }
-
-  function removeDraftImage(index: number): void {
-    commentDraftImages.value.splice(index, 1)
   }
 
   function deleteFileComment(id: string): void {
@@ -474,6 +456,7 @@ export function useFileComments(options: UseFileCommentsOptions) {
       cell: null,
     }
     commentDraftImages.value = []
+    commentDraftImageNames.value = []
     selectionAnchor.value = null
     lastSelectionRange = null
     lastCsvCell = null
@@ -496,6 +479,7 @@ export function useFileComments(options: UseFileCommentsOptions) {
       },
     }
     commentDraftImages.value = []
+    commentDraftImageNames.value = []
     selectionAnchor.value = null
     lastSelectionRange = null
     reapplyHighlights()
@@ -516,10 +500,12 @@ export function useFileComments(options: UseFileCommentsOptions) {
       colIndex: draft.cell?.colIndex ?? null,
       colHeader: draft.cell?.colHeader ?? null,
       images: commentDraftImages.value.length ? commentDraftImages.value : undefined,
+      imageNames: commentDraftImageNames.value,
     })
     commentDraft.value = null
     draftAnchor.value = null
     commentDraftImages.value = []
+    commentDraftImageNames.value = []
     lastSelectionText = ''
     lastSelectionLines = null
     lastSelectionRange = null
@@ -528,10 +514,11 @@ export function useFileComments(options: UseFileCommentsOptions) {
   }
 
   // ── Edit existing comment ──────────────────────────────────────────
-  function startEditComment(c: { id: string; comment: string; images?: string[] }, anchor?: Anchor | null): void {
+  function startEditComment(c: { id: string; comment: string; images?: string[]; imageNames?: string[] }, anchor?: Anchor | null): void {
     editingCommentId.value = c.id
     editDraftText.value = c.comment
     editingCommentImages.value = c.images ? [...c.images] : []
+    editingCommentImageNames.value = editingCommentImages.value.map((_, i) => c.imageNames?.[i] ?? '')
 
     if (anchor) {
       editAnchor.value = anchor
@@ -546,52 +533,17 @@ export function useFileComments(options: UseFileCommentsOptions) {
     editingCommentId.value = null
     editDraftText.value = ''
     editingCommentImages.value = []
+    editingCommentImageNames.value = []
     editAnchor.value = null
-  }
-
-  function removeEditImage(index: number): void {
-    editingCommentImages.value.splice(index, 1)
   }
 
   function saveEditComment(id: string | null): void {
     if (!id) return
     const note = editDraftText.value.trim()
     if (!note) return
-    const p = path()
-    projectsStore.updateFileComment(p, id, note)
-    // Sync images: remove existing ones that are gone, add new ones
-    const existing = projectsStore.fileCommentsFor(p).find(c => c.id === id)
-    const existingImages = existing?.images || []
-    const nextImages = editingCommentImages.value
-    for (const img of existingImages) {
-      if (!nextImages.includes(img)) projectsStore.removeFileCommentImage(p, id, img)
-    }
-    for (const img of nextImages) {
-      if (!existingImages.includes(img)) projectsStore.addFileCommentImage(p, id, img)
-    }
+    projectsStore.updateFileComment(path(), id, note, editingCommentImages.value, editingCommentImageNames.value)
     cancelEditComment()
     reapplyHighlights()
-  }
-
-  async function handleEditImageUpload(e: Event, id: string | null): Promise<void> {
-    if (!id) return
-    const input = e.target as HTMLInputElement
-    if (!input.files?.length) return
-    const chatId = projectsStore.activeChatId
-    if (!chatId) return
-    try {
-      const refs = await projectsStore.uploadImageRefs(chatId, Array.from(input.files))
-      const p = path()
-      for (const ref of refs) {
-        projectsStore.addFileCommentImage(p, id, ref)
-      }
-      // Refresh local edit state from store
-      const c = projectsStore.fileCommentsFor(p).find(x => x.id === id)
-      if (c?.images) editingCommentImages.value = [...c.images]
-    } catch (err) {
-      console.error('Comment image upload failed:', err)
-    }
-    input.value = ''
   }
 
   return {
@@ -605,9 +557,11 @@ export function useFileComments(options: UseFileCommentsOptions) {
     commentDraft,
     composeText,
     commentDraftImages,
+    commentDraftImageNames,
     editingCommentId,
     editDraftText,
     editingCommentImages,
+    editingCommentImageNames,
     editAnchor,
     // Plain (non-reactive) selection trackers, exposed as accessors so the
     // shared functions and the components read/write the same variables.
@@ -638,13 +592,8 @@ export function useFileComments(options: UseFileCommentsOptions) {
     deleteFileComment,
     cancelComment,
     saveComment,
-    handleDraftImageUpload,
-    addDraftImages,
-    removeDraftImage,
     startEditComment,
     cancelEditComment,
     saveEditComment,
-    handleEditImageUpload,
-    removeEditImage,
   }
 }
