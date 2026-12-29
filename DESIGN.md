@@ -347,6 +347,7 @@ Reuse production spacing and radius roles. Squared tags label attributes; pills 
 - Open an attached image from its chip and return to the visible chip on close (310 ms). Keep the viewer modal throughout. An early close reverses the entrance.
 - At the end of a live reply, fold the visible Working preview into Activity over 260 ms. Show the answer immediately. Preserve an expanded trace and never replay the handoff on a history refresh.
 - On archive, fade and collapse the sidebar chat row over 210 ms so the rows below move up with it. Moving or filtering chats must not suggest an archive.
+- When a chat is archived, stop listening and close voice mode. Reopening the conversation must leave the microphone off.
 - All four transitions respect reduced motion. Present the destination immediately when motion is reduced.
 
 On iPhone, switching apps or locking the screen lets the current spoken message finish. Keep the microphone off until the person returns and resumes. Switching chats still stops playback.
@@ -428,6 +429,7 @@ With Spoken replies enabled in voice mode, automatically read the main assistant
 - Lead the sidebar chat menu and the narrow chat header’s ⋯ menu with **Pin to Home** or **Unpin from Home** for chats available in Home’s picker. Update Pinned immediately, keep the draft and current page, and return focus to the menu trigger.
 - The phone chat header’s ⋯ menu carries the sidebar’s conversation actions for the open chat alongside Chat details, Notifications and Back. Move lists projects in the same workspace. Archive offers Undo; Delete requires confirmation.
 - Chat details shows context occupancy from the provider’s percentage or used and available token counts. Label earlier readings and clear them after compaction. Explain missing readings. Context opens a dialog with the window size, compaction guidance and Always loaded instructions. Compact is a separate bordered action.
+- On phones, start the title menu with Recently opened. Keep the current name and project in the header only.
 - In desktop chat panes under 386px, keep Close and the title rail. Show up to two left-aligned lines between Close and ⋯, which holds Chat details and Archive. Opening the title reveals the full name and project above recent chats.
 - In chat, keep Model, active Loop, Attach, running work, Dictate and Start voice mode or Send on one row while they fit. Shrink Model and Loop before wrapping, collapse them to icons with full tooltips and accessible names when labels no longer fit, and keep every touch target at least 44px. Only wrap when even the icon row no longer fits (very narrow phones and narrow splits).
 - When the phone keyboard leaves too little room for both cards and the composer, scroll the chat column to keep the focused draft and its footer in view rather than squeezing the composer.

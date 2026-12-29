@@ -806,7 +806,8 @@ Keep composing/IME input out of both paths.
 
 Desktop `chat-pane` widths under 386px keep Close and show a two-line title
 beside the same ⋯ menu phones use for Chat details and Archive. Open the title
-to read the full name and project above recent chats.
+to read the full name and project above recent chats. On phones the menu starts
+with Recently opened, without repeating the current chat and project.
 
 Option/Alt+R (Command+R in the Mac app) opens Recently opened on the focused
 chat's title, also from the composer except with the Option default on Apple. The recents popover is the only open

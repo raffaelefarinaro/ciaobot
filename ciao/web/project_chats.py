@@ -6349,6 +6349,9 @@ class ProjectChatManager:
                         raise
                     outcome = dataclasses.replace(outcome, path=result)
 
+            # Clients must stop listening at commit even if provider disconnect
+            # or session reclamation stalls.
+            self._publish_chat_archived(chat)
             # Held and pending shell notices of an archived chat are not announced.
             self._forget_shell_wake_state(chat_id)
             self._stop_counts.pop(chat_id, None)
@@ -6401,12 +6404,8 @@ class ProjectChatManager:
                 logger.exception("Could not save archive cleanup for %s", chat_id)
         if finding_key and (project := self.get_project(chat.project_id)) is not None:
             self._clear_archived_finding(project.workspace, scope, finding_key)
-        self._events.publish({
-            "type": "chat_archived",
-            "chat_id": chat_id,
-            "project_id": chat.project_id,
-            "archive_path": chat.archive_path,
-        })
+        if commit_guard is None:
+            self._publish_chat_archived(chat)
         self._notify_chat_ended(chat_id, chat, "archived")
         # Not keyed on `chat.schedule_id`: an interval entry bound to an
         # existing chat records it as its run chat without stamping the chat.
@@ -6453,6 +6452,14 @@ class ProjectChatManager:
                 logger.exception("Registry cleanup failed after committing archive for %s", chat.chat_id)
                 return
             raise
+
+    def _publish_chat_archived(self, chat: ChatInfo) -> None:
+        self._events.publish({
+            "type": "chat_archived",
+            "chat_id": chat.chat_id,
+            "project_id": chat.project_id,
+            "archive_path": chat.archive_path,
+        })
 
     # ── Archive pipeline seams ────────────────────────────────────────────
 
