@@ -83,6 +83,11 @@ afterEach(() => {
 })
 
 describe('HomeSetupCard', () => {
+  it.each(['ios', 'android'])('hides browser setup in the %s app', async platform => {
+    vi.stubGlobal('ciaobotNative', { platform })
+    expect((await mountCard()).text()).toBe('')
+  })
+
   it('shows install instructions and an Enable button on a fresh browser', async () => {
     const view = await mountCard()
 

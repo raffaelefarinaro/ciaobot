@@ -470,6 +470,16 @@ web/
                           `titleRail.ts` (rail items, order, neighbours, settle index, labels, lean style), `scheduleList.ts` (the Automations pages' groups and order, Next up, the last-run state, relative times, titles and badges), `automationsNav.ts` (the three Automations pages and their addresses)
 ```
 
+## Mobile app integration
+
+The iOS and Android apps declare `ciaobotNative.platform` before bootstrap.
+`isNativeMobileClient()` enables selection haptics, hides Home’s browser setup
+card and lets Home open `switchServer()`. `NativeServerChip` reads the saved
+name from `serverLabel()` when `__ciaobotServer` is absent and refreshes on
+`ciaobot-native-server`. `ChatLayout` advertises `data-native-home-switcher`
+so Android can hide its fallback control. Keep `data-ios-home-switcher` for
+existing iOS clients and `isIosClient()` for iOS-specific features.
+
 ## iOS PWA gotchas
 
 In the iOS app, the password form calls `ciaobotNative.biometricLogin()` once when mounted. Native sets the session cookie before returning `authenticated`; the PWA then follows the same checked destination as password login. Cancellation returns the retry label (Face ID or Touch ID); an empty reply leaves just the usual sign-in choices. Explicit logout lands on `/login?signedOut=1`, where `biometricLogin(true)` requests the label without prompting until tapped. After a successful password POST, the auth store waits for `offerBiometrics(password)` before navigating. Enrollment failure leaves the successful login intact. Neither bridge method is required by browsers or older app clients.

@@ -409,6 +409,7 @@ native/                        Non-Python, installer-facing sources (see docs/SE
 
 mac/                           The Swift Mac app (SwiftPM package `CiaobotMac`, Sparkle updates), imported from `ciaobot-mac` with its history. Built and tested only by the `mac-app` CI job; never in the Python wheel. Rules: `mac/AGENTS.md`; reference: `mac/docs/reference.md`; release skill: `skills/release-mac/`.
 
+android/                       Native Kotlin companion. Compose owns pairing and sharing; each server has an isolated WebView profile for the engine PWA. Build and tests: `android/README.md`. Outside the Python wheel.
 ios/                           The iPhone and iPad app (XcodeGen `project.yml`, a WKWebView shell around the PWA plus widgets and a share extension). Never in the Python wheel. Build and tests: `ios/README.md`; App Store metadata: `ios/AppStore/`; release skill: `skills/ciao-release-ios/`.
 
 tests/                         pytest suite for the Python backend.
