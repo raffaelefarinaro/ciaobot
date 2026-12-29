@@ -251,7 +251,7 @@ class _Library:
                 if outcome is not None:
                     await self.pcm.run_archive_postprocess(chat.chat_id, outcome, chat, project)
             shared = item["chat_id"] == item["origin_chat_id"]
-            archived = await asyncio.to_thread(self.store.update, self.key, archived=True,
+            archived = await asyncio.to_thread(self.store.update, self.key, archived=True, saved=False,
                                                chat_id=item["chat_id"] if shared else "")
             self.clear_source_pin(item, revision)
             return archived

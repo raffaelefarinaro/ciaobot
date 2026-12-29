@@ -45,7 +45,7 @@ test('arrows select a row, Tab reaches its actions and arrows go on from there',
   await expect(rows.nth(2)).toBeFocused()
 })
 
-test('archiving from the keyboard asks first, then moves on to the next chat', async ({ page }, info) => {
+test('keyboard archive moves focus to the next chat and offers Undo', async ({ page }, info) => {
   await open(page, info.testId)
   await page.route('**/api/chats/*/archive', route => route.fulfill({ json: { ok: true } }))
   const count = await idle(page).count()
@@ -57,9 +57,12 @@ test('archiving from the keyboard asks first, then moves on to the next chat', a
   await page.keyboard.press('Tab')
   await page.keyboard.press('Tab')
   await page.keyboard.press('Enter')
-  const dialog = page.getByRole('dialog', { name: 'Archive chat' })
-  await expect(dialog).toBeVisible()
-  await page.keyboard.press('Enter')
+  const undo = page.locator('.toast').getByRole('button', { name: 'Undo' })
+  await expect(undo).toBeVisible()
+  await expect(page.getByRole('dialog', { name: 'Archive chat' })).toHaveCount(0)
   await expect(page.locator('.home-chat-title', { hasText: title })).toHaveCount(0)
   await expect(page.locator(`${ROW}:has(:focus) .home-chat-title`)).toHaveText(next)
+  await undo.press('Enter')
+  await expect(idle(page)).toHaveCount(count)
+  await expect(page.locator('.home-chat-title', { hasText: title })).toBeVisible()
 })

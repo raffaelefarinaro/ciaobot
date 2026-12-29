@@ -88,8 +88,8 @@
               <DropdownMenuItem v-else as-child @select="actions.setRetry(chat.chat_id)">
                 <button type="button"><span class="chat-more-label">{{ t('Schedule literal rerun…') }}</span></button>
               </DropdownMenuItem>
-              <DropdownMenuItem as-child @select="store.markUnread(chat.chat_id)">
-                <button type="button"><span class="chat-more-label">{{ t('Mark unread') }}</span></button>
+              <DropdownMenuItem as-child @select="toggleReadWithUndo(chat)">
+                <button type="button"><span class="chat-more-label">{{ store.chatUnread(chat.chat_id) ? t('Mark read') : t('Mark unread') }}</span></button>
               </DropdownMenuItem>
               <DropdownMenuItem as-child @select="emit('archive')">
                 <button type="button"><span class="chat-more-label">{{ t(ARCHIVE_MENU_LABEL) }}</span></button>
@@ -137,6 +137,7 @@ import ChatHomePinItem from './ChatHomePinItem.vue'
 import { useNotificationInboxStore } from '../stores/notificationInbox'
 import { useHistoryNav } from '../composables/useHistoryNav'
 import { useChatActions } from '../composables/useChatActions'
+import { useArchiveChat } from '../composables/useArchiveChat'
 import { useProjectStore } from '../stores/projects'
 import { ARCHIVE_MENU_LABEL } from '../lib/archiveCopy'
 import type { ChatInfo } from '../lib/types'
@@ -148,6 +149,7 @@ const inbox = useNotificationInboxStore()
 const historyNav = useHistoryNav()
 const store = useProjectStore()
 const actions = useChatActions()
+const { toggleReadWithUndo } = useArchiveChat()
 const moveTargets = computed(() => actions.moveTargets(props.chat))
 
 const menuOpen = ref(false)

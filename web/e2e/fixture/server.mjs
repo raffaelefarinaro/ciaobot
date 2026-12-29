@@ -1430,7 +1430,18 @@ const server = http.createServer(async (req, res) => {
     const body = await readBody(req)
     const writer = sessionOf(req)
     writer.writes.push({ method: req.method, path: pathname })
-    // Stopping a loop deletes its schedule for this session (DELETE /api/schedules/:id).
+    const toggle = req.method === 'PATCH' && typeof body?.enabled === 'boolean'
+      ? /^\/api\/schedules\/([^/]+)$/.exec(pathname) : null
+    if (toggle) {
+      const id = decodeURIComponent(toggle[1])
+      const row = liveSchedules(writer).find(s => s.schedule_id === id)
+      if (!row) return sendJson(res, { error: 'Missing schedule' }, 404)
+      if (body.revision !== row.revision) return sendJson(res, { error: 'Schedule changed' }, 409)
+      const patch = { enabled: body.enabled, revision: `toggle-${writer.writes.length}` }
+      writer.schedulePatches.set(id, { ...writer.schedulePatches.get(id), ...patch })
+      return sendJson(res, { ...row, ...patch })
+    }
+    // Stopping a loop or committing a deferred deletion removes its schedule for this session.
     const scheduleDelete = req.method === 'DELETE' ? /^\/api\/schedules\/([^/]+)$/.exec(pathname) : null
     if (scheduleDelete) {
       writer.removedSchedules.add(decodeURIComponent(scheduleDelete[1]))

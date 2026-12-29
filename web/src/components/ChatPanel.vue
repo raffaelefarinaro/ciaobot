@@ -6285,19 +6285,21 @@ async function archiveAfterTaskDone() {
 
 const { archiveChatWithTaskCheck } = useArchiveChat()
 async function doArchive() {
+  const target = chat.value
+  if (!target || target.archived || store.isArchiving(target.chat_id)) return
   // With the title rail on, archiving moves to the next chat in its order (the
   // previous one at the end), sliding in like a swipe, rather than going Home.
   const next = titleRailOn.value && !props.beside ? (titleRail.neighbours.value.next ?? titleRail.neighbours.value.previous) : null
   if (next) markChatRailArrival(next === titleRail.neighbours.value.next ? 1 : -1)
   try {
-    if (!await archiveChatWithTaskCheck(chat.value, { next: next ?? undefined })) { if (next) markChatRailArrival(0); return }
+    if (!await archiveChatWithTaskCheck(target, { next: next ?? undefined })) { if (next) markChatRailArrival(0); return }
   } catch {
     // archiveChat already reconnected the sockets and raised an error toast.
     // Keep the pane open so the still-live chat stays reachable.
     return
   }
   // Notify ChatLayout so it closes the chat pane, unless the next chat took its place.
-  if (!next) emit('close')
+  if (!next && props.chatId === target.chat_id) emit('close')
 }
 
 const taskSignals = useTaskSignalsStore()

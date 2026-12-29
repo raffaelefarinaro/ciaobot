@@ -167,6 +167,12 @@ it('skips unavailable and nonempty transcripts and rechecks drafts after the his
   expect(del.mock.calls).toEqual([['/api/chats/c3?only_if_empty=1']])
 })
 
+async function mountReview() {
+  const home = mount(HomeRecentChats)
+  await flushPromises()
+  return home
+}
+
 it('shows one weekly review only for quiet eligible chats, with no default consent', async () => {
   const store = seed(30, 29, 42, 50, 60, 70, 90)
   store.chats[0].archive_suggested = false
@@ -175,7 +181,7 @@ it('shows one weekly review only for quiet eligible chats, with no default conse
   writeChatDraft('c4', '', localStorage, { reviewImages: true })
   useHomePinOrderStore().setPinned('chat:c5', true)
   store.projectStreaming.c6 = true
-  const home = mount(HomeRecentChats)
+  const home = await mountReview()
   expect(home.findAll('.archive-suggestion')).toHaveLength(1)
   const card = home.get('.archive-suggestion')
   expect(card.text()).toContain('Review 1 chat')
@@ -202,14 +208,14 @@ it('Keep chatting permanently dismisses both surfaces through the chat PATCH', a
   await nextTick()
   expect(panel.find('section').exists()).toBe(false)
   vi.setSystemTime(Date.now() + 31 * day)
-  expect(mount(HomeRecentChats).find('.archive-suggestion').exists()).toBe(false)
+  expect((await mountReview()).find('.archive-suggestion').exists()).toBe(false)
 })
 
 it('dismisses just one inactive chat without archiving or snoozing the rest', async () => {
   const store = seed(31, 45)
   const patch = vi.spyOn(api, 'patch').mockResolvedValue({ ...store.chats[0], archive_suggested: false, archive_eligible: false })
   const post = vi.spyOn(api, 'post')
-  const home = mount(HomeRecentChats)
+  const home = await mountReview()
   await home.get('.archive-suggestion .btn-primary').trigger('click')
   await home.get('.choice input').setValue(true)
   await home.get('.dismiss').trigger('click')
@@ -224,19 +230,19 @@ it('dismisses just one inactive chat without archiving or snoozing the rest', as
 
 it('Next week lasts seven days across remounts and does not silence the inline prompt', async () => {
   seed(2, 30)
-  const home = mount(HomeRecentChats)
+  const home = await mountReview()
   await home.get('.archive-suggestion .btn-small').trigger('click')
   expect(inline().text()).toContain('Archive this chat?')
   vi.setSystemTime(Date.now() + 6 * day)
-  expect(mount(HomeRecentChats).find('.archive-suggestion').exists()).toBe(false)
+  expect((await mountReview()).find('.archive-suggestion').exists()).toBe(false)
   vi.setSystemTime(Date.now() + day)
-  expect(mount(HomeRecentChats).find('.archive-suggestion').exists()).toBe(true)
+  expect((await mountReview()).find('.archive-suggestion').exists()).toBe(true)
 })
 
 it('sends only selected, unchanged versions and checks drafts again before committing', async () => {
   const store = seed(30, 40, 50, 60)
   const post = vi.spyOn(api, 'post').mockResolvedValue({})
-  const home = mount(HomeRecentChats)
+  const home = await mountReview()
   await home.get('.archive-suggestion .btn-primary').trigger('click')
   for (const input of home.findAll('.choice input').slice(0, 3)) await input.setValue(true)
   store.chats[1].last_activity_at = new Date(Date.now() - 39 * day).toISOString()
@@ -261,8 +267,21 @@ it('excludes old chats inline and waits for the engine signal on recent chats', 
   await nextTick()
   const post = vi.spyOn(api, 'post').mockResolvedValue({})
   await panel.get('.btn-primary').trigger('click')
+  expect(post).not.toHaveBeenCalled()
+  store.dismissToast(store.toasts[0].id)
   await flushPromises()
   expect(post).toHaveBeenCalledWith('/api/chats/c0/archive', { archive_if_unchanged: store.chats[0].last_activity_at })
+})
+
+it('rechecks an inline archive if a draft appeared during Undo', async () => {
+  const store = seed(1)
+  const post = vi.spyOn(api, 'post').mockResolvedValue({})
+  await inline().get('.btn-primary').trigger('click')
+  writeChatDraft('c0', 'Keep this draft')
+  store.dismissToast(store.toasts[0].id)
+  await flushPromises()
+  expect(store.chatById('c0')?.archived).toBe(false)
+  expect(post).not.toHaveBeenCalled()
 })
 
 it('leaves a failed dismissal available to retry', async () => {
@@ -282,7 +301,7 @@ it('refetches a 409 conflict, drops stale consent and ignores a late stale list'
   const fresh = { ...stale, last_activity_at: new Date().toISOString(), archive_suggested: false, archive_eligible: false }
   const get = vi.spyOn(api, 'get').mockResolvedValue(fresh)
   const post = vi.spyOn(api, 'post').mockRejectedValue(Object.assign(new Error('Changed'), { status: 409 }))
-  const home = mount(HomeRecentChats)
+  const home = await mountReview()
   await home.get('.archive-suggestion .btn-primary').trigger('click')
   await home.get('.choice input').setValue(true)
   await home.get('.archive-suggestion .btn-primary').trigger('click')
@@ -304,6 +323,7 @@ it('keeps a rejected inline version hidden on refresh failure but accepts a new 
   vi.spyOn(api, 'post').mockRejectedValue(Object.assign(new Error('Changed'), { status: 409 }))
   const panel = inline()
   await panel.get('.btn-primary').trigger('click')
+  store.dismissToast(store.toasts[0].id)
   await flushPromises()
   expect(store.chats[0].archived).toBe(false)
   expect(panel.find('section').exists()).toBe(false)

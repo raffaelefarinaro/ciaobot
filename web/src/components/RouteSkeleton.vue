@@ -2,7 +2,6 @@
 // This ships on every cold chat and Home visit. Use the global shapes here;
 // leave SkeletonLoader, page styles and data loaders in their lazy chunks.
 import { computed } from 'vue'
-import { useStorage } from '@vueuse/core'
 import { useRoute } from 'vue-router'
 import { t } from '@/i18n'
 import ArtifactDetailShape from './ArtifactDetailShape.vue'
@@ -10,7 +9,6 @@ import MemoryMapShape from './MemoryMapShape.vue'
 
 const props = defineProps<{ page: 'project' | 'memory' | 'schedules' | 'settings' | 'tasks' | 'stats' | 'artifacts' }>()
 const route = useRoute()
-const list = props.page === 'artifacts' && useStorage('ciao.artifacts.list', false)
 const detail = computed(() => route.params.artifactId || route.params.scheduleId || route.params.draftId || route.params.taskId)
 const graph = computed(() => props.page === 'memory' && (!route.params.section || route.params.section === 'map'))
 function label() {
@@ -67,20 +65,17 @@ function label() {
     </div>
     <div v-else class="page-grid page-grid--single" aria-hidden="true">
       <div class="bar"><span class="sk-line sk-line--title" /><span class="sk-btn" /></div>
-      <div v-if="page === 'artifacts' && !detail" class="filters"><span class="sk-input" /><span class="sk-input" /></div>
+      <div v-if="page === 'artifacts' && !detail" class="filters"><span class="sk-btn" /><span class="sk-input" /></div>
       <template v-if="detail">
         <span class="sk-line sk-line--sub" />
         <div class="bar"><span v-for="n in 3" :key="n" class="sk-btn" /></div>
         <span class="sk-input" />
         <div class="sk-block" />
       </template>
-      <template v-else-if="page === 'artifacts' && !list">
-        <div class="tiles">
-          <div v-for="n in 5" :key="n">
-            <div class="sk-block" />
-            <span class="sk-line sk-line--title" />
-            <span class="sk-line sk-line--sub" />
-          </div>
+      <template v-else-if="page === 'artifacts'">
+        <div v-for="n in 6" :key="n" class="bar row">
+          <div class="artifact-lines"><span class="sk-line sk-line--title" /><span class="sk-line sk-line--sub" /></div>
+          <span class="sk-line sk-line--label" />
         </div>
       </template>
       <template v-else-if="page === 'stats' || page === 'tasks'">
@@ -110,7 +105,7 @@ function label() {
 <style scoped>
 .queue-copy { display: grid; gap: var(--space-2); flex: 1; }
 .route-skeleton { flex: 1; min-width: 0; overflow: hidden; padding-block: var(--space-5); }
-.page-grid:not(.changes), .changes .page-main, .changes .page-rail, .board, .tiles, .totals { display: grid; gap: var(--space-4); }
+.page-grid:not(.changes), .changes .page-main, .changes .page-rail, .board, .totals { display: grid; gap: var(--space-4); }
 .changes .page-main .row { min-height: 72px; }
 .bar, .filters { display: flex; align-items: center; gap: var(--space-2); }
 .bar { min-height: var(--touch); }
@@ -118,12 +113,13 @@ function label() {
 .row { border-bottom: 1px solid var(--border); }
 [data-page="settings"] .page-grid { max-width: 810px; gap: var(--space-6); }
 [data-page="settings"] .row { padding: var(--space-4); background: var(--bg2); }
-.filters { flex-wrap: wrap; }
-.filters span { flex: 1 1 180px; height: var(--touch); }
-.filters span:first-child { flex-grow: 2; }
-.tiles { grid-template-columns: repeat(auto-fill, minmax(min(100%, 178px), 1fr)); }
-.tiles .sk-block { aspect-ratio: 1; }
-.tiles span, .board .sk-block, .totals .sk-block { margin-top: var(--space-2); }
+.filters .sk-input { flex: 1; height: var(--touch); }
+.filters .sk-btn { width: var(--touch); }
+[data-page="artifacts"] .page-grid { gap: 0; }
+[data-page="artifacts"] .row { min-height: calc(57px + 2 * var(--space-1)); }
+.filters { margin: var(--space-2) 0 var(--space-4); }
+.artifact-lines { flex: 1; display: grid; gap: var(--space-2); }
+.board .sk-block, .totals .sk-block { margin-top: var(--space-2); }
 .page-grid > .sk-block { height: 160px; }
 .totals, .board { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .board .sk-block, .totals .sk-block { height: 88px; }
@@ -133,8 +129,5 @@ function label() {
 }
 @container chat-pane (max-width: 719px) {
   .totals { grid-template-columns: repeat(2, 1fr); }
-}
-@container chat-pane (max-width: 416px) {
-  .tiles { grid-template-columns: repeat(2, 1fr); gap: var(--space-3); }
 }
 </style>
