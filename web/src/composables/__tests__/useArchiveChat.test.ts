@@ -84,12 +84,12 @@ describe('useArchiveChat', () => {
     expect(post).not.toHaveBeenCalled()
   })
 
-  it('commits once after eight seconds and restores on failure with one error', async () => {
+  it('commits once after five seconds and restores on failure with one error', async () => {
     vi.useFakeTimers()
     const store = useProjectStore()
     const post = vi.spyOn(api, 'post').mockRejectedValue(new Error('offline'))
     await useArchiveChat().archiveChatWithTaskCheck(other)
-    await vi.advanceTimersByTimeAsync(7999)
+    await vi.advanceTimersByTimeAsync(4999)
     expect(post).not.toHaveBeenCalled()
     await vi.advanceTimersByTimeAsync(1)
     expect(post).toHaveBeenCalledExactlyOnceWith('/api/chats/other/archive')

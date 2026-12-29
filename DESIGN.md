@@ -277,7 +277,8 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
 - Swipe right to toggle read status, Home pin or schedule pause. Swipe left
   to archive a chat or artifact, or delete a removable automation. Leave edge
   navigation and vertical scrolling alone. Provide the same actions without
-  a gesture. Use the existing toast for eight seconds of **Undo**. Ordinary
+  a gesture. Use the existing toast for five seconds of **Undo**, with a filled 44px
+  action beside the text on one row. On phones it sits below the header. Time spent in the background counts. Ordinary
   archive and automation deletion hide the row immediately and defer the
   request until dismissal or timeout. Keep task decisions, running-chat
   safeguards and permanent artifact deletion separate.

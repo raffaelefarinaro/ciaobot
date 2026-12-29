@@ -108,6 +108,28 @@ describe('info toast action', () => {
       vi.useRealTimers()
     }
   })
+  it('settles an overdue toast when the page returns from the background', async () => {
+    vi.useFakeTimers()
+    const { wrapper, store } = mountToast()
+    try {
+      const commit = vi.fn()
+      offerUndo({ key: 'a', title: 'Archived', body: 'A', undo: vi.fn(), commit })
+      store.pushErrorToast('Failed', 'boom', { noFix: true })
+      // The wall clock moves while iOS holds the page's timers.
+      vi.setSystemTime(Date.now() + UNDO_WINDOW_MS - 1)
+      document.dispatchEvent(new Event('visibilitychange'))
+      expect(commit).not.toHaveBeenCalled()
+      vi.setSystemTime(Date.now() + 1)
+      document.dispatchEvent(new Event('visibilitychange'))
+      expect(commit).toHaveBeenCalledOnce()
+      expect(store.toasts.map(item => item.title)).toEqual(['Failed'])
+      await vi.advanceTimersByTimeAsync(UNDO_WINDOW_MS)
+      expect(commit).toHaveBeenCalledOnce()
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
+  })
   it('runs and dismisses an info toast action', async () => {
     const { wrapper, store } = mountToast()
     const spy = vi.fn()

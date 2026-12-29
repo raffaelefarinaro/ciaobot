@@ -2,7 +2,7 @@ import { t } from '../i18n'
 import { useProjectStore } from '../stores/projects'
 import { apiErrorMessage } from './errorMessage'
 
-export const UNDO_WINDOW_MS = 8_000
+export const UNDO_WINDOW_MS = 5_000
 
 type Action = () => void | Promise<unknown>
 interface ListUndo {
