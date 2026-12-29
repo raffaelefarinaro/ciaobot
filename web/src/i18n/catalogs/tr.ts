@@ -2577,6 +2577,7 @@ export default {
   "Retrying…": "Yeniden deneniyor…",
   "Check the image numbers in your message and reattach any missing images before sending.": "Göndermeden önce mesajınızdaki görsel numaralarını kontrol edin ve eksik görselleri yeniden ekleyin.",
   "Review": "İncele",
+  "Review the command in the terminal, then press Enter to run it.": "Terminalde komutu inceleyin, ardından çalıştırmak için Enter’a basın.",
   "Review command": "Komutu incele",
   "Review deletion again": "Silmeyi yeniden incele",
   "Review details": "Ayrıntıları incele",

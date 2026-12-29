@@ -242,6 +242,13 @@ describe('HomeRecentChats lanes and tiers', () => {
     expect(line.text()).not.toMatch(/waiting for you|Suggested command|echo private/)
     expect(line.get('.home-chat-project').text()).toBe('Personal project')
     expect(line.find('.home-chat-time').exists()).toBe(true)
+    store.chatActions.quiet[0].state = 'working'
+    await nextTick()
+    expect(line.get('.home-terminal-hint').text()).toBe('Review the command in the terminal, then press Enter to run it.')
+    expect(line.find('.list-row-sub .home-chat-time').exists()).toBe(true)
+    expect(line.get('.home-terminal-open').text()).toBe('Open chat')
+    expect(line.find('.home-answer').exists()).toBe(false)
+    expect(line.text()).not.toMatch(/waiting for you|Review command|echo private/)
     store.chatActions.quiet.push({ ...store.chatActions.quiet[0], id: 'second', kind: 'restart' })
     await vi.dynamicImportSettled()
     expect(line.find('.home-command-review').exists()).toBe(false)

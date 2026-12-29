@@ -106,6 +106,11 @@
                     :title="homeRowTitle(chat)"
                     @click="chat.local !== false && store.switchChat(chat.chat_id)"
                   >
+                    <template #start>
+                      <svg v-if="terminalReview(chat)" class="home-terminal-icon" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <rect x="2" y="3" width="20" height="18" rx="4" /><path d="m6 8 4 4-4 4m7 0h4" />
+                      </svg>
+                    </template>
                     <template #heading>
                       <span
                         v-if="chat.title_status === 'pending'"
@@ -131,6 +136,9 @@
                            as text: in the row title for a pointer, and here for AT. -->
                       <span v-if="taskSignals.isTaskChat(chat)" class="sr-only">, {{ taskBadgeTitle(chat) }}</span>
                     </template>
+                    <template #hint>
+                      <span v-if="terminalReview(chat)" class="home-terminal-hint">{{ t('Review the command in the terminal, then press Enter to run it.') }}</span>
+                    </template>
                     <!-- Project plus a status phrase read from the same signals
                          that sorted the row into its tier, so the sub-line can
                          never claim more than the tier heading above it. -->
@@ -148,10 +156,11 @@
                       </span>
                       <span v-if="entry.key !== 'quiet' || taskSignals.isTaskChat(chat) || !store.chatLastSnippet(chat.chat_id)"
                         class="home-chat-status">{{ statusPhrase(entry.key, chat) }}</span>
+                      <span v-if="terminalReview(chat)" class="home-chat-time">{{ relativeActivity(chat) }}</span>
                       <span v-if="chat.local === false" class="remote-chip">{{ t('remote') }}</span>
                     </template>
                     <template #detail>
-                      <span v-if="rowReview(chat)" class="home-command-review">
+                      <span v-if="rowReview(chat) && !terminalReview(chat)" class="home-command-review">
                         {{ rowReview(chat) }}<span aria-hidden="true">&nbsp;→</span>
                       </span>
                       <span v-if="entry.key === 'needsYou' && store.chatPendingQuestion(chat.chat_id)" class="home-chat-question">
@@ -170,7 +179,11 @@
                         density="row"
                         :hue="colorOf(chat)"
                       />
-                      <span class="list-row-when home-chat-time">{{ relativeActivity(chat) }}</span>
+                      <span v-if="terminalReview(chat)" class="home-terminal-open">
+                        <span>{{ t('Open chat') }}</span>
+                        <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m7 4 6 6-6 6" /></svg>
+                      </span>
+                      <span v-else class="list-row-when home-chat-time">{{ relativeActivity(chat) }}</span>
                     </template>
                   </ListRow>
                 </HomeChatActions>
@@ -590,12 +603,18 @@ function taskBadgeTitle(chat: ChatInfo): string {
 }
 
 // A sole suggestion is already revealed by the chat's NeedsYouStack on open.
-// Keep HomeAnswer and the status for mixed requests or a command in progress.
+// Keep HomeAnswer and the status for mixed requests.
+function terminalReview(chat: ChatInfo): boolean {
+  return store.chatActions[chat.chat_id]?.[0]?.state === 'working' && !!rowReview(chat)
+}
+
 function rowReview(chat: ChatInfo): string {
   const actions = store.chatActions[chat.chat_id]
-  if (chat.local === false || actions?.length !== 1 || actions[0].state !== 'open'
+  if (chat.local === false || actions?.length !== 1
     || store.chatNeedsInput(chat.chat_id) || store.chatNeedsManualRetry(chat)) return ''
   const [action] = actions
+  if (action.kind === 'command' && action.state === 'working') return t('Open chat')
+  if (action.state !== 'open') return ''
   if (action.kind === 'command') return t('Review command')
   if (action.kind !== 'system_setting') return ''
   const setting = SYSTEM_SETTING_TITLES[action.params.setting ?? '']
@@ -1098,6 +1117,51 @@ defineExpose({ onArrow })
 
 .home-chat-item--needsYou .home-chat-status {
   color: var(--accent);
+}
+
+.home-terminal-icon {
+  flex: none;
+  align-self: flex-start;
+  color: var(--accent);
+}
+.home-terminal-hint {
+  color: var(--fg2);
+  font-size: var(--text-sm);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.home-terminal-open {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--accent);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+.home-chat-item:has(.home-terminal-hint) {
+  box-shadow: none;
+  padding-block: var(--space-4);
+}
+.home-chat-item:has(.home-terminal-hint) .home-chat-title {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.home-chat-project-group ~ .home-chat-time::before,
+.home-chat-status:not(:empty) + .home-chat-time::before {
+  content: '· ';
+}
+@container (width <= 570px) {
+  .home-terminal-icon { display: none; }
+  .home-terminal-open span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  @media (max-width: 767px), (hover: none), (pointer: coarse) {
+    .home-chat-item:has(.home-terminal-hint) :deep(.list-row-end) { min-width: 0; }
+  }
 }
 
 .home-command-review {
