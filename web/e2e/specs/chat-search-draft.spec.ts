@@ -132,6 +132,14 @@ for (const width of [390, 195]) {
     await dialog.getByRole('combobox').fill('launch')
     const ask = dialog.getByRole('button', { name: 'Ask Ciaobot to look' })
     await expect(ask).toBeVisible()
+    await page.evaluate(() => {
+      Object.defineProperty(visualViewport, 'height', { configurable: true, value: 480 })
+      visualViewport!.dispatchEvent(new Event('resize'))
+    })
+    await expect(page.locator('html')).toHaveClass(/keyboard-open/)
+    const bounds = await dialog.boundingBox()
+    expect(Math.abs(bounds!.y + bounds!.height / 2 - 240)).toBeLessThan(2)
+    await page.screenshot({ path: info.outputPath('search-keyboard.png') })
     const close = dialog.getByRole('button', { name: 'Close' })
     const clear = dialog.getByRole('button', { name: 'Clear search' })
     for (const control of [close, clear, ...await dialog.locator('.search-scopes button').all()]) {

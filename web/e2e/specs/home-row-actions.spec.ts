@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { boot, isolate } from '../support/app'
+import { boot, isolate, settled } from '../support/app'
 
 /**
  * Home's chat rows offer Mark read/unread and Archive while hovered or focused
@@ -13,6 +13,113 @@ const open = async (page: Page, id: string) => {
   await boot(page, '/', '.home-chat-item')
 }
 const idle = (page: Page) => page.locator(`.home-tier:not(.home-tier--working) ${ROW}`)
+
+const PHONE_TITLES: Record<string, string> = {
+  'alpha-chat-1': 'Ciaobot codebase improvements from development review and follow-up fixes',
+  'alpha-chat-2': 'A second conversation whose own title is also far too long for a phone',
+}
+
+async function openPhone(page: Page, id: string) {
+  await isolate(page, `home-row-actions-${id}`)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  // Long titles force the row's ellipsis, and alpha-chat-1 is Working, so
+  // both tiers from the phone feedback are on screen in one state.
+  await page.route(/\/api\/chats(\/alpha-chat-[12])?(\?.*)?$/, async route => {
+    const response = await route.fetch()
+    const body = await response.json() as Record<string, unknown> | Array<Record<string, unknown>>
+    const retitle = (chat: Record<string, unknown>) => {
+      const title = PHONE_TITLES[String(chat.chat_id)]
+      return title ? { ...chat, title } : chat
+    }
+    await route.fulfill({ response, json: Array.isArray(body) ? body.map(retitle) : retitle(body) })
+  })
+  await boot(page, '/', '.home-chat-item')
+  await page.request.post('/__fixture__/streams', { data: { chat_ids: ['alpha-chat-1'] } })
+  await expect(page.locator('.home-tier--working .home-chat-item')).toBeVisible()
+  await expect(page.locator('.home-tier--quiet .home-chat-item')).toBeVisible()
+  await settled(page.locator('.home-tier--working .home-chat-row').first())
+}
+
+test.describe('phone rows', () => {
+  test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
+
+  test('ellipsised titles and the ⋯ menu stay clear of signals and time', async ({ page }, info) => {
+    await openPhone(page, info.testId)
+    for (const width of [393, 320, 820]) {
+      await page.setViewportSize({ width, height: 852 })
+      const rows = [
+        page.locator('.home-tier--working .home-chat-row').first(),
+        page.locator('.home-tier--quiet .home-chat-row').first(),
+      ]
+      for (const row of rows) {
+        const metrics = await row.evaluate(el => {
+          const box = (selector: string) => {
+            const node = el.querySelector<HTMLElement>(selector)
+            if (!node) return null
+            const rect = node.getBoundingClientRect()
+            return { left: rect.left, right: rect.right, width: rect.width }
+          }
+          const title = el.querySelector<HTMLElement>('.home-chat-title')!
+          return {
+            titleOverflows: title.scrollWidth > title.clientWidth,
+            titleOverflow: getComputedStyle(title).textOverflow,
+            title: box('.home-chat-title'),
+            end: box('.list-row-end'),
+            menu: box('.item-menu-trigger'),
+            time: box('.home-chat-time'),
+            signals: box('.chat-signals'),
+            viewport: window.innerWidth,
+          }
+        })
+        expect(metrics.titleOverflows, `title ellipsis at ${width}px`).toBe(true)
+        expect(metrics.titleOverflow).toBe('ellipsis')
+        expect(metrics.title!.right, `title clearance at ${width}px`).toBeLessThanOrEqual(metrics.end!.left)
+        expect(metrics.menu!.left, `menu clearance at ${width}px`).toBeGreaterThanOrEqual(metrics.end!.right)
+        expect(metrics.menu!.right, `menu stays on screen at ${width}px`).toBeLessThanOrEqual(metrics.viewport)
+        if (metrics.signals && metrics.time) {
+          expect(metrics.signals.right, `signals clear of menu at ${width}px`).toBeLessThanOrEqual(metrics.menu!.left)
+        }
+      }
+      await page.screenshot({ path: info.outputPath(`phone-${width}.png`) })
+    }
+  })
+
+  test('tapping ⋯ on touch leaves no hover fill open or after returning', async ({ page }, info) => {
+    await openPhone(page, info.testId)
+    const background = (locator: ReturnType<Page['locator']>) => locator.evaluate(el => getComputedStyle(el).backgroundColor)
+    const clear = 'rgba(0, 0, 0, 0)'
+    const first = page.locator('.home-tier--quiet .home-chat-row').first()
+    const trigger = first.locator('.item-menu-trigger')
+    await expect(trigger).toBeVisible()
+    expect(await background(trigger)).toBe(clear)
+
+    await trigger.tap()
+    await expect(page.getByRole('menuitem', { name: /^Mark (un)?read/ }).first()).toBeVisible()
+    // Touch WebViews keep :hover on the tapped trigger; the phone must not
+    // paint the desktop hover fill at all.
+    await expect.poll(() => background(trigger)).toBe(clear)
+    await page.screenshot({ path: info.outputPath('phone-menu-open.png') })
+
+    await page.touchscreen.tap(195, 30)
+    await expect(page.getByRole('menu')).toHaveCount(0)
+    await expect.poll(() => background(trigger)).toBe(clear)
+
+    // Open the chat from the row and return to Home: neither the row nor its
+    // ⋯ trigger is left focused or highlighted.
+    await first.locator('.home-chat-item').tap()
+    await expect(page.locator('.chat-panel textarea.chat-input')).toBeVisible()
+    await page.goBack()
+    const returned = page.locator('.home-tier--quiet .home-chat-row').first()
+    await expect(returned.locator('.home-chat-item')).toBeVisible()
+    await settled(returned)
+    const returnedTrigger = returned.locator('.item-menu-trigger')
+    expect(await background(returned.locator('.home-chat-item'))).toBe(clear)
+    expect(await background(returnedTrigger)).toBe(clear)
+    expect(await returned.locator('.home-chat-item').evaluate(el => el.matches(':focus-visible'))).toBe(false)
+    expect(await returnedTrigger.evaluate(el => el.matches(':focus-visible'))).toBe(false)
+    await page.screenshot({ path: info.outputPath('phone-returned.png') })
+  })
+})
 
 test('hovering a row swaps the time for its actions without moving anything', async ({ page }, info) => {
   await open(page, info.testId)

@@ -504,7 +504,7 @@
           </InjectedPromptCard>
         </div>
         <details
-          v-else-if="item.kind === 'system' && keptReply.test(item.msg.content)"
+          v-else-if="item.kind === 'system' && (keptReply.test(item.msg.content) || modelSwitchFailed.test(item.msg.content))"
           class="message reply-warning"
           :data-msg-id="item.msg.timestamp ? `msg-${item.msg.timestamp}` : `msg-sys-${i}`"
           :data-msg-index="i" data-msg-role="system"
@@ -512,7 +512,7 @@
           <summary>
             <AppIcon name="warning" :size="16" />
             <span>
-              <strong>{{ t('Reply kept') }}</strong>
+              <strong>{{ modelSwitchFailed.test(item.msg.content) ? t('Could not switch model') : t('Reply kept') }}</strong>
               <span>{{ replyWarningText(item.msg.content) }}</span>
             </span>
             <AppIcon name="chevron" :size="14" />
@@ -1442,6 +1442,7 @@
                 :disabled="!showStopAction && !canSend"
                 :title="primaryActionTitle"
                 :aria-label="primaryActionLabel"
+                @mousedown="keepKeyboardForSend"
                 @click="primaryAction"
               >
                 <svg v-if="showStopAction" class="stop-icon" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" /></svg>
@@ -5508,6 +5509,14 @@ function handleChoiceShortcut(e: KeyboardEvent): boolean {
   return true
 }
 
+// Blurring on touch can move the composer under the finger before click.
+// Keep activation on click so a cancelled drag never submits the draft.
+function keepKeyboardForSend(event: MouseEvent) {
+  if (touchKeyboard() && !showStopAction.value && document.activeElement === inputEl.value) {
+    event.preventDefault()
+  }
+}
+
 /** `spoken`: voice mode sends it and reads the reply aloud. */
 function send(spoken = false, choice?: ReplyChoice) {
   if (chat.value.archived) return
@@ -5584,8 +5593,11 @@ function isErrorMsg(content: string): boolean {
 // Match the engine's _after_answer_warning on live and stored system rows.
 // A generic warning doesn't guarantee that the answer was retained.
 const keptReply = /^Warning: ([\w.-]+|the agent) reported an error after the answer had finished streaming\. The answer is kept\.(?: |$)/
+// ACP can continue the turn after a failed model change: the set failed or the
+// agent does not offer the model. Never offer resend here.
+const modelSwitchFailed = /^([\w.-]+) (?:could not set model|does not offer the model '[^\n]*')\.$/
 function replyWarningText(content: string): string {
-  const id = keptReply.exec(content)![1]
+  const id = (modelSwitchFailed.exec(content) ?? keptReply.exec(content))![1]
   if (id === 'the agent') return t('The agent reported an error')
   const name = BUCKET_DEFS.value.find(item => item.key === id)?.label
     ?? (id === 'opencode' ? 'OpenCode' : id[0].toUpperCase() + id.slice(1))
