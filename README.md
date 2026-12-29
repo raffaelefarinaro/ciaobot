@@ -36,11 +36,23 @@ Ciaobot drives the [agent CLI](INTEGRATIONS.md#agent-clis) installed on the comp
 
 **iPhone and iPad:** the [Ciaobot app](https://www.raffaelefarinaro.com/ciaobot/ios.html) connects to your Mac or Linux engine. On Android, use the browser or install the web app.
 
+Open **Settings → Server** to check the connected computer's CPU, memory,
+disk space and engine uptime, review diagnostics, or restart Ciaobot. Enable
+server alerts there and allow notifications on each device you want to use.
+The engine can report problems while it is running; detecting a complete
+outage requires a separate monitor.
+
+**Portable backup and recovery** in Server settings saves an encrypted
+`.ciaobak` with notes, workspace assets, chat history, logs and selected
+settings (up to 500 MiB). Keep the password separately. Restoring creates a
+new folder on the connected computer with instructions for switching over.
+Keep a separate copy of `.env` and sign in to providers again after moving.
+
 ### Existing installs
 
 - **Moving from 1.x on Mac:** open the new Mac app and choose **Use Ciaobot on This Mac**. If offered **Upgrade now**, finish active chats first. The app backs up the workspace, converts supported older layouts locally and checks the new engine before retiring the old service. Choose **Later** to keep using the old installation. Leave the old installation in place until the move succeeds. You can skip the old Settings updater.
 - **Other platforms and special cases:** see [Moving from 1.x to 2.0](https://www.raffaelefarinaro.com/ciaobot/migrate.html).
-- **Updates:** on macOS, Ciaobot for Mac updates itself (Sparkle). On Linux, see [Linux hosting](docs/LINUX.md).
+- **Updates:** Ciaobot for Mac uses Sparkle. Official Linux services support **Settings → Updates** and optional automatic updates when idle. [Older Linux services](docs/LINUX.md#updates-and-backups) need one final installer refresh.
 - **Stop or start the engine on Linux:** see the [systemd service guide](docs/LINUX.md#service).
 
 ## How it works

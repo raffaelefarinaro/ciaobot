@@ -46,6 +46,10 @@ class ProviderDescriptor:
     factory_path: str
     # ``module:attr`` for ``auth_command(*, device_auth: bool) -> list[str]``.
     auth_command_path: str = ""
+    # Whether auth_command(device_auth=True) appends a provider-supported
+    # device-authorization flag. Remote browsers need this because the CLI's
+    # default login opens a loopback callback on the engine's own machine.
+    supports_device_auth: bool = False
     # Fixed command safe to show in chat when ACP requests authentication.
     login_hint: str = ""
     # Arguments after the CLI binary. Empty means Settings cannot sign out.
@@ -188,6 +192,7 @@ _DESCRIPTORS: tuple[ProviderDescriptor, ...] = (
         cli_label="Codex",
         factory_path="ciao.providers.acp.agents:CodexAcpProvider",
         auth_command_path="ciao.providers.acp.agents:codex_auth_command",
+        supports_device_auth=True,
         logout_args=("logout",),
         status_probe_path="ciao.setup_status:codex_status_probe",
         # UNVERIFIED DEFAULT: these names are not confirmed against a live codex-acp. codex-acp

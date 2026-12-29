@@ -32,12 +32,25 @@
              in progress it is only its title and a status in the corner; every
              other state is the full card, with its copy and its controls. -->
         <SettingsMacUpdates v-if="desktopClient" />
-        <div id="updates" class="card">
-          <div class="settings-card-header settings-card-header--split">
+        <div id="updates" class="card" :class="{ 'linux-updates': linux }">
+          <SkeletonLoader v-if="packageLoading && !packageStatus" class="updates-status-skeleton" :label="t('Checking package status')" variant="custom">
+            <div class="settings-card-header settings-card-header--split">
+              <div>
+                <span class="sk-line sk-line--title" style="width: 140px"></span>
+                <p class="hint"><span class="sk-line sk-line--sub" style="width: 96px"></span></p>
+              </div>
+              <span class="sk-pill" style="width: 120px"></span>
+            </div>
+            <div class="setting-row setting-row--inline setting-row--toggle">
+              <span class="sk-line" style="width: 54%"></span>
+              <span class="sk-pill" style="width: 48px"></span>
+            </div>
+          </SkeletonLoader>
+          <div v-else class="settings-card-header settings-card-header--split">
             <div>
-              <p class="section-title">{{ serverScope }}</p>
+              <p class="section-title">{{ linux ? 'Ciaobot · Linux' : serverScope }}</p>
               <p v-if="!upToDate && packageStatus?.current_version" class="hint">{{ t('Version') }} · {{ packageStatus.current_version }}</p>
-              <p v-if="!updatesCompact" class="hint">
+              <p v-if="!linux && !updatesCompact" class="hint">
                 <template v-if="packageStatus?.mode === 'bundled_app'">
                   {{ t('Ciaobot for Mac updates this engine together with the app.') }}
                 </template>
@@ -49,31 +62,42 @@
                 </template>
               </p>
             </div>
-            <div v-if="packageStatus && !['bundled_app', 'installer'].includes(packageStatus.mode ?? '') && packageStatus.update_available" class="settings-card-header-actions">
+            <div v-if="packageStatus && canUpdate" class="settings-card-header-actions">
               <!-- Disabled only while a run is in flight: opening the panel must not
                    disable the button that opened it, or focus falls to the body. -->
               <button
                 ref="updateTriggerEl"
-                class="btn-primary btn-small"
-                @click="openUpdatePanel"
-                :disabled="packageUpdating"
+                class="btn-small"
+                :class="{ 'btn-primary': !showUpdatePanel }"
+                @click="showUpdatePanel ? closeUpdatePanel() : openUpdatePanel()"
+                :disabled="packageUpdating || saving"
+                :aria-expanded="showUpdatePanel"
               >
                 {{ t('Update to') }} {{ packageStatus.latest_version }}
               </button>
             </div>
             <!-- Nothing to do: the status sits in the corner as a badge. -->
             <span v-else-if="upToDate" class="badge badge--success">{{ t('Up to date') }}<template v-if="packageStatus?.current_version"> · {{ packageStatus.current_version }}</template></span>
-            <!-- The first check's answer takes the badge's own corner. -->
-            <SkeletonLoader v-else-if="packageLoading && !packageStatus" class="updates-status-skeleton" :label="t('Checking package status')" variant="custom">
-              <span class="sk-pill" style="width: 92px"></span>
-            </SkeletonLoader>
+          </div>
+          <div v-if="checkError || packageStatus?.error" class="action-row">
+            <p role="status" class="hint hint--warn">
+              <template v-if="disconnected">{{ t('Reconnecting automatically…') }}</template>
+              <template v-else>{{ t('Update check failed:') }} {{ checkError || packageStatus?.error }}</template>
+            </p>
+            <button class="btn-small" :disabled="packageLoading || saving" @click="fetchPackageStatus">{{ t('Retry') }}</button>
           </div>
           <div v-if="packageStatus">
-            <div v-if="packageStatus.error" class="hint hint--warn hint--spaced">
-              {{ t('Update check failed:') }} {{ packageStatus.error }}
+            <div v-if="linux" role="status" aria-atomic="true">
+              <p v-if="running" class="action-result">
+                {{ t('Updating Ciaobot to {version}').replace('{version}', linux.version) }}
+                · {{ linux.phase === 'staging' ? t('Preparing') : linux.phase === 'waiting'
+                  ? t('Waiting for active chats, then restarting Ciaobot…') : t('Restarting…') }}
+              </p>
+              <p v-else-if="linux.phase === 'rolled_back'" class="action-result --error">{{ t('Update failed. The previous version was restored.') }}</p>
+              <p v-else-if="linux.phase === 'failed'" class="action-result --error">{{ t('Could not install {version}.').replace('{version}', linux.version) }}</p>
             </div>
 
-            <div v-if="showUpdatePanel && !['bundled_app', 'installer'].includes(packageStatus.mode ?? '')" class="settings-form-panel">
+            <div v-if="showUpdatePanel && canUpdate" class="settings-form-panel">
               <p class="section-title">{{ t('What’s new in') }} {{ packageStatus.latest_version }}</p>
               <div v-if="changelogLoading" class="loading">{{ t('Loading changelog…') }}</div>
               <template v-else>
@@ -95,15 +119,27 @@
                   <a :href="packageStatus.source" target="_blank" rel="noopener">{{ t('Release notes on GitHub') }}</a>
                 </p>
               </template>
+              <p v-if="linux" class="hint">{{ t('Ciaobot will restart when the server is idle.') }} {{ t('This page reconnects by itself.') }}</p>
+              <p v-if="actionError" class="action-result --error" role="alert">{{ actionError }}</p>
               <div class="action-row settings-actions">
-                <button class="btn-primary btn-small" @click="doPackageUpdate" :disabled="packageUpdating">
-                  {{ packageUpdating ? t('Updating…') : t('Update & Restart') }}
+                <button class="btn-primary btn-small" @click="doPackageUpdate" :disabled="packageUpdating || saving">
+                  {{ packageUpdating || saving ? t('Updating…') : t('Update & Restart') }}
                 </button>
-                <button class="btn-small" @click="showUpdatePanel = false" :disabled="packageUpdating">
+                <button class="btn-small" @click="closeUpdatePanel" :disabled="packageUpdating || saving">
                   {{ t('Cancel') }}
                 </button>
               </div>
             </div>
+            <div v-if="linux" class="setting-row setting-row--inline setting-row--toggle">
+              <div class="setting-row-main">
+                <p class="routine-name">{{ t('Automatic updates') }}</p>
+                <p id="linux-auto-hint" class="hint hint--compact">{{ t('Install new versions and restart Ciaobot when the Linux server is idle.') }}</p>
+              </div>
+              <SettingsSwitch id="linux-auto" :checked="linux.automatic" :busy="saving && !showUpdatePanel"
+                :disabled="saving || linux.phase === 'restarting' || showUpdatePanel" :aria-label="t('Automatic updates')" aria-describedby="linux-auto-hint"
+                @toggle="changeLinuxUpdate({ automatic: !linux.automatic })" />
+            </div>
+            <p v-if="actionError && !showUpdatePanel" class="action-result --error" role="alert">{{ actionError }}</p>
           </div>
 
           <div v-if="packageResult" class="action-result">{{ packageResult }}</div>
@@ -275,6 +311,8 @@
         <SettingsMacDevice />
       </section>
       <template v-if="selected === 'advanced'">
+        <ServerHealth />
+        <MacManagement />
         <!-- Start at sign-in. It changes whether the engine service starts at
              the *next* sign-in, never the engine running now, and never the
              optional app window SettingsAppInstall owns. -->
@@ -315,6 +353,8 @@
           </div>
         </div>
 
+
+        <ServerRecovery />
 
         <!-- Ciaobot folder. Its id is the stable public anchor the TOC and the
              onboarding Location link use. -->
@@ -510,7 +550,10 @@
                 <p v-else-if="conn.release_check?.state === 'current'" class="set-row-sub">{{ t('Tested with') }} {{ conn.release_check.tested }}</p>
                 <ProviderInventory v-if="connKey === 'opencode'" :inventory="conn.credential_inventory" :command="conn.command" :workspace="projectStore.activeWorkspace" />
                 <CollapsibleContent v-if="connKey !== 'opencode' && !isMissingInstall(conn.state)">
-                  <ProviderSignInGuidance :command="conn.command" :context="conn.label || String(connKey)" :workspace="projectStore.activeWorkspace" />
+                  <ProviderSignInGuidance
+                    :provider="String(connKey)" :command="conn.command" :context="conn.label || String(connKey)"
+                    :workspace="projectStore.activeWorkspace" @verified="refreshSignedInModels"
+                  />
                 </CollapsibleContent>
                 <div v-if="getProviderSection(String(connKey))" class="provider-inline-defaults">
                   <div data-default="model" class="set-subrow">
@@ -1207,7 +1250,6 @@ import type {
   SlashCommand,
   SubagentAsset,
   WorkspaceHealthResponse,
-  PackageStatus,
   PackageChangelog,
   PackageUpdateResult,
   LocalHandbackResult,
@@ -1260,9 +1302,14 @@ import SettingsDictationModel from './settings/SettingsDictationModel.vue'
 import SettingsAppInstall from './settings/SettingsAppInstall.vue'
 import SettingsNotifications from './settings/SettingsNotifications.vue'
 import SettingsMacUpdates from './settings/SettingsMacUpdates.vue'
+import SettingsSwitch from './settings/SettingsSwitch.vue'
+import { usePackageStatus } from '../composables/usePackageStatus'
 import SettingsMacDevice from './settings/SettingsMacDevice.vue'
 import SettingsKeyboardShortcuts from './settings/SettingsKeyboardShortcuts.vue'
 import SettingsEngineLogin from './settings/SettingsEngineLogin.vue'
+import ServerHealth from './settings/ServerHealth.vue'
+import MacManagement from './settings/MacManagement.vue'
+import ServerRecovery from './settings/ServerRecovery.vue'
 import ProviderMcpButton from './ProviderMcpButton.vue'
 import SettingsAppearance from './settings/SettingsAppearance.vue'
 import SettingsLanguage from './settings/SettingsLanguage.vue'
@@ -1721,6 +1768,12 @@ const unsubscribeProviderRefresh = subscribeProviderRefresh(() => {
   else providerKeysLoaded.value = false
 })
 onUnmounted(() => { providerViewAlive = false; providerPendingOwner = null; providerEpoch++; settingsModelEpoch++; unsubscribeProviderRefresh() })
+
+function refreshSignedInModels() {
+  const workspace = projectStore.activeWorkspace
+  void fetchWorkspaceModels(false, workspace)
+  void taskStore.fetchModels(workspace)
+}
 
 async function fetchProviderKeys(): Promise<void> {
   const pending = waitForProviderMutation()
@@ -2490,7 +2543,8 @@ function searchDetails(): SearchIndex {
   if (workspaceHealth.value && workspaceHealth.value.status !== 'ok' && prioritizedHealthChecks.value.length) {
     extra.health.push(['Fix issues', '#workspace-health-fix'])
   }
-  if (packageStatus.value?.update_available && !['installer', 'bundled_app'].includes(packageStatus.value.mode ?? '')) {
+  if (linux.value) extra.updates.push(['Automatic updates', '#linux-auto', 'Linux'])
+  if (packageStatus.value && canUpdate.value) {
     extra.updates.push([`${t('Update to')} ${packageStatus.value.latest_version}`, '#updates .settings-card-header-actions button', 'Release notes'])
   }
   if (skillsLoaded.value && !skillsError.value) {
@@ -2504,6 +2558,9 @@ function searchDetails(): SearchIndex {
   if (showStarNudge.value) extra.about.push(['★ Star on GitHub', '.open-source-actions'])
   if (workspaceAdmin.workspaceArchivable(projectStore.activeWorkspace)) extra.workspace.push(['Archive this workspace', '#settings-archive-this-workspace'])
   if (routines.value?.workspace_context) extra.advanced.push(['Ciaobot folder', '#settings-ciaobot-folder'])
+  if (packageStatus.value?.mode === 'bundled_app') {
+    extra.advanced.push(['Mac remote administration', '#settings-mac-management', 'Keep awake sleep Start at sign-in Sparkle updates'])
+  }
   if (!phone && packageStatus.value?.mode !== 'bundled_app') extra.advanced.push(['Start at sign-in', '#settings-start-at-sign-in'])
   if (canSyncProgram.value) extra.advanced.push([localStatus.value?.git_repo ? 'Sync with Remote' : 'Git Snapshot', '#program-sync', 'Developer'])
   const connections = providerKeys.value?.connections
@@ -3046,29 +3103,35 @@ function openBackupSetupChat(chatId: string) {
 }
 
 // ── Package update ────────────────────────────────────────────────────────
-const packageStatus = ref<PackageStatus | null>(null)
-const packageLoading = ref(false)
+const { packageStatus, packageLoading, checkError, fetchPackageStatus, linux, running,
+  saving, disconnected, actionError, changeLinuxUpdate } = usePackageStatus(() => selected.value === 'updates')
+const canUpdate = computed(() => {
+  const status = packageStatus.value
+  if (!status?.update_available) return false
+  if (linux.value) return !!status.latest_version && !status.error && !running.value && !checkError.value
+  return !['bundled_app', 'installer'].includes(status.mode ?? '')
+})
 const packageUpdating = ref(false)
 const packageResult = ref('')
 const showUpdatePanel = ref(false)
 const changelogLoading = ref(false)
 const changelog = ref<PackageChangelog>({ commits: [], compare_url: '', error: '' })
 
-async function fetchPackageStatus() {
-  packageLoading.value = true
-  try {
-    packageStatus.value = await api.get<PackageStatus>('/api/package/status')
-  } catch {
-    // best-effort
-  } finally {
-    packageLoading.value = false
-  }
+watch([canUpdate, () => packageStatus.value?.latest_version, () => !!linux.value], () => {
+  showUpdatePanel.value = false
+})
+
+function closeUpdatePanel() {
+  showUpdatePanel.value = false
+  actionError.value = ''
+  updateTriggerEl.value?.focus()
 }
 
 const updateTriggerEl = ref<HTMLButtonElement | null>(null)
 
 async function openUpdatePanel() {
   if (showUpdatePanel.value || packageUpdating.value) return
+  actionError.value = ''
   showUpdatePanel.value = true
   changelogLoading.value = true
   changelog.value = { commits: [], compare_url: '', error: '' }
@@ -3082,7 +3145,12 @@ async function openUpdatePanel() {
 }
 
 async function doPackageUpdate() {
-  if (packageUpdating.value) return
+  if (packageUpdating.value || !canUpdate.value || !showUpdatePanel.value) return
+  if (linux.value) {
+    const version = packageStatus.value?.latest_version
+    if (version && await changeLinuxUpdate({ version })) showUpdatePanel.value = false
+    return
+  }
   packageUpdating.value = true
   packageResult.value = t('Updating Ciaobot and restarting...')
   let failed = false
@@ -3120,7 +3188,8 @@ async function doPackageUpdate() {
 // asserting what it does not know.
 const upToDate = computed(() => {
   const status = packageStatus.value
-  if (!status || status.error || status.update_available) return false
+  if (!status || status.error || status.update_available || checkError.value || running.value) return false
+  if (linux.value && !['idle', 'updated'].includes(linux.value.phase)) return false
   return !packageUpdating.value
 })
 
@@ -3135,6 +3204,8 @@ const updatesCompact = computed(() => {
 </script>
 
 <style scoped>
+.linux-updates { overflow-wrap: anywhere; }
+.linux-updates .btn-small { min-height: var(--touch); white-space: normal; }
 .settings-pane {
   display: flex;
   flex-direction: column;

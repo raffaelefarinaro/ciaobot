@@ -142,6 +142,10 @@ if [ "$1" = "--version" ]; then
   echo "{uv_version}"
   exit 0
 fi
+if [ "$*" = "venv --no-config --help" ]; then
+  echo "  --relocatable   Make the virtual environment relocatable"
+  exit 0
+fi
 if [ "$1" = "tool" ] && [ "$2" = "install" ]; then
   if read -r stdin_probe; then
     printf '%s\n' "uv-stdin:$stdin_probe" >> "{log}"
@@ -201,6 +205,9 @@ exit 1
 # --replace is passed, so the mutation "always pass --replace" is observable.
 FAKE_CIAO = r"""#!/bin/sh
 printf '%s\n' "ciao $*" >> "{log}"
+if [ "$CIAO_LINUX_INSTALLER" = "1" ]; then
+  printf '%s\n' "installer:$1" >> "{log}"
+fi
 if [ "$1" = "--version" ]; then
   echo "ciaobot {version}"
   exit 0
@@ -304,6 +311,7 @@ class Harness:
             uv_version="uv 0.0.0 (too old for tool install --python)",
         )
         script_lines = {
+            "SERVICE_PATH": f"$HOME/.local/bin:{self.bin_dir}",
             "UNAME": str(self.bin_dir / "uname"),
             "CURL": str(self.bin_dir / "curl"),
             "SHA256SUM": str(self.bin_dir / "sha256sum"),
@@ -493,6 +501,7 @@ def test_runs_setup_then_service_install(tmp_path):
     setup_index = log.index(f"ciao setup --workspace {workspace}")
     service_index = log.index(f"ciao service install --workspace {workspace}")
     assert install_index < version_index < setup_index < service_index
+    assert harness.lines_starting("installer:") == ["installer:service"]
     # The trap cleaned the scratch directory up.
     assert list(harness.tmp_root.glob("ciaobot-install.*")) == []
 
@@ -761,6 +770,43 @@ def test_uv_on_path_is_used_when_new_enough(tmp_path):
     ]
 
 
+def test_interactive_only_uv_is_not_used_by_installer(tmp_path):
+    harness = Harness(tmp_path)
+    harness.install_fake("uv", '#!/bin/sh\necho interactive >> "{log}"\nexit 1\n', log=harness.log)
+    harness.script.write_text(_rewritten(harness.script.read_text(), SERVICE_PATH="$HOME/.local/bin"))
+    result = harness.run("--wheel", str(harness.local_wheel()))
+    assert result.returncode == 0, result.stderr
+    assert "interactive" not in harness.log_lines()
+    assert (harness.home / ".local/bin/uv").is_file()
+    assert harness.lines_starting("uv venv --no-config --help")
+
+
+def test_uv_without_relocatable_is_replaced_even_when_tool_install_works(tmp_path):
+    harness = Harness(tmp_path)
+    old = harness.home / ".local/bin/uv"
+    old.parent.mkdir(parents=True)
+    harness._fake(
+        old, FAKE_UV.replace("--relocatable", "--other"), log=harness.log,
+        fakebin=harness.root / "oldbin", ciao_src=harness.ciao_src, repo=REPO_ROOT,
+        python=sys.executable, uv_version="uv 0.3.0",
+    )
+    result = harness.run("--wheel", str(harness.local_wheel()))
+    assert result.returncode == 0, result.stderr
+    assert len(harness.lines_starting("uv venv --no-config --help")) == 2
+    assert "--relocatable" in old.read_text()
+    assert not (harness.root / "oldbin").exists()
+
+
+def test_bootstrap_must_pass_service_probe_before_install(tmp_path):
+    harness = Harness(tmp_path)
+    staged = harness.root / "staged/uv"
+    staged.write_text(staged.read_text().replace("--relocatable", "--other"))
+    result = harness.run("--wheel", str(harness.local_wheel()))
+    assert result.returncode == 1
+    assert "service compatibility check" in result.stderr
+    assert not harness.lines_starting("uv tool")
+
+
 def test_old_uv_on_path_is_rejected_and_bootstrapped(tmp_path):
     # Harness's built-in PATH uv reports uv 0.0.0: below UV_MIN_VERSION.
     harness = Harness(tmp_path)
@@ -840,7 +886,7 @@ def test_no_service_hint_prints_the_absolute_ciao_path(tmp_path):
     assert result.returncode == 0
     ciao_bin = harness.root / "staged" / "uvbin" / "ciao"
     assert (
-        f"      {ciao_bin} service install" in result.stdout
+        f"      CIAO_LINUX_INSTALLER=1 {ciao_bin} service install" in result.stdout
     ), result.stdout
 
 

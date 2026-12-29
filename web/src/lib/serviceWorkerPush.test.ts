@@ -29,6 +29,8 @@ function loadWorker(options: { clients: FakeClient[]; endpoint?: string | null }
   const shown: Array<{ title: string; tag: string }> = []
   const stored = new Map<string, string>()
   const badges: number[] = []
+  const opened: string[] = []
+  let notificationData: unknown
   const cache = {
     async match(key: string) {
       const body = stored.get(key)
@@ -46,9 +48,12 @@ function loadWorker(options: { clients: FakeClient[]; endpoint?: string | null }
     location: { origin: 'https://ciao.example' },
     navigator: { setAppBadge: async (total: number) => { badges.push(total) }, clearAppBadge: async () => { badges.push(0) } },
     addEventListener(name: string, handler: (event: unknown) => void) { listeners.set(name, handler) },
-    clients: { matchAll: async () => options.clients },
+    clients: { matchAll: async () => options.clients, openWindow: async (path: string) => opened.push(path) },
     registration: {
-      showNotification: async (title: string, opts: { tag: string }) => { shown.push({ title, tag: opts.tag }) },
+      showNotification: async (title: string, opts: { tag: string; data?: unknown }) => {
+        notificationData = opts.data
+        shown.push({ title, tag: opts.tag })
+      },
       pushManager: { getSubscription: async () => (endpoint ? { endpoint } : null) },
     },
   }
@@ -65,12 +70,31 @@ function loadWorker(options: { clients: FakeClient[]; endpoint?: string | null }
     await Promise.all(pending)
   }
   const unread = () => JSON.parse(stored.get('/__unread__') ?? '{}') as Record<string, number>
-  return { push, shown, unread, stored }
+  async function click() {
+    const pending: Promise<unknown>[] = []
+    listeners.get('notificationclick')!({
+      notification: { data: notificationData, close() {} },
+      waitUntil(promise: Promise<unknown>) { pending.push(promise) },
+    })
+    await Promise.all(pending)
+  }
+  return { push, shown, unread, stored, click, opened, badges }
 }
 
 const result = { event_id: 'result-1', kind: 'result', title: 'Trip plan', body: 'Done.', chat_id: 'chat-1' }
 
 describe('service worker push', () => {
+  it('keeps server alerts out of chat badges and pending chat navigation', async () => {
+    const worker = loadWorker({ clients: [] })
+    await worker.push({ kind: 'server_health', title: 'Server', body: 'Disk space is low' })
+    expect(worker.shown).toEqual([{ title: 'Server', tag: 'ciaobot-server-health' }])
+    await worker.click()
+    expect(worker.opened).toEqual(['/settings/advanced'])
+    expect(worker.badges).toEqual([])
+    expect(worker.unread()).toEqual({})
+    expect(worker.stored.has('/__pending_target__')).toBe(false)
+  })
+
   it('shows the notification when no window is open', async () => {
     const worker = loadWorker({ clients: [] })
     await worker.push(result)

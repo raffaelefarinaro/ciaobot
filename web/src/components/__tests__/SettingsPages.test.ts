@@ -8,6 +8,7 @@ import { api } from '../../lib/api'
 import { invalidateProviderReads } from '../../lib/providerOperations'
 import { useProjectStore } from '../../stores/projects'
 import SettingsView from '../SettingsView.vue'
+import RouteSkeleton from '../RouteSkeleton.vue'
 
 afterEach(() => {
   vi.restoreAllMocks()
@@ -20,6 +21,16 @@ const ROUTINES = { workspace_context: { workspace_root: '/srv/ciao' } }
 function stubGet(routines: unknown = {}) {
   return vi.spyOn(api, 'get').mockImplementation(async (url: string) => {
     if (url === '/api/settings/routines') return routines as never
+    if (url === '/api/server/health') return {
+      platform: 'linux', cpu_percent: 12, uptime_seconds: 43200, version: '2.3.1',
+      memory: null, disk: null, checks: [], events: [], alerts: [],
+    } as never
+    if (url === '/api/server/alerts') return { enabled: false, available: true, web_push: false, latest: null } as never
+    if (url === '/api/mac/management') return { v: 1, host: 'other', available: false, reason: 'not_mac_host' } as never
+    if (url === '/api/local/server-recovery/status') return {
+      supported: true, busy: false, busy_reason: '', restore_root: '/home/demo/Ciaobot Restore',
+      min_password_chars: 12, max_password_chars: 512, max_archive_bytes: 524288000, backup_suffix: '.ciaobak', scope: {},
+    } as never
     if (url === '/api/auth/settings') return { password_configured: true } as never
     if (url === '/api/local/status') return { git_repo: true, branch: 'main', dirty: false } as never
     if (url === '/api/workspace-move') return { workspace_root: '/srv/ciao', operation: null } as never
@@ -63,6 +74,21 @@ function calledUrls(get: ReturnType<typeof stubGet>): string[] {
 }
 
 describe('Settings pages', () => {
+  it('reserves the server readings during a cold load and skips them for device settings', async () => {
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/settings/:tab', component: SettingsView }],
+    })
+    await router.push('/settings/advanced')
+    const loading = mount(RouteSkeleton, { props: { page: 'settings' }, global: { plugins: [router] } })
+    try {
+      expect(loading.findAll('.server-readings > div')).toHaveLength(4)
+      await router.push('/settings/advanced#voice-models')
+      expect(loading.find('.server-readings').exists()).toBe(false)
+    } finally {
+      loading.unmount()
+    }
+  })
   it.each(['localhost', '127.0.0.1', 'https://server.invalid', 'abc0123456789abcdef0123456789', ''])('uses a safe server description for %s', async label => {
     vi.stubGlobal('ciaobotNative', { serverLabel: async () => label })
     const { wrapper } = await mountSettings('/settings/advanced')
@@ -351,6 +377,11 @@ describe('Settings pages', () => {
     const advanced = await mountSettings('/settings/advanced')
     try {
       const urls = calledUrls(advanced.get)
+      for (const url of ['/api/server/health', '/api/server/alerts', '/api/mac/management', '/api/local/server-recovery/status']) {
+        expect(urls).toContain(url)
+      }
+      expect(advanced.wrapper.get('#server-health-title').text()).toBe('Server health')
+      expect(advanced.wrapper.find('#settings-mac-management').exists()).toBe(false)
       for (const url of ['/api/local/status', '/api/settings/routines', '/api/workspace-move', '/api/workspace-health']) {
         expect(urls).toContain(url)
       }

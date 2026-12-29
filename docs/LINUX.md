@@ -48,7 +48,12 @@ Codex works the same way: install `@openai/codex` yourself, then run `ciao auth 
 For [Antigravity CLI](../INTEGRATIONS.md#antigravity-cli), install `agy` 1.6.0 or newer as
 the service account and run `ciao auth agy` (`agy acp --login`). Its ACP
 server is built in. Check `agy acp --help` for `--process-per-session`.
-Provider OAuth may require completing a browser flow on your own computer.
+From a phone, **Settings → Providers** can install, repair, update and sign
+in through the existing Ciaobot terminal when terminal access is enabled.
+For Codex, open the device link and enter the code shown in the terminal.
+Settings checks whether sign-in succeeded. A provider that only accepts
+localhost redirects can still require a browser on the server or an SSH
+tunnel. Never paste provider codes into a chat.
 
 The service account also needs a Git author identity for automatic workspace
 snapshots. If it has no configured identity, set `GIT_AUTHOR_NAME`,
@@ -88,6 +93,13 @@ Inspect and operate the service with systemd tools:
 systemctl status ciaobot
 sudo journalctl -u ciaobot -n 100 --no-pager
 ```
+
+From a signed-in phone, **Settings → Server** shows resource use, uptime,
+service health and recent diagnostic events. Enable server alerts there,
+then allow notifications on the device. Health checks run once a minute
+when enabled. The engine sends one alert after two consecutive warning
+readings and waits for two clear readings before rearming that condition.
+These checks require a running engine and cannot detect total host outages.
 
 The unit preserves the engine interpreter it was installed with, sets `HOME`
 and tool `PATH`, uses a private umask, and restarts on failure. Subprocesses
@@ -259,7 +271,39 @@ directly at the HTTPS hostname with its dashboard password.
 
 ## Updates and backups
 
-Run `ciao update` as the account that owns the install to update a one-line
+For the official systemd install, open **Settings → Updates** from any
+signed-in browser, including your phone. Confirm the offered release or
+enable automatic updates when idle (off by default). The service checks
+one minute after startup and every six hours while enabled. Disabling it
+during staging or while waiting for idle cancels a pending automatic switch.
+Once the restart begins, changes are refused until the server reconnects.
+
+The service downloads the official wheel, checks the SHA256 in the matching
+release installer and prepares a separate environment using uv. It waits for active chats,
+provider background work, open questions, permissions and schedules. The
+unprivileged supervisor restarts the engine and checks its identity, version
+and readiness. If startup fails, it returns to the previous engine and skips
+automatic retries of that release. Check Settings for the outcome. Rollback
+changes application code only; keep workspace backups.
+
+**Upgrading an older service:** run `ciao update` once in an interactive
+terminal to install the supervisor. Routine PWA updates need no `sudo`.
+Source checkouts and foreground processes stay administrator-managed.
+The supervisor uses the installer environment; the active engine and
+preference are tracked in `~/.local/state/ciaobot/linux-updates/`.
+Settings shows the running version; the original shell tool can still
+report the installer version.
+
+**Portable recovery:** download a password-protected copy from Settings →
+Server while work is idle. Store the password separately. A restore verifies
+the file and creates a private, separate directory on the target computer.
+Review the recovery instructions and check any external vault locations
+before switching. The operator stops the old service before starting a
+replacement. Keep the original installation until the replacement works.
+Retain a separate secure copy of `.env` and reauthenticate providers. A
+portable backup does not replace system backups or the Git memory backup.
+
+For an installer refresh, run `ciao update` as the account that owns the install to update a one-line
 install. It downloads the latest installer and runs it with the flags you pass
 (for example `ciao update --no-service`). The installer re-downloads the release
 wheel, checks it against the stamped digest, refreshes the engine with

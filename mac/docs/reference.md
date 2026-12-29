@@ -718,6 +718,15 @@ These protections are tested against isolated loopback fixtures and injected Web
 
 ## Native chat notifications
 
+Server health alerts use the signed-in server's notification connection.
+The owner enables monitoring in **Settings → Server**. The device still
+controls whether native banners may appear. Server incidents have separate
+identifiers and do not contribute unread chats. The app ignores events
+before the initial snapshot and deduplicates subsequent alerts by server
+origin and event ID. Clicking opens **Settings → Server** on that origin.
+For a background server, the app first requests the usual server switch.
+An alert cannot sign in or connect to a new server.
+
 The in-window notification warning spells out the recovery path: **System Settings → Notifications → Ciaobot**, turn on **Allow Notifications**, and choose **Banners** or **Alerts**. Returning to Ciaobot rechecks the setting without prompting. If the app switch is off, turn on **Chat Notifications** in the same card. A successful authorization request also checks the live delivery settings before claiming notifications are on.
 
 Native banners are opt-in. The in-window **Settings → Notifications** card mirrors this row and can drive it through the `ciaobotAppSettings` bridge (see the injected scripts section), so the tray and the window are two views of one native state. The **Settings → Turn On Chat Notifications…** row is the only path that can call `UNUserNotificationCenter.requestAuthorization`; launch and connect never prompt. Enabling stores one boolean (`CiaobotChatNotificationsEnabled`) in the app's UserDefaults; it does not store an origin, cookie, or chat title. Disabling turns the row off and cancels the socket. The notification row keeps that explicit enable/disable action in every off/on state, so a recovery action never replaces the user's opt-out. Denied and unavailable states are not opt-in states: their row either opens Settings when macOS is the blocker or stays disabled with the reason. The notification row and its recovery row live only in the Settings submenu and are never repeated at the top level; Settings is present even when notifications are the tray's only provider.
@@ -1022,6 +1031,12 @@ shows whether macOS found it (a leading `+` means it is on).
 there.
 
 ## Tray settings
+
+Signed-in devices can use **Settings → Server** while the Mac app is
+connected to its bundled engine. The app reports sleep prevention, login
+registration and automatic update settings over authenticated loopback.
+Only one change can be pending. Check for Updates opens Sparkle on the
+Mac; installation and login-item approval may need someone at the Mac.
 
 Settings → Notifications in the window is the same control as the tray's notification row: both use `ChatNotificationState.settingAction`, so they cannot disagree about what a click does.
 

@@ -248,7 +248,18 @@ jobs:
             ;;
         esac
         [ "$(su smoke -c '"$HOME/.local/bin/ciao" --version')" = "ciao $version" ]
-        su smoke -c '"$HOME/.local/bin/ciao" service install --dry-run --workspace /home/smoke/ws' > /src-out/unit.txt
+        su smoke -c 'CIAO_LINUX_INSTALLER=1 "$HOME/.local/bin/ciao" service install --dry-run --workspace /home/smoke/ws' > /src-out/unit.txt
+        su smoke -c '"$HOME/.local/share/uv/tools/ciaobot/bin/python" -I -' <<'PY'
+        import os
+        from ciao import __version__, linux_supervisor, linux_updates
+        assert linux_updates.for_service(None) is None
+        os.environ.update(CIAO_LINUX_SUPERVISED="1", CIAO_LINUX_BASE_VERSION=__version__)
+        updates = linux_updates.for_service(None)
+        assert updates is not None and not updates.automatic
+        updates.configure(True)
+        assert linux_updates.for_service(None).automatic
+        updates.configure(False)
+        PY
         EOS
     - name: Verify the planned unit with systemd-analyze
       run: |
@@ -264,11 +275,11 @@ jobs:
         # dry run's notes, not unit syntax.
         sed -e '/^# would run:/d' \
             -e 's/^User=.*/User=runner/' \
-            -e 's|^ExecStart=.* -m ciao\.cli run$|ExecStart=/usr/bin/python3 -m ciao.cli run|' \
+            -e 's|^ExecStart=.* -I -m ciao\.linux_supervisor$|ExecStart=/usr/bin/python3 -I -m ciao.linux_supervisor|' \
             "$unit" > "$RUNNER_TEMP/smoke-out/ciaobot.service"
         checked="$RUNNER_TEMP/smoke-out/ciaobot.service"
         [ "$(sed -n 's/^User=//p' "$checked")" = runner ]
-        grep -q '^ExecStart=/usr/bin/python3 -m ciao\.cli run$' "$checked"
+        grep -q '^ExecStart=/usr/bin/python3 -I -m ciao\.linux_supervisor$' "$checked"
         systemd-analyze verify "$checked"
 
   # The browser suites, side by side on separate runners: Storybook, and the

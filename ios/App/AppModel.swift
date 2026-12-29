@@ -268,6 +268,10 @@ final class AppModel: ObservableObject {
             guard servers.contains(where: { $0.id == server }) else { return }
             select(server)
             webViews.navigate(server, path: "/chat/\(chatID)")
+        case .advancedSettings(let server):
+            guard servers.contains(where: { $0.id == server }) else { return }
+            select(server)
+            webViews.navigate(server, path: DeepLink.advancedSettingsPath)
         }
     }
 
@@ -330,7 +334,12 @@ final class AppModel: ObservableObject {
             isActive = true
             endBackgroundTask()
             servers.forEach { startStream($0.id) }
-            Task { for server in servers { await refreshFeed(server.id) } }
+            Task {
+                for server in servers {
+                    await refreshFeed(server.id)
+                    await refreshServerAlerts(server.id)
+                }
+            }
             // Coming back to a page whose server went away meanwhile: show why,
             // rather than a page that no longer answers.
             if let server = selected, pageState[server.id] == .ready {
@@ -370,7 +379,14 @@ final class AppModel: ObservableObject {
         guard streams[id] == nil, let server = servers.first(where: { $0.id == id }),
               SessionVault.session(serverID: id) != nil else { return }
         let stream = EventStream(server: server)
-        stream.onStatus = { [weak self] status in self?.streamStatus[id] = status }
+        stream.onStatus = { [weak self] status in
+            guard let self else { return }
+            let previous = self.streamStatus[id]
+            self.streamStatus[id] = status
+            if status == .live, previous != .live {
+                Task { await self.refreshServerAlerts(id) }
+            }
+        }
         stream.onEvent = { [weak self] event in self?.handle(event, from: server) }
         streams[id] = stream
         stream.start()
@@ -432,8 +448,17 @@ final class AppModel: ObservableObject {
             // The engine says which board changed; every Tasks widget reloads
             // and re-reads its own workspace, as the tray does on the Mac.
             WidgetReloads.request(TaskGlance.kind)
+        case .serverHealthAlert(let eventID, let title, let body):
+            Notifications.postHealthAlert(server: server, eventID: eventID, title: title, body: body)
         case .ignored: break
         }
+    }
+
+    @discardableResult
+    func refreshServerAlerts(_ id: UUID) async -> Bool {
+        guard let server = servers.first(where: { $0.id == id }),
+              let response = try? await CiaoClient(server: server).serverAlerts() else { return false }
+        return Notifications.postHealthAlert(response, server: server)
     }
 
     @discardableResult

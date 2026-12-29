@@ -60,6 +60,45 @@ def test_service_keeps_virtualenv_and_escapes_systemd_expansions(tmp_path):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="a systemd unit names POSIX paths (/usr/bin), which are not absolute on Windows")
+def test_only_installer_plans_supervision(tmp_path, monkeypatch):
+    from ciao.linux_service import installed_unit_python, plan_install
+
+    python = tmp_path / "uv tools/ciaobot/bin/python"
+    unit = tmp_path / "ciaobot.service"
+    kwargs = dict(workspace=tmp_path, user="ciaobot", home=tmp_path, python=python, unit_path=unit)
+    monkeypatch.delenv("CIAO_LINUX_INSTALLER", raising=False)
+    assert f'ExecStart="{python}" -m ciao.cli run' in plan_install(**kwargs).unit
+    monkeypatch.setenv("CIAO_LINUX_INSTALLER", "1")
+    text = plan_install(**kwargs).unit
+    assert f'ExecStart="{python}" -I -m ciao.linux_supervisor' in text
+    assert "User=ciaobot\n" in text
+    assert "CIAO_LINUX_INSTALLER" not in text
+    unit.write_text(text)
+    assert installed_unit_python(unit) == python
+
+
+@pytest.mark.parametrize("from_release", [False, True])
+def test_direct_reinstall_keeps_supervisor_and_base(tmp_path, monkeypatch, from_release):
+    from ciao import linux_service
+
+    unit = tmp_path / "ciaobot.service"
+    base = tmp_path / "base/bin/python"
+    kwargs = dict(workspace=tmp_path, user="ciaobot", home=tmp_path, unit_path=unit)
+    monkeypatch.setenv("CIAO_LINUX_INSTALLER", "1")
+    original = linux_service.plan_install(python=base, **kwargs).unit
+    unit.write_text(original)
+    unit.chmod(0o644)
+    monkeypatch.setattr(linux_service, "TRUSTED_UNIT_UID", unit.stat().st_uid)
+    monkeypatch.delenv("CIAO_LINUX_INSTALLER")
+    root = tmp_path / ".local/state/ciaobot/linux-updates"
+    root.mkdir(parents=True)
+    (root / "active.json").write_text('{"version":"9.0.0"}')
+    python = root / "releases/9.0.0/bin/python" if from_release else base
+    assert linux_service.plan_install(python=python, **kwargs).unit == original
+    with pytest.raises(linux_service.UnitConflict):
+        linux_service.plan_install(python=root / "releases/8.0.0/bin/python", **kwargs)
+
+
 def test_service_path_lists_each_directory_once(tmp_path):
     # #1208: the interpreter's folder is often /usr/bin already, and the unit PATH
     # is composed through dedupe_path like every other PATH this package hands on.

@@ -195,12 +195,23 @@ Mac app. The system-wide shortcut stays local to this Mac. Keep the shared
 in-app New chat binding and platform previews separate. This Mac contains the
 remaining device preferences. Updates identifies the Mac app and connected
 server separately. Use the connected server's display name when available;
-otherwise say **Connected server**.
+otherwise say **Connected server**. On supported Linux servers, show automatic
+updates as an opt-in switch and explain that installation waits for idle time.
+Confirm the displayed release before a manual update. Keep progress, rollback
+and retry in the server card; verify the running version before reloading.
 
 Workspace separates General, Chats & models and Shared brains. Keep drafts
 when changing pages. System contains Manage workspaces, Devices & access,
 Backup, Workspace health, Updates and Server. Keep source checkout and
 program sync or snapshot inside the closed Developer disclosure.
+
+Server starts with the connected machine's health. Label CPU, memory, disk and
+engine uptime separately. Missing measurements must never read as zero or as
+healthy. Keep the previous readings on a failed refresh and name when they
+were checked. Server alerts are opt-in and separate from unread chats. Keep
+diagnostics free of credentials, paths and conversation content. Separate
+encrypted recovery copies from Git memory backup and never restore over an
+active installation. Show platform controls only when supported by that host.
 
 Devices leads with what a phone needs: with an HTTPS address, one pairing card (QR code with the Ciaobot mark, the encoded address with Copy, the App Store link), and other browser routes behind it with same-Wi-Fi addresses in a closed disclosure. Without one, a three-step setup card with the guide and Check again. The password has its own card. Where a native app serves the device better, install guidance points to it: the iPhone app on iPhone or iPad, Ciaobot for Mac in a Mac browser; other platforms keep the web-app install steps.
 

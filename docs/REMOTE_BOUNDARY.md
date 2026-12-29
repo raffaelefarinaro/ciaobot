@@ -333,8 +333,14 @@ carried by the session.
   `GET /api/workspace-move` is session-only and reports `local: false` for a
   non-host browser;
   `/api/workspace-open`, starting a `system_setting` needs-you card (which runs `open` on a constant System Settings URL), and `POST /api/desktop-drop` with `mode: "in_place"` (the Mac app's *Use in place*, whose reply carries real paths; the grant itself can only be written on this machine) check the loopback peer only. Each refuses a non-host
-  peer; Connect answers a remote browser 403 `not_on_host` with the sign-in
-  `command` to run on the host.
+  peer. Remote Connect returns a device authorization command for Codex
+  (202) or 403 `not_on_host` with a sign-in command. The existing in-app
+  terminal runs server-built sign-in, install and repair commands on request.
+  Ciaobot does not proxy OAuth callbacks or collect device codes.
+- Signed-in clients may request sleep prevention, login registration and
+  Sparkle changes through `/api/mac/management`. Only the host companion
+  may report results via `/api/mac/management/native` (session and host
+  browser checks). macOS approval remains local.
 - **Usage statistics are session-gated and workspace-checked.** `GET /api/stats` is an ordinary session-gated route, not loopback-only; its `workspace` query value is checked against the registry. The `context {action:'usage'}` agent operation is principal-scoped and takes no workspace argument. Both return aggregates, project names and ids only, never transcript text.
 
 

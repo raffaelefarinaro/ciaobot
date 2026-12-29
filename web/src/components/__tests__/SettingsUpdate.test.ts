@@ -20,7 +20,7 @@ afterEach(() => vi.restoreAllMocks())
  * the card never asks a route it no longer owns.
  */
 async function mountCard(
-  packageStatus: Record<string, unknown> | Record<string, unknown>[] = { mode: 'installer', current_version: '2.0.0', update_available: false, latest_version: '2.0.0' },
+  packageStatus: Record<string, unknown> | Array<Record<string, unknown> | Promise<unknown>> = { mode: 'installer', current_version: '2.0.0', update_available: false, latest_version: '2.0.0' },
   { attach = false }: { attach?: boolean } = {},
 ) {
   setActivePinia(createPinia())
@@ -226,6 +226,112 @@ it.each([
 })
 
 const OVERLAY_ANSWER = { mode: 'editable', current_version: '0.19.0', update_available: true, latest_version: '0.20.0' }
+
+const linuxStatus = (phase = 'idle', automatic = false) => ({
+  ...OVERLAY_ANSWER, mode: 'installer',
+  linux_update: { automatic, phase, version: phase === 'idle' ? '' : '0.20.0' },
+})
+
+it('keeps the initial skeleton until status arrives and offers a retry after a failed check', async () => {
+  let reject!: (reason: Error) => void
+  const held = new Promise<never>((_, fail) => { reject = fail })
+  const { wrapper } = await mountCard([held, linuxStatus('failed')])
+  try {
+    expect(wrapper.find('.updates-status-skeleton').exists()).toBe(true)
+    expect(wrapper.find('#linux-auto').exists()).toBe(false)
+    reject(new Error('offline'))
+    await flushPromises()
+    expect(wrapper.text()).toContain('Update check failed: offline')
+    await button(wrapper, 'Retry')!.trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('Could not install 0.20.0.')
+    expect(wrapper.find('.updates-status-skeleton').exists()).toBe(false)
+  } finally { wrapper.unmount() }
+})
+
+it('only changes automatic updates on request and preserves the previous choice on refusal', async () => {
+  const { wrapper, post } = await mountCard(linuxStatus())
+  try {
+    const toggle = wrapper.get('#linux-auto')
+    expect(toggle.attributes('aria-checked')).toBe('false')
+    expect(post).not.toHaveBeenCalled()
+    post.mockResolvedValueOnce(linuxStatus('idle', true).linux_update)
+    await toggle.trigger('click')
+    await flushPromises()
+    expect(post).toHaveBeenCalledWith('/api/package/linux-update', { automatic: true })
+    expect(toggle.attributes('aria-checked')).toBe('true')
+    post.mockRejectedValueOnce(new Error('permission denied'))
+    await toggle.trigger('click')
+    await flushPromises()
+    expect(toggle.attributes('aria-checked')).toBe('true')
+    expect(wrapper.get('#updates [role=alert]').text()).toContain('permission denied')
+  } finally { wrapper.unmount() }
+})
+
+it('confirms the displayed release, retries a refused start, then follows the run through rollback', async () => {
+  vi.useFakeTimers()
+  const { wrapper, post } = await mountCard([linuxStatus(), linuxStatus('waiting'), linuxStatus('rolled_back')])
+  try {
+    expect(wrapper.text()).not.toContain('old Ciaobot installer')
+    await button(wrapper, 'Update to 0.20.0')!.trigger('click')
+    await button(wrapper, 'Cancel')!.trigger('click')
+    await button(wrapper, 'Update to 0.20.0')!.trigger('click')
+    expect(post).not.toHaveBeenCalled()
+    post.mockResolvedValueOnce({ error: 'disk full' }).mockResolvedValueOnce(linuxStatus('staging').linux_update)
+    await button(wrapper, 'Update & Restart')!.trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('disk full')
+    await button(wrapper, 'Update & Restart')!.trigger('click')
+    await flushPromises()
+    expect(post).toHaveBeenLastCalledWith('/api/package/linux-update', { version: '0.20.0' })
+    expect(wrapper.text()).toContain('Preparing')
+    expect(button(wrapper, 'Update to 0.20.0')).toBeUndefined()
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(wrapper.text()).toContain('Waiting for active chats')
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(wrapper.text()).toContain('previous version was restored')
+    expect(button(wrapper, 'Update to 0.20.0')).toBeDefined()
+  } finally { wrapper.unmount(); vi.useRealTimers() }
+})
+
+it('reconnects and reloads only after the target version is running', async () => {
+  vi.useFakeTimers()
+  const reload = vi.fn()
+  vi.stubGlobal('location', { reload })
+  const updated = { ...linuxStatus('updated'), update_available: false }
+  const { wrapper, getSpy } = await mountCard([linuxStatus('restarting'), updated, { ...updated, current_version: '0.20.0' }])
+  try {
+    getSpy.mockRejectedValueOnce(new Error('connection refused'))
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(wrapper.text()).toContain('Reconnecting automatically')
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(wrapper.text()).toContain('Could not verify')
+    expect(reload).not.toHaveBeenCalled()
+    await button(wrapper, 'Retry')!.trigger('click')
+    await flushPromises()
+    expect(reload).toHaveBeenCalledOnce()
+  } finally { wrapper.unmount(); vi.unstubAllGlobals(); vi.useRealTimers() }
+})
+
+it('does not reload a persisted success or keep polling after leaving Updates', async () => {
+  vi.useFakeTimers()
+  const reload = vi.fn()
+  vi.stubGlobal('location', { reload })
+  const { wrapper, router, getSpy } = await mountCard({
+    ...linuxStatus('updated', true), current_version: '0.20.0', update_available: false,
+  })
+  try {
+    expect(wrapper.text()).toContain('Up to date · 0.20.0')
+    await vi.advanceTimersByTimeAsync(30000)
+    expect(reload).not.toHaveBeenCalled()
+    const reads = () => requestedPaths(getSpy).filter(path => path === '/api/package/status').length
+    expect(reads()).toBe(2)
+    await router.push('/settings/advanced')
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(30000)
+    expect(reads()).toBe(2)
+  } finally { wrapper.unmount(); vi.unstubAllGlobals(); vi.useRealTimers() }
+})
 
 it('keeps bundled Mac login preferences out of browsers', async () => {
   const { wrapper } = await mountCard(

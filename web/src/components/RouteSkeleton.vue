@@ -78,6 +78,21 @@ function label() {
           <span class="sk-line sk-line--label" />
         </div>
       </template>
+      <template v-else-if="page === 'settings' && route.params.tab === 'advanced' && !route.hash">
+        <div class="row">
+          <div class="bar"><span class="sk-line sk-line--title" /><span class="sk-btn" /></div>
+          <div class="server-readings">
+            <div v-for="n in 4" :key="n">
+              <span class="sk-line sk-line--label" />
+              <span class="sk-line sk-line--title" />
+            </div>
+          </div>
+          <div v-for="n in 3" :key="n" class="bar">
+            <span class="sk-line sk-line--sub" /><span class="sk-pill" />
+          </div>
+        </div>
+        <div v-for="n in 3" :key="n" class="bar row"><span class="sk-line sk-line--sub" /><span class="sk-btn" /></div>
+      </template>
       <template v-else-if="page === 'stats' || page === 'tasks'">
         <span class="sk-pill" />
         <div :class="page === 'stats' ? 'totals' : 'board'">
@@ -113,6 +128,8 @@ function label() {
 .row { border-bottom: 1px solid var(--border); }
 [data-page="settings"] .page-grid { max-width: 810px; gap: var(--space-6); }
 [data-page="settings"] .row { padding: var(--space-4); background: var(--bg2); }
+.server-readings { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 120px), 1fr)); gap: var(--space-4); margin-block: var(--space-4); }
+.server-readings > div { display: grid; gap: var(--space-2); }
 .filters .sk-input { flex: 1; height: var(--touch); }
 .filters .sk-btn { width: var(--touch); }
 [data-page="artifacts"] .page-grid { gap: 0; }

@@ -34,6 +34,10 @@ struct CiaoClient {
         try await get("/api/menubar-chats", query: [URLQueryItem(name: "limit", value: String(limit)), URLQueryItem(name: "widget", value: "1")])
     }
 
+    func serverAlerts() async throws -> ServerAlerts {
+        try await get("/api/server/alerts")
+    }
+
     struct UsageResponse: Decodable {
         let glance: UsageGlance
         let generated: Date

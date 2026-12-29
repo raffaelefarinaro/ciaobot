@@ -5,12 +5,51 @@ import WebKit
 /// action alone cannot distinguish a tap from a scripted anchor.click().
 @MainActor
 final class ViewerDownload: NSObject, WKScriptMessageHandler, WKDownloadDelegate, UIDocumentPickerDelegate {
+    struct SettingsBlob: Equatable {
+        enum Kind: Equatable { case encryptedBackup, healthReport }
+        let name: String
+        let kind: Kind
+
+        static func parse(_ raw: String) -> SettingsBlob? {
+            guard !raw.isEmpty, raw.count <= 160,
+                  raw == raw.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !raw.hasPrefix("."), !raw.contains(".."),
+                  raw.unicodeScalars.allSatisfy({ scalar in
+                      scalar.isASCII && (CharacterSet.alphanumerics.contains(scalar) || scalar == "-" || scalar == "_" || scalar == ".")
+                  }) else { return nil }
+            if raw.hasPrefix("ciaobot-backup"), raw.hasSuffix(".ciaobak") {
+                let rest = raw.dropFirst("ciaobot-backup".count)
+                guard rest == ".ciaobak" || rest.hasPrefix("-") else { return nil }
+                return SettingsBlob(name: raw, kind: .encryptedBackup)
+            }
+            if raw.hasPrefix("ciaobot-server-health-"), raw.hasSuffix(".json"),
+               raw.count > "ciaobot-server-health-".count + ".json".count {
+                return SettingsBlob(name: raw, kind: .healthReport)
+            }
+            return nil
+        }
+    }
+
+    private enum Kind {
+        case originalHTML
+        case settingsBlob(SettingsBlob.Kind)
+    }
+
+    private struct PendingRequest {
+        let id: UUID
+        let url: URL
+        let name: String
+        let route: URL
+        let session: SessionVault.Session
+        let kind: Kind
+    }
+
     static let world = WKContentWorld.world(name: "CiaobotViewerDownload")
     private let origin: ServerOrigin
     private let paired: (WKWebView) -> Bool
     private weak var page: WKWebView?
     private var session: SessionVault.Session?
-    private var request: (id: UUID, url: URL, name: String, route: URL, session: SessionVault.Session)?
+    private var request: PendingRequest?
     private var transfer: WKDownload?
     private var file: TemporaryOriginal?
     var stagedURL: URL? { file?.url }
@@ -26,6 +65,15 @@ final class ViewerDownload: NSObject, WKScriptMessageHandler, WKDownloadDelegate
               const link = event.target.closest?.('a[download]');
               if (!link || !link.href) return;
               const url = new URL(link.href);
+              if (location.pathname === '/settings/advanced' && url.protocol === 'blob:') {
+                event.preventDefault();
+                window.webkit.messageHandlers.viewerDownload.postMessage({
+                  url: url.href,
+                  filename: link.getAttribute('download') || '',
+                  route: location.href,
+                });
+                return;
+              }
               if (url.pathname !== '/api/workspace-binary' ||
                   url.searchParams.get('download') !== '1' ||
                   !/\\.html?$/i.test(url.searchParams.get('path'))) return;
@@ -57,17 +105,45 @@ final class ViewerDownload: NSObject, WKScriptMessageHandler, WKDownloadDelegate
         return name
     }
 
+    static func isSameOriginBlob(_ url: URL, origin: ServerOrigin) -> Bool {
+        guard url.scheme?.lowercased() == "blob" else { return false }
+        let raw = url.absoluteString
+        guard raw.hasPrefix("blob:") else { return false }
+        let innerRaw = String(raw.dropFirst("blob:".count))
+        guard let inner = URL(string: innerRaw), inner.user == nil, inner.password == nil,
+              inner.scheme != nil, inner.host != nil else { return false }
+        return origin.matches(inner)
+    }
+
+    static func isSettingsRoute(_ url: URL, origin: ServerOrigin) -> Bool {
+        origin.matches(url) && url.path == "/settings/advanced"
+    }
+
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         let source = message.frameInfo.securityOrigin
         guard request == nil, origin.allowsBridge(mainFrame: message.frameInfo.isMainFrame,
               scheme: source.protocol, host: source.host, port: source.port),
               let page = message.webView, paired(page), let route = page.url,
+              origin.matches(route),
               let body = message.body as? [String: String], body["route"] == route.absoluteString,
               let session, !session.isExpired, !session.value.isEmpty, let raw = body["url"],
-              let url = URL(string: raw), let name = Self.filename(for: url, origin: origin) else { return }
+              let url = URL(string: raw) else { return }
+        let kind: Kind
+        let name: String
+        if let original = Self.filename(for: url, origin: origin) {
+            kind = .originalHTML
+            name = original
+        } else if Self.isSettingsRoute(route, origin: origin),
+                  let rawName = body["filename"], let blob = SettingsBlob.parse(rawName),
+                  Self.isSameOriginBlob(url, origin: origin) {
+            kind = .settingsBlob(blob.kind)
+            name = blob.name
+        } else {
+            return
+        }
         self.page = page
         let id = UUID()
-        request = (id, url, name, route, session)
+        request = PendingRequest(id: id, url: url, name: name, route: route, session: session, kind: kind)
         withCurrentSession { bridge, page in
             bridge.start(url, id: id, on: page)
         }
@@ -119,17 +195,42 @@ final class ViewerDownload: NSObject, WKScriptMessageHandler, WKDownloadDelegate
 
     func download(_ download: WKDownload, decideDestinationUsing response: URLResponse,
                   suggestedFilename: String) async -> URL? {
-        guard transfer === download else { return nil }
-        guard let request, let http = response as? HTTPURLResponse,
-              http.url == request.url, http.statusCode == 200,
-              http.mimeType == "application/octet-stream",
-              http.value(forHTTPHeaderField: "Content-Disposition")?.lowercased().hasPrefix("attachment;") == true,
+        guard transfer === download, let request else { return nil }
+        guard validResponse(response, download: download, request: request),
               currentPage != nil, let staging = try? TemporaryOriginal(name: request.name) else {
             fail()
             return nil
         }
         file = staging
         return staging.url
+    }
+
+    private func validResponse(_ response: URLResponse, download: WKDownload, request: PendingRequest) -> Bool {
+        switch request.kind {
+        case .originalHTML:
+            guard let http = response as? HTTPURLResponse,
+                  http.url == request.url, http.statusCode == 200,
+                  http.mimeType == "application/octet-stream",
+                  http.value(forHTTPHeaderField: "Content-Disposition")?.lowercased().hasPrefix("attachment;") == true else {
+                return false
+            }
+        case .settingsBlob(let kind):
+            let responseURL = response.url ?? download.originalRequest?.url
+            guard let responseURL, responseURL == request.url,
+                  Self.isSameOriginBlob(responseURL, origin: origin) else { return false }
+            if let http = response as? HTTPURLResponse {
+                guard http.url == request.url, http.statusCode == 200 else { return false }
+            }
+            let mime = (response.mimeType ?? "").split(separator: ";").first?
+                .trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+            switch kind {
+            case .encryptedBackup:
+                guard mime == "application/octet-stream" || mime == "application/x-ciaobot-backup" else { return false }
+            case .healthReport:
+                guard mime == "application/json" || mime == "text/json" else { return false }
+            }
+        }
+        return true
     }
 
     func downloadDidFinish(_ download: WKDownload) {
