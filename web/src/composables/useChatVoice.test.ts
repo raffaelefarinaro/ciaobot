@@ -4,6 +4,7 @@ import { afterEach, expect, test, vi } from 'vitest'
 import { defineComponent, h, nextTick, reactive } from 'vue'
 import { mount } from '@vue/test-utils'
 import { useChatVoice } from './useChatVoice'
+import { useWindowVoice } from './useWindowVoice'
 import { pendingConfirm } from '../lib/confirm'
 import { armVoiceMode, listenForVoiceHandoff, takeArmedVoice, VOICE_START_EVENT } from '../lib/voiceHandoff'
 import { voiceSource } from '../lib/voiceSource'
@@ -24,7 +25,7 @@ function pane(key: string, native = true, dictationOnly = false, source?: { show
     queued: false, liveText: '', commentary: false, reply: { key: 'old', text: 'Old reply' } })
   let voice!: ReturnType<typeof useChatVoice>
   const wrapper = mount(defineComponent({ setup() {
-    voice = useChatVoice(key, state, send, draft, undefined, source)
+    voice = useWindowVoice(key, state, send, draft, undefined, source)
     return () => h('div')
   } }))
   function close() {

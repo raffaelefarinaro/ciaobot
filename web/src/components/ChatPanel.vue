@@ -1680,6 +1680,7 @@ import { inCodeMode } from '../lib/repo'
 import DictationField from './DictationField.vue'
 import DictationWave from './DictationWave.vue'
 import { useComposerDictation } from '../composables/useComposerDictation'
+import { useWindowVoice } from '../composables/useWindowVoice'
 import { vLiveInk } from '../lib/liveInk'
 import { markChatRailArrival, takeChatRailArrival, useChatRail } from '../composables/useChatRail'
 import { chatDetailsClosed, rememberChatDetails } from '../lib/chatDetailsPref'
@@ -1918,7 +1919,7 @@ const composer = useChatComposer({
 // Native dictation writes into this composer; only its final result lands in
 // composer.draft, whose changes are saved synchronously. Its voice session
 // connects below, once the state it watches exists.
-const composerDictation = useComposerDictation(composer.input, composer.draft)
+const composerDictation = useComposerDictation(composer.input, composer.draft, useWindowVoice)
 const { inputText, liveInk, startDictation, startComposition, finishComposition, confirmDictationExit } = composerDictation
 const inputEl = composer.input
 const dragOver = composer.dragOver

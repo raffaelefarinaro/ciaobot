@@ -93,7 +93,7 @@ import {
   type CapabilityQuestion,
 } from '../lib/chatQuestions'
 import { ChatPinConflict, createChatAnnotations, type PreparedMessage } from './chatAnnotations'
-import { spellingHints, type LiveDictation } from '../lib/liveDictation'
+import { spellingHints, type VoiceCorrection } from '../lib/voiceSpelling'
 
 // Moved to focused modules; re-exported so importers of this store keep
 // resolving them. `lib/chatWs.ts` owns the reconnect policy and
@@ -6227,7 +6227,7 @@ export const useProjectStore = defineStore('projects', () => {
     text: string,
     prepared?: PreparedMessage,
     onSent?: () => void,
-    corrections?: LiveDictation['corrections'],
+    corrections?: VoiceCorrection[],
     spoken = false,
     _deferredAttempt = 0,
   ): boolean {

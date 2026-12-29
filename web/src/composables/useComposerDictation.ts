@@ -5,6 +5,7 @@ import { writeChatDraft } from '../lib/chatDrafts'
 import { useProjectStore } from '../stores/projects'
 import type { LiveDictation } from '../lib/liveDictation'
 import { useChatVoice, type VoiceState } from './useChatVoice'
+import type { useWindowVoice } from './useWindowVoice'
 
 /** Below this width the on-screen keyboard would cover the page on refocus. */
 const REFOCUS_MIN_WIDTH = 768
@@ -46,6 +47,7 @@ export function useComposerDictation(
   input: Ref<WritingField | null | undefined>,
   /** The composer's own draft. Only the final result of a dictation lands here. */
   draft: Ref<string>,
+  createVoice: typeof useWindowVoice = useChatVoice,
 ) {
   const store = useProjectStore()
   // Assigned by connect(). A chat panel binds its text early, before the
@@ -187,7 +189,7 @@ export function useComposerDictation(
     const chat = chatId ? store.chats.find(c => c.chat_id === chatId) : undefined
     const projectId = chat?.project_id
     const workspace = store.activeWorkspace
-    voice = useChatVoice(options.key, options.state, options.send, (text, action, heard) => {
+    voice = createVoice(options.key, options.state, options.send, (text, action, heard) => {
       if (!dictation.value) {
         if (action === 'recover') {
           inputText.value = [inputText.value, text].filter(Boolean).join(' ')
