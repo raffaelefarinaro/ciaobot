@@ -112,11 +112,11 @@ describe('collectTraceOutputs', () => {
 
   it('keeps distinct files that only share a basename', () => {
     expect(collectTraceOutputs([
-      { tool_name: '_filecard', file_path: 'src/index.ts', content: '', action: 'edited' },
-      { tool_name: '_filecard', file_path: 'docs/src/index.ts', content: '', action: 'edited' },
+      { tool_name: '_filecard', file_path: 'sales/index.pdf', content: '', action: 'edited' },
+      { tool_name: '_filecard', file_path: 'docs/sales/index.pdf', content: '', action: 'edited' },
     ])).toEqual([
-      { file_path: 'docs/src/index.ts', action: 'edited' },
-      { file_path: 'src/index.ts', action: 'edited' },
+      { file_path: 'docs/sales/index.pdf', action: 'edited' },
+      { file_path: 'sales/index.pdf', action: 'edited' },
     ])
   })
 
@@ -722,7 +722,23 @@ describe('Code mode outputs', () => {
     const cards = paths.map(content => ({ tool_name: '_filecard', content, action: 'written' }))
     expect(collectTraceOutputs(cards, ['/projects/repo', '/tree']).map(f => f.file_path))
       .toEqual(paths.slice(6).reverse())
-    expect(collectTraceOutputs(cards).map(f => f.file_path)).toContain('src/app.ts')
+    expect(collectTraceOutputs(cards).map(f => f.file_path)).not.toContain('src/app.ts')
+  })
+
+  it('keeps vault documents and explicit file handoffs, even for unusual types', () => {
+    const card = (content: string, tool = 'Write') => ({
+      tool_name: '_filecard', content, tool, action: tool === 'Write' ? 'created' : 'surfaced',
+    })
+    const files = collectTraceOutputs([
+      card('README.md'), card('docs/guide.md'), card('/home/me/reports/summary.md'),
+      card('/home/me/memory-vault/projects/plan.md'), card('memory-vault/People/Ada.md'),
+      card('Workspace/export.json', 'mcp__ciaobot__file_surface'), card('demo.py', 'file_surface'),
+      card('/tmp/test.pdf', 'file_surface'), card('old.pdf', 'preview'),
+    ], ['/repo'])
+    expect(files.map(file => file.file_path)).toEqual([
+      'demo.py', 'Workspace/export.json', 'memory-vault/People/Ada.md',
+      '/home/me/memory-vault/projects/plan.md', '/home/me/reports/summary.md',
+    ])
   })
 
   it('uses explicit deliverable links only to fill missing cards', () => {

@@ -77,12 +77,15 @@ onBeforeUnmount(() => { clearTimeout(copyTimer) })
             <span class="cd-detail chat-repo-facts">
               <span v-if="chip.isWorktree" class="chat-repo-kind">worktree</span>
               <template v-if="chip.isWorktree && chip.dirty != null"> · </template>
-              <span v-if="chip.dirty === true" class="chat-repo-dirty"><span class="chat-repo-dot" aria-hidden="true"></span>{{ t('uncommitted changes') }}</span>
+              <button v-if="chip.dirty === true && canViewChanges" type="button" class="cd-action chat-repo-changes-button chat-repo-dirty" aria-haspopup="dialog" @click="changesOpen = true">
+                <span class="chat-repo-dot" aria-hidden="true"></span>{{ t('uncommitted changes') }}
+              </button>
+              <span v-else-if="chip.dirty === true" class="chat-repo-dirty"><span class="chat-repo-dot" aria-hidden="true"></span>{{ t('uncommitted changes') }}</span>
               <span v-else-if="chip.dirty === false" class="chat-repo-clean">{{ t('clean') }}</span>
             </span>
           </span>
         </div>
-        <div v-if="canViewChanges" class="cd-row chat-repo-changes-control">
+        <div v-if="canViewChanges && chip.dirty == null" class="cd-row chat-repo-changes-control">
           <button type="button" class="cd-action chat-repo-changes-button" aria-haspopup="dialog" @click="changesOpen = true">{{ t('View changes') }}</button>
         </div>
         <RepoChangesDialog
@@ -105,4 +108,11 @@ onBeforeUnmount(() => { clearTimeout(copyTimer) })
 .cd-detail.chat-repo-missing { color: var(--warning); }
 .cd-row.chat-repo-changes-control { display: flex; align-items: center; min-width: 0; }
 .chat-repo-changes-button { min-height: 44px; }
+.chat-repo-changes-button.chat-repo-dirty {
+  padding: 0;
+  white-space: normal;
+  text-align: left;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
 </style>
