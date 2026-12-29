@@ -409,6 +409,8 @@ final class NativeVoiceTests: XCTestCase {
         XCTAssertTrue(voice.backgroundCanPause)
         voice.backgroundToggle()
         XCTAssertEqual(events.last, ["id": "next", "type": "paused"])
+        voice.revealReading()
+        XCTAssertEqual(events.last, ["id": "next", "type": "revealReading"])
         XCTAssertTrue(voice.backgroundPaused)
         player.output?(.ready)
         voice.receive(["op": "resume", "id": "next"], activated: false)

@@ -5022,6 +5022,18 @@ const voiceState = {
   // Read outside rendering, so the row is on the page.
   replyBody: (key: string) => messagesEl.value?.querySelector(`[data-voice-key="${key}"]`)
     ?.closest('.message-row')?.querySelector('.message-content'),
+  revealReading(range: Range) {
+    const root = messagesEl.value
+    if (!root || !root.contains(range.startContainer)) return
+    const rect = range.getBoundingClientRect()
+    const top = root.scrollTop + rect.top - root.getBoundingClientRect().top -
+      Math.max(0, (root.clientHeight - rect.height) / 2)
+    // Keep a history refresh from following the tail past the spoken words.
+    isNearBottom.value = false
+    root.scrollTop = top
+    lastScrollTop = root.scrollTop
+    checkScroll()
+  },
   get update() {
     if (!view.isStreaming) return ''
     const step = view.currentTimeline[liveCommittedIndex.value]
