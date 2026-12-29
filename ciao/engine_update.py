@@ -1543,6 +1543,13 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.command == "status":
+        if sys.platform == "linux":
+            from ciao.linux_updates import LinuxUpdates, service_root
+
+            status = LinuxUpdates(None, service_root()).status()
+            if status["phase"] != "idle":
+                print(json.dumps(status) if args.json else f"{status['version']}: {status['phase']}")
+                return 0
         retire_staged()
         op = read_operation()
         if op is None:

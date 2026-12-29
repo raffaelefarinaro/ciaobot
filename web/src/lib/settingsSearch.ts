@@ -78,6 +78,9 @@ export function settingsControls(mac: MacAppSettings | null): SearchIndex {
     backup: [['Memory backup', '#settings-memory-backup .settings-card-header-actions, #settings-memory-backup .backup-setup', 'GitHub']],
     updates: [['Version', '#updates', 'server update']],
     advanced: [
+      ['Server health', '#server-health-title', 'CPU memory disk uptime diagnostic report events systemd proxy'],
+      ['Health alerts', '#server-alerts-setting-title', 'notifications server'],
+      ['Portable backup and recovery', '#settings-server-recovery', 'encrypted download restore'],
       ['Restart', '#restart-host', 'Restart host Deploy'],
       ['Developer', '.developer-toggle'],
       ['Source checkout', '.checkout-field input', 'Developer'],

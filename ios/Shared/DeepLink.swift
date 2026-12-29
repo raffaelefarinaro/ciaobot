@@ -8,9 +8,11 @@ enum DeepLink: Equatable {
     case newChat(server: UUID?)
     case chat(server: UUID, chatID: String)
     case task(server: UUID, workspace: String, id: String?)
+    case advancedSettings(server: UUID)
     case addServer
 
     static let scheme = "ciaobot"
+    static let advancedSettingsPath = "/settings/advanced"
 
     init?(url: URL) {
         guard url.scheme == Self.scheme else { return nil }
@@ -30,6 +32,9 @@ enum DeepLink: Equatable {
         case "chat":
             guard parts.count == 2, let server = UUID(uuidString: parts[0]), ChatSummary.isValidID(parts[1]) else { return nil }
             self = .chat(server: server, chatID: parts[1])
+        case "settings":
+            guard parts.count == 2, parts[0] == "advanced", let server = UUID(uuidString: parts[1]) else { return nil }
+            self = .advancedSettings(server: server)
         default: return nil
         }
     }
@@ -45,6 +50,7 @@ enum DeepLink: Equatable {
         case .addServer: return URL(string: "ciaobot://add-server")!
         case .newChat(let server): return URL(string: "ciaobot://new" + (server.map { "/\($0.uuidString)" } ?? ""))!
         case .chat(let server, let chatID): return URL(string: "ciaobot://chat/\(server.uuidString)/\(chatID)")!
+        case .advancedSettings(let server): return URL(string: "ciaobot://settings/advanced/\(server.uuidString)")!
         }
     }
 }

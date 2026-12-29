@@ -1044,6 +1044,8 @@ export interface ProviderReleaseCheck {
 export type ProviderState = 'disabled' | 'not_installed' | 'adapter_missing' | 'ready' | 'failed'
 
 export interface ProviderConnection {
+  terminal_command?: string
+  device_auth_command?: string
   name: string
   // Display names from the backend registry, so the Settings card never has to
   // map provider ids to product names itself.
@@ -1297,6 +1299,11 @@ export interface SetupStatus {
 
 /** `/api/settings/providers/{provider}/{connect|logout|check}`. */
 export interface ProviderActionResult {
+  reason?: string
+  error?: string
+  fallback_command?: string
+  mode?: string
+  device_auth?: boolean
   ok?: boolean
   launched?: string
   command?: string
@@ -1313,7 +1320,14 @@ export interface LocalHandbackResult {
   conflict?: boolean
 }
 
+export interface LinuxUpdate {
+  automatic: boolean
+  phase: 'idle' | 'staging' | 'waiting' | 'restarting' | 'updated' | 'rolled_back' | 'failed'
+  version: string
+}
+
 export interface PackageStatus {
+  linux_update?: LinuxUpdate
   current_version?: string
   latest_version?: string
   update_available?: boolean

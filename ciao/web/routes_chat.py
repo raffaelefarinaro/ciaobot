@@ -639,6 +639,7 @@ async def ws_events(websocket: WebSocket) -> None:
     - `chat_streaming_started`  {chat_id, project_id, background?}  (background: a wake)
     - `chat_streaming_done`     {chat_id, project_id, is_error, last_error}
     - `chat_result_ready`       {event_id, chat_id, project_id, title, snippet}
+    - `server_health_alert`     {event_id, time, title, body} (no chat or unread count)
     - `chat_read`               {chat_id, last_read_at}
     - `chat_unread`             {chat_id, last_read_at}  (marked unread on purpose)
     - `chat_pin_changed`        {chat_id, path, dismissed_paths, revision}

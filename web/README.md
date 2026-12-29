@@ -1,5 +1,12 @@
 # PWA frontend
 
+**Settings → Server** (`/settings/advanced`) is shared by browsers and native
+clients. Keep server readings separate from workspace health. Health alerts
+are opt-in per server; notification permission stays per device. A health
+notification opens the Server page without changing chat badges. Test both
+narrow and wide layouts with delayed readings, missing metrics, server errors
+and recovery. Test backup recovery against disposable workspaces only.
+
 **Interface language** in Settings follows the browser’s ordered
 language preferences by default. English, Italian, German, French, Spanish
 and Turkish are supported. Selecting a language stores the override in this

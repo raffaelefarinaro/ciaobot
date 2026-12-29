@@ -25,6 +25,9 @@ class _Manager:
     def active_chat_ids(self) -> list[str]:
         return ["c-1", "c-2"]
 
+    def restart_blockers(self) -> list:
+        return []
+
     @property
     def restart_draining(self) -> bool:
         return self._restart_draining
@@ -84,6 +87,16 @@ def _client(pcm: object, schedules: object | None = None) -> TestClient:
     return TestClient(app, base_url="http://localhost")
 
 
+def test_drain_waits_for_portable_recovery() -> None:
+    pcm = _manager()
+    client = _client(pcm)
+    client.app.state.server_recovery_busy = True
+    assert client.post("/api/admin/drain", json={"owner": "op-1"}).status_code == 409
+    assert not pcm.calls
+    client.app.state.server_recovery_busy = False
+    assert client.post("/api/admin/drain", json={"owner": "op-1"}).status_code == 200
+
+
 def test_drain_closes_admission_and_reports_active_chats() -> None:
     pcm = _manager()
     client = _client(pcm)
@@ -104,6 +117,21 @@ def test_drain_closes_admission_and_reports_active_chats() -> None:
     }
     assert pcm.calls == ["begin", "begin"]
     assert pcm.restart_draining is True
+
+
+def test_supervisor_may_only_confirm_an_existing_owned_idle_drain(monkeypatch) -> None:
+    pcm = _manager()
+    client = _client(pcm, _Schedules())
+    data = {"owner": "op", "require_existing": True}
+    assert client.post("/api/admin/drain", json=data).status_code == 409
+    assert not pcm.restart_draining
+    client.post("/api/admin/drain", json={"owner": "op"})
+    assert client.post("/api/admin/drain", json={**data, "owner": "other"}).status_code == 409
+    assert client.post("/api/admin/drain", json=data).status_code == 200
+    monkeypatch.setattr(pcm, "restart_blockers", lambda: [{"reasons": ["background_work"]}])
+    assert client.post("/api/admin/drain", json=data).status_code == 409
+    pcm.begin_restart_drain()
+    assert client.post("/api/admin/drain", json=data).status_code == 409
 
 
 def test_drain_cancel_reopens_admission() -> None:

@@ -18,6 +18,7 @@ import os
 import posixpath
 import re
 import secrets
+import shlex
 import shutil
 import subprocess
 import sys
@@ -1276,8 +1277,50 @@ def _write_env_values(path: Path, updates: dict[str, str]) -> None:
     write_private_text(path, "\n".join(out).rstrip() + "\n")
 
 
+def _safe_terminal_action_command(action: str) -> str:
+    try:
+        return host_terminal.action_command(action)
+    except (KeyError, host_terminal.NotInstalled, host_terminal.NothingToUpdate, OSError):
+        return ""
+
+
+def _device_auth_command(descriptor: provider_registry.ProviderDescriptor) -> str:
+    """The provider's supported device-authorization command, or "" when unavailable."""
+    if not descriptor.supports_device_auth or not descriptor.auth_command_path:
+        return ""
+    try:
+        return shlex.join(descriptor.auth_command(device_auth=True))
+    except (FileNotFoundError, NotImplementedError):
+        return ""
+
+
+def _required_device_auth_command(descriptor: provider_registry.ProviderDescriptor) -> str:
+    if not descriptor.supports_device_auth or not descriptor.auth_command_path:
+        return ""
+    try:
+        return shlex.join(descriptor.auth_command(device_auth=True))
+    except FileNotFoundError as exc:
+        raise host_terminal.NotInstalled(str(exc)) from exc
+    except NotImplementedError:
+        return ""
+
+
 def _labeled_connection(descriptor: provider_registry.ProviderDescriptor, row: dict) -> dict:
-    return {**row, "label": descriptor.cli_label, "short_label": descriptor.short_label}
+    labeled = {**row, "label": descriptor.cli_label, "short_label": descriptor.short_label}
+    # The exact install/repair command the host terminal action would run, so a
+    # remote browser terminal can offer the same flow (and include adapter repair).
+    action = row.get("terminal_action")
+    if isinstance(action, str) and action.endswith("-install"):
+        command = _safe_terminal_action_command(action)
+        if command:
+            labeled["terminal_command"] = command
+    # Remote browsers cannot finish Codex's default loopback-callback login;
+    # expose the supported device-auth command only when the CLI is installed.
+    if descriptor.supports_device_auth and row.get("state") not in {"disabled", "not_installed"}:
+        command = _device_auth_command(descriptor)
+        if command:
+            labeled["device_auth_command"] = command
+    return labeled
 
 
 def _provider_config_payload(config) -> dict:
@@ -1346,6 +1389,7 @@ async def provider_connection_action(request: Request) -> JSONResponse:
     if not provider_registry.is_enabled(config, provider):
         return JSONResponse({"error": "Provider is disabled", "reason": "disabled"}, status_code=409)
     if action == "connect":
+        descriptor = provider_registry.require(provider)
         login_action = f"{provider}-login"
         if login_action not in host_terminal.ACTION_IDS:
             return JSONResponse({"error": "this provider has no sign-in action"}, status_code=404)
@@ -1353,7 +1397,27 @@ async def provider_connection_action(request: Request) -> JSONResponse:
             command = await asyncio.to_thread(host_terminal.action_command, login_action)
         except host_terminal.NotInstalled as exc:
             return JSONResponse({"ok": False, "reason": "not_installed", "error": str(exc)}, status_code=409)
+        device_command = ""
         if not host_browser_request(request):
+            if descriptor.supports_device_auth:
+                try:
+                    device_command = await asyncio.to_thread(_required_device_auth_command, descriptor)
+                except host_terminal.NotInstalled as exc:
+                    return JSONResponse({"ok": False, "reason": "not_installed", "error": str(exc)}, status_code=409)
+            if device_command:
+                # Remote Codex sign-in runs the CLI's own device-auth flow in the
+                # existing browser terminal; no terminal window or auth proxy.
+                return JSONResponse(
+                    {
+                        "ok": True,
+                        "launched": "browser_terminal",
+                        "mode": "device_auth",
+                        "device_auth": True,
+                        "command": device_command,
+                        "fallback_command": command,
+                    },
+                    status_code=202,
+                )
             return JSONResponse(
                 {
                     "ok": False,
@@ -1373,11 +1437,25 @@ async def provider_connection_action(request: Request) -> JSONResponse:
                 runtime_dir=Path(config.state_path).parent,
             )
         except host_terminal.TerminalUnavailable as exc:
-            return JSONResponse(
-                {"ok": False, "reason": exc.reason, "command": command,
-                 "error": f"{exc} {_connect_hint(command)}"},
-                status_code=409,
-            )
+            fallback = command
+            if exc.reason == "unavailable_headless" and descriptor.supports_device_auth:
+                try:
+                    candidate = await asyncio.to_thread(_required_device_auth_command, descriptor)
+                except host_terminal.NotInstalled:
+                    candidate = ""
+                if candidate:
+                    fallback = candidate
+                    device_command = candidate
+            body: dict[str, Any] = {
+                "ok": False,
+                "reason": exc.reason,
+                "command": fallback,
+                "error": f"{exc} {_connect_hint(fallback)}",
+            }
+            if device_command and fallback == device_command:
+                body["mode"] = "device_auth"
+                body["device_auth"] = True
+            return JSONResponse(body, status_code=409)
         except OSError as exc:
             return JSONResponse(
                 {"ok": False, "reason": "launch_failed", "command": command,
@@ -1385,8 +1463,29 @@ async def provider_connection_action(request: Request) -> JSONResponse:
                 status_code=500,
             )
         return JSONResponse({"ok": True, "launched": launched, "command": command}, status_code=202)
-    if action == "verify":
+    if action in {"verify", "sign-in-status"}:
         adapter = provider_registry.require(provider).factory()
+        # A sign-in screen polls repeatedly. Do not rediscover every installed
+        # provider or invalidate unrelated model reads while waiting for OAuth.
+        if action == "sign-in-status":
+            if not await adapter.wait_for_model_catalog_mutations():
+                return JSONResponse({"error": "Provider logout is still running"}, status_code=503)
+            epoch = adapter.model_catalog_epoch()
+            descriptor = provider_registry.require(provider)
+            if provider == "opencode":
+                from ciao.opencode_cli import opencode_login_status
+
+                row = await asyncio.to_thread(opencode_login_status, inventory=False)
+            else:
+                row = await asyncio.to_thread(
+                    provider_connection_status, descriptor, config, os.environ,
+                    workspace_root=Path(config.workspace_root),
+                )
+            if epoch != adapter.model_catalog_epoch() or not provider_registry.is_enabled(config, provider):
+                return JSONResponse({"error": "Provider status changed"}, status_code=409)
+            if row.get("ok") and row.get("auth") in {"oauth", "signed_in"}:
+                adapter.invalidate_model_catalog()
+            return JSONResponse({**row, "label": descriptor.cli_label}, headers={"Cache-Control": "no-store"})
         adapter.invalidate_model_catalog()
         try:
             if not await adapter.wait_for_model_catalog_mutations():
@@ -8743,6 +8842,8 @@ async def admin_restart(request: Request) -> JSONResponse:
     from starlette.background import BackgroundTask
 
     restart = getattr(request.app.state, "request_restart", None)
+    if getattr(request.app.state, "server_recovery_busy", False):
+        return JSONResponse({"ok": False, "error": "Backup or restore in progress"}, status_code=409)
     if not callable(restart):
         return JSONResponse({"ok": False, "error": "restart unavailable"}, status_code=503)
 
@@ -8817,9 +8918,18 @@ async def admin_drain(request: Request) -> JSONResponse:
     owner = await _drain_owner(request)
     if owner is None:
         return JSONResponse({"error": "drain owner required"}, status_code=400)
+    if getattr(request.app.state, "server_recovery_busy", False):
+        return JSONResponse({"error": "Backup or restore in progress"}, status_code=409)
     if pcm.restart_draining and not getattr(request.app.state, "update_drain_active", False):
         return JSONResponse({"error": "a restart is already draining"}, status_code=409)
     claimed_owner = str(getattr(pcm, "drain_owner", "") or "")
+    if (await request.json()).get("require_existing") is True:
+        # The service parent must never acquire a fresh drain from a stale
+        # request, even if an intervening restart cleared the previous owner.
+        if (not pcm.restart_draining or claimed_owner != owner
+                or not getattr(request.app.state, "update_drain_active", False)
+                or pcm.restart_blockers()):
+            return JSONResponse({"error": "update drain no longer idle or owned"}, status_code=409)
     if pcm.restart_draining and claimed_owner and claimed_owner != owner:
         return JSONResponse({"error": "drain owned by another operation"}, status_code=409)
     request.app.state.update_drain_active = True
@@ -8882,6 +8992,9 @@ async def admin_restart_blockers(request: Request) -> JSONResponse:
 async def admin_deploy(request: Request) -> JSONResponse:
     """Snapshot local work, pull latest, rebuild frontend, restart service."""
     from ciao.package_version import detect_install_mode
+
+    if getattr(request.app.state, "server_recovery_busy", False):
+        return JSONResponse({"ok": False, "steps": [], "error": "Backup or restore in progress"}, status_code=409)
 
     # Refuse before the secrets preflight and the snapshot: a packaged app can
     # never be redeployed from source, so none of the steps below may run.

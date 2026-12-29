@@ -99,3 +99,8 @@ def test_agy_supports_native_background_replies() -> None:
     gate = descriptor.acp_spec().version_gate
     assert gate.supported("1.6.0") and gate.supported("1.10.2")
     assert not any(gate.supported(v) for v in ("", "unknown", "1.5.30", "1.6.0-beta"))
+
+
+def test_codex_is_the_provider_with_supported_device_authentication() -> None:
+    flags = {item.id: item.supports_device_auth for item in provider_registry.descriptors()}
+    assert flags == {"claude": False, "opencode": False, "codex": True, "agy": False}

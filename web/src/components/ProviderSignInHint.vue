@@ -1,17 +1,21 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, onUnmounted, ref } from 'vue'
 import { t } from '../i18n'
 import { api } from '../lib/api'
 import HostTerminalButton from './HostTerminalButton.vue'
 import { useRunInTerminal } from '../composables/useRunInTerminal'
-import type { ProviderConfigSettings, ProviderConnection } from '../lib/types'
+import { isProviderConnected, safeShellCommand } from '../composables/useProviderSignIn'
+import type { ProviderConnection } from '../lib/types'
+import { isLoopbackPage } from '../lib/loopback'
+import { invalidateProviderReads } from '../lib/providerOperations'
 
 // Shown under a chat turn that failed because the provider CLI is signed out.
 // Ciaobot keeps retrying on its own; this tells the user how to sign back in
 // so the next try can succeed. The command comes from the engine's provider
 // status, because it names the exact binary Ciaobot runs (the one inside the
 // app when nothing is on PATH), which a hardcoded `claude auth login` would
-// not reach.
+// not reach. A remote browser uses the provider's supported device-auth
+// command (Codex) so the login can finish on any device.
 const props = defineProps<{
   provider: string
   actionLabel: string
@@ -27,6 +31,53 @@ const loading = ref(false)
 const copied = ref(false)
 const terminal = useRunInTerminal()
 const runNote = ref('')
+let alive = true
+let pollTimer: ReturnType<typeof setTimeout> | undefined
+
+const usesDeviceAuth = computed(() =>
+  !isLoopbackPage() && Boolean(safeShellCommand(connection.value?.device_auth_command)),
+)
+const activeCommand = computed(() =>
+  (usesDeviceAuth.value ? safeShellCommand(connection.value?.device_auth_command) : '')
+  || safeShellCommand(connection.value?.command)
+  || '',
+)
+
+function stopPolling() {
+  if (pollTimer !== undefined) {
+    clearTimeout(pollTimer)
+    pollTimer = undefined
+  }
+}
+onUnmounted(() => {
+  alive = false
+  stopPolling()
+})
+
+function startStatusWatch() {
+  stopPolling()
+  let attempts = 0
+  const check = async () => {
+    if (!alive || !connection.value) return
+    const provider = props.provider
+    try {
+      const row = await api.post<ProviderConnection>(`/api/settings/providers/${provider}/sign-in-status`)
+      if (!alive || provider !== props.provider) return
+      if (isProviderConnected(row)) {
+        connection.value = { ...connection.value, ...row }
+        const label = connection.value.label || provider
+        runNote.value = t('Signed in to {provider}. You can retry now.').replace('{provider}', () => label)
+        invalidateProviderReads()
+        return
+      }
+    } catch {
+      // Keep waiting; the provider may still be finishing the browser flow.
+    }
+    attempts += 1
+    if (attempts < 120) pollTimer = setTimeout(() => { void check() }, 2500)
+  }
+  pollTimer = setTimeout(() => { void check() }, 2500)
+}
 
 async function onToggle(event: Event) {
   if (!(event.target as HTMLDetailsElement).open || connection.value || loading.value) return
@@ -34,7 +85,7 @@ async function onToggle(event: Event) {
   loadError.value = ''
   errorDetail.value = ''
   try {
-    const res = await api.get<ProviderConfigSettings>('/api/settings/providers')
+    const res = await api.get<{ connections?: Record<string, ProviderConnection> }>('/api/settings/providers')
     const row = res.connections?.[props.provider]
     if (row?.command) connection.value = row
     else loadError.value = 'Could not find the sign-in command for this provider.'
@@ -47,18 +98,21 @@ async function onToggle(event: Event) {
 }
 
 async function runInTerminal() {
-  const cmd = connection.value?.command
+  const cmd = activeCommand.value
   if (!cmd || !props.chatId || terminal.busy.value) return
   const result = await terminal.run(cmd, { chatId: props.chatId })
   runNote.value = result === 'typed'
-    ? "Running in this chat's terminal. Finish signing in there."
+    ? (usesDeviceAuth.value
+        ? t("Follow the link and enter the code shown in this chat's terminal. Sign-in is checked automatically.")
+        : "Running in this chat's terminal. Finish signing in there.")
     : result === 'copied'
       ? 'The terminal was not ready, so the command was copied. Paste it into a terminal on the computer running Ciaobot.'
       : 'Could not reach the terminal or the clipboard. Select the command above and run it on the computer running Ciaobot.'
+  if (result === 'typed' || result === 'copied') startStatusWatch()
 }
 
 async function copy() {
-  const cmd = connection.value?.command
+  const cmd = activeCommand.value
   if (!cmd || !navigator.clipboard) return
   try {
     await navigator.clipboard.writeText(cmd)
@@ -82,15 +136,23 @@ async function copy() {
         <li v-if="chatId">{{ t("Open a terminal on the computer running Ciaobot. From any device, Run in this chat's terminal does this for you: the chat's terminal runs on that computer.") }}</li>
         <li v-else>{{ t('On the computer running Ciaobot, open a terminal (Terminal on a Mac), or use Run in Terminal below when you are on that computer.') }}</li>
         <li>
-          {{ connection.label
-            ? t('Paste this command, press Enter and finish signing in to {provider} in the browser window it opens:').replace('{provider}', () => connection?.label || '')
-            : t('Paste this command, press Enter and finish signing in when the browser opens:') }}
+          <template v-if="usesDeviceAuth">
+            {{ t('Paste this command, press Enter and follow the link and code it prints in the terminal:') }}
+          </template>
+          <template v-else>
+            {{ connection.label
+              ? t('Paste this command, press Enter and finish signing in to {provider} in the browser window it opens:').replace('{provider}', () => connection?.label || '')
+              : t('Paste this command, press Enter and finish signing in when the browser opens:') }}
+          </template>
           <div class="signin-hint-cmd">
-            <code>{{ connection.command }}</code>
+            <code>{{ activeCommand }}</code>
             <button class="btn-small" type="button" @click="copy">{{ copied ? t('Copied') : t('Copy') }}</button>
             <button v-if="chatId" class="btn-small signin-hint-run" type="button" :disabled="terminal.busy.value" @click="runInTerminal">{{ t("Run in this chat's terminal") }}</button>
             <HostTerminalButton v-if="connection.terminal_action" :action="connection.terminal_action" variant="small" />
           </div>
+          <p v-if="usesDeviceAuth" class="signin-hint-status">
+            {{ t('This sign-in uses device authorization: follow the link and enter the code shown in the terminal. The code stays in the terminal.') }}
+          </p>
           <p v-if="runNote" class="signin-hint-status" role="status">{{ t(runNote) }}</p>
         </li>
         <li>

@@ -317,6 +317,13 @@ self.addEventListener('push', (event) => {
   }
   const title = data.title || 'ciaobot'
   const chatId = data.chat_id || ''
+  if (data.kind === 'server_health') {
+    event.waitUntil(self.registration.showNotification(title, {
+      body: data.body || '', icon: ICON, badge: BADGE,
+      tag: 'ciaobot-server-health', data: { serverHealth: true },
+    }))
+    return
+  }
   if (data.kind === 'clear') {
     event.waitUntil(Promise.all([
       closeNotifications(chatId),
@@ -353,6 +360,10 @@ self.addEventListener('push', (event) => {
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close()
+  if (event.notification.data?.serverHealth === true) {
+    event.waitUntil(self.clients.openWindow('/settings/advanced'))
+    return
+  }
   const chatId = event.notification.data?.chat_id || ''
   if (event.action === 'dismiss') {
     event.waitUntil(clearNotificationUnread(chatId))
@@ -385,6 +396,7 @@ self.addEventListener('notificationclick', (event) => {
 })
 
 self.addEventListener('notificationclose', (event) => {
+  if (event.notification.data?.serverHealth === true) return
   const chatId = event.notification.data?.chat_id || ''
   event.waitUntil(clearNotificationUnread(chatId))
 })

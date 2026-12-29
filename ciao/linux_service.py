@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from importlib import resources
+import json
 from pathlib import Path
 import os
 import re
@@ -22,6 +23,7 @@ UNIT_PATH = Path("/etc/systemd/system/ciaobot.service")
 TRUSTED_UNIT_UID = 0
 # The stamped installer of the newest stable release (scripts/install.sh).
 LATEST_INSTALLER_URL = "https://github.com/raffaelefarinaro/ciaobot/releases/latest/download/install.sh"
+SUPERVISOR_COMMAND = "-I -m ciao.linux_supervisor"
 
 
 def _unquote(value: str) -> str:
@@ -69,7 +71,8 @@ def _quoted(value: str) -> str:
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%") + '"'
 
 
-def render_service(*, workspace: Path, user: str, home: Path, python: Path) -> str:
+def render_service(*, workspace: Path, user: str, home: Path, python: Path,
+                   supervised: bool = False) -> str:
     if user == "root" or not re.fullmatch(r"[a-z_][a-z0-9_-]*\$?", user):
         raise ValueError("Choose an unprivileged Linux service account")
     for path in (workspace, home, python):
@@ -104,6 +107,7 @@ def render_service(*, workspace: Path, user: str, home: Path, python: Path) -> s
         home_env=_quoted(f"HOME={home}"),
         path_env=_quoted(f"PATH={tool_path}"),
         python=_quoted(str(python)).replace("$", "$$"),
+        command=SUPERVISOR_COMMAND if supervised else "-m ciao.cli run",
         nofile=SERVER_NOFILE_TARGET,
     )
 
@@ -201,6 +205,31 @@ def _readable(value: object) -> str:
     return "nothing readable" if value is None else str(value)
 
 
+def _supervised_base(unit_path: Path, user: str, home: Path, python: Path) -> Path | None:
+    """Keep the trusted unit's base when reinstalling from it or its active child."""
+    if unit_workspace(unit_path) is None or _unit_user(unit_path) != user:
+        return None
+    base = installed_unit_python(unit_path)
+    if base is None or not base.is_absolute():
+        return None
+    command = _quoted(str(base)).replace("$", "$$")
+    try:
+        if f"ExecStart={command} {SUPERVISOR_COMMAND}" not in unit_path.read_text(encoding="utf-8").splitlines():
+            return None
+        if python == base:
+            return base
+        root = home / ".local/state/ciaobot/linux-updates"
+        if python.parent.parent.parent != root / "releases":
+            return None
+        active = json.loads((root / "active.json").read_bytes())
+        if isinstance(active, dict) and active.get("version") == python.parent.parent.name:
+            if python == root / "releases" / active["version"] / "bin/python":
+                return base
+    except (OSError, ValueError):
+        return None
+    return None
+
+
 def plan_install(*, workspace: Path, user: str, home: Path, python: Path,
                  replace: bool = False, start: bool = True,
                  unit_path: Path = UNIT_PATH) -> ServicePlan:
@@ -213,8 +242,15 @@ def plan_install(*, workspace: Path, user: str, home: Path, python: Path,
     ``User``. Taking such a unit over silently would strand an install people
     already have (#3131 D3).
     """
-    unit = render_service(workspace=workspace, user=user, home=home, python=python)
-    if _existing_unit(unit_path) and not replace:
+    existing = _existing_unit(unit_path)
+    supervised = os.environ.get("CIAO_LINUX_INSTALLER") == "1"
+    if existing and not supervised:
+        base = _supervised_base(unit_path, user, home, python)
+        if base is not None:
+            python = base
+            supervised = True
+    unit = render_service(workspace=workspace, user=user, home=home, python=python, supervised=supervised)
+    if existing and not replace:
         installed = installed_unit_python(unit_path)
         if installed != python:
             shown = str(installed) if installed else "an interpreter that cannot be read"

@@ -1310,11 +1310,7 @@ async def _run_server_locked(
     # the user sees "chat completed" notifications for chats created in the
     # wrong place. Hold every dispatcher until setup is done; the post-setup
     # restart (no longer in bootstrap mode) starts them.
-    if getattr(config, "bootstrap_mode", False):
-        logger.info(
-            "Bootstrap mode: holding schedule dispatch until setup completes."
-        )
-    else:
+    def start_dispatchers() -> None:
         # One ticker for every cadence. Interval entries resume on their own
         # within an interval of boot; they are excluded from the catch-up pass
         # because replaying intervals missed during downtime is worthless.
@@ -1394,6 +1390,19 @@ async def _run_server_locked(
                 logger.exception("Webhook dispatch resume failed")
 
         asyncio.create_task(_resume_webhook_dispatches())
+
+    trial = os.environ.pop("CIAO_LINUX_TRIAL", "")
+    activated: asyncio.Event | None = None
+    if getattr(config, "bootstrap_mode", False):
+        logger.info("Bootstrap mode: holding schedule dispatch until setup completes.")
+    elif trial and sys.platform == "linux" and os.environ.get("CIAO_LINUX_SUPERVISED") == "1":
+        from ciao.linux_updates import TrialGate
+
+        activated = asyncio.Event()
+        pcm.begin_restart_drain(trial)
+        app.add_middleware(TrialGate, activated=activated)
+    else:
+        start_dispatchers()
 
     # ── Memory backup ────────────────────────────────────────
     # Backs up the same repo the sync flow targets (the repo containing the
@@ -1614,6 +1623,12 @@ async def _run_server_locked(
 
     async def on_bound() -> None:
         await _mark_bound_when_serving(server, tracker)
+        if activated is not None:
+            from ciao.linux_updates import await_activation
+
+            await await_activation(trial, activated)
+            pcm.cancel_restart_drain(trial)
+            start_dispatchers()
         if not config.bootstrap_mode and config.pwa_auth_token and config.pwa_host == "0.0.0.0":
             from ciao.network_addresses import maintain_tailnet_https
 

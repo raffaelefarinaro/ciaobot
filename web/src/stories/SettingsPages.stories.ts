@@ -5,7 +5,7 @@ import SettingsView from '../components/SettingsView.vue'
 import { appearanceFixturePayload, seedAppearance } from './appearanceFixture'
 import { assertNoFixtureViolations, type FixtureRoute } from './fixtureBoundary'
 import { mountConnected, type ConnectedFixture } from './mountConnected'
-import { json, route, seedWorkspace, WORKSPACE } from './settingsAccessFixture'
+import { held, json, route, seedWorkspace, WORKSPACE } from './settingsAccessFixture'
 
 const meta = {
   id: 'settings-pages',
@@ -89,6 +89,21 @@ const generalRoutes = [
   read('/api/settings/appearance', appearance),
 ]
 export const Updates: Story = page('#updates', 'Updates', generalRoutes)
+export const UpdatesLoading: Story = page('#updates', 'Updates', [
+  route('GET', '/api/package/status', held),
+], 390)
+const linuxRelease = {
+  mode: 'uv_tool', current_version: '2.0.0', latest_version: '2.0.1', update_available: true,
+  linux_update: { automatic: false, phase: 'idle', version: '' },
+}
+export const LinuxUpdates: Story = page('#updates', 'Updates', [
+  read('/api/package/status', linuxRelease),
+  read('/api/package/changelog', { commits: [{ subject: 'Keep chat drafts across restarts.' }] }),
+  route('POST', '/api/package/linux-update', () => json({ error: 'Insufficient disk space.' }, 409)),
+])
+export const LinuxWaiting: Story = page('#updates', 'Updates', [
+  read('/api/package/status', { ...linuxRelease, linux_update: { automatic: true, phase: 'waiting', version: '2.0.1' } }),
+], 390)
 export const Language: Story = page('#interface-language', 'Appearance & language', generalRoutes)
 export const General: Story = page('#appearance', 'Appearance', generalRoutes)
 export const GeneralNarrow: Story = page('#appearance', 'Appearance', generalRoutes, 390)
@@ -100,11 +115,31 @@ export const Providers: Story = page('providers', 'Providers', [
   providers, workspaces, routines, hostTerminal,
   read(`/api/models?workspace=${WORKSPACE}`, { models: [], providers: [] }),
 ])
-export const Advanced: Story = page('advanced', 'Server', [
+const serverRoutes = [
   routines, assets, ...healthRoutes, ...generalRoutes,
+  read('/api/server/health', {
+    platform: 'linux', version: '2.3.1', cpu_percent: 12.5, uptime_seconds: 381600,
+    memory: { used: 2113929216, total: 4294967296 }, disk: { used: 19327352832, total: 85899345920 },
+    checks: [{ id: 'systemd', status: 'ok', label: 'System service', detail: 'Running' }],
+    events: [{ time: '2026-12-27T09:30:00Z', level: 'info', message: 'Server started' }], alerts: [],
+  }),
+  read('/api/server/alerts', { enabled: false, available: true, web_push: true, latest: null }),
+  read('/api/mac/management', { v: 1, host: 'other', available: false, reason: 'not_mac_host' }),
+  read('/api/local/server-recovery/status', {
+    supported: true, busy: false, busy_reason: '', restore_root: '/home/demo/Ciaobot Restore',
+    min_password_chars: 12, max_password_chars: 512, max_archive_bytes: 524288000,
+    backup_suffix: '.ciaobak', scope: {},
+  }),
   read('/api/local/status', { git_repo: true, branch: 'develop', dirty: true, restart_only: false }),
   read('/api/workspace-move', { workspace_root: '/storybook', operation: null }),
-])
+]
+export const Advanced: Story = page('advanced', 'Server', serverRoutes)
+export const ServerPhone: Story = page('advanced', 'Server', serverRoutes, 390)
+export const ServerLoading: Story = page('advanced', 'Server', [
+  route('GET', '/api/server/health', held), route('GET', '/api/server/alerts', held),
+  route('GET', '/api/local/server-recovery/status', held), route('GET', '/api/mac/management', held),
+  ...generalRoutes, routines, assets, ...healthRoutes,
+], 390)
 const workspaceRoutes = [
   ...healthRoutes, read('/api/local/backup', { state: 'not_configured', enabled: false }),
   workspaces, routines, read('/api/workspaces/archived', { archived: [] }),

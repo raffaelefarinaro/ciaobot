@@ -168,6 +168,14 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
   directory using its existing session. Redirects are refused. Saving, cancelling,
   changing routes, losing or replacing the sign-in cookie, or a transfer error
   clears the temporary copy. The app rechecks the session before opening Files.
+- **Settings → Server downloads.** The same isolated listener catches
+  `a[download]` links with same-origin `blob:` URLs on `/settings/advanced`,
+  currently the encrypted `ciaobot-backup*.ciaobak` and sanitized
+  `ciaobot-server-health-*.json` files. It requires the paired, signed-in
+  settings page, a safe basename, and a matching MIME type, then downloads to a
+  temporary directory and opens the Files save picker. Cancelling, navigating,
+  losing or replacing the session, or a failed download removes the temporary
+  copy. Keep the blob URL alive long enough for the native download to start.
 - **One sign-in, shared.** Each server has its own website data store. When the
   web view gets the `ciao_session` cookie, the app copies it into the App Group
   keychain, so widgets, the share extension and intents use the same session. No
@@ -178,6 +186,12 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
   prompt; a pending question opens the chat), and plays haptics for the chat on
   screen. iOS gives about 30 s after you leave; after that a background refresh
   (iOS decides when, roughly every 15+ min) catches up on chats needing you.
+- **Server health alerts.** When the engine enables alerts, a `server_health_alert`
+  event on `/ws/events` or an active incident from `GET /api/server/alerts` during
+  foreground catch-up or background refresh posts a native notification with the
+  engine's generic title and body. It respects the notification preference, is
+  deduplicated per server and event ID across launches, and tapping it selects
+  that notification's server and opens `/settings/advanced`.
 - **Notification settings.** `await window.ciaobotNative.notifications(action)`
   accepts `status`, `enable`, `disable` or `openSettings` from the paired main
   frame. Changes and opening Settings require the active, visible server, a

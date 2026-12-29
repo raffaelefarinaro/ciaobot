@@ -67,6 +67,24 @@ def _signed(client: TestClient, origin: str = BASE) -> dict[str, str]:
     return {"Cookie": cookie, "Origin": origin}
 
 
+def test_sign_in_status_only_checks_requested_provider(tmp_path, monkeypatch):
+    client, rec = _client(tmp_path, monkeypatch)
+    calls = []
+    def status(*, inventory):
+        calls.append(inventory)
+        return {"name": "opencode", "ok": True, "auth": "free", "state": "ready"}
+
+    monkeypatch.setattr("ciao.opencode_cli.opencode_login_status", status)
+    path = "/api/settings/providers/opencode/sign-in-status"
+    assert client.post(path).status_code == 401
+    response = client.post(path, headers=_signed(client))
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json()["auth"] == "free"
+    assert calls == [False]
+    assert rec.launches == []
+
+
 def test_unauthenticated_loopback_is_401(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     client, rec = _client(tmp_path, monkeypatch)
     assert client.post(PATH, headers={"Origin": BASE}).status_code == 401
@@ -192,3 +210,100 @@ def test_codex_connect_without_codex_is_409_not_installed(
     assert body["reason"] == "not_installed"
     assert "command" not in body
     assert rec.launches == []
+
+
+def test_remote_codex_uses_supported_device_authentication(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ciao.providers.acp import agents
+
+    client, rec = _client(tmp_path, monkeypatch, peer="100.64.0.7")
+    monkeypatch.setattr(agents, "codex_binary", lambda: "/opt/tools/codex")
+    response = client.post("/api/settings/providers/codex/connect", headers=_signed(client))
+    assert response.status_code == 202
+    assert response.json() == {
+        "ok": True,
+        "launched": "browser_terminal",
+        "mode": "device_auth",
+        "device_auth": True,
+        "command": "/opt/tools/codex login --device-auth",
+        "fallback_command": "cmd-for-codex-login",
+    }
+    assert rec.launches == []
+
+
+def test_remote_codex_without_codex_is_409_not_installed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ciao.providers.acp import agents
+
+    client, rec = _client(tmp_path, monkeypatch, peer="100.64.0.7")
+    monkeypatch.setattr(host_terminal, "action_command", _REAL_ACTION_COMMAND)
+    monkeypatch.setattr(agents, "codex_binary", lambda: None)
+    response = client.post("/api/settings/providers/codex/connect", headers=_signed(client))
+    assert response.status_code == 409
+    assert response.json()["reason"] == "not_installed"
+    assert "command" not in response.json()
+    assert rec.launches == []
+
+
+def test_headless_host_codex_falls_back_to_device_authentication(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ciao.providers.acp import agents
+
+    client, rec = _client(tmp_path, monkeypatch)
+    rec.error = host_terminal.TerminalUnavailable("unavailable_headless")
+    monkeypatch.setattr(agents, "codex_binary", lambda: "/opt/tools/codex")
+    response = client.post("/api/settings/providers/codex/connect", headers=_signed(client))
+    assert response.status_code == 409
+    body = response.json()
+    assert body["reason"] == "unavailable_headless"
+    assert body["command"] == "/opt/tools/codex login --device-auth"
+    assert body["device_auth"] is True and body["mode"] == "device_auth"
+    assert "login --device-auth" in body["error"]
+    assert rec.launches == []
+
+
+def test_host_terminal_launch_success_for_codex_does_not_require_device_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ciao.providers.acp import agents
+
+    client, rec = _client(tmp_path, monkeypatch)
+    monkeypatch.setattr(agents, "codex_binary", lambda: None)
+    response = client.post("/api/settings/providers/codex/connect", headers=_signed(client))
+    assert response.status_code == 202
+    assert response.json() == {"ok": True, "launched": "Terminal", "command": "cmd-for-codex-login"}
+
+
+def test_labeled_connection_offers_device_auth_and_repair_commands_only_when_supported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ciao.providers.acp import agents
+
+    monkeypatch.setattr(agents, "codex_binary", lambda: "/opt/tools/codex")
+    monkeypatch.setattr(host_terminal, "action_command", lambda action: f"run {action}")
+    codex = provider_registry.require("codex")
+    row = routes_api._labeled_connection(codex, {
+        "name": "codex", "ok": False, "auth": "logged_out", "state": "failed",
+        "command": "codex login", "terminal_action": "codex-install",
+    })
+    assert row["terminal_command"] == "run codex-install"
+    assert row["device_auth_command"] == "/opt/tools/codex login --device-auth"
+    missing = routes_api._labeled_connection(codex, {
+        "name": "codex", "ok": False, "auth": "not_installed", "state": "not_installed",
+        "command": "install", "terminal_action": "codex-install",
+    })
+    assert missing["terminal_command"] == "run codex-install"
+    assert "device_auth_command" not in missing
+    disabled = routes_api._labeled_connection(codex, {
+        "name": "codex", "ok": False, "auth": "disabled", "state": "disabled", "command": "",
+    })
+    assert "device_auth_command" not in disabled
+    claude = routes_api._labeled_connection(provider_registry.require("claude"), {
+        "name": "claude", "ok": False, "auth": "missing", "state": "failed",
+        "command": "claude auth login", "terminal_action": "claude-login",
+    })
+    assert "device_auth_command" not in claude
+    assert "terminal_command" not in claude
