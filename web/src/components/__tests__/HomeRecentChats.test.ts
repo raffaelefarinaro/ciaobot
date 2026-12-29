@@ -134,7 +134,93 @@ describe('HomeRecentChats lanes and tiers', () => {
     wrapper.unmount()
   })
 
-  it('limits only ordinary recents and includes expanded rows in arrow navigation', async () => {
+  async function mountBusyHome() {
+    const wrapper = await mountHome()
+    const store = useProjectStore()
+    const quiet = store.chats.find(c => c.chat_id === 'quiet')!
+    store.chats = Array.from({ length: 9 }, (_, i) => ({
+      ...quiet, chat_id: `chat-${i}`, title: `Chat ${i}`,
+      last_activity_at: timestamp(100 - i), last_read_at: timestamp(1),
+    }))
+    for (let i = 0; i < 4; i++) store.projectStreaming[`chat-${i}`] = true
+    await nextTick()
+    return { wrapper, store }
+  }
+
+  it('expands Working and Recent chats independently and resets both on workspace change', async () => {
+    const { wrapper, store } = await mountBusyHome()
+    const titles = (tier: string) => wrapper.findAll(`.home-tier--${tier} .home-chat-title`).map(row => row.text())
+    const working = wrapper.get('.home-tier--working button.recent-toggle')
+    const recent = wrapper.get('.home-tier--quiet button.recent-toggle')
+    expect(titles('working')).toEqual(['Chat 3', 'Chat 2', 'Chat 1'])
+    expect(titles('quiet')).toEqual(['Chat 8', 'Chat 7', 'Chat 6'])
+    expect(working.text()).toBe('Show all (4)')
+    expect(recent.text()).toBe('Show all (5)')
+    expect(wrapper.get('.home-lane-status-text').text()).toContain('4 agents still working')
+    expect(wrapper.findAll('.home-list-search')).toHaveLength(1)
+    expect(wrapper.get('.home-tier--working .recent-toggle + .home-list-search').attributes('aria-label')).toBe('Search')
+
+    await working.trigger('click')
+    expect(working.attributes('aria-expanded')).toBe('true')
+    expect(working.text()).toBe('Show less')
+    expect(titles('working')).toHaveLength(4)
+    expect(titles('quiet')).toHaveLength(3)
+    store.projectStreaming['chat-8'] = true
+    await nextTick()
+    expect(titles('working')).toHaveLength(5)
+    expect(recent.text()).toBe('Show all (4)')
+    await recent.trigger('click')
+    await working.trigger('click')
+    expect(working.text()).toBe('Show all (5)')
+    expect(titles('working')).toEqual(['Chat 8', 'Chat 3', 'Chat 2'])
+    expect(titles('quiet')).toHaveLength(4)
+    await working.trigger('click')
+    store.activeWorkspace = 'work'
+    await nextTick()
+    store.activeWorkspace = 'personal'
+    await nextTick()
+    expect(wrapper.findAll('.recent-toggle[aria-expanded="false"]')).toHaveLength(2)
+    expect(wrapper.findAll('.chat-line')).toHaveLength(6)
+    wrapper.unmount()
+  })
+
+  it('roams only visible Working rows and moves Search when Working empties', async () => {
+    const { wrapper, store } = await mountBusyHome()
+    const third = wrapper.findAll<HTMLButtonElement>('.home-chat-item--working')[2].element
+    third.focus()
+    wrapper.vm.onArrow('ArrowDown')
+    expect(document.activeElement).toBe(wrapper.get('.home-chat-item--quiet').element)
+    await wrapper.get('.home-tier--working .recent-toggle').trigger('click')
+    third.focus()
+    wrapper.vm.onArrow('ArrowDown')
+    expect(document.activeElement).toBe(wrapper.findAll('.home-chat-item--working')[3].element)
+    store.projectStreaming['chat-0'] = false
+    await nextTick()
+    expect(wrapper.find('.home-tier--working .recent-toggle').exists()).toBe(false)
+    store.projectStreaming = {}
+    await nextTick()
+    expect(wrapper.find('.home-tier--working').exists()).toBe(false)
+    expect(wrapper.get('.home-tier--quiet .recent-toggle + .home-list-search').text()).toBe('Search')
+    wrapper.unmount()
+  })
+
+  it('leaves Needs you and Unread uncapped and hides the Recent toggle at three eligible chats', async () => {
+    const { wrapper, store } = await mountBusyHome()
+    await wrapper.setProps({ pinned: ['chat-4', 'chat-5'] })
+    expect(wrapper.find('.home-tier--quiet .recent-toggle').exists()).toBe(false)
+    expect(wrapper.findAll('.home-chat-item--quiet')).toHaveLength(3)
+    for (let i = 0; i < 4; i++) {
+      store.chats[i].pending_question = JSON.stringify({ questions: [{ question: 'Proceed?' }] })
+      store.unread[`chat-${i + 4}`] = 1
+    }
+    await nextTick()
+    expect(wrapper.findAll('.home-chat-item--needsYou')).toHaveLength(4)
+    expect(wrapper.findAll('.home-chat-item--unread')).toHaveLength(4)
+    expect(wrapper.find('.recent-toggle').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('includes expanded Recent chats in arrow navigation', async () => {
     const wrapper = await mountHome()
     const store = useProjectStore()
     const quiet = store.chats.find(c => c.chat_id === 'quiet')!
