@@ -1632,9 +1632,19 @@ export const useProjectStore = defineStore('projects', () => {
     toasts.value.push(t)
     // Notifications auto-dismiss; error toasts persist until dismissed or acted on.
     if (t.variant !== 'error') {
-      scheduleTimer(() => dismissToast(t.id), t.undo?.duration ?? 5000)
+      const duration = t.undo?.duration ?? 5000
+      toastDeadlines.set(t.id, Date.now() + duration)
+      scheduleTimer(() => dismissToast(t.id), duration)
     }
     return t
+  }
+
+  // iOS pauses page timers in the background, so a toast can outlive its
+  // window by the whole pause. Settle overdue ones as soon as the page returns.
+  const toastDeadlines = new Map<number, number>()
+  function dismissOverdueToasts(): void {
+    const now = Date.now()
+    for (const [id, deadline] of [...toastDeadlines]) if (deadline <= now) dismissToast(id)
   }
 
   // Native and browser handoffs carry the same engine occurrence ID.
@@ -1690,6 +1700,7 @@ export const useProjectStore = defineStore('projects', () => {
   }
 
   function dismissToast(id: number) {
+    toastDeadlines.delete(id)
     const idx = toasts.value.findIndex(t => t.id === id)
     if (idx >= 0) toasts.value.splice(idx, 1)[0].undo?.finish()
   }
@@ -5328,6 +5339,7 @@ export const useProjectStore = defineStore('projects', () => {
     listen(document, 'visibilitychange', () => {
       documentVisible.value = document.visibilityState === 'visible'
       if (document.visibilityState === 'visible') {
+        dismissOverdueToasts()
         // iOS Safari / WKWebView suspends JS and sockets when the PWA
         // is backgrounded (screen lock, home button). On resume the
         // WebSockets can be silently dead — `readyState` may still
@@ -5354,6 +5366,7 @@ export const useProjectStore = defineStore('projects', () => {
     // case, so force-refresh here too.
     listen(window, 'pageshow', ((ev: Event) => {
       if ((ev as PageTransitionEvent).persisted || document.visibilityState === 'visible') {
+        dismissOverdueToasts()
         resumeActiveChat()
         checkPendingTarget()
       }

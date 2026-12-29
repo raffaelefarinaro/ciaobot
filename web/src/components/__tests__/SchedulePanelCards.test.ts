@@ -915,7 +915,7 @@ describe('SchedulePanel property cards', () => {
     expect(wrapper.find('.automation-row').exists()).toBe(false)
     const projects = useProjectStore()
     const toast = projects.toasts[0]
-    expect(toast.undo?.duration).toBe(8000)
+    expect(toast.undo?.duration).toBe(5000)
     toast.onAction?.()
     projects.dismissToast(toast.id)
     await flushPromises()

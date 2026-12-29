@@ -79,7 +79,7 @@ async function confirm(answer: boolean) {
 async function settle(undo: boolean) {
   const store = useProjectStore()
   const toast = store.toasts.find(t => t.undo)!
-  expect(toast.undo?.duration).toBe(8000)
+  expect(toast.undo?.duration).toBe(5000)
   if (undo) toast.onAction!()
   store.dismissToast(toast.id)
   await flushPromises()

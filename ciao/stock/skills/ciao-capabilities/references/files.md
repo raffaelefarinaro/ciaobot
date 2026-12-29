@@ -2,7 +2,7 @@
 
 **Open a saved artifact** from Home, Artifacts or search to preview it. Choose **Open chat** or **Start chat** to discuss it. In Artifacts, swipe right to pin or unpin it on Home, or left to archive it. The **…** menu offers the same actions.
 
-**Archive** gives you eight seconds to undo. Once it takes effect, the Home pin is removed, update chats are archived and linked schedules pause. The original source conversation stays available. Restore from **Archived** to bring the artifact back unpinned. To restart previously active schedules, choose **Resume schedules** when restoring from its details.
+**Archive** gives you five seconds to undo. Once it takes effect, the Home pin is removed, update chats are archived and linked schedules pause. The original source conversation stays available. Restore from **Archived** to bring the artifact back unpinned. To restart previously active schedules, choose **Resume schedules** when restoring from its details.
 
 **Saved HTML artifacts** can be updated across chats in the same workspace. For requests to build or revise an interactive page, use `html-artifact`. Ask to save a dashboard, change its layout, or refresh its data on a schedule. A data-only refresh keeps the layout. Publishing checks the revision to avoid overwriting a newer edit. Archive or delete an artifact in the app.
 

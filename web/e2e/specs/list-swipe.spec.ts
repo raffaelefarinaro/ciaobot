@@ -97,7 +97,7 @@ test('automation swipes pause and delete; Undo resumes and restores the routine'
   ])
 })
 
-test('artifact swipe offers Undo for eight seconds before archiving', async ({ page }, info) => {
+test('artifact swipe offers Undo for five seconds before archiving', async ({ page }, info) => {
   await isolate(page, `swipe-artifact-${info.testId}`)
   const item = { id: 'orders', title: 'Weekly orders', saved: false, archived: false,
     updated_at: new Date().toISOString(), revision: 'v1', schedules: [], files: [] }
@@ -116,11 +116,11 @@ test('artifact swipe offers Undo for eight seconds before archiving', async ({ p
   await expect(row).toHaveCount(0)
   await undoSwipe(page)
   await expect(row).toBeVisible()
-  await page.clock.fastForward(8_000)
+  await page.clock.fastForward(5_000)
   expect(patches).toEqual([])
   await swipe(row, 'left', 'Archive')
   await expect(undo(page)).toBeVisible()
-  await page.clock.fastForward(6_000)
+  await page.clock.fastForward(3_000)
   await expect(undo(page)).toBeVisible()
   expect(patches).toEqual([])
   await page.clock.fastForward(2_000)
