@@ -1028,6 +1028,16 @@ describe('delegated task chats on Home', () => {
     wrapper.unmount()
   })
 
+  it('keeps a finished turn without a report out of needs you', async () => {
+    const wrapper = await mountWithTask({
+      attempt_state: 'needs_you', attempt_unreported: true,
+      attempt_detail: 'the turn ended without a report from the agent',
+    })
+    expect(wrapper.find('.home-tier--needsYou').text()).not.toContain('A quiet chat')
+    expect(rowFor(wrapper, 'A quiet chat').get('.home-chat-status').text()).toBe('no new activity')
+    wrapper.unmount()
+  })
+
   it('lets a live card speak for a running turn filed under needs you', async () => {
     const wrapper = await mountWithTask({ chat_id: 'needs', attempt_state: 'running' })
     const row = wrapper.get('.home-tier--needsYou').findAll('.home-chat-item')

@@ -3050,9 +3050,10 @@ describe('TaskBoardView', () => {
   it('calls a turn that ended without a report unfinished, and says why', async () => {
     const wrapper = await mountWithBody([liveTask({
       attempt_state: 'needs_you', attempt_detail: 'the turn ended without a report from the agent',
+      attempt_unreported: true,
     })])
     const shown = card(wrapper, 'Wire the store')
-    expect(shown.get('.task-agent-band').text()).toContain('Needs you')
+    expect(shown.get('.task-agent-band').text()).toContain('Unfinished')
     expect(shown.get('.task-agent-note').text()).toContain('without a report')
     wrapper.unmount()
   })

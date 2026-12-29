@@ -112,11 +112,14 @@ export const useTaskSignalsStore = defineStore('taskSignals', () => {
   }
 
   /**
-   * The agent stopped and asked for the user — it reported needs input or
-   * blocked, or ended without a report. The reply goes in the chat.
+   * The agent stopped and asked for the user: it reported needs input or
+   * blocked, or a question or approval is open. The reply goes in the chat.
+   * A turn that only ended without a report asked for nothing, so its chat
+   * reads like any other chat with a finished reply.
    */
   function isWaitingOnUser(task: Task): boolean {
     return task.status !== 'done' && task.attempt_state === 'needs_you' && !!task.live_attempt_id
+      && !task.attempt_unreported
   }
 
   /**

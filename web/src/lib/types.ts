@@ -1430,6 +1430,8 @@ export interface Task {
   attempt_summary: string
   /** The engine's note on how the current attempt ended, when it says one. */
   attempt_detail: string
+  /** The turn ended normally with no report: unfinished, but not a request to the user. */
+  attempt_unreported?: boolean
   /**
    * When the latest completion was recorded (`completed_at`), or `null` for a task
    * never completed. Done-today reads this, never `updated_at`: an edit to a done

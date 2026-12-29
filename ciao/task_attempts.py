@@ -121,6 +121,9 @@ of what this module branches on rather than this set alone.
 SETTLED_STATES = frozenset(ATTEMPT_STATES) - LIVE_STATES
 """States that are history. A new attempt may be started against the task."""
 
+UNREPORTED_DETAIL = "the turn ended without a report from the agent"
+"""The engine's note on a turn that ended normally with no agent report."""
+
 RESUMABLE_STATES = frozenset({"failed", "interrupted", "stopped"})
 """Settled states a ``resume`` may continue in the same chat.
 

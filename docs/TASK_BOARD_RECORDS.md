@@ -101,7 +101,10 @@ the attempt (`outcome`, `summary`) and decides how a cleanly ended turn settles:
 `done` is `ready_for_review` (the card's chat button reads *Review in chat*, the
 editor and the chat's rail read *Agent says done*, and the user still approves it), `blocked` and `needs_input` are `needs_you`, and a turn with no
 report is `needs_you` with the note "the turn ended without a report from the
-agent" (*Unfinished*). A new turn clears the outcome and keeps the summary.
+agent" (*Unfinished*). That last case carries `attempt_unreported: true`: nobody
+asked the user for anything, so Home does not list the chat under Needs you. A
+follow-up turn keeps the last report; resuming a stopped, failed or interrupted
+attempt clears the outcome and keeps the summary.
 
 The task's own body carries the durable record: one item per attempt inside
 `<!-- ciao:task-log -->` … `<!-- /ciao:task-log -->` at the end, written when an

@@ -160,6 +160,16 @@ final class ChatWidgetTests: XCTestCase {
         XCTAssertEqual(content.attention, 1)
     }
 
+    func testATurnThatEndedWithoutAReportHasNoTaskMark() throws {
+        for (unreported, mark) in [(true, nil), (false, TaskGlance.Card.Mark.needsYou), (nil, .needsYou)] as [(Bool?, TaskGlance.Card.Mark?)] {
+            var row: [String: Any] = ["id": String(repeating: "a", count: 32), "title": "Delegated", "status": "in_progress", "attempt_state": "needs_you"]
+            row["attempt_unreported"] = unreported
+            let raw: [String: Any] = ["workspace": "personal", "tasks": [row]]
+            let board = try JSONDecoder().decode(TaskGlance.Board.self, from: JSONSerialization.data(withJSONObject: raw))
+            XCTAssertEqual(TaskGlance(board: board, projects: [:]).cards.first?.mark, mark)
+        }
+    }
+
     func testWidgetWordsAreHomeWords() {
         XCTAssertEqual(ChatGlanceStatus.allCases.map(\.heading), ["needs you", "unread", "working", "earlier"])
         XCTAssertEqual(ChatGlanceStatus.allCases.map(\.phrase), ["waiting for you", "new reply", "agent is working", "no new activity"])
