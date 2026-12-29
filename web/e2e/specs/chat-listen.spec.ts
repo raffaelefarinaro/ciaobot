@@ -15,7 +15,9 @@ test('archived messages keep playback controls in the read-only footer', async (
     { role: 'assistant', content: 'Some archived notes.', turn_index: 0 },
   ]) }))
   await boot(page, '/chat/alpha-chat-3', '.archived-notice')
-  await page.getByRole('button', { name: 'Listen to message' }).click()
+  await page.locator('.archived-notice').hover()
+  await page.getByRole('button', { name: 'Listen to message' }).press('Enter')
+  await expect(page.locator('.message-actions .voice-playing')).toHaveCSS('opacity', '1')
   const controls = page.locator('.archived-notice .listen-controls')
   await controls.getByRole('button', { name: 'Pause' }).click()
   await expect(controls.getByRole('button', { name: 'Play' })).toBeVisible()
@@ -219,8 +221,14 @@ for (const phone of [true, false]) {
       const before = await body.boundingBox()
       const listen = row.getByRole('button', { name: 'Listen to message' })
       if (phone) await listen.tap()
-      else await listen.press('Enter')
-      await expect(row.getByRole('button', { name: 'Stop reading' })).toBeVisible()
+      else {
+        await body.hover()
+        await listen.click()
+      }
+      const inlineStop = row.getByRole('button', { name: 'Stop reading' })
+      await expect(inlineStop).toBeVisible()
+      if (!phone) await page.locator('.composer-surface').hover()
+      await expect(inlineStop).toHaveCSS('opacity', phone ? '1' : '0')
       expect(await page.evaluate(() => [...CSS.highlights.get('ciao-listen')!][0].toString()))
         .toBe('Start at the main station. Follow the river into the old town. Cross the bridge and walk down to the lake.')
       expect(await body.boundingBox()).toMatchObject({ width: before!.width, height: before!.height })
@@ -241,6 +249,7 @@ for (const phone of [true, false]) {
       if (!phone) {
         const target = body.locator('strong')
         await target.hover()
+        await expect(inlineStop).toHaveCSS('opacity', '1')
         await expect.poll(() => page.evaluate(() => CSS.highlights.has('ciao-listen-preview'))).toBe(true)
         await row.screenshot({ path: test.info().outputPath('reading-preview.png') })
         await target.click()
