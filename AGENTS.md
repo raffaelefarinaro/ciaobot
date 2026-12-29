@@ -66,7 +66,10 @@
   entry in `tests/test_pwa_api_docs.py`.
 - Document new `CIAO_*` variables in [INTEGRATIONS.md](INTEGRATIONS.md); see
   `tests/test_env_vars_documented.py` for internal/test-only exceptions.
-  Index new `ciao/*.py` and `ciao/web/*.py` modules in [App repo layout](docs/ARCHITECTURE.md#app-repo-layout).
+- Update `ciao/stock/skills/ciao-capabilities/` in the same PR as a user-facing
+  addition, rename, behavior change or removal. Check the reference, index and
+  question triggers. If existing help still applies, cite it in the PR.
+- Index new `ciao/*.py` and `ciao/web/*.py` modules in [App repo layout](docs/ARCHITECTURE.md#app-repo-layout).
 - Installer, migration, service, provider lifecycle, auth or release changes:
   follow the [PR security review and platform checks](docs/DEVELOPMENT.md#pr-security-review-and-platform-checks).
 - Feature and fix PRs target `develop`. Only the admin cuts releases from it

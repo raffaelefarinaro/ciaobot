@@ -1,6 +1,8 @@
 import { t } from '../i18n'
 import { onScopeDispose, ref, watch } from 'vue'
+import { getActivePinia } from 'pinia'
 import { api } from '../lib/api'
+import { useHomeQueueStore } from '../stores/homeQueue'
 
 export interface QueueQuestion {
   id: string
@@ -17,6 +19,7 @@ export interface QueueQuestion {
 type QueueQuestionPage = { workspace: string; questions?: QueueQuestion[]; next_questions_after?: string | null }
 
 export function useMemoryQueueQuestions(workspace: () => string, requested: () => string | undefined = () => undefined) {
+  const home = getActivePinia() ? useHomeQueueStore() : undefined
   const questions = ref<QueueQuestion[]>([])
   const error = ref('')
   const linkError = ref('')
@@ -38,7 +41,9 @@ export function useMemoryQueueQuestions(workspace: () => string, requested: () =
     loading.value = true
     try {
       const cursor = after ? `&questions_after=${encodeURIComponent(after)}` : ''
-      const page = await api.get<QueueQuestionPage>(url(name) + cursor)
+      const page = await (home && !after
+        ? home.firstPage<QueueQuestionPage>(url(name))
+        : api.get<QueueQuestionPage>(url(name) + cursor))
       if (request !== read) return
       if (page.workspace !== name) throw new Error(t('Could not confirm these questions belong to the current workspace.'))
       const rows = new Map((after ? questions.value : []).map(row => [row.id, row]))
@@ -97,6 +102,7 @@ export function useMemoryQueueQuestions(workspace: () => string, requested: () =
       action: 'answer_question', question_id: question.id, revision: question.revision,
       choice: response.choiceId, comment: response.comment,
     })
+    if (workspace() === name) void home?.refresh(name, { force: true })
     if (current !== scope) return
     if (saved.id !== question.id || saved.status !== 'answered' || !saved.answer) {
       throw new Error(t('Ciaobot could not verify the saved answer. Refresh the Queue before trying again.'))

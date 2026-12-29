@@ -1858,7 +1858,8 @@ The list envelope is `{"artifacts":[…]}`. Each item includes its folder,
 relative files, current revision, change summary, discussion ID and linked
 schedules. PATCH `title`, `saved` or `project_id` (empty unlinks); pause
 active schedules before relinking. PATCH `{"archived":true}` separately
-to archive the artifact and its discussions. PATCH `{"archived":false}`
+to archive the artifact and its update discussions, clear its Home pin and
+pause linked schedules. PATCH `{"archived":false}`
 to restore, adding `resume_schedules:true` to opt into resumption. Permanent
 DELETE requires an archived artifact with no linked schedules and
 `confirm=<artifact_id>` in the query. Archive is the normal removal flow.

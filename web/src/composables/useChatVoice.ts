@@ -14,6 +14,7 @@ export type MacVoiceControls = Pick<ReturnType<typeof useChatVoice>, 'manual' | 
 type Phase = 'listening' | 'dictating' | 'thinking' | 'speaking' | 'paused' | 'error'
 export type VoiceState = {
   dictationOnly?: boolean
+  archived?: boolean
   active: boolean
   blocked: boolean
   hasDraft: boolean
@@ -26,6 +27,7 @@ export type VoiceState = {
   reply?: { key: string; text: string }
   /** The rendered answer, to mark the phrase being read. */
   replyBody?: (key: string) => Element | null | undefined
+  revealReading?: (range: Range) => void
 }
 type NativeVoice = { postMessage: (message: Record<string, unknown>) => void }
 type VoiceEvent = { id: string; type: string; text?: string; mic?: number | string; output?: number | string; reason?: string }
@@ -248,7 +250,9 @@ export function useChatVoice(
     voice.marking = !!markers?.visible
   }
   // New history can rebuild the answer while it is read.
-  watch(() => state.reply, () => { if (highlight) voice.marking = highlight.refresh() }, { flush: 'post' })
+  watch([() => state.reply, () => state.loading], () => {
+    if (highlight) voice.marking = highlight.refresh()
+  }, { flush: 'post' })
   function showPhrase(index: number) {
     if (markers) voice.marking = markers.show(index)
   }
@@ -553,7 +557,7 @@ export function useChatVoice(
       chunks = tracker.chunks
       // A new speak ID replaces the native queue and retires late markers.
       nextChunk()
-    })
+    }, () => state.replyBody?.(id))
   }
   function narrate(stable = false) {
     clearTimeout(sentenceTimer)
@@ -848,6 +852,13 @@ export function useChatVoice(
     const macRequest = standaloneMac() && state.active && !state.blocked
     if (!active() && !backgroundFinal && !macRequest) return
     if (macRequest) {
+      if (type === 'revealReading' && voice.playing) {
+        const tracker = highlight, reveal = state.revealReading
+        requestAnimationFrame(() => {
+          if (tracker === highlight && reveal) tracker?.reveal(reveal)
+        })
+        return
+      }
       if (type === 'paused' || type === 'resumed') {
         if (inline) {
           voice.dictationPaused = type === 'paused'
@@ -1274,6 +1285,13 @@ export function useChatVoice(
     if (!sessions.has(key) && takeArmedVoice(key)) sessions.set(key, newSession())
     return sessions.get(key)
   }
+  // Archive can unmount the panel before post-render watchers run. Unlike
+  // navigation, it must not leave a resumable conversation behind.
+  watch(() => state.archived, archived => {
+    if (!archived) return
+    sessions.delete(key)
+    leave()
+  }, { flush: 'sync' })
   // Pane deactivation must still trigger cleanup while the document is hidden.
   watch([() => state.active, visible, () => state.blocked, () => state.loading, () => state.hasDraft, () => state.streaming, () => state.queued, latest, armedVoice], () => {
     if (standaloneMac() && state.active && !state.blocked) return

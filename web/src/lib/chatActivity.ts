@@ -124,19 +124,19 @@ export function collectTraceOutputs(
         : { file_path: key, artifactId: id, title: step.content, action: step.action })
       continue
     }
-    // A preview alone isn't a write. Older turns may have only the surfaced
-    // entry page; the workspace index confirms which artifacts this chat made.
+    // Explicit handoffs can be any workspace file. Artifact ownership still
+    // comes from the index, and an ordinary preview isn't a handoff.
     if (step.action === 'surfaced') {
       const item = id && artifacts?.get(id)
       if (item) outputs.push(artifactOutput(item, 'surfaced'))
+      else if (!id && (step.tool === 'file_surface' || step.tool === 'mcp__ciaobot__file_surface')) {
+        outputs.push({ file_path: filePath, action: 'surfaced' })
+      }
       continue
     }
-    // Cards are workspace-relative or absolute. In Code mode keep checkout
-    // edits in Activity, including docs and images inside the worktree.
-    if (roots.length) {
-      if (inCheckout(key, roots)) continue
-      if (!isDeliverablePath(key) && !isImageFilePath(key) && step.action !== 'generated') continue
-    }
+    // A missing checkout path must never turn every tool write into an output.
+    if (isRepoOutput(key, roots)) continue
+    if (!isDeliverablePath(key) && !isImageFilePath(key) && step.action !== 'generated') continue
     const item = id && artifacts?.get(id)
     if (item) {
       outputs.push(artifactOutput(item, step.action))
@@ -152,8 +152,7 @@ export function collectTraceOutputs(
   outputs.reverse()
   for (const path of links) {
     const key = normalizeOutputPath(path)
-    if (!isDeliverablePath(key) || isScratchPath(key) || inCheckout(key, roots)) continue
-    if (roots.length && /\.(?:md|markdown)$/i.test(key) && !/^(?:Workspace|memory-vault)\//.test(key)) continue
+    if (!isDeliverablePath(key) || isScratchPath(key) || isRepoOutput(key, roots)) continue
     const id = managedArtifactId(key)
     if (id) {
       const item = artifacts?.get(id)
@@ -163,6 +162,14 @@ export function collectTraceOutputs(
     }
   }
   return uniqueOutputs(outputs, true)
+}
+
+function isRepoOutput(path: string, roots: string[]): boolean {
+  if (!roots.length) return false
+  if (inCheckout(path, roots)) return true
+  // Relative repository docs can arrive without the checkout prefix.
+  return !path.startsWith('/') && /\.(?:md|markdown)$/i.test(path)
+    && !/(?:^|\/)(?:Workspace|memory-vault)\//.test(path)
 }
 
 /** Across turns a later edit supersedes an earlier creation. */

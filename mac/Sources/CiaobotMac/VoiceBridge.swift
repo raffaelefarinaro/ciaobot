@@ -278,6 +278,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler, VoiceSessionOwner {
             showSource: { [weak self, weak window] in
                 guard let self, self.backgroundID == id, let window else { return }
                 NSApp.unhide(nil)
+                defer { self.voice?.revealReading() }
                 if let quick = self.coordinator?.quickPanel { quick.showSource(); return }
                 NSApp.activate(ignoringOtherApps: true)
                 if window.isMiniaturized { window.deminiaturize(nil) }

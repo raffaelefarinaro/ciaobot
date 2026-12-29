@@ -3,6 +3,8 @@ import { computed, defineAsyncComponent, h, nextTick, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { t } from '@/i18n'
 import { useArtifactIndex } from '../composables/useArtifactIndex'
+import { useArtifactActions } from '../composables/useArtifactActions'
+import { offerUndo } from '../lib/listUndo'
 import { useHomePinOrderStore } from '../stores/homePinOrder'
 import { artifactRefreshFailed, type Artifact } from '../lib/artifacts'
 import { apiErrorMessage } from '../lib/errorMessage'
@@ -35,7 +37,8 @@ const props = defineProps<{ workspace: string }>()
 const emit = defineEmits<{ pins: [ids: string[]] }>()
 const projects = useProjectStore()
 const tasks = useTaskSignalsStore()
-const { items, loading, loadError, load, busy, toggle } = useArtifactIndex(props, 'home')
+const { items, loading, loadError, load, busy, pending } = useArtifactIndex(props, 'home')
+const artifactActions = useArtifactActions(props.workspace)
 const pinOrder = useHomePinOrderStore()
 const { order, keys } = storeToRefs(pinOrder)
 const { setPinned } = pinOrder
@@ -55,7 +58,7 @@ const tasksLoading = computed(() => !taskError.value && tasks.loadedWorkspace !=
 const choices = computed(() => {
   const rows: HomePin[] = []
   for (const a of items.value ?? []) {
-    if (a.archived || (!a.saved && !picking.value)) continue
+    if (a.archived || (!a.saved && (!picking.value || pending.has(a.id)))) continue
     rows.push({ key: `artifact:${a.id}`, artifact: a, kind: 'Artifact', title: a.title,
       detail: a.summary, path: `/artifacts/${a.id}`,
       meta: a.schedules?.some(s => artifactRefreshFailed(s.status)) ? t('Last update failed')
@@ -117,15 +120,31 @@ async function change(row: HomePin, index = -1) {
   if ((row.artifact && busy.value) || projects.activeWorkspace !== props.workspace) return
   const session = picking.value
   const removing = pinned(row)
+  const { workspace } = props
+  const { key } = row
+  const position = [...keys.value].indexOf(key)
+  function undoHomeOrder() {
+    if (projects.activeWorkspace !== workspace) return
+    // Restore only this key, preserving unrelated pins and moves since the action.
+    const next = [...keys.value].filter(k => k !== key)
+    if (position >= 0) next.splice(position, 0, key)
+    order.value = next
+  }
   const trigger = strip.value?.querySelectorAll<HTMLButtonElement>('.dots')[index]
   trigger?.focus({ preventScroll: true })
   actionError.value = ''
   try {
-    if (row.artifact && !await toggle(row.artifact)) return
+    if (row.artifact && !await artifactActions.pin(row.artifact, undoHomeOrder)) return
     if (projects.activeWorkspace !== props.workspace || !add.value?.isConnected) return
     // Keep references to temporarily unavailable rows. Artifact membership
     // always comes from the server; only its position is local.
     setPinned(row.key, !removing, pins.value.map(p => p.key))
+    if (!row.artifact) offerUndo({
+      key: `home:${workspace}:${key}`,
+      title: removing ? t('Unpinned from Home') : t('Pinned to Home'),
+      body: row.title,
+      undo: undoHomeOrder,
+    })
     if (session !== picking.value) return
     if (session) dismiss()
     else if (trigger) {
@@ -179,7 +198,7 @@ function move(key: string, to: number) {
           <strong>{{ row.title }}</strong>
           <time>{{ row.meta }}</time>
         </RouterLink>
-        <HomePinMenu :row="row" :index="i" :count="pins.length" :busy="!!busy || loading"
+        <HomePinMenu :row="row" :index="i" :count="pins.length" :busy="!!busy || loading || (!!row.artifact && artifactActions.locked(row.artifact.id))"
           @move="move(row.key, $event)" @remove="change(row, i)" />
       </article>
     </div>

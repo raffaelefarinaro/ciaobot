@@ -1,4 +1,4 @@
-import { ref, watch } from 'vue'
+import { computed, reactive, ref, shallowRef, watch } from 'vue'
 import { defineStore } from 'pinia'
 import { useEventListener } from '@vueuse/core'
 import { api } from '../lib/api'
@@ -10,6 +10,15 @@ const HOME_FRESH_MS = 60_000
 
 function createIndex(workspace: string) {
   const items = ref<Artifact[] | null>(null)
+  // Keep the server snapshot intact across refreshes. Undo or failure only
+  // removes this overlay, exposing the latest snapshot on every surface.
+  const pending = reactive(new Map<string, 'archive' | 'restore'>())
+  function display(item: Artifact) {
+    return pending.get(item.id) === 'restore' ? { ...item, archived: false } : item
+  }
+  const writing = reactive(new Set<string>())
+  const changed = shallowRef<Artifact>()
+  const versions = new Map<string, number>()
   const loading = ref(false)
   const loadError = ref('')
   const busy = ref('')
@@ -37,6 +46,8 @@ function createIndex(workspace: string) {
   // A detail edit can finish while a previous Home read is still in flight.
   function update(id: string, item?: Artifact) {
     revision++
+    versions.set(id, revision)
+    changed.value = item
     loadedAt = -Infinity
     if (!items.value) return
     if (!item) items.value = items.value.filter(a => a.id !== id)
@@ -53,7 +64,7 @@ function createIndex(workspace: string) {
   async function write(request: Promise<Artifact>) {
     const start = revision
     const result = await request
-    if (start === revision) update(result.id, result)
+    if (start >= (versions.get(result.id) ?? 0)) update(result.id, result)
     else {
       revision++
       loadedAt = -Infinity
@@ -63,7 +74,7 @@ function createIndex(workspace: string) {
     return result
   }
   async function toggle(item: Artifact) {
-    if (busy.value || loading.value) return false
+    if (busy.value || loading.value || pending.has(item.id) || writing.has(item.id)) return false
     busy.value = item.id
     try {
       await write(api.patch<Artifact>(artifactUrl(workspace, item.id), { saved: !item.saved }))
@@ -76,7 +87,11 @@ function createIndex(workspace: string) {
       }
     }
   }
-  return { items, loading, loadError, busy, load, toggle, update, write }
+  const visible = computed(() => pending.size
+    ? items.value?.filter(a => pending.get(a.id) !== 'archive').map(display) ?? null
+    : items.value)
+  return { items: visible, loading, loadError, busy, load, toggle, update, write,
+    pending, display, writing, changed, versions }
 }
 
 export const useArtifactIndexes = defineStore('artifactIndexes', () => {

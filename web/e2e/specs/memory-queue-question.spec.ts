@@ -25,7 +25,9 @@ for (const viewport of [{ width: 1440, height: 960 }, { width: 390, height: 844 
     }
     await page.route('**/api/memory/managed-queue?*', route => {
       const request = route.request()
-      if (request.method() === 'GET') return route.fulfill({ json: { workspace: 'alpha', questions: [question] } })
+      if (request.method() === 'GET') return route.fulfill({ json: {
+        workspace: 'alpha', questions: [question], next_questions_after: null, proposals: [], captures: [], next_after: null,
+      } })
       sent.push(request.postDataJSON())
       return route.fulfill({ json: {
         ...question, revision: 2, status: 'answered', answer: { choice: 'keep', comment: 'It explains the old format.' },
@@ -33,7 +35,8 @@ for (const viewport of [{ width: 1440, height: 960 }, { width: 390, height: 844 
     })
 
     await boot(page, `/memory/queue?question=${questionId}`, '#mu-detail-title')
-    const card = page.getByRole('region', { name: text }).last()
+    const card = page.locator('article .mq-detail').getByRole('region', { name: text })
+    await expect(page.locator('[data-queue-count]')).toHaveText('2')
     await expect(card.getByRole('heading', { name: text })).toBeVisible()
     await expect(card.getByRole('button', { name: 'SDK prep notes' })).toBeVisible()
     await expect(page.getByRole('button', { name: /^Approve/ })).toHaveCount(0)

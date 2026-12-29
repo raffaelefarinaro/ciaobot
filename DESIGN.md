@@ -117,11 +117,13 @@ components:
 
 # Ciaobot Design System
 
-Memory → Queue is the canonical review destination. It has Unsure, Proposals and
-Captured activity sections. Unsure and Proposals stay mounted to retain undo;
-only the visible section handles review shortcuts. Old Unsure, Skills and proposal
-bookmarks redirect to Queue without dropping their query or fragment. Exact 1.10
-proposal links have a separate read-only view.
+Memory → Queue shows questions, Unsure findings and actionable proposals together.
+Use one **Waiting for you** count and a labelled row for every decision. Expand
+one row inline at any width. Only that row owns review shortcuts. Keep checked
+history and **Always loaded** below the list. Preserve undo across row changes.
+**Captured activity** is a separate Memory destination for source excerpts and
+review history. Excerpts alone never raise the Queue count. Preserve old links,
+including the query and fragment, and keep exact 1.10 proposals read-only.
 
 Memory → Changes shows **Learning & improvement** below **This week** in the
 rail. Use the workspace’s reported time window, retain measured zeros and omit
@@ -231,6 +233,7 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
 - The message’s own **Stop** appears with its other actions on hover or keyboard focus. On touch screens, keep the actions visible.
 - With a mouse, the **Comment** button sits beside the end of the selection. On touch screens it is centred at the bottom of the reading area, or at the top when the selection is near the bottom, so the system's Copy menu never covers it.
 - While composing a comment on selected text, keep the box beside the selection as it scrolls. Clamp the box to the visible viewport and preserve the draft, focus and caret.
+- Drop, paste or pick images in the open comment. Pair each thumbnail with `[image: filename]` at the caret. Removing either removes both. Keep uploads local to the draft until Add comment; block submission while uploading or awaiting Retry or Dismiss. Cancel leaves the saved comment intact.
 
 - In a sent message, separate the last chat or document comment from the
   user's new text with one thin rule. Omit it when comments stand alone.
@@ -262,13 +265,25 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
   Keep the picker modal, its search focused and the filter intact when the pane
   resizes. Escape closes it even with a query. Return focus to the visible
   Add button after saving or dismissing the picker.
-  The Artifacts library has its own grid/list preference and separates archived work.
-  Keep the last change summary and failed refresh warning together in either
-  view. Project pages open the library with their project filter selected.
+  Artifacts, Home chats and automations share a flat list, with the same
+  rounded hover fill, keyboard focus and stable time column. Keep archived
+  artifacts separate, and show the last change summary with any failed refresh
+  warning. Project pages open the library with their project filter selected.
+- Reuse the sidebar search dialog for Chats, Artifacts and Automations. Start
+  in the invoking section, retain the query when switching sections and
+  restrict results to the active workspace. Opening a result never runs it.
+- Swipe right to toggle read status, Home pin or schedule pause. Swipe left
+  to archive a chat or artifact, or delete a removable automation. Leave edge
+  navigation and vertical scrolling alone. Provide the same actions without
+  a gesture. Use the existing toast for eight seconds of **Undo**. Ordinary
+  archive and automation deletion hide the row immediately and defer the
+  request until dismissal or timeout. Keep task decisions, running-chat
+  safeguards and permanent artifact deletion separate.
 - Label the timestamp **Last updated** and link the folder badge to the
   project when one is assigned. **Create artifact** in chat saves a copy,
   replaces the pin in that conversation and leaves the source file intact.
-  Reopen in the source chat when available. Keep existing dedicated chats.
+  Open saved artifacts directly in preview. Only an explicit chat action
+  resolves the source or dedicated conversation or starts one if needed.
   Lead managed previews with the artifact title, hide the storage directory,
   and group **Preview** and **Code** beside **Manage**. Ordinary files retain
   their names and paths. Use the full-screen viewer on narrow screens.
@@ -329,17 +344,19 @@ Reuse production spacing and radius roles. Squared tags label attributes; pills 
 
 ## Components
 
-- On a direct chat send, lift the text and image/file chips from the composer into the new user bubble over 230 ms. Fade the bubble in as they land. A queued message lifts from its own visible row only when the turn starts. Leave the current draft, focus and scroll position alone. Skip travel for ambiguous sources, deferred sends, spoken input, comment blocks, clipping and incompatible wrapping.
+- On direct sends from Home and chat, lift the text and image/file chips from the composer into the new user bubble over 230 ms. Fade the bubble in as they land. Home's first optimistic bubble takes the place of the panel rise, even while connecting. For standalone dictation Send, reveal the merged final text in place for 170 ms and hold for 240 ms before lifting. Editing during this pause keeps a draft. Reduced motion skips the pause and travel. A queued message lifts from its own visible row only when the turn starts. Leave the current draft, focus and scroll position alone. Skip travel for ambiguous sources, deferred in-chat sends, conversational voice, comment blocks, clipping and incompatible wrapping.
 - Open an attached image from its chip and return to the visible chip on close (310 ms). Keep the viewer modal throughout. An early close reverses the entrance.
 - At the end of a live reply, fold the visible Working preview into Activity over 260 ms. Show the answer immediately. Preserve an expanded trace and never replay the handoff on a history refresh.
 - On archive, fade and collapse the sidebar chat row over 210 ms so the rows below move up with it. Moving or filtering chats must not suggest an archive.
+- When a chat is archived, stop listening and close voice mode. Reopening the conversation must leave the microphone off.
 - All four transitions respect reduced motion. Present the destination immediately when motion is reduced.
 
 On iPhone, switching apps or locking the screen lets the current spoken message finish. Keep the microphone off until the person returns and resumes. Switching chats still stops playback.
 
 With Spoken replies enabled in voice mode, automatically read the main assistant’s updates under Working and continue into the final answer without replaying spoken sentences. Keep Listen available for manual replay.
 
-- Chat details **Files** and turn **Outputs** share compact rows, newest change first. Show the filename, action and folder. Keep same-named files in different folders separate. Include explicit local deliverable links in final answers. Show managed artifacts by title with an **Artifact** badge and open them in the same chat, like any other file; Files lists each artifact once across revisions. For older chats, use the workspace library’s origin chat when no turn recorded the save. Plain mentions stay in the answer; scratch files, ordinary preview-only actions and Code mode checkout edits stay in Activity.
+- Chat details **Files** and turn **Outputs** share compact rows for documents, images, explicit file handoffs and managed artifacts. Hide empty lists. Show the filename, action and folder, newest change first. Keep same-named files in different folders separate. Include explicit local deliverable links in final answers. Show managed artifacts by title with an **Artifact** badge and open them in the same chat, like any other file; Files lists each artifact once across revisions. For older chats, use the workspace library’s origin chat when no turn recorded the save. Plain mentions stay in the answer; scratch files, ordinary previews and routine source edits stay in Activity even without repository metadata.
+- In Chat details, **uncommitted changes** opens the checkout diff directly. Use **View changes** when the worktree status is unknown. Keep clean and archived status labels static.
 
 - Offer **Archive chat** below a completed answer only when suggested by the engine.
   **Keep chatting** permanently excludes that chat from both suggestions. Home groups
@@ -350,7 +367,7 @@ With Spoken replies enabled in voice mode, automatically read the main assistant
   transcript retention, image removal and the separate Memory Queue decision.
 
 - Above Recent chats, offer one confirmed deletion for unused **New Chat** entries
-  at least 24 hours old in this workspace. Skip pinned chats and local drafts,
+  as soon as Home loads this workspace. Skip open chats, pins and local drafts,
   warn about other devices, and let **Next week** pause this prompt independently.
 
 - In Ciaobot for Mac, **Settings…** opens **Preferences → This Mac**. Show **Hide Dock icon** and **Keep this Mac awake** only when the app reports each preference. Keep the window and menu bar conditions beside the Dock switch and the battery and sleep limits beside the awake switch. When the app offers widget workspaces, show **Follow Ciaobot** alongside the named choices.
@@ -372,10 +389,11 @@ With Spoken replies enabled in voice mode, automatically read the main assistant
 - Keep one primary composer action. A staged chat or file comment counts as written text and shows Send instead of Start voice mode. With files alone, keep voice available as a secondary action beside Send.
 - On supported Macs, Settings → Voice lists local voices by language. Distinguish the included Apache 2.0 English voice from optional non-commercial downloads. Keep installation, terminal sign-in and model access instructions beside the selected model; never ask for a token in the web UI.
 - Speech is transcribed on device. **Voice settings → Language** defaults to **Auto (device language)** and remembers the choice on this device. Keep output selection independent.
-- In **Settings → Voice**, keep **Dictation** separate from playback. Show **Apple Dictation** and **Fluid Speech Pro** with the active choice marked. Apple is built in. The Fluid card shows a download icon and size (652 MB). Tapping it requests native confirmation, fills the card left to right like an attachment and activates Fluid after verification. Keep the percentage readable with reduced motion. Switching to Apple keeps Fluid installed. Show Cancel, Retry and Remove in place. A voice model copied to iPhone or iPad fills a matching card in its own row, with Cancel below. **Remove** for a dictation or voice model is a red bin with its label, on the right of the model's details (`ModelRemoveButton.vue`). The native app confirms removal. Tell older Mac clients when they need a local update.
+- In **Settings → Voice**, use aligned **Model** dropdowns for **Dictation** and **Text-to-speech**. Mark the active dictation option. Apple Dictation is built in. Show Fluid Speech Pro’s 25 languages and installation status or download size (652 MB). Selecting a missing model requests native confirmation. Show progress below the dropdown and switch only after verification. Keep the percentage readable with reduced motion. Switching to Apple keeps Fluid installed. Show Cancel, Retry and Remove in place. A voice model copied to iPhone or iPad fills a matching card in its own row, with Cancel below. **Remove** for a dictation or voice model is a red bin with its label, on the right of the model's details (`ModelRemoveButton.vue`). The native app confirms removal. Tell older Mac clients when they need a local update.
 - When Fluid Speech Pro is selected on iOS, name the iPhone or iPad as the
   device that transcribes offline. Show Mac transfer guidance during setup.
 - When the native app reports preparation, show **Preparing dictation…** and keep Cancel available. Wait for capture to start before showing the meter, insertion marker or Stop, or enabling Send.
+- Clicking the Mac **Listen** badge brings the spoken passage into view once. Keep its highlight and click-to-read behavior through history refreshes. Ordinary focus changes leave the reader's scroll position alone.
 - On supported Macs, standalone **Dictate** and **Listen** continue when the window or Quick Entry panel loses focus or hides. Keep the page controls in sync with the floating controls. While dictation is paused, hide recording visuals and keep **Resume** beside **Stop dictation**. Stopping dictation from the overlay leaves the merged text in its original field, unsent. Stopping playback clears the highlight and skips the rest of the message. Voice conversations stay in the foreground.
 - For standalone dictation on Mac and iOS, show the live microphone meter and an inline accent pill immediately after the original caret or selection start. The pill shows microphone levels and elapsed minutes and seconds. It wraps with the text, stays anchored as the user edits elsewhere and disappears on Stop. Insert the final transcript once, preserving those edits and the keyboard selection. Send waits for the transcript, even from an empty field. If the user is composing a character when the transcript arrives, finish the edit first and leave the result as a draft. In forms, replace Stop with Cancel while transcription is pending. Cancel discards the recording and keeps manual edits. Manual voice turns show the same pill beside **Listening…** while they record, and hide it on Send. Hands-free voice shows live speech instead.
 - In a native comment bubble, **Dictate** sits beside Attach. Speech edits the comment at its caret. Stop keeps the text editable; only **Add comment** or Command/Ctrl+Enter saves it.
@@ -394,7 +412,7 @@ With Spoken replies enabled in voice mode, automatically read the main assistant
 - Keep Home's drop hint visible as a file drag moves among composer controls. Clear it when the drag leaves or ends, without clearing the draft.
 - Grow the mint fill from left to right behind each stationary attachment label, with the percentage on the right. Use an hourglass for indeterminate processing and a check only for confirmed attachments. Keep the fill still under reduced motion. Update the same image chip in place through confirmation, preserving focus, thumbnail and the prompt's `Image N` label, including in progress announcements. Number images in selection order, skipping documents and compacting after removal or refusal.
 - Highlight the whole chat row on hover in Home and the sidebar, keeping selection distinct. The collapsed rail uses matching rounded 44px square targets with no overlap.
-- Home chat rows use the full column, share the same padded rounded hover fill across every tier, and keep their title on the same left edge as the tier labels and other tiers. Let the fill use the page gutter while keeping it clear of the dividers and the title and time stationary on hover and keyboard focus. Pin a chat through **Pinned → Add → Chat**. On hover or keyboard focus, **Mark read** or **Mark unread** and **Archive** replace the time without moving anything; Tab reaches them from the row, arrows continue to the next chat, and a keyboard action hands focus to the next row. Archive keeps its confirmation and is left out while the agent is working. Touch keeps the time.
+- Home chat rows use the full column, share the same padded rounded hover fill across every tier, and keep their title on the same left edge as the tier labels and other tiers. Let the fill use the page gutter while keeping it clear of the dividers and the title and time stationary on hover and keyboard focus. Pin a chat through **Pinned → Add → Chat**. On hover or keyboard focus, **Mark read** or **Mark unread** and **Archive** replace the time without moving anything; Tab reaches them from the row, arrows continue to the next chat, and a keyboard action hands focus to the next row. Omit Archive while the agent is working. Touch keeps the time and offers the actions in the ⋯ menu.
 - In Home’s **Needs you**, a single suggested command or macOS privacy request has one target: the chat row. Show **Review command →** or **Review Microphone →** on the right, below the project in narrow panes. Opening the row only reveals the request in chat.
 - Home and Quick Entry start uploading copies when attached. Keep the draft editable during upload, insert numbered image references at the caret and renumber them on removal. Send waits for the current uploads and reuses their references.
 - Home keeps its unsent prompt and staged files for the current app session, scoped to their workspace, when navigating to another chat and back.
@@ -412,8 +430,9 @@ With Spoken replies enabled in voice mode, automatically read the main assistant
 - Scrolling through the transcript or choosing **Show more** keeps the reader's place without opening Activity. When a turn ends, keep an explicitly opened Working trace open as Activity while the reader is away from the end of the transcript or the trace. Returning to the bottom collapses it. Respect an explicit close, and keep each disclosure with its turn when older history loads.
 - Clicking or tapping the open chat title shows up to five other active chats recently opened in the same workspace on this browser. Rows show the project and the shared live chat status glyphs. Keep title-rail swipe, arrow navigation and double-click rename available. Option/Alt+R (Command+R in the Mac app) opens it from anywhere in the chat with the first row focused, including from the composer except for the Option default on Apple; Up/Down move with wrap, Home/End jump, Enter opens, Esc returns to the title, and the chord again steps to the next row.
 - Lead the sidebar chat menu and the narrow chat header’s ⋯ menu with **Pin to Home** or **Unpin from Home** for chats available in Home’s picker. Update Pinned immediately, keep the draft and current page, and return focus to the menu trigger.
-- The phone chat header’s ⋯ menu carries the sidebar’s conversation actions for the open chat alongside Chat details, Notifications and Back. Move lists projects in the same workspace; Archive and Delete retain their confirmations.
+- The phone chat header’s ⋯ menu carries the sidebar’s conversation actions for the open chat alongside Chat details, Notifications and Back. Move lists projects in the same workspace. Archive offers Undo; Delete requires confirmation.
 - Chat details shows context occupancy from the provider’s percentage or used and available token counts. Label earlier readings and clear them after compaction. Explain missing readings. Context opens a dialog with the window size, compaction guidance and Always loaded instructions. Compact is a separate bordered action.
+- On phones, start the title menu with Recently opened. Keep the current name and project in the header only.
 - In desktop chat panes under 386px, keep Close and the title rail. Show up to two left-aligned lines between Close and ⋯, which holds Chat details and Archive. Opening the title reveals the full name and project above recent chats.
 - In chat, keep Model, active Loop, Attach, running work, Dictate and Start voice mode or Send on one row while they fit. Shrink Model and Loop before wrapping, collapse them to icons with full tooltips and accessible names when labels no longer fit, and keep every touch target at least 44px. Only wrap when even the icon row no longer fits (very narrow phones and narrow splits).
 - When the phone keyboard leaves too little room for both cards and the composer, scroll the chat column to keep the focused draft and its footer in view rather than squeezing the composer.

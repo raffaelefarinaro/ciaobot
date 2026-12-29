@@ -1461,20 +1461,19 @@ describe('setListIndex guard', () => {
   })
 })
 
-describe('pending comment updates through the guarded write', () => {
+describe('pending comment updates', () => {
   test('updates text and images on a chat comment', () => {
     const store = useProjectStore()
     const chatId = 'chat-guarded-chat-comments'
     store.activeChatId = chatId
     const id = store.addPendingChatComment(store.activeChatId!, { messageId: 'msg-123', selection: 'quote', comment: 'note' })
 
-    store.updatePendingChatComment(id, 'edited')
+    store.updatePendingChatComment(id, 'edited', ['a.png'])
     expect(store.pendingChatComments[0].comment).toBe('edited')
 
-    store.addPendingChatCommentImage(id, 'a.png')
     expect(store.pendingChatComments[0].images).toEqual(['a.png'])
 
-    store.removePendingChatCommentImage(id, 'a.png')
+    store.updatePendingChatComment(id, 'edited', [])
     expect(store.pendingChatComments[0].images).toBeUndefined()
   })
 
@@ -1484,11 +1483,11 @@ describe('pending comment updates through the guarded write', () => {
     const id = store.addPendingComment({ path: 'notes/a.md', selection: 'sel', comment: 'note' })
     expect(store.fileComments['notes/a.md']?.map(c => c.id)).toContain(id)
 
-    store.addFileCommentImage('notes/a.md', id, 'a.png')
+    store.updateFileComment('notes/a.md', id, 'note', ['a.png'])
     expect(store.pendingComments.find(c => c.id === id)?.images).toEqual(['a.png'])
     expect(store.fileComments['notes/a.md']?.find(c => c.id === id)?.images).toEqual(['a.png'])
 
-    store.removeFileCommentImage('notes/a.md', id, 'a.png')
+    store.updateFileComment('notes/a.md', id, 'note', [])
     expect(store.pendingComments.find(c => c.id === id)?.images).toBeUndefined()
     expect(store.fileComments['notes/a.md']?.find(c => c.id === id)?.images).toBeUndefined()
   })
@@ -8198,6 +8197,23 @@ describe('compact chat', () => {
 })
 
 describe('chat creation', () => {
+  test('an older poll cannot remove a chat discovered by a newer list request', async () => {
+    const store = useProjectStore()
+    store.connectEventsWs()
+    const poll = deferred<ChatInfo[]>()
+    apiGet.mockReturnValueOnce(poll.promise)
+    const syncing = store.syncLatest()
+    apiGet.mockResolvedValueOnce([{ chat_id: 'fresh', project_id: 'p1', archived: false }])
+    fakeSockets[0].onmessage?.({
+      data: JSON.stringify({ type: 'chat_result_ready', chat_id: 'other' }),
+    })
+    await vi.waitFor(() => expect(store.chats.some(c => c.chat_id === 'fresh')).toBe(true))
+    store.activeChatId = 'fresh'
+    poll.resolve([])
+    await syncing
+    expect(store.activeChat?.chat_id).toBe('fresh')
+  })
+
   test('distinct pending creations stay distinct while identical finding requests join', async () => {
     const store = useProjectStore()
     const first = deferred<ChatInfo>()
@@ -8280,6 +8296,31 @@ describe('chat creation', () => {
     expect(store.activeChatId).toBe(before)
   })
 
+  test('a poll started before creation cannot send the new chat back to Home', async () => {
+    const store = useProjectStore()
+    const poll = deferred<ChatInfo[]>()
+    apiGet.mockReturnValueOnce(poll.promise)
+    const syncing = store.syncLatest()
+    const chat: ChatInfo = {
+      chat_id: 'c-new', project_id: 'p1', title: 'New Chat', model: 'sonnet',
+      provider: 'claude', mode: 'default', session_id: '', created_at: '', archived: false,
+    }
+    apiPost.mockResolvedValueOnce(chat)
+    await store.createChat('p1')
+    await vi.waitFor(() => expect(store.activeChat?.chat_id).toBe(chat.chat_id))
+    poll.resolve([])
+    await syncing
+    expect(store.activeChatId).toBe(chat.chat_id)
+    expect(store.chats.some(c => c.chat_id === chat.chat_id)).toBe(true)
+    expect(store.activeChat?.chat_id).toBe(chat.chat_id)
+    expect(store.messages[chat.chat_id]).toEqual([])
+
+    // A subsequent poll can still report a genuine deletion.
+    apiGet.mockResolvedValueOnce([])
+    await store.syncLatest()
+    expect(store.activeChat).toBeFalsy()
+  })
+
   test('does not duplicate a chat when its event arrives before the POST response', async () => {
     const store = useProjectStore()
     const chat: ChatInfo = {
@@ -8297,10 +8338,16 @@ describe('chat creation', () => {
     apiPost.mockReturnValue(new Promise<ChatInfo>(resolve => { resolvePost = resolve }))
 
     const creating = store.createChat('p1')
+    const poll = deferred<ChatInfo[]>()
+    apiGet.mockReturnValueOnce(poll.promise)
+    const syncing = store.syncLatest()
     store.connectEventsWs()
     fakeSockets[0].onmessage?.({
       data: JSON.stringify({ type: 'chat_created', chat }),
     })
+    poll.resolve([])
+    await syncing
+    expect(store.chats.map(c => c.chat_id)).toContain(chat.chat_id)
     resolvePost(chat)
     await creating
 

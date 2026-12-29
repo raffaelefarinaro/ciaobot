@@ -1,6 +1,5 @@
 <template>
-  <section ref="root" class="msk rq-page" aria-labelledby="msk-title" :aria-busy="showSkeleton || (scopePending && store.workspaceRegistryStatus === 'loading')">
-    <h2 id="msk-title" class="sr-only" tabindex="-1">{{ t('Proposals') }}</h2>
+  <div ref="root" class="msk" tabindex="-1" :aria-busy="showSkeleton || (scopePending && store.workspaceRegistryStatus === 'loading')">
     <p class="sr-only" role="status" aria-live="polite" aria-atomic="true" data-skills-live>{{ live }}</p>
 
     <div v-if="scopePending" class="rq-state" data-skills-scope>
@@ -34,12 +33,12 @@
         <span class="rq-notice-text">{{ notice.text }}</span>
         <button v-if="notice.undo" type="button" class="rq-link rq-undo" :disabled="acting || careRunning" @click="undo">{{ t('Undo') }}</button>
       </div>
-      <p v-if="careRunning" class="rq-care-note">
+      <p v-if="careRunning && items.length" class="rq-care-note">
         {{ t('Workspace care is running and may change these files. Reject and Undo wait until it finishes.') }}
       </p>
       <p v-if="missing" class="rq-care-note" role="status" data-skills-missing>{{ missing }}</p>
 
-      <div v-if="settled" class="rq-detail" role="region" :aria-labelledby="detailTitleId">
+      <div v-if="settled" class="mq-detail" role="region" :aria-labelledby="detailTitleId">
         <p class="rq-care-note">{{ t('This proposal was') }} {{ settled.status }}{{ t('. It is read-only.') }}</p>
         <ProposalDetail v-if="!settled.withheld" :proposal="skillProposal(settled)" :open-path="settled.open_path" :title-id="detailTitleId" :problems="settled.problems" />
         <h3 v-else :id="detailTitleId" tabindex="-1">{{ skillTitle(settled) }}</h3>
@@ -47,185 +46,106 @@
         <button v-if="!settled.withheld" type="button" class="rq-link msk-file" @click="fileViewer.open(settled.open_path)">{{ t('Open the file') }}</button>
         <button v-if="items.length" type="button" class="rq-btn" @click="recoverProposals">{{ t('Show waiting proposals') }}</button>
       </div>
-      <p v-else-if="!items.length" ref="emptyEl" class="rq-state rq-state-text" tabindex="-1" data-skills-empty>
-        <template v-if="incomplete">{{ t('Whether suggestions are waiting could not be confirmed because the proposals list was not fully read.') }}</template>
-        <template v-else>{{ t('No proposals are waiting. New proposals appear here when Ciaobot writes them in Workspace/Proposals.') }}</template>
-      </p>
-
-      <!-- Phone: one card at a time, swiped or decided with the buttons under it. -->
-      <div v-else-if="deck" class="rq-deck">
-        <template v-if="selected">
-          <div class="rq-deck-top">
-            <p class="rq-count" data-skills-count>{{ t('{n} of {total}').replace('{n}', String(position)).replace('{total}', String(items.length)) }}</p>
-            <button
-              type="button"
-              class="rq-link rq-skip-link"
-              :disabled="items.length < 2"
-              :aria-label="`${t('Skip')}: ${skillTitle(selected)}`"
-              @click="skip"
-            >{{ t('Skip') }}</button>
-          </div>
-          <ReviewDeck
-            ref="deckRef"
-            :item-key="selected.path"
-            :title-id="detailTitleId"
-            :behind="Math.min(2, items.length - 1)"
-            :disabled="rejectLocked"
-            dismiss-stamp="REJECT"
-            @decide="op => decide(op, selected!)"
+      <template v-else>
+        <article v-for="(item, n) in items" :key="item.path">
+          <button
+            :id="`msk-o-${n}`"
+            type="button"
+            class="rq-row"
+            :aria-expanded="isExpanded(item)"
+            :aria-controls="isExpanded(item) ? `msk-detail-${n}` : undefined"
+            data-skills-row
+            @click="toggle(item)"
+            @keydown="onListKeydown($event, item)"
           >
-            <ProposalDetail
-              v-if="!selected.withheld"
-              :proposal="skillProposal(selected)"
-              :open-path="selected.open_path"
-              :title-id="detailTitleId"
-              :problems="selected.problems"
-              compact
-            />
-            <div v-else class="msk-withheld">
-              <h3 :id="detailTitleId" class="msk-withheld-title" tabindex="-1">{{ skillTitle(selected) }}</h3>
-              <p class="msk-withheld-text">{{ t(WITHHELD) }}</p>
-            </div>
-          </ReviewDeck>
-          <p class="rq-swipe-hint" aria-hidden="true">
-            <span>{{ t('← swipe left to reject') }}</span><span v-if="!selected.withheld">{{ t('swipe right to approve →') }}</span>
-          </p>
-          <div class="rq-deck-actions">
-            <button
-              type="button"
-              class="rq-btn"
-              :disabled="rejectLocked"
-              :aria-label="`${t('Reject')}: ${skillTitle(selected)}`"
-              @click="fling('dismiss')"
-            ><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>{{ t('Reject') }}</button>
-            <button
-              type="button"
-              class="rq-btn rq-btn--primary"
-              :disabled="approveLocked"
-              :aria-label="`${t('Approve in a chat')}: ${skillTitle(selected)}`"
-              @click="fling('approve')"
-            ><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>{{ t('Approve') }}</button>
-          </div>
-          <p v-if="!selected.withheld" class="msk-how">{{ how }}</p>
-          <button v-if="!selected.withheld" type="button" class="rq-link msk-file" @click="fileViewer.open(selected.open_path)">{{ t('Open the file') }}</button>
-          <div v-if="notice && noticeAt === 'deck'" class="rq-notice" data-skills-notice>
-            <span class="rq-notice-text">{{ notice.text }}</span>
-            <button v-if="notice.undo" type="button" class="rq-link rq-undo" :disabled="acting || careRunning" @click="undo">{{ t('Undo') }}</button>
-          </div>
-        </template>
-        <div v-else class="rq-state">
-          <button type="button" class="rq-btn" @click="recoverProposals">{{ t('Show proposals') }}</button>
-        </div>
-      </div>
-
-      <!-- Desktop: the suggestions on the left, the open one in full on the right. -->
-      <div v-else class="rq-queue">
-        <div class="rq-list-pane">
-          <div class="rq-list-head">
-            <h3 id="msk-list-title" class="rq-list-title">{{ t('Suggestions') }}</h3>
-            <span class="rq-count" data-skills-count>{{ selected ? t('{n} of {total}').replace('{n}', String(position)).replace('{total}', String(items.length)) : items.length }}</span>
-          </div>
-          <ul
-            ref="listEl"
-            class="rq-list"
-            role="listbox"
-            aria-labelledby="msk-list-title"
-            @keydown="onListKeydown"
-          >
-            <li
-              v-for="(item, n) in items"
-              :id="`msk-o-${n}`"
-              :key="item.path"
-              class="rq-row"
-              :class="{ 'rq-row--current': item === selected }"
-              role="option"
-              :aria-selected="item === selected"
-              :tabindex="item === selected || (!selected && n === 0) ? 0 : -1"
-              data-skills-row
-              @click="select(item)"
-            >
-              <span class="rq-kind">{{ t(proposalKindWords(item.type)) }}</span>
+            <span class="rq-kind">{{ t('Proposal') }}</span>
+            <span>
               <span class="rq-row-title">{{ skillTitle(item) }}</span>
               <span v-if="skillRowSub(item)" class="rq-row-sub">{{ skillRowSub(item) }}</span>
-            </li>
-          </ul>
-        </div>
-
-        <div v-if="selected" class="rq-detail" :aria-labelledby="detailTitleId" role="region" tabindex="0">
-          <div :key="selected.path" class="rq-detail-body">
-            <ProposalDetail
-              v-if="!selected.withheld"
-              :proposal="skillProposal(selected)"
-              :open-path="selected.open_path"
-              :title-id="detailTitleId"
-              :problems="selected.problems"
-            />
-            <div v-else class="msk-withheld">
-              <h3 :id="detailTitleId" class="msk-withheld-title" tabindex="-1">{{ skillTitle(selected) }}</h3>
-              <p class="msk-withheld-text">{{ t(WITHHELD) }}</p>
+            </span>
+            <AppIcon name="chevron" :size="16" />
+          </button>
+          <div
+            v-if="isExpanded(item)"
+            :id="`msk-detail-${n}`"
+            class="mq-detail"
+            role="region"
+            :aria-labelledby="detailTitleId"
+            tabindex="0"
+          >
+            <div :key="item.path" class="rq-detail-body">
+              <ProposalDetail
+                v-if="!item.withheld"
+                :proposal="skillProposal(item)"
+                :open-path="item.open_path"
+                :title-id="detailTitleId"
+                :problems="item.problems"
+              />
+              <div v-else class="msk-withheld">
+                <h3 :id="detailTitleId" class="msk-withheld-title" tabindex="-1">{{ skillTitle(item) }}</h3>
+                <p class="msk-withheld-text">{{ t(WITHHELD) }}</p>
+              </div>
             </div>
+            <div class="rq-detail-foot">
+              <div v-if="notice && noticeAt === 'detail'" class="rq-notice" data-skills-notice>
+                <span class="rq-notice-text">{{ notice.text }}</span>
+                <button v-if="notice.undo" type="button" class="rq-link rq-undo" :disabled="acting || careRunning" @click="undo">{{ t('Undo') }}</button>
+              </div>
+              <div class="rq-detail-actions">
+                <button
+                  type="button"
+                  class="rq-btn rq-btn--primary"
+                  :disabled="approveLocked"
+                  :aria-label="`${t('Approve in a chat')}: ${skillTitle(item)}`"
+                  aria-keyshortcuts="A"
+                  @click="approve(item)"
+                ><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>{{ t('Approve in a chat') }} <kbd aria-hidden="true">A</kbd></button>
+                <button
+                  type="button"
+                  class="rq-btn"
+                  :disabled="rejectLocked"
+                  :aria-label="`${t('Reject')}: ${skillTitle(item)}`"
+                  aria-keyshortcuts="D"
+                  :title="t('Mark the proposal rejected; nothing else changes')"
+                  @click="decide('dismiss', item)"
+                ><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>{{ t('Reject') }} <kbd aria-hidden="true">D</kbd></button>
+                <button
+                  type="button"
+                  class="rq-btn rq-btn--ghost"
+                  :aria-label="`${t('Skip')}: ${skillTitle(item)}`"
+                  aria-keyshortcuts="S"
+                  :title="t('Leave it for later and show the next one')"
+                  @click="skip"
+                >{{ t('Skip') }} <kbd aria-hidden="true">S</kbd></button>
+                <span class="rq-hint" aria-hidden="true">{{ t('↑ ↓ move · acting moves to the next') }}</span>
+              </div>
+              <p v-if="!item.withheld" class="msk-how">{{ how }}</p>
+            </div>
+            <button
+              type="button"
+              class="rq-link msk-file"
+              :aria-label="`${t('Open the file')}: ${item.path}`"
+              @click="fileViewer.open(item.open_path)"
+            >{{ t('Open the file') }}</button>
           </div>
-          <div class="rq-detail-foot">
-            <div v-if="notice && noticeAt === 'detail'" class="rq-notice" data-skills-notice>
-              <span class="rq-notice-text">{{ notice.text }}</span>
-              <button v-if="notice.undo" type="button" class="rq-link rq-undo" :disabled="acting || careRunning" @click="undo">{{ t('Undo') }}</button>
-            </div>
-            <div class="rq-detail-actions">
-              <button
-                type="button"
-                class="rq-btn rq-btn--primary"
-                :disabled="approveLocked"
-                :aria-label="`${t('Approve in a chat')}: ${skillTitle(selected)}`"
-                aria-keyshortcuts="A"
-                @click="approve(selected)"
-              ><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>{{ t('Approve') }} <kbd aria-hidden="true">A</kbd></button>
-              <button
-                type="button"
-                class="rq-btn"
-                :disabled="rejectLocked"
-                :aria-label="`${t('Reject')}: ${skillTitle(selected)}`"
-                aria-keyshortcuts="D"
-                :title="t('Mark the proposal rejected; nothing else changes')"
-                @click="decide('dismiss', selected)"
-              ><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>{{ t('Reject') }} <kbd aria-hidden="true">D</kbd></button>
-              <button
-                type="button"
-                class="rq-btn rq-btn--ghost"
-                :disabled="items.length < 2"
-                :aria-label="`${t('Skip')}: ${skillTitle(selected)}`"
-                aria-keyshortcuts="S"
-                :title="t('Leave it for later and show the next one')"
-                @click="skip"
-              >{{ t('Skip') }} <kbd aria-hidden="true">S</kbd></button>
-              <span class="rq-hint" aria-hidden="true">{{ t('↑ ↓ move · acting moves to the next') }}</span>
-            </div>
-            <p v-if="!selected.withheld" class="msk-how">{{ how }}</p>
-          </div>
-          <button
-            type="button"
-            class="rq-link msk-file"
-            :aria-label="`${t('Open the file')}: ${selected.path}`"
-            @click="fileViewer.open(selected.open_path)"
-          >{{ t('Open the file') }}</button>
-        </div>
-      </div>
+        </article>
+      </template>
 
       <p v-if="incomplete" class="msk-skipped">{{ skippedWords }}</p>
     </template>
-  </section>
+  </div>
 </template>
 
 <script setup lang="ts">
 import { t } from '../i18n'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import AppIcon from './AppIcon.vue'
 import ProposalDetail from './ProposalDetail.vue'
-import ReviewDeck from './ReviewDeck.vue'
 import { isMemoryQueueRoute, isProposalPath, isWorkspaceBoundProposal, proposalScopeBlocked } from '../lib/careReport'
 import { api } from '../lib/api'
 import { approveProposal, decideQueueProposal, type QueueDecisionReceipt } from '../lib/proposalDecision'
 import { keyBelongsElsewhere, queueKey } from '../lib/reviewQueue'
-import { proposalKindWords } from '../lib/proposalReview'
 import { skillProposal, skillRowSub, skillTitle, type SkillProposalItem } from '../lib/skillProposals'
 import { useCareReportStore } from '../stores/careReport'
 import { useFileViewerStore } from '../stores/fileViewer'
@@ -233,16 +153,11 @@ import { useProjectStore } from '../stores/projects'
 import { useMemoryProposalsStore } from '../stores/skillProposals'
 
 /**
- * Memory · Skills: the open skill-edit proposals (`Workspace/Proposals/`, type
- * `skill-edit`, status `draft` or `ready`) as a review queue, in the same
- * shape as Memory · Unsure (shared styles in `styles/review-queue.css`, the
- * phone card `ReviewDeck`, the keys in `lib/reviewQueue`).
- *
- * Desktop: the suggestions on the left, the open one in full on the right
- * (`ProposalDetail`, the same view the care page's proposal review uses).
- * Phone (a pane under 640px): one card at a time, swiped right to approve and
- * left to reject. A approves, D rejects, S skips and the arrows move, unless a
- * text field, menu or dialog has the key.
+ * Memory · Queue · Proposals: the open skill-edit proposals
+ * (`Workspace/Proposals/`, type `skill-edit`, status `draft` or `ready`) as
+ * inline expandable rows inside the unified Memory Queue. The parent provides
+ * the queue wrapper and row styles and owns which source may keep a row open;
+ * this source emits `activate` when a row opens and `collapse` when it closes.
  *
  * Approve is the care page's Approve: a new chat in General with the proposal
  * pinned and the request sent after navigation; the skill changes
@@ -252,6 +167,12 @@ import { useMemoryProposalsStore } from '../stores/skillProposals'
  * and Undo wait while Workspace care runs.
  */
 const props = withDefaults(defineProps<{ active?: boolean }>(), { active: true })
+const emit = defineEmits<{
+  (e: 'activate'): void
+  (e: 'collapse'): void
+  (e: 'summary', summary: { count: number; ready: boolean; partial: boolean }): void
+  (e: 'advance'): void
+}>()
 const store = useProjectStore()
 const fileViewer = useFileViewerStore()
 const skills = useMemoryProposalsStore()
@@ -267,9 +188,13 @@ let workspaceEpoch = 0
 let scopeEpoch = 0
 let visibilityEpoch = 0
 let mounted = true
+const collapsed = ref(false)
 watch(() => store.activeWorkspace, () => { workspaceEpoch += 1 }, { flush: 'sync' })
 watch(() => store.workspaceScopeReady, () => { scopeEpoch += 1 }, { flush: 'sync' })
-watch(() => props.active, () => { visibilityEpoch += 1 }, { flush: 'sync' })
+watch(() => props.active, active => {
+  visibilityEpoch += 1
+  if (active) collapsed.value = false
+}, { flush: 'sync' })
 onBeforeUnmount(() => { visibilityEpoch += 1; mounted = false })
 watch(() => store.activeWorkspace, ws => care.show(ws), { immediate: true })
 
@@ -290,18 +215,7 @@ const skippedWords = computed(() => {
 })
 
 const root = ref<HTMLElement | null>(null)
-const listEl = ref<HTMLElement | null>(null)
-const emptyEl = ref<HTMLElement | null>(null)
-const deckRef = ref<InstanceType<typeof ReviewDeck> | null>(null)
 const detailTitleId = 'msk-detail-title'
-
-// ── Layout: a card deck when the pane is phone-narrow ─────────────────────────
-const DECK_MAX_WIDTH = 640
-const deck = ref(false)
-let resizeObserver: ResizeObserver | null = null
-function measure(width: number): void {
-  if (width > 0) deck.value = width < DECK_MAX_WIDTH
-}
 
 // ── Selection: by path, then by place, so acting lands on the next one ────────
 const selectedPath = ref('')
@@ -336,8 +250,23 @@ const settled = computed(() => exact.value && !isOpenProposal(exact.value) ? exa
 const items = computed(() => !scopeBlocked.value && exact.value && isOpenProposal(exact.value)
   ? [exact.value, ...listedItems.value] : listedItems.value)
 
+const summaryReady = computed(() => !scopePending.value && !showSkeleton.value)
+const summaryPartial = computed(() => incomplete.value || !!skills.error || wrongWorkspace.value)
+const summary = computed(() => ({ count: items.value.length, ready: summaryReady.value, partial: summaryPartial.value }))
+let lastSummary = ''
+watch(summary, value => {
+  const key = `${value.count}|${value.ready}|${value.partial}`
+  if (key === lastSummary) return
+  lastSummary = key
+  emit('summary', value)
+}, { immediate: true })
+
 function isOpenProposal(item: SkillProposalItem): boolean {
   return item.status === 'draft' || item.status === 'ready'
+}
+
+function isExpanded(item: SkillProposalItem): boolean {
+  return props.active && !collapsed.value && item === selected.value
 }
 
 async function readExact(path: string, workspace: string): Promise<SkillProposalItem | undefined> {
@@ -367,11 +296,37 @@ function select(item: SkillProposalItem): Promise<unknown> {
   if (scopeBlocked.value) return Promise.resolve()
   selectedPath.value = item.path
   selectedPlace.value = Math.max(0, items.value.indexOf(item))
+  collapsed.value = false
   missing.value = ''
+  // The link is the only way to retain a selection beyond the listing cap.
+  if (exact.value?.path === item.path) return Promise.resolve()
   return forgetProposalPath()
 }
+function open(item: SkillProposalItem): Promise<unknown> {
+  if (scopeBlocked.value) return Promise.resolve()
+  const done = select(item)
+  emit('activate')
+  return done
+}
+function toggle(item: SkillProposalItem): void {
+  if (scopeBlocked.value) return
+  if (isExpanded(item)) {
+    collapsed.value = true
+    emit('collapse')
+    return
+  }
+  void open(item)
+}
+function first(): boolean {
+  if (scopeBlocked.value) return false
+  const item = items.value[0]
+  if (!item) return false
+  void open(item)
+  return true
+}
+defineExpose({ first })
 async function recoverProposals(): Promise<void> {
-  await select(items.value[0]!)
+  await open(items.value[0]!)
   await nextTick()
   focusCurrent()
 }
@@ -400,8 +355,11 @@ watch([items, wantedPath, incomplete], ([all, path]) => {
   const found = all.find(i => i.path === path)
   if (found) {
     missing.value = ''
+    const changed = selectedPath.value !== found.path
     selectedPath.value = found.path
     selectedPlace.value = Math.max(0, all.indexOf(found))
+    collapsed.value = false
+    if (changed && !props.active) emit('activate')
     void nextTick(settleFocus)
     return
   }
@@ -420,7 +378,7 @@ const how = computed(() => selected.value?.type === 'automation'
 
 // ── Saying what happened ────────────────────────────────────────────────────
 const notice = ref<{ text: string; undo: boolean } | null>(null)
-const noticeAt = computed(() => (!selected.value ? 'top' : deck.value ? 'deck' : 'detail'))
+const noticeAt = computed(() => (selected.value && props.active && !collapsed.value ? 'detail' : 'top'))
 const live = ref('')
 const lastReject = ref<{ path: string; kind: SkillProposalItem['type']; workspace: string; receipt: QueueDecisionReceipt; title: string } | null>(null)
 
@@ -450,10 +408,9 @@ function focusCurrent(): void {
   if (!props.active) return
   const el = root.value
   if (!el) return
-  const target = deck.value
-    ? el.querySelector<HTMLElement>(`#${detailTitleId}`)
-    : el.querySelector<HTMLElement>('[data-skills-row][aria-selected="true"]')
-  ;(target ?? emptyEl.value ?? el.querySelector<HTMLElement>('#msk-title'))?.focus()
+  const target = el.querySelector<HTMLElement>('[data-skills-row][aria-expanded="true"]')
+    ?? el.querySelector<HTMLElement>('[data-skills-row]')
+  ;(target ?? el).focus()
 }
 
 // ── Acting ──────────────────────────────────────────────────────────────────
@@ -474,7 +431,6 @@ async function freshOpenProposal(item: SkillProposalItem, workspace: string, lin
 }
 
 async function approve(item: SkillProposalItem): Promise<void> {
-  deckRef.value?.reset()
   if (scopeBlocked.value || item.withheld || acting.value) return
   missing.value = ''
   const linked = wantedPath.value === item.path
@@ -545,7 +501,6 @@ async function approve(item: SkillProposalItem): Promise<void> {
 async function reject(item: SkillProposalItem): Promise<void> {
   if (scopeBlocked.value || acting.value) return
   if (careRunning.value) {
-    deckRef.value?.reset()
     say(t('Workspace care is running; try again when it finishes.'))
     return
   }
@@ -590,7 +545,6 @@ async function reject(item: SkillProposalItem): Promise<void> {
   await skills.refresh({ force: true })
   acting.value = false
   if (!stillCurrent()) return
-  deckRef.value?.reset()
   selectedPath.value = ''
   selectedPlace.value = place
   notice.value = { text, undo: undoable }
@@ -603,8 +557,7 @@ function decide(op: 'approve' | 'dismiss', item: SkillProposalItem): void {
   else void reject(item)
 }
 
-/** The buttons and keys on the phone send the card off the way a swipe does. */
-function fling(op: 'approve' | 'dismiss'): void {
+function act(op: 'approve' | 'dismiss'): void {
   const item = selected.value
   if (!item) return
   if (op === 'dismiss' && rejectLocked.value) {
@@ -612,15 +565,20 @@ function fling(op: 'approve' | 'dismiss'): void {
     return
   }
   if (op === 'approve' && approveLocked.value) return
-  if (deckRef.value) void deckRef.value.fling(op)
-  else decide(op, item)
+  decide(op, item)
 }
 
 function skip(): void {
   const all = items.value
   const item = selected.value
-  if (all.length < 2 || !item) return
-  select(all[(all.indexOf(item) + 1) % all.length])
+  if (!item) return
+  const at = all.indexOf(item)
+  if (at < 0) return
+  if (at >= all.length - 1) {
+    emit('advance')
+    return
+  }
+  select(all[at + 1])
   say(`${t('Skipped.')} ${where()}`)
 }
 
@@ -644,6 +602,7 @@ async function undo(): Promise<void> {
   if (problem) { notice.value = { text: problem, undo: false }; say(problem); return }
   lastReject.value = null
   selectedPath.value = action.path
+  collapsed.value = false
   const text = t('“{title}” is back on the list.').replace('{title}', () => action.title)
   notice.value = { text, undo: false }
   say(`${text} ${where()}`)
@@ -652,19 +611,24 @@ async function undo(): Promise<void> {
 }
 
 // ── Keys ────────────────────────────────────────────────────────────────────
-function move(step: 1 | -1): void {
+function move(step: 1 | -1, from = selected.value): void {
   const all = items.value
   if (!all.length) return
-  const at = selected.value ? all.indexOf(selected.value) : -1
+  const at = from ? all.indexOf(from) : -1
   const next = all[Math.max(0, Math.min(all.length - 1, at + step))]
   if (next && next !== selected.value) select(next)
 }
 
-function onListKeydown(event: KeyboardEvent): void {
+function onListKeydown(event: KeyboardEvent, item: SkillProposalItem): void {
+  if (!props.active) return
   const key = queueKey(event)
-  if (key !== 'next' && key !== 'previous') return
+  if (key !== 'next' && key !== 'previous') {
+    // A review shortcut must never act on a different row behind focus.
+    if (key && !isExpanded(item)) event.preventDefault()
+    return
+  }
   event.preventDefault()
-  move(key === 'next' ? 1 : -1)
+  move(key === 'next' ? 1 : -1, item)
   void nextTick(focusCurrent)
 }
 
@@ -672,24 +636,26 @@ function onWindowKeydown(event: KeyboardEvent): void {
   const key = queueKey(event)
   if (scopeBlocked.value || !props.active || !key || !root.value?.isConnected || !items.value.length) return
   if (keyBelongsElsewhere(event.target, root.value)) return
+  // Another panel mounted in this host owns its own keys.
+  if (event.target instanceof Element && !root.value.contains(event.target)
+      && event.target.closest('.mu, .msk, .managed-queue, .managed-unified')) return
   if (fileViewer.isOpen || document.querySelector('[data-dismissable-layer], [aria-modal="true"]')) return
   const item = selected.value
   if (!item) return
-  if (key === 'next' || key === 'previous') {
-    if (!deck.value || !(event.target instanceof Node) || !root.value.contains(event.target)) return
-    event.preventDefault()
-    move(key === 'next' ? 1 : -1)
-    say(where())
+  if (key === 'next' || key === 'previous') return
+  event.preventDefault()
+  if (key === 'skip') {
+    const before = item.path
+    skip()
+    if (selected.value?.path !== before) void nextTick(focusCurrent)
     return
   }
-  event.preventDefault()
-  if (key === 'skip') { skip(); return }
   if (key === 'approve') {
     if (item.withheld) { say(t(WITHHELD)); return }
-    fling('approve')
+    act('approve')
     return
   }
-  fling('dismiss')
+  act('dismiss')
 }
 
 // ── Lifecycle ───────────────────────────────────────────────────────────────
@@ -698,23 +664,16 @@ onMounted(() => {
   releaseCare = care.attach()
   if (mountedOnWorkspace && !scopeBlocked.value) void skills.refresh()
   window.addEventListener('keydown', onWindowKeydown)
-  if (root.value) {
-    measure(root.value.clientWidth)
-    if (typeof ResizeObserver !== 'undefined') {
-      resizeObserver = new ResizeObserver(entries => measure(entries[0]?.contentRect.width ?? 0))
-      resizeObserver.observe(root.value)
-    }
-  }
 })
 onBeforeUnmount(() => {
   workspaceEpoch += 1
   releaseCare()
   window.removeEventListener('keydown', onWindowKeydown)
-  resizeObserver?.disconnect()
 })
 watch(() => store.activeWorkspace, () => {
   selectedPath.value = ''
   selectedPlace.value = 0
+  collapsed.value = false
   missing.value = ''
   notice.value = null
   lastReject.value = null
@@ -740,7 +699,7 @@ function settleWorkspaceSwitch(): void {
 </script>
 
 <style scoped>
-#msk-title:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-xs); }
+.msk:focus { outline: none; }
 .msk-how { margin: 0; color: var(--fg3); font-size: var(--text-sm); line-height: 1.45; max-width: 68ch; }
 .msk-file { align-self: flex-start; }
 .msk-skipped { margin: 0; color: var(--fg3); font-size: var(--text-sm); }

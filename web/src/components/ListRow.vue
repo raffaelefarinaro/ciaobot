@@ -72,6 +72,15 @@ defineProps<{
   box-shadow: 0 0 0 2px var(--bg);
 }
 .list-row:disabled { cursor: default; }
+/* Keep the text aligned with the section label while the highlight extends
+   into the gutter. Home supplies its own divider around the inline answer. */
+.swipe-row .list-row {
+  width: calc(100% + 2 * (var(--space-3) - 2px));
+  margin-inline: calc(2px - var(--space-3));
+  padding-inline: var(--space-3);
+  border-radius: var(--radius);
+  border-bottom-color: transparent;
+}
 .list-row-main {
   display: flex;
   flex: 1;

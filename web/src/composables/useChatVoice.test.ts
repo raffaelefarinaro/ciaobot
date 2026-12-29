@@ -1108,6 +1108,62 @@ test.for(['final first', 'stop first', 'pending send'])('Mac overlay Stop keeps 
   expect(p.voice.inline).toBe(false)
 })
 
+test.for(['before', 'after'])('Mac Listen badge returns %s history refresh completes', async (when, { onTestFinished }) => {
+  vi.useFakeTimers()
+  const highlights = new Map<string, Set<Range>>()
+  vi.stubGlobal('CSS', { highlights })
+  vi.stubGlobal('Highlight', class extends Set<Range> {
+    constructor(...ranges: Range[]) { super(ranges) }
+  })
+  vi.stubGlobal('ciaoVoicePhrases', true)
+  const p = backgroundPane('mac-return', 'mac')
+  let body = document.createElement('div')
+  const html = '<p>First.</p><p>Second.</p>'
+  body.innerHTML = html
+  document.body.append(body)
+  const original = Range.prototype.getClientRects
+  Range.prototype.getClientRects = function () {
+    return (this.toString() === 'First.' ? [new DOMRect(0, 0, 50, 20)] : []) as unknown as DOMRectList
+  }
+  onTestFinished(() => { p.close(); body.remove(); Range.prototype.getClientRects = original })
+  const scroll = vi.fn()
+  Object.assign(p.state, { replyBody: () => body.isConnected ? body : null, revealReading: scroll })
+  await p.voice.read('old', body.textContent!, body)
+  event('phrase', '0')
+  await p.hide()
+  event('phrase', '1')
+  const replacement = document.createElement('div')
+  replacement.innerHTML = html
+  p.state.loading = true
+  body.remove()
+  await p.hide(false)
+  if (when === 'before') {
+    event('revealReading')
+    vi.advanceTimersToNextFrame()
+    expect(scroll).not.toHaveBeenCalled()
+  }
+  body = replacement
+  document.body.append(body)
+  p.state.loading = false
+  await nextTick()
+  if (when === 'after') {
+    expect(scroll).not.toHaveBeenCalled()
+    event('revealReading')
+    vi.advanceTimersToNextFrame()
+  }
+  const mark = [...(highlights.get('ciao-listen') ?? [])][0]
+  expect.soft(mark?.toString()).toBe('Second.')
+  expect.soft(scroll).toHaveBeenCalledTimes(1)
+  expect(scroll).toHaveBeenCalledWith(mark)
+  expect(post).toHaveBeenCalledTimes(1)
+  body.firstElementChild!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+  expect(last().phrases).toEqual(['First.', 'Second.'])
+  expect(post.mock.calls.length).toBeGreaterThan(1)
+  event('phrase', '0')
+  expect(scroll).toHaveBeenCalledTimes(1)
+  event('end')
+})
+
 test('Mac Listen chains each hidden request and native Stop discards the tail', async ({ onTestFinished }) => {
   const p = backgroundPane('mac-read', 'mac')
   onTestFinished(p.close)

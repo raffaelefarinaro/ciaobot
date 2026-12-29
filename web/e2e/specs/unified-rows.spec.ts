@@ -1,5 +1,50 @@
 import { expect, test } from '@playwright/test'
-import { boot, isolate } from '../support/app'
+import { boot, horizontalOverflow, isolate } from '../support/app'
+
+for (const mobile of [false, true]) {
+  test.describe(`list loading on ${mobile ? 'phone' : 'desktop'}`, () => {
+    test.use({ viewport: mobile ? { width: 390, height: 844 } : { width: 1440, height: 900 },
+      isMobile: mobile, hasTouch: mobile, reducedMotion: 'reduce' })
+
+    test('Home keeps chat placeholders through the catalog and page download', async ({ page }, info) => {
+      await isolate(page, `home-loading-${info.testId}`)
+      let releaseChats!: () => void
+      let releaseCode!: () => void
+      const chats = new Promise<void>(resolve => { releaseChats = resolve })
+      const code = new Promise<void>(resolve => { releaseCode = resolve })
+      await page.route('**/api/chats?active_only=1', async route => { await chats; await route.continue() })
+      await page.route('**/HomeSurface-*.js', async route => { await code; await route.continue() })
+      try {
+        await boot(page, '/', '.empty-shell[aria-busy=true] .boot-row')
+        await expect(page.locator('.home-boot-skeleton .boot-row')).toHaveCount(3)
+        releaseChats()
+        await expect(page.locator('.empty-shell:not([aria-busy]) .boot-row').first()).toBeVisible()
+        expect((await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
+      } finally { releaseChats(); releaseCode() }
+      await expect(page.locator('.home-chat-row .home-chat-item').first()).toBeVisible()
+      await expect(page.locator('.home-boot-skeleton')).toHaveCount(0)
+    })
+
+    test('Schedules keeps placeholders through the page download and schedule read', async ({ page }, info) => {
+      await isolate(page, `schedules-loading-${info.testId}`)
+      let releaseRows!: () => void
+      let releaseCode!: () => void
+      const rows = new Promise<void>(resolve => { releaseRows = resolve })
+      const code = new Promise<void>(resolve => { releaseCode = resolve })
+      await page.route('**/api/schedules', async route => { await rows; await route.continue() })
+      await page.route('**/SchedulePanel-*.js', async route => { await code; await route.continue() })
+      try {
+        await boot(page, '/schedules', '[data-page="schedules"] .row')
+        releaseCode()
+        await expect(page.locator('[data-sk-automation-row]').first()).toBeVisible()
+        await expect(page.locator('.automations-skeleton .item-menu-trigger')).toHaveCount(0)
+        expect((await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
+      } finally { releaseCode(); releaseRows() }
+      await expect(page.locator('.overview-body a.automation-row')).toHaveCount(3)
+      await expect(page.locator('[data-sk-automation-row]')).toHaveCount(0)
+    })
+  })
+}
 
 /**
  * One row language across the app's lists: the Settings and Memory section

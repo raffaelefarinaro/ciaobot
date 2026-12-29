@@ -47,7 +47,8 @@ export const DirtyOpensChanges: Story = {
   args: { repo: { ...repo, dirty: true }, eligible: true },
   parameters: { fixture: { routes: [route('GET', '/api/chats/story-chat/worktree-changes', () => json({ state: 'ready', source: 'linked_checkout', staged: '', unstaged: '', untracked: [], truncated: false }))] } },
   play: async ({ canvas, userEvent }) => {
-    await userEvent.click(canvas.getByRole('button', { name: 'View changes' }))
+    expect(canvas.queryByRole('button', { name: 'View changes' })).toBeNull()
+    await userEvent.click(canvas.getByRole('button', { name: 'uncommitted changes' }))
     await waitFor(() => expect(screen.getByRole('dialog').textContent).toContain('No uncommitted changes'))
   },
 }

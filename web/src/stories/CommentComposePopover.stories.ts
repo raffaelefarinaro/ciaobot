@@ -70,6 +70,8 @@ export const Images: Story = {
   render: () => renderComposeState('a draft carrying attached images', {
     anchor: SB_ANCHOR,
     images: ['sb-img-a', 'sb-img-b'],
+    imageNames: ['before.png', 'after.png'],
+    modelValue: 'Compare [image: before.png] and [image: after.png]',
   }),
   play: async ({ canvas, userEvent: event }) => {
     await assertQuietFence(canvas)
@@ -77,9 +79,10 @@ export const Images: Story = {
     const thumbs = compose.querySelectorAll('.compose-image')
     expect(thumbs.length).toBe(2)
     expect(thumbs[0]?.querySelector('img')?.getAttribute('src')).toBe('/api/images/sb-img-a')
-    // The remove control emits the index for the parent to drop.
+    // Only the other attachment remains in the draft.
     await event.click(thumbs[0]?.querySelector('.compose-image-remove') as HTMLElement)
-    expect(eventsLine()).toContain('removeImage:0')
+    expect(eventsLine()).toContain('images:sb-img-b')
+    expect(compose.querySelector('textarea')?.value).toBe('Compare  and [image: after.png]')
   },
 }
 

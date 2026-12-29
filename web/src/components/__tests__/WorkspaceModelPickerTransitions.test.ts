@@ -570,7 +570,7 @@ it.each(['move', 'toggle', 'engine'] as const)('blocks another system routine ed
   projects.workspaceRegistryStatus = 'ready'
   const tasks = useTaskStore()
   const schedule = {
-    schedule_id: 's1', workspace: 'personal', title: 'Test', prompt: 'Keep me', scope: 'system',
+    schedule_id: 's1', workspace: 'personal', title: 'Test', prompt: 'Keep me', scope: 'system', revision: 'r1',
     daily_time_utc: '08:00', timezone_name: 'UTC', frequency: 'daily', chat_id: 0,
     enabled: true, model: '', provider: '',
   } as typeof tasks.schedules[number]
