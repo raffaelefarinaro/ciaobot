@@ -2601,6 +2601,84 @@ class CiaoControlPlane:
         require_idle_target()
         return archive()
 
+    async def classify_interaction(
+        self, principal: AgentPrincipal, workflow: str, situation: str, candidates: list[str],
+        workspace_guard: Callable[[], contextlib.AbstractContextManager[None]],
+    ) -> dict[str, Any]:
+        from ciao.interaction_learning import CATEGORIES, recommend, semantic_label
+        from ciao.web.commands import resolve_reply_items, validate_reply_items
+
+        if (not (workflow or situation) or (candidates and not situation)
+                or any(value and not semantic_label(value) for value in (workflow, situation))):
+            raise ControlPlaneError("invalid_action", "Use 2–5 generic hyphenated categories from: "
+                                    + " ".join(sorted(CATEGORIES)))
+        if candidates:
+            validate_reply_items([{"command": name} for name in candidates])
+        with workspace_guard():
+            chat = self.pcm.get_chat(principal.chat_id)
+            stream = self.pcm._broker.get(principal.chat_id)
+            if (chat is None or stream is None or stream.execution is None or stream.background
+                    or stream.foreground_origin or stream.has_pending or stream.user_stopped
+                    or not self._person_typed_turn(principal) or self._unattended_turn(principal)
+                    or not self.pcm.reply_candidate(chat) or stream.interaction_annotation is not None):
+                raise ControlPlaneError("chat_busy", "Interaction unavailable.")
+            if stream.interaction_history is not chat.interactions:
+                return _ok({"recorded": False, "suggestion_pending": False})
+            scope = self.pcm.picker_scope(chat)
+            if scope is None:
+                raise ControlPlaneError("chat_busy", "Interaction unavailable.")
+            execution, generation = stream.execution, chat.archive_activity_generation
+            histories = [
+                (c.chat_id, c.interactions) for c in self.pcm._chats.values()
+                if c is not chat and c.project_id == chat.project_id and c.interactions
+                and not c.schedule_id and not c.helper and not c.forked_from_chat_id
+            ] if candidates and not stream.reply_suggestions and not stream.archive_suggestion else []
+        resolved = []
+        if histories:
+            winner = await asyncio.to_thread(recommend, histories, [scope.workspace_lifetime, scope.project_id],
+                                             situation, {"/" + name for name in candidates})
+            if winner:
+                with contextlib.suppress(OSError, ValueError):
+                    resolved = await resolve_reply_items(scope, [{"command": winner[1:]}])
+        with workspace_guard():
+            if (self.pcm.get_chat(principal.chat_id) is not chat or self.pcm._broker.get(principal.chat_id) is not stream
+                    or stream.execution != execution or stream.user_stopped or stream.has_pending
+                    or stream.interaction_history is not chat.interactions or stream.interaction_annotation is not None
+                    or chat.archive_activity_generation != generation or self.pcm.picker_scope(chat) != scope
+                    or not self.pcm.reply_candidate(chat)):
+                raise ControlPlaneError("chat_busy", "Chat changed.")
+            stream.interaction_annotation = (execution, generation, workflow, situation)
+            if resolved and not stream.reply_suggestions and not stream.archive_suggestion:
+                stream.reply_suggestions = (execution, generation, scope, resolved)
+            return _ok({"annotation_pending": True, "suggestion_pending": bool(stream.reply_suggestions)})
+
+    async def suggest_replies(
+        self, principal: AgentPrincipal, items: list[dict[str, Any]],
+        workspace_guard: Callable[[], contextlib.AbstractContextManager[None]],
+    ) -> dict[str, Any]:
+        from ciao.web.commands import resolve_reply_items, validate_reply_items
+
+        with workspace_guard():
+            chat = self.pcm.get_chat(principal.chat_id)
+            stream = self.pcm._broker.get(principal.chat_id)
+            if (chat is None or stream is None or stream.execution is None
+                    or stream.background or stream.foreground_origin or stream.has_pending
+                    or not self._person_typed_turn(principal) or self._unattended_turn(principal)
+                    or not self.pcm.reply_candidate(chat)):
+                raise ControlPlaneError("chat_busy", "Replies unavailable.")
+            scope = self.pcm.picker_scope(chat)
+            if scope is None:
+                raise ControlPlaneError("chat_busy", "Replies unavailable.")
+            execution, generation = stream.execution, chat.archive_activity_generation
+        resolved = await resolve_reply_items(scope, validate_reply_items(items))
+        with workspace_guard():
+            if (self.pcm._broker.get(principal.chat_id) is not stream or stream.execution != execution
+                    or chat.archive_activity_generation != generation or self.pcm.picker_scope(chat) != scope
+                    or not self.pcm.reply_candidate(chat)):
+                raise ControlPlaneError("chat_busy", "Chat changed.")
+            stream.reply_suggestions = (execution, generation, scope, resolved)
+        return _ok({"chat_id": principal.chat_id, "suggestion_pending": True})
+
     def suggest_archive(
         self, principal: AgentPrincipal, *, dismiss: bool = False, permanent: bool = False,
     ) -> dict[str, Any]:

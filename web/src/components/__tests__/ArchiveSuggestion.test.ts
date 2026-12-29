@@ -195,13 +195,28 @@ it('shows one weekly review only for quiet eligible chats, with no default conse
   expect(card.findAll('input:checked')).toHaveLength(0)
 })
 
-it('Keep chatting permanently dismisses both surfaces through the chat PATCH', async () => {
+it('Keep open for now allows a later suggestion', async () => {
+  const store = seed(1)
+  const next = { ...store.chats[0] }
+  const patch = vi.spyOn(api, 'patch').mockResolvedValue({ ...next, archive_suggested: false })
+  const panel = inline()
+  expect(panel.get('.btn-small').text()).toBe('Keep open for now')
+  await panel.get('.btn-small').trigger('click')
+  await flushPromises()
+  expect(patch).toHaveBeenCalledWith('/api/chats/c0', { archive_suggestion_dismissed: true, temporary: true })
+  expect(panel.find('section').exists()).toBe(false)
+  store.reconcileChatList([{ ...next, last_activity_at: new Date().toISOString() }])
+  await nextTick()
+  expect(panel.find('section').exists()).toBe(true)
+})
+
+it('Never suggest again permanently dismisses both surfaces through the chat PATCH', async () => {
   const store = seed(1)
   const stale = { ...store.chats[0] }
   const patch = vi.spyOn(api, 'patch').mockResolvedValue({ ...store.chats[0], archive_suggested: false, archive_eligible: false })
   const panel = inline()
-  expect(panel.text()).toContain('never suggest')
-  await panel.get('.btn-small').trigger('click')
+  expect(panel.get('.dismiss').text()).toBe('Never suggest again')
+  await panel.get('.dismiss').trigger('click')
   await flushPromises()
   expect(patch).toHaveBeenCalledWith('/api/chats/c0', { archive_suggestion_dismissed: true })
   store.reconcileChatList([stale])

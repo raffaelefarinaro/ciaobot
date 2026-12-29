@@ -1574,6 +1574,44 @@ curl -sS -b /tmp/ciao.jar -X PATCH \
 
 When adding a new state-changing route (`POST/PATCH/DELETE /api/...`), add an entry here or add the path to `BROWSER_OR_INTERNAL_ROUTES` in `tests/test_pwa_api_docs.py` with a one-line reason. The doc-sync test enforces this.
 
+**Suggested replies**
+
+Chat list and detail responses expose `reply_suggestions` as `null` or
+`{revision:string, items:({reply:string}|{command:string,description:string})[]}`.
+The managed `chat` action `suggest_replies` accepts 1–3 distinct items, each
+`{reply}` (exact, printable, single-line text up to 120 characters) or
+`{command}` (a slash picker name without `/` or arguments). The server resolves
+descriptions in the chat's workspace, project and provider. Commands without a
+printable description of 1–256 characters are unavailable. Suggestions appear
+only after that interactive turn succeeds. Refresh metadata on `chat_streaming_done`.
+
+Send a selection as an ordinary `/ws/chat/{chat_id}` run, with both
+`reply_suggestion_revision` (string) and `reply_suggestion_index` (zero-based
+integer) in `forwardedProps.ciao`. The last user message must contain exactly
+`reply` or `/` followed by `command`, without images or a retry origin.
+The server rechecks command availability and description. A stale, repeated or
+mismatched selection returns `RUN_ERROR`; refresh instead of resending as free
+text. Any accepted new message clears the whole set. Omit both fields for
+ordinary typed messages.
+
+Text-only composer sends can include `interaction_source: "typed" | "edited"`
+in `forwardedProps.ciao`. This is an optional analytics hint, never authority.
+The engine checks picker membership before retaining a slash name. A selection
+is identified by its validated revision and index. Retries, background turns,
+queues and generated messages do not supply spontaneous learning examples.
+
+The managed `chat` action `interaction` accepts `workflow` (current request)
+and/or `situation` (state reached before a possible next reply), each 2–5
+generic lowercase English words joined by hyphens, at most 56 characters.
+The server checks each word against `interaction_learning.CATEGORIES` and
+returns the allowed vocabulary on a validation error.
+Do not include quotes, names, personal facts or identifiers. With `situation`,
+`candidates` may list up to three distinct, currently appropriate picker names
+without slashes. An eligible independent history can stage a single suggestion.
+`annotation_pending` means the category is staged for successful completion;
+`suggestion_pending` means a reply is staged, not that it was selected.
+Missing attributed input returns `recorded:false`. No action runs on prediction.
+
 **Archive review**
 
 Chat list and detail reads include `archive_eligible`, `archive_suggested` and
@@ -1587,7 +1625,9 @@ never retry without the guard.
 
 `PATCH /api/chats/{chat_id}` with only `{"archive_suggestion_dismissed":true}`
 permanently opts that chat out of both reviews and returns its updated metadata.
-This is idempotent. Declining the latest offer in chat or explicitly asking
+This is idempotent. Add `"temporary":true` to hide only the current review
+until the chat's next activity, preserving the permanent preference.
+Declining the latest offer in chat or explicitly asking
 never to be asked again sets the same preference. A temporary request to
 keep the chat open leaves the preference unchanged. A later explicit manual
 archive remains available. If task or schedule ownership cannot be verified,

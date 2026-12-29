@@ -1,7 +1,6 @@
 """The proposal file: what an agent writes when it is asked for a proposal.
 
-A skill edit, an upstream issue, a guide edit, a note retirement or an automation proposal is the
-result of a request, not a queue entry. The agent writes one Markdown file,
+The agent writes one Markdown file,
 ``Workspace/Proposals/<slug>.md``, with YAML front matter and a body. A person
 files the issue or applies the edit from that file, or asks the agent to.
 
@@ -20,7 +19,8 @@ import yaml
 
 from ciao.redact import redact_text
 
-PROPOSAL_TYPES = ("skill-edit", "upstream-issue", "guide-edit", "note-retire", "automation")
+LEARNING_TYPES = ("skill-edit", "command-edit", "interaction-preference", "automation")
+PROPOSAL_TYPES = (*LEARNING_TYPES, "upstream-issue", "guide-edit", "note-retire")
 PROPOSAL_STATUSES = ("draft", "ready", "applied", "rejected")
 PROPOSALS_DIR = "Proposals"
 
@@ -43,6 +43,7 @@ MAX_EVIDENCE_ITEMS = 20
 
 _SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 _SKILL_NAME = re.compile(r"[a-z0-9][a-z0-9._-]*")
+_COMMAND_NAME = re.compile(r"[a-z][a-z0-9-]{0,63}")
 _REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 _FRONT_MATTER = re.compile(r"\A---[ \t]*\n(.*?\n)---[ \t]*(?:\n|\Z)(.*)\Z", re.DOTALL)
 
@@ -56,6 +57,10 @@ def _relative_path_problem(value: str, *, suffix: str = "") -> str | None:
 
 
 def _target_problem(kind: str, target: str) -> str | None:
+    if kind == "command-edit" and not _COMMAND_NAME.fullmatch(target):
+        return "`target` for a command-edit is the command name without a slash or extension, e.g. `weekly-review`"
+    if kind == "interaction-preference" and not _SLUG.fullmatch(target):
+        return "`target` for an interaction-preference is a stable lowercase scope-and-purpose slug, e.g. `reviews-summary-first`"
     if kind == "automation" and not _SLUG.fullmatch(target):
         return (
             "`target` for an automation is a stable lowercase slug for its purpose, "

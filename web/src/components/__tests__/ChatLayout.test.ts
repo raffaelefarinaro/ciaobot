@@ -27,12 +27,13 @@ const selectAdjacentChat = vi.fn(() => true)
 const openRecentChats = vi.fn(() => true)
 const handleQuestionShortcut = vi.fn(() => false)
 const handlePermissionShortcut = vi.fn(() => false)
+const handleChoiceShortcut = vi.fn(() => false)
 
 const ChatPanelStub = defineComponent({
   name: 'ChatPanel',
   emits: ['close', 'pull', 'pull-end'],
   setup(_, { emit, expose, slots }) {
-    expose({ toggleModelPicker, handleSendShortcut, archiveActiveChat, selectAdjacentChat, openRecentChats, handleQuestionShortcut, handlePermissionShortcut })
+    expose({ toggleModelPicker, handleSendShortcut, archiveActiveChat, selectAdjacentChat, openRecentChats, handleQuestionShortcut, handlePermissionShortcut, handleChoiceShortcut })
     return () => h('div', [
       h('button', {
         'data-testid': 'close-chat',
@@ -86,6 +87,7 @@ describe('ChatLayout', () => {
     openRecentChats.mockReturnValue(true)
     handleQuestionShortcut.mockReset().mockReturnValue(false)
     handlePermissionShortcut.mockReset().mockReturnValue(false)
+    handleChoiceShortcut.mockReset().mockReturnValue(false)
     vi.restoreAllMocks()
   })
 
@@ -1282,7 +1284,7 @@ describe('ChatLayout', () => {
     } finally { layer.remove(); wrapper.unmount() }
   })
 
-  it.each(['question', 'permission'])('gives a bare digit to a pending %s card before switching workspaces', async (owner) => {
+  it.each(['question', 'permission', 'choice'])('gives a bare digit to a pending %s card before switching workspaces', async (owner) => {
     const wrapper = await mountOpenChat()
     const store = useProjectStore()
     store.workspaces = [
@@ -1291,11 +1293,15 @@ describe('ChatLayout', () => {
     ]
     const switchWorkspace = vi.spyOn(store, 'switchWorkspace').mockResolvedValue(true)
     if (owner === 'question') handleQuestionShortcut.mockReturnValue(true)
-    else handlePermissionShortcut.mockReturnValue(true)
+    if (owner === 'permission') handlePermissionShortcut.mockReturnValue(true)
+    handleChoiceShortcut.mockReturnValue(true)
     try {
       const event = new KeyboardEvent('keydown', { key: '2', code: 'Digit2', bubbles: true, cancelable: true })
       window.dispatchEvent(event)
-      expect(owner === 'question' ? handleQuestionShortcut : handlePermissionShortcut).toHaveBeenCalledOnce()
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: '2', code: 'Digit2', repeat: true, bubbles: true }))
+      expect(handleQuestionShortcut).toHaveBeenCalledOnce()
+      expect(handlePermissionShortcut).toHaveBeenCalledTimes(owner === 'question' ? 0 : 1)
+      expect(handleChoiceShortcut).toHaveBeenCalledTimes(owner === 'choice' ? 1 : 0)
       expect(switchWorkspace).not.toHaveBeenCalled()
       expect(event.defaultPrevented).toBe(true)
     } finally { wrapper.unmount() }

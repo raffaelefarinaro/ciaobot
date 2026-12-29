@@ -258,7 +258,6 @@ import { chosenRuntimeFor, newChatModelView } from '../lib/newChatModel'
 import { isImageUpload, readDesktopPaths, splitDropNames, trimPrompt } from '../lib/chatAttachments'
 import { writeChatDraft } from '../lib/chatDrafts'
 import { dragHasFiles, type NativeDropGrant } from '../lib/nativeDrop'
-import ImageReferenceReview from './ImageReferenceReview.vue'
 import { reconcileImageRefs, composerInsertion, draftImages, reserveImageRefs, resizeComposerInput, useComposerFileInputs, useComposerUploads, type ImageReservations } from '../composables/useComposerInputs'
 import { useKeyboardSettings } from '../composables/useKeyboardSettings'
 import { useSlashCommands } from '../composables/useSlashCommands'
@@ -272,6 +271,7 @@ const SlashCommandPicker = defineAsyncComponent(() => import('./SlashCommandPick
 const ComposerAttachmentChip = defineAsyncComponent(() => import('./ComposerAttachmentChip.vue'))
 const ComposerDropOverlay = defineAsyncComponent(() => import('./ComposerDropOverlay.vue'))
 const ComposerImageChip = defineAsyncComponent(() => import('./ComposerImageChip.vue'))
+const ImageReferenceReview = defineAsyncComponent(() => import('./ImageReferenceReview.vue'))
 // Dictate and Start voice mode exist only with the native voice bridge
 // (Ciaobot for Mac and iPhone), so only there is their code fetched.
 const HomeIntakeVoice = defineAsyncComponent(() => import('./HomeIntakeVoice.vue'))
@@ -873,7 +873,7 @@ async function startWork(options: { workspace?: string; projectId?: string; reme
         : await store.newChatInProject(projectId)
       if (!chat) return
       if (options.voice) armVoiceMode(chat.chat_id)
-      if (message && !sendFirst(chat.chat_id, message, lift)) return
+      if (message && !sendFirst(chat.chat_id, message, lift, 'typed')) return
     }
 
     if (submitted.prompt === text) submitted.prompt = ''
@@ -894,11 +894,11 @@ async function startWork(options: { workspace?: string; projectId?: string; reme
 }
 
 /** Send the first message with any spelling corrections dictation heard in it. */
-function sendFirst(chatId: string, message: string, lift: ReturnType<typeof captureSendLift>): boolean {
+function sendFirst(chatId: string, message: string, lift: ReturnType<typeof captureSendLift>, source?: 'typed'): boolean {
   const corrections = voiceControls.value?.corrections() ?? []
   const previous = lift && store.messagesFor(chatId).at(-1)
-  const sent = corrections.length
-    ? store.sendMessage(chatId, message, undefined, undefined, corrections)
+  const sent = source || corrections.length
+    ? store.sendMessage(chatId, message, undefined, undefined, corrections.length ? corrections : undefined, false, source)
     : store.sendMessage(chatId, message)
   if (sent) voiceControls.value?.clearCorrections()
   if (sent && lift) {

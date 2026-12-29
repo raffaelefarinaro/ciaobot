@@ -793,7 +793,11 @@ An attended shell permission card displays the exact current command submitted b
 
 Unmodified `1`–`9` switch workspaces by the visible sidebar order and stay inert
 in text fields. A blocking question or permission card gets first refusal on
-the bare digits it displays. An overlay owns its keys while open; do not
+the bare digits it displays. Next, the first numbered `request_input` choice
+field can select or toggle an option; Submit answer still sends the form.
+With no blocking card, digits on fully visible suggested replies send the
+matching text in the focused chat. Drafts, staged attachments, recording,
+composition and queued work suppress suggestions. An overlay owns its keys while open; do not
 navigate behind it. Settings › Keyboard shortcuts can rebind or disable
 shortcuts, and its preferences (including Enter-to-send) are engine-wide.
 `lib/keyboardShortcuts.ts` owns the defaults per client and the typing rule: on
@@ -805,6 +809,16 @@ with Command in the Mac app, and beats any default it equals on that client.
 On Apple `Mod` is Command only and `Ctrl` is separate. Command+= and Command+-
 match the typed character, because layouts put them on different keys.
 Keep composing/IME input out of both paths.
+
+The chat renders `reply_suggestions` beneath the completed answer. A direct
+pick sends the literal reply or `/command` through the ordinary WebSocket path
+with `reply_suggestion_revision` and zero-based `reply_suggestion_index`.
+Keep those guards on retries. Edit puts the text in the composer without
+submitting. Text-only composer sends carry a transient `interaction_source`
+(`edited` for that draft, `typed` otherwise), including dictation. Generated
+messages and attachments have no source. **Keep open for now** adds
+`temporary: true` to the archive dismissal PATCH; only **Never suggest again**
+adds the chat to the permanent local dismissal set.
 
 Desktop `chat-pane` widths under 386px keep Close and show a two-line title
 beside the same ⋯ menu phones use for Chat details and Archive. Open the title

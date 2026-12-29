@@ -114,6 +114,7 @@ ciao/                          Python backend (Starlette).
   proposal_files.py            The proposal-file validator behind `ciao proposal-check`: a `Workspace/Proposals/<slug>.md` file (type `skill-edit`, `upstream-issue`, `guide-edit` or `note-retire`, front matter `type, target, title, summary, rationale, evidence, proposed_change, created, status`, then a Markdown body) is checked for required fields, per-type target shape, evidence list, size and credential-shaped text; `check` returns every problem at once and never edits the file; `read_front_matter` is its YAML read, shared with `skill_proposals`.
   skill_proposals.py           Bounded no-follow reads of open proposals, credential withholding and confined attended decisions. Queue lists all supported kinds with byte revisions and file identities. Reject and undo validate and write through pinned directory descriptors, with the concurrency limitation described above.
   task_learning.py             Read-only task signals from typed task records, updates, completions and decisions in one workspace. Groups procedures and dated titles locally. Emits counts and scoped references without prose.
+  interaction_learning.py      Bounded chat decision categories, semantic workflow labels, scoped weekly Care patterns and chronological evaluation against a project baseline. No raw prompts or command arguments.
   learning_opportunities.py    Ranks weekly leads, folds proposal decisions into review guidance and projects aggregate counts into Memory → Changes. CLI: `ciao learning-digest`.
   decision_rules.py            Standing review rules distilled from the operator's decision logs (#1745): `build_digest` groups the last 180 days of operator task decisions (memory decisions are no longer recorded, so the memory section has no rows; agent-made ones are only counted, except an agent delete or complete that carries the user's reason, which is operator evidence) under closed-vocabulary keys with sanitised, capped excerpts and ready-made citations; `write_managed` lints model-written rule lines (known key, verbatim cite, no markup, 2500-char cap, no unapproved verdict flip) and splices them between `ciao:rules` markers in `Workspace/Memory-Review-Rules.md` / `Workspace/Task-Rules.md` without touching the operator's text; `load_for_prompt` returns the file fenced as evidence for the memory pass and task delegation. CLI: `ciao decisions-digest`, `ciao decision-rules-write`.
   task_decisions.py            The workspace-scoped, append-only log of operator task decisions (#1726): one JSON row per delete, reject (release of a `ready_for_review` attempt), approve and complete (an agent closing a task on the user's say-so), with a reason (optional except on the agent's delete and complete), in `Workspace/Task-Decisions.jsonl` in the vault. It outlives a deleted task file and is read by the weekly pass.
@@ -626,6 +627,22 @@ OpenCode's managed session open/load has a 90-second ceiling to allow its native
 If Claude times out or disconnects during discovery, the provider can replace an idle adapter once before dispatch. It unlinks the old process credential before closing the transport. The replacement gets a new credential and must list tools against the same unstarted turn grant. Stop, revoked grants, rejected credentials and pending native work prevent this reconnect. Configuration and prompt delivery remain outside the retry loop.
 `chat {action:'follow_up'}` and conditional self-archive share one pending review per chat. The caller registers it while tracked work is outstanding. The engine delivers a fixed prompt with the final host notice or after the native reply drains, under a fresh grant. A provider-native late turn gets its own fresh grant while open, linked to the live process and revoked on close; between turns the credential still resolves to nothing usable. Archiving an idle sibling instead uses the caller's live grant through the target's metadata commit.
 
+`chat {action:'suggest_replies'}` stages optional next messages on the caller's
+verified interactive execution. Only successful unchanged completion publishes a
+revision. Slash commands use the same scoped picker as the composer. The chat
+socket checks the revision, index, exact text and current command metadata before
+synchronous send admission consumes the set. A failed admission restores it.
+
+`chat {action:'interaction'}` stages an optional semantic label for an
+attributed composer turn. Success associates the workflow with that input
+and the situation with the *next* input. Background work, canceled generations,
+unattributed sends, retries and mode changes cannot teach a label. Automatic
+offers are limited to a current model-supplied shortlist of appropriate
+commands. A candidate must win on earlier distinct conversations in the same
+workspace lifetime, project and situation, beat the project baseline and
+survive current picker validation. This is presentation only. The normal
+selection checks and any permission requirements still apply.
+
 `chat {action:'suggest_archive'}` attaches advice to the caller's verified
 interactive execution. Only its successful, unchanged completion records the
 activity timestamp on the chat. Chats with pinned files and Unsure discussions
@@ -636,7 +653,7 @@ the previous offer on the stream so `chat {action:'dismiss_archive_suggestion'}`
 can record a direct refusal. An explicit “never ask again” uses `permanent:true`
 even with no previous offer or after intervening turns. A temporary keep-open
 request alone sets no preference. Neither action invokes archive. A refusal or
-the browser's Keep chatting action sets the same permanent chat flag. It
+the browser's Never suggest again action sets the same permanent chat flag. It
 suppresses both suggestions and the 30-day inactive review. Chat reads check
 task and schedule links once per candidate workspace. The schedule store's
 strict ownership read refuses unreadable data. Task, attempt and schedule
@@ -774,6 +791,8 @@ This is review guidance for the agent, not an access control on Markdown edits.
 | A skill this workspace owns under `skills/` | a `skill-edit` proposal file under `Workspace/Proposals/` | a person, or an attended chat they ask, edits the skill from the file |
 | A packaged, mirrored or shared skill | an `upstream-issue` proposal file | a person files the issue from the file |
 | No skill at all | a `skill-edit` proposal file for a new skill | a person creates the skill |
+| An intentional shortcut | a `command-edit` proposal with an exact source diff | an attended chat checks the current workspace command and applies the reviewed change |
+| Timing or wording of optional choices | an `interaction-preference` proposal | a person reviews the scope and confirms the exact preference before a managed memory write |
 | A check, recurring review or retirement | an `automation` proposal file | an attended chat checks coverage and offers an inactive draft; live changes need separate approval |
 | A project this workspace owns | that project's canonical vault note | written directly |
 | A cross-project preference or identity | a bounded region when supported; Unsure only for an admitted decision or conflict | written directly or ticked by a person |

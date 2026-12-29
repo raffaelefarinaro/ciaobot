@@ -81,7 +81,7 @@ describe('HomeIntake voice controls', () => {
       expect(field.value).toBe('Final words.')
     } else {
       expect(sendMessage).toHaveBeenCalledTimes(1)
-      expect(sendMessage).toHaveBeenCalledWith('voice-chat', 'Final words.')
+      expect(sendMessage).toHaveBeenCalledWith('voice-chat', 'Final words.', undefined, undefined, undefined, false, 'typed')
     }
     wrapper.unmount()
   })
@@ -393,7 +393,7 @@ describe('HomeIntake voice controls', () => {
     voiceEvent({ id, type: 'final', text: 'Draft the launch note' })
     await flushPromises()
     expect(newChatInProject).toHaveBeenCalledWith('general')
-    expect(sendMessage).toHaveBeenCalledWith('voice-chat', 'Draft the launch note')
+    expect(sendMessage).toHaveBeenCalledWith('voice-chat', 'Draft the launch note', undefined, undefined, undefined, false, 'typed')
     expect(prompt().element.value).toBe('')
     wrapper.unmount()
   })

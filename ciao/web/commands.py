@@ -16,7 +16,7 @@ import re
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Iterable
+from typing import Any, Iterable
 
 import yaml
 from markdown_it import MarkdownIt
@@ -328,6 +328,68 @@ def list_picker_entries(workspace_root: Path, provider: str, repo: str = "") -> 
             seen.add(skill.name.casefold())
             skills.append(skill)
     return commands, sorted(skills, key=lambda item: item.name.casefold())
+
+
+_MAX_REPLY = 120
+_MAX_DESCRIPTION = 256
+
+
+def validate_reply_items(items: object, *, stored: bool = False) -> list[dict[str, str]]:
+    """Never trim or rewrite a reply: what the person sees is what they send."""
+    if not isinstance(items, list) or not 1 <= len(items) <= 3:
+        raise ValueError("Expected one to three suggestions.")
+    seen: set[str] = set()
+    for item in items:
+        if not isinstance(item, dict):
+            raise ValueError("Invalid suggestion.")
+        if set(item) == {"reply"}:
+            value = item["reply"]
+            if (not isinstance(value, str) or not 1 <= len(value) <= _MAX_REPLY
+                    or value.strip() != value or not value.isprintable()
+                    or re.search(r"(?:^|\s)/|[<>]|\u2800|\u3164|\uffa0", value)):
+                raise ValueError("Expected plain reply text.")
+        elif set(item) == ({"command", "description"} if stored else {"command"}):
+            name = item["command"]
+            if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}", name):
+                raise ValueError("Invalid command name.")
+            value = "/" + name
+            if stored:
+                description = item["description"]
+                if (not isinstance(description, str) or not description.strip() or not description.isprintable()
+                        or len(description) > _MAX_DESCRIPTION):
+                    raise ValueError("Invalid description.")
+        else:
+            raise ValueError("Expected reply or command.")
+        if value.casefold() in seen:
+            raise ValueError("Duplicate suggestion.")
+        seen.add(value.casefold())
+    return items
+
+
+def stored_reply_suggestions(value: object) -> dict[str, Any] | None:
+    if (isinstance(value, dict) and isinstance(value.get("revision"), str)
+            and re.fullmatch(r"[0-9a-f]{32}", value["revision"])):
+        try:
+            return {"revision": value["revision"], "items": validate_reply_items(value.get("items"), stored=True)}
+        except ValueError:
+            pass
+    return None
+
+
+async def resolve_reply_items(scope: RepoSkillScope, items: list[dict[str, str]]) -> list[dict[str, str]]:
+    if not any("command" in item for item in items):
+        return items
+    commands, skills = await asyncio.to_thread(list_picker_entries, scope.workspace_root, scope.provider, scope.repo)
+    descriptions = {entry.name: entry.description for entry in (*commands, *skills)}
+    resolved = []
+    for item in items:
+        if "command" in item:
+            name = item["command"]
+            if name not in descriptions:
+                raise ValueError("Command unavailable.")
+            item = {"command": name, "description": descriptions[name]}
+        resolved.append(item)
+    return validate_reply_items(resolved, stored=True)
 
 
 def repo_skill_instructions(workspace_root: Path, provider: str, repo: str, prompts: tuple[str, ...]) -> str:

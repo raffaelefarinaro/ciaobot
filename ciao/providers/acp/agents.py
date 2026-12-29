@@ -17,6 +17,7 @@ import json
 import logging
 import re
 from collections.abc import Mapping
+from fnmatch import fnmatchcase
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
@@ -84,11 +85,28 @@ _CONNECTORS_ENV_KEY = "ENABLE_CLAUDEAI_MCP_SERVERS"
 _CONNECTORS_OFF_ENV = {_CONNECTORS_ENV_KEY: "false"}
 
 
+def _claude_has_managed_input(request: AgentRequest) -> bool:
+    # Headless Claude's AskUserQuestion interrupts and resumes on a new turn.
+    # Only replace it where the chat host can retain a managed form at turn end.
+    # Never apply this rule to a provider waiting for an in-turn tool result.
+    attachment = request.managed_mcp
+    if (
+        request.provider != "claude" or request.mode not in ("normal", "auto", "bypass")
+        or request.compact or request.unattended or attachment is None
+        or attachment.registry is None or attachment.on_turn_end is None
+    ):
+        return False
+    return not any(
+        fnmatchcase("mcp__ciaobot", rule) or fnmatchcase("mcp__ciaobot__request_input", rule)
+        for rule in request.disallowed_tools
+    )
+
+
 def claude_session_options(request: AgentRequest) -> dict[str, Any]:
     """The ``_meta.claudeCode.options`` dict for a chat: its disable options only.
 
     - ``disallowedTools``: the request's denies (trim tool and skill denies, then the
-      workspace's extra denies, in that order).
+      workspace's extra denies, in that order), then any redundant question tool.
     - ``settings``: the trim layer as an object. A string would be read by the adapter as a
       file path relative to the working directory.
     - ``env``: ``ENABLE_CLAUDEAI_MCP_SERVERS=false`` only when the chat's connectors are off.
@@ -96,8 +114,11 @@ def claude_session_options(request: AgentRequest) -> dict[str, Any]:
     An option with no value is left out, so an unchanged chat sends the same dict every turn.
     """
     options: dict[str, Any] = {}
-    if request.disallowed_tools:
-        options["disallowedTools"] = list(request.disallowed_tools)
+    denied = list(request.disallowed_tools)
+    if "AskUserQuestion" not in denied and _claude_has_managed_input(request):
+        denied.append("AskUserQuestion")
+    if denied:
+        options["disallowedTools"] = denied
     settings = (
         request.claude_settings
         if request.claude_settings is not None
