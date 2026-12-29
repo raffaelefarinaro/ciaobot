@@ -1472,15 +1472,10 @@ async def provider_connection_action(request: Request) -> JSONResponse:
                 return JSONResponse({"error": "Provider logout is still running"}, status_code=503)
             epoch = adapter.model_catalog_epoch()
             descriptor = provider_registry.require(provider)
-            if provider == "opencode":
-                from ciao.opencode_cli import opencode_login_status
-
-                row = await asyncio.to_thread(opencode_login_status, inventory=False)
-            else:
-                row = await asyncio.to_thread(
-                    provider_connection_status, descriptor, config, os.environ,
-                    workspace_root=Path(config.workspace_root),
-                )
+            row = await asyncio.to_thread(
+                descriptor.status_probe, os.environ, config=config, config_path=None,
+                workspace_root=Path(config.workspace_root), inventory=False,
+            )
             if epoch != adapter.model_catalog_epoch() or not provider_registry.is_enabled(config, provider):
                 return JSONResponse({"error": "Provider status changed"}, status_code=409)
             if row.get("ok") and row.get("auth") in {"oauth", "signed_in"}:
