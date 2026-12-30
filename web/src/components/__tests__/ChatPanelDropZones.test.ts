@@ -132,6 +132,37 @@ describe('ChatPanel drop zones', () => {
     wrapper.unmount()
   })
 
+  it.each(['dragend', 'blur', 'drop', 'pointermove', 'pointerdown', 'keydown'])(
+    'clears a file drag without a panel leave on %s',
+    async event => {
+      setHost('127.0.0.1', true)
+      const { wrapper } = await mountPanel()
+      try {
+        await dragOver(wrapper)
+        expect(wrapper.find('.drop-overlay').exists()).toBe(true)
+        window.dispatchEvent(new Event(event))
+        await flushPromises()
+        expect(wrapper.find('.drop-overlay').exists()).toBe(false)
+      } finally {
+        wrapper.unmount()
+      }
+    },
+  )
+
+  it('keeps the hint across children and clears it when leaving the panel', async () => {
+    const { wrapper } = await mountPanel()
+    try {
+      await dragOver(wrapper)
+      const child = wrapper.get('header')
+      await child.trigger('dragleave', { relatedTarget: wrapper.get('textarea').element })
+      expect(wrapper.find('.drop-overlay').exists()).toBe(true)
+      await child.trigger('dragleave', { relatedTarget: document.body })
+      expect(wrapper.find('.drop-overlay').exists()).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('keeps a remote device to one attach line', async () => {
     setHost('mac.tailnet.ts.net', false)
     const { wrapper } = await mountPanel()

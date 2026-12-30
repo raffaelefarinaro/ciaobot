@@ -25,13 +25,13 @@ def _field(value: str, *, limit: int = 1200) -> str:
 def engine_ciao_line() -> str:
     """The stable line that points every ``ciao`` command at the running engine.
 
-    The engine starts the agent with its own bin dir first on PATH, but the
+    The engine starts the agent with its CLI directory first on PATH, but the
     agent's shell sources the user's rc files, which can put an older ``ciao``
     (a stale uv-tool install in ``~/.local/bin``) back in front. Skills, step
     files and schedules keep saying ``ciao …``; this one line is what makes that
     word mean this engine, for the agent and the subagents it starts.
 
-    The value is the engine's own install directory (``tool_path.engine_bin_dir``),
+    The value is the engine's CLI directory (``tool_path.engine_bin_dir``),
     never user input; it still goes through ``_field`` so a newline in an odd
     install path cannot break the capsule into extra lines. It rides the stable
     block, and the chat's stable digest hashes it (``context_digest(engine_path=…)``),

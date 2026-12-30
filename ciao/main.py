@@ -494,7 +494,7 @@ def _ensure_tool_dirs_on_path() -> None:
     this exact problem and includes what a hardcoded Homebrew pair misses -
     notably nvm's ``node/*/bin``, the most common way node is installed.
     """
-    from ciao.os_support.tool_path import dedupe_path
+    from ciao.os_support.tool_path import dedupe_path, prepend_engine_path
     from ciao.package_version import app_engine_root, ensure_ciao_shim
     from ciao.tool_path import common_tool_dirs
 
@@ -506,13 +506,13 @@ def _ensure_tool_dirs_on_path() -> None:
         # A shim directory holding only `ciao` goes first, so child `ciao`
         # commands run the bundled engine and stay on the app's version. The
         # engine's own bin is not exposed: it would shadow `python3`.
-        composed = [str(ensure_ciao_shim(engine_root)), *parts, *missing]
-    else:
-        composed = [*missing, *parts]
+        ensure_ciao_shim(engine_root)
+        os.environ["PATH"] = prepend_engine_path(os.pathsep.join([*parts, *missing]))
+        return
     # Deduped even when nothing was missing: an inherited PATH that already
     # repeats a directory must not reach the engine's children, or the service
     # definition, with the repeat still in it.
-    os.environ["PATH"] = dedupe_path(os.pathsep.join(composed))
+    os.environ["PATH"] = dedupe_path(os.pathsep.join([*missing, *parts]))
 
 
 #: How long the restart watchdog lets asyncio cleanup run before forcing the restart.

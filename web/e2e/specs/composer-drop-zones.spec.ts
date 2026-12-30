@@ -78,6 +78,21 @@ test('the Mac app offers both zones and a drop on use in place references the pa
   await page.screenshot({ path: testInfo.outputPath('drop-in-place-path.png') })
 })
 
+test('chat recovers from a cancelled Finder drag with no leave event', async ({ page }, testInfo) => {
+  await installNativeBridge(page)
+  await boot(page, CHAT_PATH, COMPOSER)
+  const input = page.locator(COMPOSER)
+  await input.fill('Keep this draft')
+  await drag(page, 'dragover', '.chat-panel')
+  await expect(page.locator('.drop-zone')).toHaveCount(2)
+  await page.mouse.move(40, 40)
+  await expect(page.locator('.drop-overlay')).toHaveCount(0)
+  await expect(input).toBeFocused()
+  await page.keyboard.type('!')
+  await expect(input).toHaveValue('Keep this draft!')
+  await page.screenshot({ path: testInfo.outputPath('chat-drop-cancelled.png') })
+})
+
 test('the Attach menu is the keyboard path and asks the app for its panel', async ({ page }, testInfo) => {
   await installNativeBridge(page)
   await page.route('**/api/desktop-drop', route => route.fulfill({

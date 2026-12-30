@@ -909,7 +909,11 @@ starts the agent with `prepend_engine_path()`, but the agent's shell sources the
 user's rc files, which can put an older `ciao` (a stale uv-tool install in
 `~/.local/bin`) back in front; so skills, step files and schedules keep saying
 `ciao …` and this line is what makes the word mean the running engine. The value
-comes from `engine_bin_dir()`, never from user input, and goes through `_field` so
+comes from `engine_bin_dir()`, never from user input. For the Mac bundle, both
+the agent PATH and the shell export use the `ciao`-only shim created at startup.
+Exposing the bundled interpreter to ordinary `python3` commands can write cache
+files inside the signed app. Other installs use the interpreter's scripts directory.
+The line goes through `_field` so
 an odd install path cannot split the capsule into extra lines. Unlike the board
 hint it is hashed into the chat's stable digest (`context_digest(engine_path=…)`
 from `_stable_context_marker`), so a session that predates the line, or that

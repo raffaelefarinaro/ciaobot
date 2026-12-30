@@ -19,6 +19,7 @@ test.describe('phone keyboard', () => {
     await page.locator('.chat-panel .send-btn').tap()
     await expect(page.locator('.messages .message.user').last()).toContainText('Take the early train')
     expect((await events.jsonValue())[0]).toBe('send')
+    await expect(page.locator('.chat-panel .composer-bar')).not.toBeFocused()
   })
 })
 
