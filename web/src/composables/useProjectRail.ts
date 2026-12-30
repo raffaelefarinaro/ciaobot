@@ -40,7 +40,7 @@ export function useProjectRail(currentId: () => string): TitleRail {
     const chats = store.projectChats(p.project_id)
     const mark: RailMark | null = store.projectNeedsInput(p.project_id) > 0
       ? 'needs'
-      : chats.some(c => store.chatIsWorking(c.chat_id))
+      : chats.some(c => store.chatReplyPending(c.chat_id))
         ? 'working'
         : store.projectUnread(p.project_id) > 0 ? 'unread' : null
     const subtitle = projectRailSubtitle(chats.length)

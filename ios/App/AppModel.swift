@@ -46,6 +46,9 @@ final class AppModel: ObservableObject {
     private let store = ServerStore.shared
     private var streams: [UUID: EventStream] = [:]
     @Published private(set) var working: [UUID: Set<String>] = [:]
+    /// Advances when a socket event changes `working`, so a REST refresh that
+    /// began before that event preserves the newer live state.
+    private var workingGeneration: [UUID: Int] = [:]
     private var isActive = false
     /// The scene is `active` right now. Unlike `isActive`, which keeps the
     /// event streams through `inactive`, this is whether the person can see
@@ -398,30 +401,40 @@ final class AppModel: ObservableObject {
         if isActive { startStream(id) }
     }
 
+    private func setWorking(_ next: Set<String>, for serverID: UUID) {
+        if (working[serverID] ?? []) != next {
+            working[serverID] = next
+            workingGeneration[serverID, default: 0] += 1
+        }
+        WidgetSnapshot.updateWorking(next, serverID: serverID)
+        WidgetReloads.request(WidgetSnapshot.kind)
+    }
+
     private func handle(_ event: ChatEvent, from server: Server) {
         switch event {
         case .snapshot(let active):
             if selected?.id == server.id, let visibleChatID, active.contains(visibleChatID) {
                 reviewCandidate.reset()
             }
-            working[server.id] = active
-            WidgetSnapshot.updateWorking(active, serverID: server.id)
-            WidgetReloads.request(WidgetSnapshot.kind)
+            setWorking(active, for: server.id)
         case .streamingStarted(let chatID):
             if selected?.id == server.id {
                 reviewTask?.cancel()
                 if chatID == visibleChatID { reviewCandidate.reset() }
             }
             ciaoLog.notice("Turn started in \(chatID, privacy: .public); visible \(self.visibleChatID ?? "none", privacy: .public)")
-            working[server.id, default: []].insert(chatID)
-            WidgetSnapshot.updateWorking(working[server.id] ?? [], serverID: server.id)
-            WidgetReloads.request(WidgetSnapshot.kind)
+            var next = working[server.id] ?? []
+            next.insert(chatID)
+            setWorking(next, for: server.id)
         case .streamingDone(let chatID):
-            working[server.id]?.remove(chatID)
-            WidgetSnapshot.updateWorking(working[server.id] ?? [], serverID: server.id)
+            var next = working[server.id] ?? []
+            next.remove(chatID)
+            setWorking(next, for: server.id)
             Task { await refreshFeed(server.id) }
         case .resultReady(let chatID, let title, let snippet, let workspace, let memoryPass, let quietLoopRun, let eventID):
-            working[server.id]?.remove(chatID)
+            var next = working[server.id] ?? []
+            next.remove(chatID)
+            setWorking(next, for: server.id)
             let reply = selected?.id == server.id && chatID == visibleChatID ? reviewCandidate.reset() : nil
             Task {
                 let feed = await refreshFeed(server.id)
@@ -464,10 +477,20 @@ final class AppModel: ObservableObject {
     @discardableResult
     func refreshFeed(_ id: UUID) async -> ChatFeed? {
         guard let server = servers.first(where: { $0.id == id }) else { return nil }
+        let previous = WidgetSnapshot.load(serverID: id)
+        let generation = workingGeneration[id] ?? 0
         do {
             let feed = try await CiaoClient(server: server).chatFeed()
+            let streamChanged = (workingGeneration[id] ?? 0) != generation
+            let snapshot = WidgetSnapshot.applyFeedRefresh(
+                feed,
+                serverID: id,
+                expectedWorkingRevision: previous?.workingRevision,
+                preservingWorking: streamChanged ? (working[id] ?? []) : nil,
+                now: Date()
+            )
+            working[id] = snapshot.working
             feeds[id] = feed
-            WidgetSnapshot.store(.init(feed: feed, working: working[id] ?? [], updatedAt: Date()), serverID: id)
             WidgetReloads.request(WidgetSnapshot.kind)
             if id == selected?.id { Notifications.setBadge(feed.attentionCount) }
             return feed

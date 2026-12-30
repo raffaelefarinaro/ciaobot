@@ -1,5 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/vue3-vite'
 import { expect, waitFor } from 'storybook/test'
+import { onUnmounted } from 'vue'
 import ServerHealth from '../components/settings/ServerHealth.vue'
 import type { FixtureRoute } from './fixtureBoundary'
 import { connectedRender } from './settingsGeneralFixture'
@@ -133,9 +134,48 @@ export const Failed: Story = {
 export const AlertsUnavailable: Story = {
   ...storyHealth({ alerts: () => json({ enabled: false, available: false, web_push: false }) }),
   play: async ({ canvas }) => {
-    expect(await canvas.findByText('Push notifications are not configured on this server.')).toBeTruthy()
+    expect(await canvas.findByText('Health alerts are not available on this server.')).toBeTruthy()
     expect(canvas.getByRole('switch', { name: 'Health alerts' })).toBeDisabled()
+    expect(canvas.queryByRole('link', { name: 'Settings → Notifications' })).toBeNull()
+  },
+}
+
+function nativePlatform(platform: 'ios' | 'android', options: Parameters<typeof storyHealth>[0] = {}) {
+  const base = storyHealth(options)
+  return {
+    ...base,
+    render: () => ({
+      components: { ServerHealth },
+      setup() {
+        const g = globalThis as { ciaobotNative?: unknown }
+        const previous = g.ciaobotNative
+        g.ciaobotNative = { platform }
+        onUnmounted(() => {
+          if (previous === undefined) delete g.ciaobotNative
+          else g.ciaobotNative = previous
+        })
+      },
+      template: '<ServerHealth />',
+    }),
+  }
+}
+
+export const AlertsIOSApp: Story = {
+  ...nativePlatform('ios', { alerts: () => json({ enabled: true, available: true, web_push: false }) }),
+  play: async ({ canvas, canvasElement }) => {
+    expect(await canvas.findByText(/The Ciaobot app delivers health alerts/)).toBeTruthy()
     expect(canvas.getByRole('link', { name: 'Settings → Notifications' })).toBeTruthy()
+    expect(canvasElement.textContent).not.toMatch(/browser push/i)
+    expect(canvasElement.textContent).not.toContain('Device notifications are opt-in')
+  },
+}
+
+export const AlertsAndroidApp: Story = {
+  ...nativePlatform('android', { alerts: () => json({ enabled: true, available: true, web_push: false }) }),
+  play: async ({ canvas, canvasElement }) => {
+    expect(await canvas.findByText(/This Android app does not receive health alerts/)).toBeTruthy()
+    expect(canvas.queryByRole('link', { name: 'Settings → Notifications' })).toBeNull()
+    expect(canvasElement.textContent).not.toMatch(/browser push/i)
   },
 }
 

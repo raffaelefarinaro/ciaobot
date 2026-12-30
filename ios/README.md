@@ -218,7 +218,9 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
   circular, rectangular) use the app's own tiers, words and glyphs — needs you,
   unread, working, earlier, with the sidebar's alert triangle, unread eye and
   still working grid — from `GET /api/menubar-chats` with the shared session.
-  They show the age of the data when the server can't be reached. The live
+  A successful refresh replaces cached Working flags with the server's current
+  list, preserving live updates received during the request. Offline, cached
+  chats have no live Working indicator and show their age where space allows. The live
   event stream asks WidgetKit for a reload on chat and task changes, coalesced
   to one a second; iOS may still defer it, and in the background the widget
   refreshes when the system runs the background task.

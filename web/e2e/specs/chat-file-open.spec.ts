@@ -316,7 +316,9 @@ test('Home loads chat and file code only when the user needs it', async ({ page 
   // on Node 26.15.1 (318,246 on 9848eee18 vs 320,284; Linux CI: 321,339).
   // The search dialog, archive review and touch menu load on demand. Add
   // only the measured feature cost, keeping the existing overage visible.
-  checkBundleBudget('Home', compressedHomeBytes, 317_100)
+  // Long-press row actions, deferred send progress and pending reply status:
+  // Node 24.22.1 measured 323,299 on e5f40b848 and 323,793 combined (+494).
+  checkBundleBudget('Home', compressedHomeBytes, 317_594)
   await page.screenshot({ path: testInfo.outputPath('home.png'), fullPage: true })
 
   await page.getByRole('button', { name: /^Notifications,/ }).first().click()

@@ -1,5 +1,37 @@
 import { expect, test, type WebSocketRoute } from '@playwright/test'
-import { boot, COMPOSER, isolate } from '../support/app'
+import { boot, COMPOSER, isolate, seedInbox } from '../support/app'
+
+test('Home and the open phone chat agree while a follow-up reply is pending', async ({ page, request }, testInfo) => {
+  const session = `reply-pending-${testInfo.workerIndex}`
+  await isolate(page, session)
+  await page.setViewportSize({ width: 390, height: 844 })
+  const setPending = (pending: boolean) => seedInbox(page, {
+    events: [{ type: 'chat_result_pending', chat_id: 'alpha-chat-1', pending }],
+  })
+  await boot(page, '/', '.home-chat-item')
+  await setPending(true)
+  const working = page.locator('.home-tier--working')
+  await expect(working.locator('.home-chat-status')).toHaveText('Reply pending')
+  await expect(working.locator('.chat-signal--working')).toHaveAttribute('aria-label', 'Reply pending')
+  await working.locator('.home-chat-item').click()
+  const status = page.locator('.background-activity')
+  await expect(status).toHaveText('Reply pending')
+  await expect(page.locator('.chat-empty-hint')).toHaveCount(0)
+  await expect(status).toBeInViewport()
+  await page.screenshot({ path: testInfo.outputPath('reply-pending.png') })
+  await page.locator(COMPOSER).fill('Another question')
+  await expect(page.getByRole('button', { name: 'Send message' })).toBeEnabled()
+  await setPending(false)
+  await expect(status).toHaveCount(0)
+  await page.locator(COMPOSER).fill('')
+  await page.goBack()
+  await expect(page.locator('.home-chat-item').first()).toBeVisible()
+  await setPending(true)
+  await expect(working.locator('.home-chat-status')).toHaveText('Reply pending')
+  // The completion was missed while the app was suspended.
+  await request.post('/__fixture__/drop-ws', { headers: { cookie: `e2e_session=${session}` } })
+  await expect(working).toHaveCount(0)
+})
 
 test('tracked child stays visible through navigation and reconnect, then clears', async ({ page, request }, testInfo) => {
   const session = `agents-${testInfo.workerIndex}`

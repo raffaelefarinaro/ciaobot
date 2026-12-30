@@ -5680,7 +5680,7 @@ export const useProjectStore = defineStore('projects', () => {
           if (!active || isViewedChat(id) || projectStreaming.value[id]) continue
           // A fresh send can still be on the wire when the snapshot was taken.
           const owner = optimisticStreamOwner[id]
-          if (owner && unackedSends[id]?.id === owner) continue
+          if (owner && (unackedSends[id]?.id === owner || deferredStart(id))) continue
           clearStreamingState(id)
         }
         // Recovery: if a viewed chat was streaming (locally, or before this
@@ -5690,7 +5690,7 @@ export const useProjectStore = defineStore('projects', () => {
         // so the UI doesn't stay stuck on the prior turn / "Working..."
         // until a manual reload.
         for (const viewed of viewedChatIds()) {
-          if (projectStreaming.value[viewed] || !(streaming.value[viewed] || wasStreaming.has(viewed))) continue
+          if (projectStreaming.value[viewed] || deferredStart(viewed) || !(streaming.value[viewed] || wasStreaming.has(viewed))) continue
           // If the reply is already visible, an idle snapshot can clear the
           // stale trace now. History can still refresh independently.
           const last = messages.value[viewed]?.at(-1)
@@ -6113,8 +6113,12 @@ export const useProjectStore = defineStore('projects', () => {
   // recognises the promoted bubble as this send instead of pushing a second
   // copy of the same turn.
   type PendingUserMessage = ChatMessage & { pendingSend?: true }
-  interface DeferredSend { composed: string; images?: string[]; origin?: 'retry' }
+  interface DeferredSend { composed: string; images?: string[]; origin?: 'retry'; sendId?: string }
   const deferredSends: Record<string, DeferredSend[]> = {}
+
+  function deferredStart(chatId: string) {
+    return deferredSends[chatId]?.find(entry => entry.sendId === optimisticStreamOwner[chatId])
+  }
 
   function sameDeferredPayload(a: DeferredSend, b: DeferredSend): boolean {
     if (a.composed !== b.composed) return false
@@ -6269,7 +6273,13 @@ export const useProjectStore = defineStore('projects', () => {
     // Only a retry can own an optimistic pending bubble / registry entry: the
     // first call either sends straight away or creates them below.
     const wasDeferred = _deferredAttempt > 0
+    // A stopped or abandoned deferred send must not revive on its next timer.
     const deferredEntry: DeferredSend = { composed, images: imageRefs, origin }
+    // One send id per logical send. A deferred send mints it on the first
+    // call so its optimistic start and promotion share it; a recovery resend
+    // reuses the id it already has.
+    const sendId = message.sendId ?? newSendId()
+    deferredEntry.sendId = sendId
     const ws = sockets.value[chatId]
     if (!ws || ws.readyState !== WebSocket.OPEN) {
       if (!wasDeferred) {
@@ -6289,6 +6299,15 @@ export const useProjectStore = defineStore('projects', () => {
         // Render it now. Nothing appeared here until the socket opened, which
         // is exactly what "I sent the message, nothing happens" meant.
         pushPendingSendBubble(chatId, deferredEntry)
+        // Show the turn starting at once, not only after the socket opens:
+        // Working/Thinking and Stop replace an idle composer beside the
+        // optimistic bubble. The owner keeps promotion from queueing itself.
+        if (!isChatStreaming(chatId)) {
+          streaming.value[chatId] = true
+          optimisticStreamOwner[chatId] = sendId
+          streamStartedAt.value[chatId] = Date.now()
+          persistStreamStartedAt()
+        }
         onSent?.()
       }
       // Retry limit: if the socket stays down, abandon the deferred send and
@@ -6296,6 +6315,7 @@ export const useProjectStore = defineStore('projects', () => {
       // go through.
       if (_deferredAttempt >= DEFERRED_SEND_MAX_RETRIES) {
         dropDeferredSend(chatId, deferredEntry)
+        if (optimisticStreamOwner[chatId] === sendId) delete optimisticStreamOwner[chatId]
         // Keep the user's message in the transcript — the composer was cleared
         // when we accepted it, so this bubble is their only copy, and
         // ChatPanel's error retry resends the user turn above the error — but
@@ -6315,7 +6335,11 @@ export const useProjectStore = defineStore('projects', () => {
       }
       connectWs(chatId)
       scheduleTimer(
-        () => sendMessage(chatId, text, message, onSent, corrections, spoken, interaction, _deferredAttempt + 1),
+        () => {
+          if (deferredSends[chatId]?.some(entry => entry.sendId === sendId)) {
+            sendMessage(chatId, text, { ...message, sendId }, onSent, corrections, spoken, interaction, _deferredAttempt + 1)
+          }
+        },
         500,
       )
       // Accepted, not sent: the bubble is on screen and the composer is
@@ -6323,12 +6347,14 @@ export const useProjectStore = defineStore('projects', () => {
       // bubble anywhere, which read as "nothing happened".
       return true
     }
-    const alreadyStreaming = isChatStreaming(chatId)
-    // One send id per logical send. A recovery resend reuses the id it
-    // already has, so the engine can tell it apart from a deliberate repeat.
-    // Two distinct submissions can have identical text and attachments.
+    const ownStart = wasDeferred && optimisticStreamOwner[chatId] === sendId && !projectStreaming.value[chatId]
+    // A real stream (or another send still starting) wins and queues this one;
+    // our own optimistic start must not queue the send that created it.
+    const alreadyStreaming = isChatStreaming(chatId) && !ownStart
+    // A recovery resend reuses the id it already has, so the engine can tell
+    // it apart from a deliberate repeat. Two distinct submissions can have
+    // identical text and attachments.
     const tracked = unackedSends[chatId]
-    const sendId = message.sendId ?? newSendId()
     // Attach spelling hints on the wire only, never to persisted retry frames.
     const pairs = corrections?.length && !origin ? spellingHints(text, corrections) : []
     // Only explicit, text-only composer sends carry a source. Keep it off
@@ -6559,6 +6585,14 @@ export const useProjectStore = defineStore('projects', () => {
   }
 
   function stopChat(chatId: string) {
+    const starting = deferredStart(chatId)
+    if (starting && !projectStreaming.value[chatId]) {
+      // Cancel only the unsent turn that owns Stop. Later messages are separate.
+      dropDeferredSend(chatId, starting)
+      dropPendingSendBubble(chatId, starting)
+      clearStreamingState(chatId)
+      return
+    }
     const ws = sockets.value[chatId]
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify({ type: 'stop' }))

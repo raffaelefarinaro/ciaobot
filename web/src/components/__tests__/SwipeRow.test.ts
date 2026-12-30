@@ -5,11 +5,13 @@ import { describe, expect, it, vi } from 'vitest'
 import ListRow from '../ListRow.vue'
 import SwipeRow from '../SwipeRow.vue'
 
-function fixture() {
+function fixture(extra: { longPressMenu?: boolean } = {}) {
   const open = vi.fn()
   const wrapper = mount(SwipeRow, {
     attachTo: document.body,
-    props: { label: 'Daily', rightLabel: 'Pause', rightIcon: 'pause', leftLabel: 'Delete', destructive: true },
+    props: {
+      label: 'Daily', rightLabel: 'Pause', rightIcon: 'pause', leftLabel: 'Delete', destructive: true, ...extra,
+    },
     slots: { default: () => h(ListRow, { text: 'Daily', onClick: open }) },
   })
   const row = wrapper.get('.list-row')
@@ -67,5 +69,64 @@ describe('SwipeRow', () => {
     expect(wrapper.emitted('right')).toHaveLength(1)
     expect(wrapper.find('.item-menu-trigger').exists()).toBe(false)
     wrapper.unmount()
+  })
+
+  it('opens the same menu on a long press when the trigger is hidden and swallows the trailing click', async () => {
+    vi.stubGlobal('ciaobotNative', { platform: 'ios' })
+    try {
+      const { wrapper, row, open } = fixture({ longPressMenu: true })
+      await vi.dynamicImportSettled()
+      expect(wrapper.get('.swipe-row').classes()).toContain('swipe-row--long-press-menu')
+      expect(wrapper.get('.swipe-content').classes()).not.toContain('swipe-content--menu')
+      expect(wrapper.get('button.item-menu-trigger').attributes('aria-label')).toBe('More actions for Daily')
+
+      vi.useFakeTimers()
+      await row.trigger('touchstart', { touches: [{ clientX: 100, clientY: 80 }] })
+      await vi.advanceTimersByTimeAsync(499)
+      expect(document.querySelector('[role="menuitem"]')).toBeNull()
+      await vi.advanceTimersByTimeAsync(1)
+      await flushPromises()
+      expect(Array.from(document.querySelectorAll('[role="menuitem"]'), item => item.textContent))
+        .toEqual(['Pause', 'Delete'])
+
+      const touch = { clientX: 100, clientY: 80 }
+      await row.trigger('touchend', { touches: [], changedTouches: [touch] })
+      await row.trigger('click', { detail: 1 })
+      expect(open).not.toHaveBeenCalled()
+      wrapper.unmount()
+    } finally {
+      vi.useRealTimers()
+      vi.unstubAllGlobals()
+      document.body.innerHTML = ''
+    }
+  })
+
+  it('cancels the long press once a swipe or scroll starts', async () => {
+    vi.stubGlobal('ciaobotNative', { platform: 'ios' })
+    try {
+      const { wrapper, row } = fixture({ longPressMenu: true })
+      await vi.dynamicImportSettled()
+      vi.useFakeTimers()
+      await row.trigger('touchstart', { touches: [{ clientX: 60, clientY: 80 }] })
+      await row.trigger('touchmove', { touches: [{ clientX: 160, clientY: 80 }] })
+      await vi.advanceTimersByTimeAsync(600)
+      await flushPromises()
+      expect(document.querySelector('[role="menuitem"]')).toBeNull()
+      await row.trigger('touchend', { touches: [], changedTouches: [{ clientX: 160, clientY: 80 }] })
+      expect(wrapper.emitted('right')).toHaveLength(1)
+      expect(document.querySelector('[role="menuitem"]')).toBeNull()
+
+      await row.trigger('touchstart', { touches: [{ clientX: 100, clientY: 80 }] })
+      await row.trigger('touchmove', { touches: [{ clientX: 100, clientY: 220 }] })
+      await vi.advanceTimersByTimeAsync(600)
+      await flushPromises()
+      expect(document.querySelector('[role="menuitem"]')).toBeNull()
+      await row.trigger('touchcancel')
+      wrapper.unmount()
+    } finally {
+      vi.useRealTimers()
+      vi.unstubAllGlobals()
+      document.body.innerHTML = ''
+    }
   })
 })

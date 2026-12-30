@@ -2,7 +2,7 @@
   <div ref="host" class="home-chat-row">
     <SwipeRow :label="chat.title" :right-label="readLabel" :left-label="working ? '' : t('Archive')"
       :right-icon="unread ? 'check' : 'unread'" left-icon="archive" :disabled="chat.local === false"
-      @right="act(toggleRead)" @left="act(archive)">
+      long-press-menu @right="act(toggleRead)" @left="act(archive)">
       <slot />
       <template #desktop>
         <div class="home-chat-actions">
@@ -32,7 +32,8 @@
  * Quick actions over a Home chat row's time, shown while the row is hovered or
  * holds keyboard focus. The row is itself a button, so these are its siblings.
  * The host runs each action, because acting usually moves or removes the row
- * and only the host can hand keyboard focus to its neighbour.
+ * and only the host can hand keyboard focus to its neighbour. On touch the
+ * SwipeRow hides the ⋯ trigger and opens its menu with a long press instead.
  */
 import { computed, ref } from 'vue'
 import { t } from '../i18n'

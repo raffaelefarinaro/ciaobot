@@ -45,7 +45,7 @@ describe('useProjectRail', () => {
     const store = useProjectStore()
     store.projects = [project('a', 0), project('b', 1)] as never
     store.chats = [chat('c1', 'a'), chat('c2', 'a')] as never
-    vi.spyOn(store, 'chatIsWorking').mockImplementation(id => id === 'c1')
+    vi.spyOn(store, 'chatReplyPending').mockImplementation(id => id === 'c1')
     const rail = useProjectRail(() => 'a')
     const [a, b] = rail.items.value
     expect(a.subtitle).toBe('2 chats')

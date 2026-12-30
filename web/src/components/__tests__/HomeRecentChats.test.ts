@@ -119,6 +119,21 @@ describe('HomeRecentChats lanes and tiers', () => {
     wrapper.unmount()
   })
 
+  it('uses the long-press menu on native mobile while keeping the menu button accessible', async () => {
+    vi.stubGlobal('ciaobotNative', { platform: 'ios' })
+    try {
+      const wrapper = await mountHome()
+      await vi.dynamicImportSettled()
+      const row = wrapper.get('.home-tier--quiet .home-chat-row')
+      expect(row.get('.swipe-row').classes()).toContain('swipe-row--long-press-menu')
+      expect(row.get('.swipe-content').classes()).not.toContain('swipe-content--menu')
+      expect(row.get('.item-menu-trigger').attributes('aria-label')).toBe('More actions for A quiet chat')
+      wrapper.unmount()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('filters ordinary pins while retaining questions and later unread replies', async () => {
     const wrapper = await mountHome()
     await wrapper.setProps({ pinned: [] })

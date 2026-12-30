@@ -13,6 +13,8 @@ struct ChatSummary: Codable, Identifiable, Hashable {
     var project: String?
     /// The workspace's colour name ("amber", "pink", …) from the same page.
     var workspaceColor: String?
+    /// The engine's authoritative live/pending result state; absent on older engines.
+    var working: Bool?
 
     var id: String { chatID }
 
@@ -23,10 +25,11 @@ struct ChatSummary: Codable, Identifiable, Hashable {
         case needsInput = "needs_input"
         case project = "project_name"
         case workspaceColor = "workspace_color"
+        case working
     }
 
     init(chatID: String, title: String, workspace: String, lastActivityAt: String, unread: Bool, needsInput: Bool,
-         project: String? = nil, workspaceColor: String? = nil) {
+         project: String? = nil, workspaceColor: String? = nil, working: Bool? = nil) {
         self.chatID = chatID
         self.title = title
         self.workspace = workspace
@@ -35,6 +38,7 @@ struct ChatSummary: Codable, Identifiable, Hashable {
         self.needsInput = needsInput
         self.project = project
         self.workspaceColor = workspaceColor
+        self.working = working
     }
 
     /// The engine writes Python ISO timestamps (microseconds, an offset or
@@ -69,6 +73,11 @@ struct ChatSummary: Codable, Identifiable, Hashable {
 struct ChatFeed: Codable, Equatable {
     let chats: [ChatSummary]
     let attentionCount: Int
+
+    /// Chats the server reports as still working.
+    var workingChatIDs: Set<String> {
+        Set(chats.filter { $0.working == true }.map(\.chatID))
+    }
 
     enum CodingKeys: String, CodingKey {
         case chats

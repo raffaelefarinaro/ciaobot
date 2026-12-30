@@ -115,7 +115,14 @@ for (const { width, height, mobile } of [
       await settled(row)
       const line = page.locator('.chat-line').filter({ has: row })
       await expect(line.locator('button:not(.home-chat-action, .item-menu-trigger)')).toHaveCount(1)
-      await expect(line.locator('.item-menu-trigger')).toBeVisible({ visible: mobile })
+      const trigger = line.locator('.item-menu-trigger')
+      if (mobile) {
+        await expect(trigger).toHaveCSS('opacity', '0')
+        await expect(trigger).toHaveCSS('pointer-events', 'none')
+        await expect(trigger).toHaveAttribute('aria-label', 'More actions for Ciao release 2.3')
+      } else {
+        await expect(trigger).toHaveCount(0)
+      }
       expect(await row.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
       await page.locator('.home-tier--needsYou').screenshot({ path: testInfo.outputPath(`mic-${width}.png`) })
       if (mobile) await row.tap()
@@ -203,8 +210,9 @@ for (const { width, height, mobile } of [
       await tier.screenshot({ path: testInfo.outputPath(`terminal-${width}.png`) })
 
       if (mobile) {
-        const menu = (await line.locator('.item-menu-trigger').boundingBox())!
-        expect(openBox.x + openBox.width).toBeLessThanOrEqual(menu.x)
+        const rowBox = (await row.boundingBox())!
+        expect(openBox.x + openBox.width).toBeLessThanOrEqual(rowBox.x + rowBox.width)
+        await expect(line.locator('.item-menu-trigger')).toHaveCSS('opacity', '0')
         await open.tap()
       } else {
         await row.focus()

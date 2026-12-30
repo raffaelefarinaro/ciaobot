@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { boot, isolate, settled } from '../support/app'
+import { boot, isolate, longPress, settled } from '../support/app'
 
 /**
  * Home's chat rows offer Mark read/unread and Archive while hovered or focused
@@ -43,7 +43,7 @@ async function openPhone(page: Page, id: string) {
 test.describe('phone rows', () => {
   test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
 
-  test('ellipsised titles and the ⋯ menu stay clear of signals and time', async ({ page }, info) => {
+  test('ellipsised titles keep clear of signals and time with no trailing menu dots', async ({ page }, info) => {
     await openPhone(page, info.testId)
     for (const width of [393, 320, 820]) {
       await page.setViewportSize({ width, height: 852 })
@@ -60,12 +60,15 @@ test.describe('phone rows', () => {
             return { left: rect.left, right: rect.right, width: rect.width }
           }
           const title = el.querySelector<HTMLElement>('.home-chat-title')!
+          const trigger = el.querySelector<HTMLElement>('.item-menu-trigger')!
+          const triggerStyle = getComputedStyle(trigger)
           return {
             titleOverflows: title.scrollWidth > title.clientWidth,
             titleOverflow: getComputedStyle(title).textOverflow,
             title: box('.home-chat-title'),
+            row: box('.home-chat-item'),
             end: box('.list-row-end'),
-            menu: box('.item-menu-trigger'),
+            trigger: { ...box('.item-menu-trigger')!, opacity: triggerStyle.opacity, pointerEvents: triggerStyle.pointerEvents },
             time: box('.home-chat-time'),
             signals: box('.chat-signals'),
             viewport: window.innerWidth,
@@ -74,38 +77,42 @@ test.describe('phone rows', () => {
         expect(metrics.titleOverflows, `title ellipsis at ${width}px`).toBe(true)
         expect(metrics.titleOverflow).toBe('ellipsis')
         expect(metrics.title!.right, `title clearance at ${width}px`).toBeLessThanOrEqual(metrics.end!.left)
-        expect(metrics.menu!.left, `menu clearance at ${width}px`).toBeGreaterThanOrEqual(metrics.end!.right)
-        expect(metrics.menu!.right, `menu stays on screen at ${width}px`).toBeLessThanOrEqual(metrics.viewport)
-        if (metrics.signals && metrics.time) {
-          expect(metrics.signals.right, `signals clear of menu at ${width}px`).toBeLessThanOrEqual(metrics.menu!.left)
-        }
+        expect(metrics.end!.right, `row content stays on screen at ${width}px`).toBeLessThanOrEqual(metrics.viewport)
+        expect(metrics.trigger.opacity, `trailing dots hidden at ${width}px`).toBe('0')
+        expect(metrics.trigger.pointerEvents, `hidden trigger inert at ${width}px`).toBe('none')
+        expect(await row.locator('.item-menu-trigger').getAttribute('aria-label')).toMatch(/^More actions for /)
+        if (metrics.signals) expect(metrics.signals.right).toBeLessThanOrEqual(metrics.end!.right)
+        if (metrics.time) expect(metrics.time.right).toBeLessThanOrEqual(metrics.end!.right)
       }
       await page.screenshot({ path: info.outputPath(`phone-${width}.png`) })
     }
   })
 
-  test('tapping ⋯ on touch leaves no hover fill open or after returning', async ({ page }, info) => {
+  test('long pressing a row opens its touch menu and leaves no hover fill behind', async ({ page }, info) => {
     await openPhone(page, info.testId)
     const background = (locator: ReturnType<Page['locator']>) => locator.evaluate(el => getComputedStyle(el).backgroundColor)
     const clear = 'rgba(0, 0, 0, 0)'
     const first = page.locator('.home-tier--quiet .home-chat-row').first()
     const trigger = first.locator('.item-menu-trigger')
-    await expect(trigger).toBeVisible()
+    await expect(trigger).toHaveCSS('opacity', '0')
+    await expect(trigger).toHaveCSS('pointer-events', 'none')
+    expect(await background(first.locator('.home-chat-item'))).toBe(clear)
     expect(await background(trigger)).toBe(clear)
 
-    await trigger.tap()
+    await longPress(first.locator('.home-chat-item'))
     await expect(page.getByRole('menuitem', { name: /^Mark (un)?read/ }).first()).toBeVisible()
-    // Touch WebViews keep :hover on the tapped trigger; the phone must not
-    // paint the desktop hover fill at all.
-    await expect.poll(() => background(trigger)).toBe(clear)
+    await expect(page.getByRole('menuitem', { name: 'Archive' }).first()).toBeVisible()
+    // Touch WebViews keep :hover on the tapped row; the phone must not paint
+    // the desktop hover fill at all.
+    await expect.poll(() => background(first.locator('.home-chat-item'))).toBe(clear)
     await page.screenshot({ path: info.outputPath('phone-menu-open.png') })
 
     await page.touchscreen.tap(195, 30)
     await expect(page.getByRole('menu')).toHaveCount(0)
-    await expect.poll(() => background(trigger)).toBe(clear)
+    await expect.poll(() => background(first.locator('.home-chat-item'))).toBe(clear)
 
     // Open the chat from the row and return to Home: neither the row nor its
-    // ⋯ trigger is left focused or highlighted.
+    // hidden menu trigger is left focused or highlighted.
     await first.locator('.home-chat-item').tap()
     await expect(page.locator('.chat-panel textarea.chat-input')).toBeVisible()
     await page.goBack()
@@ -113,6 +120,7 @@ test.describe('phone rows', () => {
     await expect(returned.locator('.home-chat-item')).toBeVisible()
     await settled(returned)
     const returnedTrigger = returned.locator('.item-menu-trigger')
+    await expect(returnedTrigger).toHaveCSS('opacity', '0')
     expect(await background(returned.locator('.home-chat-item'))).toBe(clear)
     expect(await background(returnedTrigger)).toBe(clear)
     expect(await returned.locator('.home-chat-item').evaluate(el => el.matches(':focus-visible'))).toBe(false)
