@@ -1276,7 +1276,7 @@
               'composer-bar--compact': compactComposerBar,
             }"
             ref="composerBarEl"
-            tabindex="-1"
+            :tabindex="touchKeyboard() ? undefined : -1"
             role="group"
             :aria-label="t('Message composer')"
           >
@@ -1964,9 +1964,9 @@ function onPanelDragOver(e: DragEvent): void {
   dragOver.value = true
   hoverZone.value = dropZoneUnder(e)
 }
-function onPanelDragLeave(): void {
-  dragOver.value = false
-  hoverZone.value = null
+function onPanelDragLeave(e: DragEvent): void {
+  if (e.relatedTarget instanceof Node && panelEl.value?.contains(e.relatedTarget)) return
+  handleNativeFileDragLeave()
 }
 function onPanelDrop(e: DragEvent): void {
   void handleDrop(e, dropZoneUnder(e))
@@ -2082,22 +2082,32 @@ const needsYouActions = computed(() => {
   return (store.chatActions[current.chat_id] ?? []).filter(a => actionCopy(a) !== null)
 })
 
-// A needs-you card that holds the focus and goes away hands it to the
-// composer.
+// WebKit can focus a tabindex="-1" group when a tapped button disappears.
+// On touch, leave the toolbar itself unfocusable. If a keyboard user loses
+// a focused card, land on a real control without opening the soft keyboard.
+function restoreComposerFocus(held: HTMLElement): void {
+  const touch = touchKeyboard()
+  if (touch && !held.querySelector(':focus-visible') && !held.matches(':focus-visible')) return
+  void nextTick(() => {
+    if (touch) {
+      composerBarEl.value?.querySelector<HTMLElement>('button:enabled')?.focus({ preventScroll: true })
+    } else if (window.innerWidth >= COMPOSER_FOCUS_MIN_WIDTH) {
+      inputEl.value?.focus({ preventScroll: true })
+    } else {
+      composerBarEl.value?.focus({ preventScroll: true })
+    }
+  })
+}
+
 watch(
   () => needsYouActions.value.map(a => a.id),
   (ids) => {
     const held = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('.needs-you-card')
     if (!held || ids.includes(held.dataset.actionId ?? '')) return
-    void nextTick(focusComposerAfterCard)
+    restoreComposerFocus(held)
   },
   { flush: 'pre' },
 )
-
-function focusComposerAfterCard(): void {
-  if (window.innerWidth >= COMPOSER_FOCUS_MIN_WIDTH) inputEl.value?.focus({ preventScroll: true })
-  else composerBarEl.value?.focus()
-}
 
 const archivePostprocess = computed(() => store.chatPostprocess(chat.value.chat_id))
 // The memory pass this chat spawned, recorded on its own postprocess record.
@@ -2186,11 +2196,8 @@ watch(
   (ids) => {
     const held = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('.queued-chip')
     const id = held?.dataset.queueId
-    if (!id || ids.includes(id)) return
-    void nextTick(() => {
-      if (window.innerWidth >= COMPOSER_FOCUS_MIN_WIDTH) inputEl.value?.focus({ preventScroll: true })
-      else composerBarEl.value?.focus()
-    })
+    if (!held || !id || ids.includes(id)) return
+    restoreComposerFocus(held)
   },
   { flush: 'pre' },
 )
@@ -4194,8 +4201,19 @@ function focusComposer(): void {
 
 // Only the pane with the keyboard imports a native desktop drop.
 const onNativeDragEnter = () => { if (!props.inactive) handleNativeFileDragEnter() }
-const onNativeDragLeave = () => { if (!props.inactive) handleNativeFileDragLeave() }
 const onNativeDrop = (e: Event) => { if (!props.inactive) handleNativeFileDrop(e) }
+
+// Finder owns dragend for external drags. If WebKit misses dragleave too,
+// ordinary input resuming signals that the drag has finished. Let a panel
+// drop read the hovered zone before the event bubbles to the window.
+watch(dragOver, (visible, _, onCleanup) => {
+  if (!visible) return
+  const events = ['dragend', 'drop', 'blur', 'pointermove', 'pointerdown', 'keydown']
+  for (const event of events) window.addEventListener(event, handleNativeFileDragLeave)
+  onCleanup(() => {
+    for (const event of events) window.removeEventListener(event, handleNativeFileDragLeave)
+  })
+})
 
 let modelsSeq = 0
 const modelsRefreshing = ref(false)
@@ -4250,7 +4268,7 @@ onMounted(async () => {
     document.addEventListener(event, cancelStartupFocus, true)
   }
   window.addEventListener('ciao:native-file-drag-enter', onNativeDragEnter)
-  window.addEventListener('ciao:native-file-drag-leave', onNativeDragLeave)
+  window.addEventListener('ciao:native-file-drag-leave', handleNativeFileDragLeave)
   window.addEventListener('ciao:native-file-drop', onNativeDrop)
   window.addEventListener('pointerup', releaseReaderPointer)
   window.addEventListener('pointercancel', releaseReaderPointer)
@@ -4280,7 +4298,7 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   cancelStartupFocus()
   window.removeEventListener('ciao:native-file-drag-enter', onNativeDragEnter)
-  window.removeEventListener('ciao:native-file-drag-leave', onNativeDragLeave)
+  window.removeEventListener('ciao:native-file-drag-leave', handleNativeFileDragLeave)
   window.removeEventListener('ciao:native-file-drop', onNativeDrop)
   commentPopover.value?.clearPendingClose()
   if (typeof document !== 'undefined') {
@@ -7999,7 +8017,10 @@ onMounted(() => {
 }
 .composer-bar--voice .composer-kbd { display: none; }
 /* Voice mode parks focus here for Space and Enter. The bar itself is not a control. */
-.composer-bar--voice:focus-visible { outline: none; }
+.composer-bar:focus { outline: none; }
+.composer-bar:not(.composer-bar--voice):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.composer-surface .send-btn.is-stop { background: var(--bg3); color: var(--fg); }
+.composer-surface .send-btn.is-stop:hover { background: color-mix(in srgb, var(--error) 22%, var(--bg3)); }
 
 /* Compact composer: only when the full control row does not fit on one line,
    keep the primary action and move the other controls into one options menu. */

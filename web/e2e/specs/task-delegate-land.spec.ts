@@ -15,11 +15,12 @@ const DELEGATED_CHAT = 'alpha-chat-2'
 /**
  * Focus after landing. Wide panes take the composer through ChatPanel's own
  * policy; on a phone it must not (the keyboard would rise), so focus sits on the
- * composer group, a landmark that is not a text field. Never on <body>.
+ * first available composer button. Never on the whole toolbar or <body>.
  */
 async function expectFocusLanded(page: Page, phone: boolean): Promise<void> {
   if (phone) {
-    await expect(page.getByRole('group', { name: 'Message composer' })).toBeFocused()
+    await expect(page.locator('.composer-bar button:focus')).toHaveCount(1)
+    await expect(page.getByRole('group', { name: 'Message composer' })).not.toBeFocused()
     await expect(page.locator(COMPOSER)).not.toBeFocused()
   } else {
     await expect(page.locator(COMPOSER)).toBeFocused()
@@ -120,7 +121,8 @@ for (const viewport of [{ width: 1280, height: 900, phone: false }, { width: 390
       try {
         await page.locator('.task-delegate-sheet').getByRole('button', { name: 'Delegate', exact: true }).click()
         await expect(page).toHaveURL(new RegExp(`/chat/${DELEGATED_CHAT}$`))
-        await expect(page.getByRole('group', { name: 'Message composer' })).toBeFocused()
+        if (viewport.phone) await expectFocusLanded(page, true)
+        else await expect(page.getByRole('group', { name: 'Message composer' })).toBeFocused()
         const assetsLoaded = page.waitForResponse(response => response.url().includes('/api/agent-assets'))
         release()
         await assetsLoaded

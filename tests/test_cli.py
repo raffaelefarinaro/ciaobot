@@ -1215,6 +1215,22 @@ def test_path_export_hint(monkeypatch: pytest.MonkeyPatch) -> None:
     assert cli._path_export_hint() is None
 
 
+def test_path_export_hint_exposes_only_the_bundled_launcher(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ciao import package_version
+
+    root = tmp_path / "Ciaobot.app" / "Contents" / "Resources" / "engine"
+    shim = tmp_path / "Application Support" / "bin" / "ciao"
+    monkeypatch.setattr(package_version, "app_engine_root", lambda: root)
+    monkeypatch.setattr(package_version, "ciao_shim_path", lambda: shim)
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    assert cli._path_export_hint() == f'export PATH="{shim.parent}:$PATH"'
+    assert shim.is_file()
+    monkeypatch.setenv("PATH", str(shim.parent))
+    assert cli._path_export_hint() is None
+
+
 def test_path_export_hint_names_the_installed_launcher_dir(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

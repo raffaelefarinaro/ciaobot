@@ -550,12 +550,15 @@ def _path_export_hint() -> str | None:
     """
 
     from ciao import install_receipt
+    from ciao.package_version import app_engine_root, ensure_ciao_shim
 
     receipt = install_receipt.running_receipt()
     # Not .resolve(): a venv's bin/python is a symlink to the base interpreter,
     # and resolving it would report the base interpreter's bin dir instead of
     # the venv's own bin/ where the `ciao` entry point actually lives.
-    if receipt is not None and receipt.executable:
+    if (root := app_engine_root()) is not None:
+        bin_dir = ensure_ciao_shim(root)
+    elif receipt is not None and receipt.executable:
         bin_dir = Path(receipt.executable).parent
     else:
         bin_dir = Path(sys.executable).parent

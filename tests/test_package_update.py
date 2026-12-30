@@ -467,6 +467,41 @@ def test_bundled_child_path_puts_ciao_shim_dir_first(monkeypatch, tmp_path) -> N
     assert parts.index("/usr/bin") < parts.index(str(tmp_path / "tools"))
 
 
+def test_bundled_agent_and_shell_export_keep_python_outside_the_app(monkeypatch, tmp_path) -> None:
+    import os
+    import subprocess
+
+    if os.name != "posix":
+        import pytest
+
+        pytest.skip("Mac app launcher needs a POSIX shell")
+    root = _engine_tree(tmp_path)
+    tools = tmp_path / "user bin"
+    tools.mkdir()
+    for directory, command, text in [
+        (root / "bin", "ciao", "current"),
+        (root / "bin", "python3", "sealed"),
+        (tools, "ciao", "stale"),
+        (tools, "python3", "user"),
+    ]:
+        executable = directory / command
+        executable.write_text(f"#!/bin/sh\necho {text}\n")
+        executable.chmod(0o755)
+    _as_bundled(monkeypatch, root)
+    _compose_path(monkeypatch, tmp_path)
+    monkeypatch.setattr("sysconfig.get_path", lambda name: str(root / "bin"))
+    child = tool_path.prepend_engine_path(f"{tools}:{root / 'bin'}:/usr/bin:/bin")
+    export = tool_path.engine_path_export()
+    for path, prefix in [(child, ""), (f"{tools}:/usr/bin:/bin", export)]:
+        result = subprocess.run(
+            ["/bin/sh", "-ec", f"{prefix}\nciao\npython3"],
+            env={"PATH": path}, capture_output=True, text=True, check=True,
+        )
+        assert result.stdout.splitlines() == ["current", "user"]
+    assert str(root / "bin") not in child.split(":")
+    assert str(root / "bin") not in export
+
+
 def test_ciao_shim_content_mode_and_quoting(monkeypatch, tmp_path) -> None:
     import stat
     import subprocess

@@ -2,6 +2,8 @@
 
 ## Chats, projects, and workspaces
 
+- **Mobile composer:** tapping Send or Queue leaves the toolbar unselected. If you use a keyboard and the focused queue row disappears, focus returns to a toolbar button without opening the on-screen keyboard.
+
 - Hierarchy: **workspace → project → chat**. A workspace is a life area (personal, work, a client); each workspace holds projects; each project holds chats plus durable context (files, notes, decisions) that Ciaobot injects into every chat inside it — the agent doesn't rediscover what you're working on each time.
 - **Workspaces can have their own vault root, default provider, model overrides and tool deny-list; MCP servers come from each workspace's own `.mcp.json`.** Engine-wide provider defaults are in Settings → Providers; a workspace can override them in Settings → Chats & models. Claude context trimming for the active workspace is in Settings → Providers. In-chat, `context {action:'workspaces'}` lists configured workspaces and `context {action:'get'}` reports the active one.
 - **Workspace order**: Settings → Manage workspaces reorders workspaces by drag, keyboard, or **Move up** / **Move down** in a row's menu (the way to do it on a touch screen). The order drives the switcher, the `1`–`9` shortcuts and every workspace list. When no workspace is named `personal`, the first one is the main workspace (the startup workspace, protected from archiving) and stays first.

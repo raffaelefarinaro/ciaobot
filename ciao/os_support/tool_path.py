@@ -34,11 +34,19 @@ from pathlib import Path, PureWindowsPath
 def engine_bin_dir() -> str:
     """The directory holding the ``ciao`` entry point of the running engine.
 
-    ``sysconfig.get_path("scripts")``, deliberately not the resolved interpreter
+    The Mac app publishes a ciao-only shim at startup. Exposing the signed
+    engine's bin directory would let ordinary python3 commands write bytecode
+    into the bundle and invalidate its signature.
+
+    Other installs use ``sysconfig.get_path("scripts")``, not the resolved interpreter
     path: ``get_path`` is venv-aware and does not resolve symlinks, so both a
     venv and a global install yield the interpreter's own ``bin/``, never the
     venv's resolved base interpreter — where no ``ciao`` entry point lives.
     """
+    from ciao.package_version import ciao_shim_path, running_from_app_bundle
+
+    if running_from_app_bundle():
+        return str(ciao_shim_path().parent)
     return str(Path(sysconfig.get_path("scripts")))
 
 
@@ -72,9 +80,12 @@ def prepend_engine_path(path: str | None = None) -> str:
     (for example an older uv-tool ``ciao``) earlier on the user's PATH.
     """
     current = os.environ.get("PATH", "") if path is None else path
-    # The engine dir is first, so the dedupe keeps it there and drops any later
-    # copy of it; the rest keeps its order, one occurrence each.
-    return dedupe_path(os.pathsep.join([engine_bin_dir(), current]))
+    # An older parent process may already have exposed the private interpreter.
+    scripts = Path(sysconfig.get_path("scripts"))
+    first = engine_bin_dir()
+    if first != str(scripts):
+        current = os.pathsep.join(d for d in current.split(os.pathsep) if Path(d) != scripts)
+    return dedupe_path(os.pathsep.join([first, current]))
 
 
 def shell_path_export(directory: str, *, windows: bool) -> str:

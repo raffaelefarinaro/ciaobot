@@ -295,7 +295,11 @@ for (const width of [320, 1280]) {
       await page.keyboard.press('End')
       await page.keyboard.press('Enter')
       await expect(rows.locator('.queued-text')).toHaveText(['Second'])
-      await expect(page.locator(width === 320 ? '.composer-bar' : COMPOSER)).toBeFocused()
+      if (width === 320) {
+        await expect(page.locator('.composer-bar button:focus-visible')).toHaveCount(1)
+      } else {
+        await expect(page.locator(COMPOSER)).toBeFocused()
+      }
     })
   })
 }
