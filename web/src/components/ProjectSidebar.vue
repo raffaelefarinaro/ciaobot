@@ -1246,8 +1246,7 @@ const workspaceSidebarMaxHeight = ref<number | null>(null)
 // activity moves while it works). A declared pass reports a blocked state on
 // its Home memory-insight row; a malformed-helper fallback stays reachable but
 // never counts here or on any badge.
-const todayCount = computed(() => store.chats.reduce((sum, chat) => {
-  if (chat.archived) return sum
+const todayCount = computed(() => store.activeChatsAll.reduce((sum, chat) => {
   if (store.projectFor(chat.chat_id)?.workspace !== store.activeWorkspace) return sum
   return sum + (store.chatIsAttentionItem(chat) ? 1 : 0)
 }, 0))

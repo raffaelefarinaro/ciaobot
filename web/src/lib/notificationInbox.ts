@@ -9,7 +9,7 @@ import { t } from '../i18n'
 // they computed from the projects store.
 //
 // Store contract (for the store that feeds this):
-// - chat candidates come from `projects.activeChatsAll` filtered to the active
+// - chat candidates come from `projects.notificationChats` filtered to the active
 //   workspace's projects, plus the existing predicates named on ChatCandidate;
 // - `activityAt` is `chat.last_activity_at`;
 // - `quietHelper` is `isMemoryPassChat(chat, project)`. Memory passes never

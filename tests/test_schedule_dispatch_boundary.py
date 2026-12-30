@@ -190,6 +190,7 @@ class _ScheduleHost:
         model: str | None = None,
         mode: str | None = None,
         provider: str | None = None,
+        _schedule_stamp=None,
     ) -> ChatInfo:
         chat = ChatInfo(
             chat_id="chat-new",
@@ -199,6 +200,8 @@ class _ScheduleHost:
             mode=cast(BridgeMode, mode or "auto"),
             provider=provider or "claude",
         )
+        if _schedule_stamp is not None:
+            _schedule_stamp(chat)
         self._chats[chat.chat_id] = chat
         return chat
 

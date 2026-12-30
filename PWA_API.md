@@ -291,6 +291,14 @@ rather than choosing a chat.
 
 ### Workspace care discussions
 
+`GET /api/care-report` includes `schedule.last_run_chat_id` when a schedule
+exists. It identifies the latest active or archived run registered in that
+workspace, or is `""` if the run is unavailable or belongs elsewhere.
+Project chat lists exclude Workspace care runs before archive pagination and
+counts. Chat search excludes them before scanning. `/api/menubar-chats`
+omits them from both tray and widget lists and their attention counts.
+The `/api/chats` catalog and direct chat links still include these runs.
+
 `GET /api/care-report` can add an aggregate shared-brain coverage note to
 `notes` and fixed follow-ups to `shared_suggestions` (`[{text, count}]`) for
 that exact report revision, even when the private checklist has nothing due. Project-scoped links contribute counts only.

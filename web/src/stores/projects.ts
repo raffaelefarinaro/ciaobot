@@ -17,6 +17,7 @@ import { errorPage } from '../lib/errorPage'
 import { isQuickEntryPage } from '../lib/quickPanelBridge'
 import { hasAutomaticRetry } from '../lib/homeLanes'
 import { isCareChat } from '../lib/automationWorkspace'
+import { isRecentChat } from '../lib/recentChats'
 import { ConversationState, conversationReducer, historyWindow, runInput, type ChatEvent, type HistoryPage, type StreamEntry } from '../lib/agUi'
 import { permissionActivityLine } from '../lib/chatActivity'
 import { useTaskSignalsStore } from './taskSignals'
@@ -1430,7 +1431,7 @@ export const useProjectStore = defineStore('projects', () => {
     // row is the only way back to its pending question. Notification predicates
     // still exclude it by project kind.
     return chats.value
-      .filter(c => c.project_id === projectId && !c.archived && c.local !== false && !isMemoryPassChat(c))
+      .filter(c => c.project_id === projectId && isRecentChat(c))
       // Newest activity on top, same timestamp as chatActivity() and the
       // project page. Project drag order stays on workspaceProjects.
       .sort((a, b) => (b.last_activity_at || b.created_at).localeCompare(a.last_activity_at || a.created_at))
@@ -1443,10 +1444,8 @@ export const useProjectStore = defineStore('projects', () => {
   // Most recent (max 5) non-archived chats in the active workspace.
   const recentChats = computed<ChatInfo[]>(() => {
     const wsProjectIds = new Set(workspaceProjects.value.map(p => p.project_id))
-    return chats.value
-      .filter(c => !c.archived && c.local !== false && wsProjectIds.has(c.project_id))
-      .filter(c => Boolean(chatActivity(c)))
-      .sort((a, b) => chatActivity(b).localeCompare(chatActivity(a)))
+    return activeChatsAll.value
+      .filter(c => wsProjectIds.has(c.project_id))
       .slice(0, 5)
   })
 
@@ -1455,19 +1454,23 @@ export const useProjectStore = defineStore('projects', () => {
   // home surface is a global hub, so unlike recentChats it isn't scoped to
   // the active workspace — each chat carries its own workspace/project tag.
   //
-  // Memory passes with a declared helper are the one exclusion. A pass is a
+  // Memory passes with a declared helper are excluded. A pass is a
   // real chat, so it used to land in these tiers as "Memory pass · <title>"
   // under Working or Unread and then appear a second time, as the archived
   // conversation it works on, in the memory-insight rail below. It now appears
   // once, there — where the entry opens the pass itself. A project-fallback
   // pass has no rail row, so it stays here as the non-notification way back to
   // its pending input; the notification predicates exclude it by project kind.
-  const activeChatsAll = computed<ChatInfo[]>(() => {
+  // Notifications still need Care questions, approvals and failures even
+  // though conversations never include the run itself.
+  const notificationChats = computed<ChatInfo[]>(() => {
     return chats.value
       .filter(c => !c.archived && c.local !== false && !isMemoryPassChat(c))
       .filter(c => Boolean(chatActivity(c)))
       .sort((a, b) => chatActivity(b).localeCompare(chatActivity(a)))
   })
+
+  const activeChatsAll = computed(() => notificationChats.value.filter(c => !isCareChat(c)))
 
   function isChatStreaming(chatId: string): boolean {
     return Boolean(projectStreaming.value[chatId] || streaming.value[chatId])
@@ -1571,7 +1574,7 @@ export const useProjectStore = defineStore('projects', () => {
     // (archived or remote) must never light the project header dot.
     // A silent turn is not work either: its row asks for a decision instead.
     return chats.value.some(
-      c => c.project_id === projectId && !c.archived && c.local !== false
+      c => c.project_id === projectId && isRecentChat(c)
         && isChatStreaming(c.chat_id) && !chatStalled(c.chat_id),
     )
   }
@@ -7592,7 +7595,7 @@ export const useProjectStore = defineStore('projects', () => {
     deniedToolUseIdsFor, streamStartedAtFor, pendingImagesFor, pendingFilesFor, pendingCommentsFor, pendingChatCommentsFor,
     isStreaming, currentStreamingText, currentStreamingThinking, currentQueued, currentActivity, currentTimeline, currentDeniedToolUseIds, currentLiveUsage, currentStreamStartedAt, projectChats,
     chatUnread, chatNeedsInput, chatFailed, chatNeedsManualRetry, chatNeedsYou, chatPendingQuestion, chatLastSnippet, chatIsAttentionItem, projectNeedsInput, projectUnread, workspaceUnread, workspaceNeedsInput, totalUnread, attentionChatCount, clearUnread, markRead, markUnread, markAllRead, changeChatRead,
-    recentChats, activeChatsAll, projectIsStreaming, isChatStreaming, chatIsWorking, chatReplyPending, chatIsRunning, chatRunningShells, chatRunningAgents, runningAgents, stalledTurns, chatStalled, workspaceIsStreaming, projectFor,
+    recentChats, activeChatsAll, notificationChats, projectIsStreaming, isChatStreaming, chatIsWorking, chatReplyPending, chatIsRunning, chatRunningShells, chatRunningAgents, runningAgents, stalledTurns, chatStalled, workspaceIsStreaming, projectFor,
     chatPostprocess,
     memoryPassNeedsAttention, memoryInsightRows,
     archivingChats, isArchiving, recentArchiveCount,

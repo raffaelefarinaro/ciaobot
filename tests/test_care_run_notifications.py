@@ -38,6 +38,21 @@ from tests.test_schedule_dispatch_boundary import (
 CARE_ID = "system-memory-curation@personal"
 
 
+def test_first_chat_event_already_identifies_care(tmp_path: Path) -> None:
+    pcm = _make_manager(tmp_path)
+    project = pcm.create_project("Care", workspace="personal")
+    events: list[dict] = []
+    pcm._events = SimpleNamespace(publish=events.append)  # type: ignore[assignment]
+    entry = _entry()
+    entry.schedule_id = CARE_ID
+    entry.scope = "system"
+    entry.web_project_id = project.project_id
+    entry.web_chat_id = None
+    pcm.prepare_schedule_chat(entry, "Run care", "opus", "auto")
+    created = [e["chat"] for e in events if e["type"] == "chat_created"]
+    assert [chat["schedule_id"] for chat in created] == [CARE_ID]
+
+
 def test_the_care_id_rule_matches_bare_and_fanned_out_ids() -> None:
     assert is_care_schedule_id("system-memory-curation")
     assert is_care_schedule_id(CARE_ID)

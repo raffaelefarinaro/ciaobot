@@ -337,6 +337,7 @@ class ScheduleDispatchHost(Protocol):
         model: str | None = ...,
         mode: str | None = ...,
         provider: str | None = ...,
+        _schedule_stamp: Callable[[ChatInfo], None] | None = ...,
     ) -> ChatInfo: ...
 
     def schedule_default_provider(self, project_id: str | None) -> str: ...
@@ -781,8 +782,8 @@ class ScheduleDispatcher:
                 model=model,
                 mode=mode,
                 provider=provider or None,
+                _schedule_stamp=functools.partial(_stamp, fresh=True),
             )
-            _stamp(chat, fresh=True)
             if not schedule_support.is_care_recheck(entry):
                 self._supersede_earlier_runs(chat)
             self._host._save()
@@ -854,8 +855,8 @@ class ScheduleDispatcher:
                 model=model,
                 mode=mode,
                 provider=provider or None,
+                _schedule_stamp=functools.partial(_stamp, fresh=True),
             )
-            _stamp(chat, fresh=True)
             if not schedule_support.is_care_recheck(entry):
                 self._supersede_earlier_runs(chat)
             self._host._save()

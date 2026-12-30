@@ -4903,6 +4903,7 @@ class ProjectChatManager:
         _care_key: str = "",
         _artifact_id: str = "",
         _initial_pin: str = "",
+        _schedule_stamp: Callable[[ChatInfo], None] | None = None,
     ) -> ChatInfo:
         if project_id not in self._projects:
             raise ValueError(f"Project '{project_id}' not found")
@@ -4967,6 +4968,9 @@ class ProjectChatManager:
             pinned_file_path=_initial_pin,
             pin_revision=1 if _initial_pin else 0,
         )
+        # The first save and chat_created event must already identify Care.
+        if _schedule_stamp is not None:
+            _schedule_stamp(chat)
         self._chats[cid] = chat
         try:
             self._save()
