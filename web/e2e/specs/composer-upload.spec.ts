@@ -92,8 +92,12 @@ test('phone image fill advances from the left without moving either selection', 
   await page.screenshot({ path: testInfo.outputPath('phone-ready.png') })
 })
 
-test('Home keeps its image and remove control while waiting for confirmation', async ({ page }) => {
+test('Home keeps its image and remove control while waiting for confirmation', async ({ page }, info) => {
   await page.setViewportSize({ width: 390, height: 844 })
+  await page.addInitScript(() => {
+    localStorage.setItem('ciao-setup-card-dismissed', '1')
+    localStorage.setItem('ciao-theme', 'dark')
+  })
   let release!: () => void
   const held = new Promise<void>(resolve => { release = resolve })
   await page.route('**/api/chats/*/images', async route => {
@@ -113,6 +117,11 @@ test('Home keeps its image and remove control while waiting for confirmation', a
   expect(await chip.evaluate((el, old) => el === old, original)).toBe(true)
   expect(await chip.boundingBox()).toEqual(box)
   await expect(remove).toBeFocused()
+  const prompt = page.locator('#home-intake-prompt')
+  await prompt.fill('[Image 1] check and fix')
+  await expect(page.locator('.empty-chat-suggestion')).toHaveCount(0)
+  await expect(page.locator('.home-chat-title').filter({ hasText: /^New Chat$/ })).toHaveCount(0)
+  await page.screenshot({ path: info.outputPath('home-upload.png') })
   await remove.press('Enter')
   await expect(chip).toHaveCount(0)
 })

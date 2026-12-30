@@ -750,6 +750,30 @@ export const useProjectStore = defineStore('projects', () => {
   function hasHomeDraft(): boolean {
     return [...homeDraftGuards].some(guard => guard())
   }
+
+  // One draft per workspace survives Home unmounting. Its upload destination
+  // belongs to the composer until Send hands it over to the chat.
+  type HomeUploadDraft = {
+    quickRetry: { chatId: string } | null
+    creating?: { projectId: string; known: Set<string> }
+  }
+  const homeUploads = reactive(new Set<HomeUploadDraft>())
+  const discardingUploads = reactive(new Set<string>())
+  const activeUploads = computed(() => [...homeUploads].filter(d => d.quickRetry || d.creating))
+  function trackHomeUpload(draft: HomeUploadDraft) {
+    homeUploads.add(draft)
+  }
+  function isHomeUpload(chat: ChatInfo) {
+    if (discardingUploads.has(chat.chat_id)) return true
+    for (const draft of activeUploads.value) {
+      if (draft.quickRetry?.chatId === chat.chat_id) return true
+      // chat_created can beat the POST response that identifies our chat.
+      const pending = draft.creating
+      if (pending && pending.projectId === chat.project_id && !pending.known.has(chat.chat_id)
+        && chat.title === DEFAULT_CHAT_TITLE && !chat.last_activity_at) return true
+    }
+    return false
+  }
   const chatMutationQueues = new Map<string, Promise<unknown>>()
   const pendingChatModeWrites = ref<Record<string, number>>({})
 
@@ -1430,7 +1454,7 @@ export const useProjectStore = defineStore('projects', () => {
     // row is the only way back to its pending question. Notification predicates
     // still exclude it by project kind.
     return chats.value
-      .filter(c => c.project_id === projectId && !c.archived && c.local !== false && !isMemoryPassChat(c))
+      .filter(c => c.project_id === projectId && !c.archived && c.local !== false && !isMemoryPassChat(c) && !isHomeUpload(c))
       // Newest activity on top, same timestamp as chatActivity() and the
       // project page. Project drag order stays on workspaceProjects.
       .sort((a, b) => (b.last_activity_at || b.created_at).localeCompare(a.last_activity_at || a.created_at))
@@ -1444,7 +1468,7 @@ export const useProjectStore = defineStore('projects', () => {
   const recentChats = computed<ChatInfo[]>(() => {
     const wsProjectIds = new Set(workspaceProjects.value.map(p => p.project_id))
     return chats.value
-      .filter(c => !c.archived && c.local !== false && wsProjectIds.has(c.project_id))
+      .filter(c => !c.archived && c.local !== false && wsProjectIds.has(c.project_id) && !isHomeUpload(c))
       .filter(c => Boolean(chatActivity(c)))
       .sort((a, b) => chatActivity(b).localeCompare(chatActivity(a)))
       .slice(0, 5)
@@ -1464,7 +1488,7 @@ export const useProjectStore = defineStore('projects', () => {
   // its pending input; the notification predicates exclude it by project kind.
   const activeChatsAll = computed<ChatInfo[]>(() => {
     return chats.value
-      .filter(c => !c.archived && c.local !== false && !isMemoryPassChat(c))
+      .filter(c => !c.archived && c.local !== false && !isMemoryPassChat(c) && !isHomeUpload(c))
       .filter(c => Boolean(chatActivity(c)))
       .sort((a, b) => chatActivity(b).localeCompare(chatActivity(a)))
   })
@@ -3634,7 +3658,7 @@ export const useProjectStore = defineStore('projects', () => {
     // A recording can finish after closing a still-empty New Chat.
     if (voiceSource.value?.chatId === chatId) return false
     const chat = chats.value.find(c => c.chat_id === chatId)
-    if (!chat || chat.archived || chat.session_id) return false
+    if (!chat || chat.archived || chat.session_id || isHomeUpload(chat)) return false
     // A renamed chat is a deliberate act, not an abandoned draft.
     if (chat.title !== DEFAULT_CHAT_TITLE) return false
     // So is a typed-but-unsent prompt. The composer persists one per chat
@@ -6997,10 +7021,12 @@ export const useProjectStore = defineStore('projects', () => {
    *  touches localStorage (unlike deleteChat, whose clearChatDraft rewrites
    *  ciao-chat-drafts); drops the chat from `chats` only when the server deleted it. */
   async function discardEmptyChat(chatId: string): Promise<void> {
+    discardingUploads.add(chatId)
     try {
       const r = await api.del<{ deleted?: boolean }>(`/api/chats/${encodeURIComponent(chatId)}?only_if_empty=1`)
       if (r?.deleted) chats.value = chats.value.filter(c => c.chat_id !== chatId)
     } catch { /* best effort */ }
+    finally { discardingUploads.delete(chatId) }
   }
 
   function pushUploadNotice(notice: UploadNotice): InAppToast {
@@ -7592,6 +7618,7 @@ export const useProjectStore = defineStore('projects', () => {
     deniedToolUseIdsFor, streamStartedAtFor, pendingImagesFor, pendingFilesFor, pendingCommentsFor, pendingChatCommentsFor,
     isStreaming, currentStreamingText, currentStreamingThinking, currentQueued, currentActivity, currentTimeline, currentDeniedToolUseIds, currentLiveUsage, currentStreamStartedAt, projectChats,
     chatUnread, chatNeedsInput, chatFailed, chatNeedsManualRetry, chatNeedsYou, chatPendingQuestion, chatLastSnippet, chatIsAttentionItem, projectNeedsInput, projectUnread, workspaceUnread, workspaceNeedsInput, totalUnread, attentionChatCount, clearUnread, markRead, markUnread, markAllRead, changeChatRead,
+    trackHomeUpload, isHomeUpload,
     recentChats, activeChatsAll, projectIsStreaming, isChatStreaming, chatIsWorking, chatReplyPending, chatIsRunning, chatRunningShells, chatRunningAgents, runningAgents, stalledTurns, chatStalled, workspaceIsStreaming, projectFor,
     chatPostprocess,
     memoryPassNeedsAttention, memoryInsightRows,

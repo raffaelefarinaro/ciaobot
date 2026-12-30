@@ -214,6 +214,7 @@ interface HomeDraft {
   selectedModel: NewChatRuntime | null
   starting: boolean
   preparing?: Promise<void>
+  creating?: { projectId: string; known: Set<string> }
   progress: ReturnType<typeof draftProgress>
   quickRetry: QuickRetry | null
 }
@@ -236,6 +237,7 @@ function homeDraftFor(store: ReturnType<typeof useProjectStore>, workspace: stri
   if (!draft) {
     draft = reactive({ prompt: '', slots: [], staged: [], attachmentSequence: 0, preferredProjectId: '', selectedModel: null, starting: false, quickRetry: null, progress: draftProgress() })
     drafts.set(workspace, draft)
+    store.trackHomeUpload(draft)
   }
   return draft
 }
@@ -656,13 +658,18 @@ function prepareAttachments(projectId = defaultProject.value?.project_id): void 
       target.quickRetry = retry = null
     }
     if (!retry) {
-      const chat = await store.createChat(projectId, undefined, undefined, runtime, { deferOpen: true })
-      if (!target.staged.length) {
-        void store.discardEmptyChat(chat.chat_id)
-        return
+      target.creating = { projectId, known: new Set(store.chats.map(c => c.chat_id)) }
+      try {
+        const chat = await store.createChat(projectId, undefined, undefined, runtime, { deferOpen: true })
+        if (!target.staged.length) {
+          void store.discardEmptyChat(chat.chat_id)
+          return
+        }
+        target.quickRetry = { chatId: chat.chat_id, projectId, runtimeKey, uploaded: {} }
+        retry = target.quickRetry
+      } finally {
+        target.creating = undefined
       }
-      target.quickRetry = { chatId: chat.chat_id, projectId, runtimeKey, uploaded: {} }
-      retry = target.quickRetry
     }
     const { prepareDraftItems } = await import('../lib/quickSend')
     if (target.quickRetry !== retry) return
