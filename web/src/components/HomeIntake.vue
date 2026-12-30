@@ -512,7 +512,7 @@ function removeStaged(id: number): void {
 
 function onDragOver(event: DragEvent): void {
   if (starting.value || !dragHasFiles(event.dataTransfer?.types)) return
-  dragOver.value = true
+  composer.handleNativeFileDragEnter()
   hoverZone.value = dropOverlay.value?.zoneAt(event) ?? null
 }
 
@@ -570,17 +570,20 @@ function beginInPlace(): (grant: NativeDropGrant) => Promise<void> {
     if (result.notice) store.pushToast(result.notice)
   }
 }
+const dropListeners = [
+  ['ciao:native-file-drag-enter', composer.handleNativeFileDragEnter],
+  ['ciao:native-file-drop', composer.handleNativeFileDrop],
+  ['ciao:native-file-drag-leave', composer.handleNativeFileDragLeave],
+  ['dragend', composer.handleNativeFileDragLeave],
+  ['blur', composer.handleNativeFileDragLeave],
+] as const
 onMounted(() => {
   // The chip names the workspace default's concrete model, which only the
   // catalog knows, so read it now: the chip then reads the same open or
   // closed instead of growing on the first open.
   if (tasks.modelWorkspaceEligible && !tasks.models && !tasks.modelLoading) void tasks.fetchModels()
   resizeComposerInput(promptEl.value)
-  window.addEventListener('ciao:native-file-drag-enter', composer.handleNativeFileDragEnter)
-  window.addEventListener('ciao:native-file-drag-leave', composer.handleNativeFileDragLeave)
-  window.addEventListener('ciao:native-file-drop', composer.handleNativeFileDrop)
-  window.addEventListener('dragend', composer.handleNativeFileDragLeave)
-  window.addEventListener('blur', composer.handleNativeFileDragLeave)
+  for (const [event, handler] of dropListeners) window.addEventListener(event, handler)
   const params = new URLSearchParams(window.location.search)
   const id = params.get('shared')
   if (id) {
@@ -633,11 +636,7 @@ async function discardSharedContent(): Promise<void> {
 }
 onBeforeUnmount(() => {
   mounted = false
-  window.removeEventListener('ciao:native-file-drag-enter', composer.handleNativeFileDragEnter)
-  window.removeEventListener('ciao:native-file-drag-leave', composer.handleNativeFileDragLeave)
-  window.removeEventListener('ciao:native-file-drop', composer.handleNativeFileDrop)
-  window.removeEventListener('dragend', composer.handleNativeFileDragLeave)
-  window.removeEventListener('blur', composer.handleNativeFileDragLeave)
+  for (const [event, handler] of dropListeners) window.removeEventListener(event, handler)
 })
 
 /** Serialize additions per workspace draft. Send joins the same promise,

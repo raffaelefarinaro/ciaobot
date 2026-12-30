@@ -1,5 +1,5 @@
 import { t } from '../i18n'
-import { ref, type Ref } from 'vue'
+import { getCurrentScope, onScopeDispose, ref, type Ref } from 'vue'
 import type { UploadProgressHandler } from '../lib/chatAttachments'
 import { clearNativeDropCapture, dropHost, requestNativeDropGrant, type DropZone, type NativeDropGrant } from '../lib/nativeDrop'
 
@@ -60,11 +60,24 @@ export function useComposerFileInputs(options: ComposerInputOptions) {
     if (host === 'native') await useInPlace('pick')
   }
 
+  // Finder can cancel without sending a final leave. Each file dragover
+  // renews the hint while the drag is still active.
+  let expiry: ReturnType<typeof setTimeout> | undefined
+  let expiredInPlace = false
+  if (getCurrentScope()) onScopeDispose(() => clearTimeout(expiry))
+
   function handleNativeFileDragEnter(): void {
+    clearTimeout(expiry)
+    expiredInPlace = false
+    expiry = setTimeout(() => {
+      expiredInPlace = hoverZone.value === 'in-place'
+      handleNativeFileDragLeave()
+    }, 3000)
     dragOver.value = true
   }
 
   function handleNativeFileDragLeave(): void {
+    clearTimeout(expiry)
     dragOver.value = false
     hoverZone.value = null
   }
@@ -86,6 +99,12 @@ export function useComposerFileInputs(options: ComposerInputOptions) {
       return
     }
     if (host === 'native') clearNativeDropCapture(hostWindow)
+    // A late release over a vanished in-place target must never upload a copy.
+    if (!zone && expiredInPlace) {
+      expiredInPlace = false
+      options.error(t('Could not attach file'), t('The app did not see the dropped files. Drop them again.'))
+      return
+    }
     const transfer = event.dataTransfer
     if (!transfer) return
 

@@ -85,7 +85,7 @@ test('chat recovers from a cancelled Finder drag with no leave event', async ({ 
   await input.fill('Keep this draft')
   await drag(page, 'dragover', '.chat-panel')
   await expect(page.locator('.drop-zone')).toHaveCount(2)
-  await page.mouse.move(40, 40)
+  // No leave, pointer movement or keyboard input to rescue the composer.
   await expect(page.locator('.drop-overlay')).toHaveCount(0)
   await expect(input).toBeFocused()
   await page.keyboard.type('!')
