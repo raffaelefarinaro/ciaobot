@@ -1277,7 +1277,8 @@ async function landOnChat(chatId: string): Promise<void> {
  * whether the composer takes focus: not on a phone, where it would raise the
  * keyboard, and not over a question card, a pending approval or an open MCP
  * drawer. When that left focus on nothing (the control that held it is gone), it
- * moves to the pane's composer group, a landmark that is not a text field. The
+ * moves to the pane's composer group, or its first button on touch devices
+ * where the group itself cannot take focus. Neither opens the keyboard. The
  * search is inside the main chat pane, never the document's first composer, which
  * can belong to the beside pane, and it stops the moment the user switches chats:
  * a helper that waited for this chat may not take focus from the one they chose.
@@ -1296,7 +1297,8 @@ async function keepFocus(chatId: string): Promise<void> {
   if (projectStore.activeChatId !== chatId) return
   const active = document.activeElement
   if (active && active !== document.body && active.isConnected) return
-  const landmark = pane.querySelector<HTMLElement>('.composer-bar')
+  const bar = pane.querySelector<HTMLElement>('.composer-bar')
+  const landmark = bar?.hasAttribute('tabindex') ? bar : bar?.querySelector<HTMLElement>('button:enabled')
   if (landmark) focusLandingLandmark(landmark)
 }
 

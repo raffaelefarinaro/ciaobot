@@ -8017,7 +8017,10 @@ onMounted(() => {
 }
 .composer-bar--voice .composer-kbd { display: none; }
 /* Voice mode parks focus here for Space and Enter. The bar itself is not a control. */
-.composer-bar--voice:focus-visible { outline: none; }
+.composer-bar:focus { outline: none; }
+.composer-bar:not(.composer-bar--voice):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.composer-surface .send-btn.is-stop { background: var(--bg3); color: var(--fg); }
+.composer-surface .send-btn.is-stop:hover { background: color-mix(in srgb, var(--error) 22%, var(--bg3)); }
 
 /* Compact composer: only when the full control row does not fit on one line,
    keep the primary action and move the other controls into one options menu. */

@@ -58,8 +58,6 @@ withDefaults(defineProps<{ as?: 'div' | 'form' }>(), { as: 'div' })
   padding: 6px 2px 0;
   border-top: 1px solid var(--border);
 }
-.composer-surface .composer-bar:focus { outline: none; }
-.composer-surface .composer-bar:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .composer-surface .composer-spacer { flex: 1; min-width: 0; }
 
 .composer-surface .composer-model { position: relative; min-width: 0; height: auto; }
@@ -148,8 +146,6 @@ withDefaults(defineProps<{ as?: 'div' | 'form' }>(), { as: 'div' })
 .composer-surface .send-btn:hover { background: var(--accent-strong); }
 .composer-surface .send-btn:active { transform: scale(0.96); }
 .composer-surface .send-btn:disabled { opacity: 0.4; cursor: not-allowed; transform: none; }
-.composer-surface .send-btn.is-stop { background: var(--bg3); color: var(--fg); }
-.composer-surface .send-btn.is-stop:hover { background: color-mix(in srgb, var(--error) 22%, var(--bg3)); }
 
 @media (pointer: coarse) {
   .composer-surface .chat-input { font-size: max(16px, var(--text-base)); }
