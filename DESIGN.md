@@ -137,7 +137,9 @@ identify one distinct procedure, offer an unchecked **Confirm reuse of {skill}**
 checkbox on approval. Only this confirmation supplies a decision reason.
 Clear it when the task revision, attempt or procedure changes.
 
-Home’s **At a glance** shows Memory Queue for waiting Unsure items, open
+Home’s **At a glance** keeps its accessible region name when docked.
+Only the stacked layout needs the visible disclosure. The section shows
+Memory Queue for waiting Unsure items, open
 questions, actionable proposals or a failed or incomplete read. Captures alone
 leave no row or divider. Keep capture counts out of mixed summaries and show
 Changes independently.
@@ -247,7 +249,7 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
 - Keep **Reading**, **Pause** and **Stop** above the reply field throughout standalone playback. While paused, show **Paused** and **Play** in the same positions and keep the highlighted passage visible. Play resumes the same audio. Stop clears the highlight and the playback row. The reply field remains editable.
 - The message’s own **Stop** appears with its other actions on hover or keyboard focus. On touch screens, keep the actions visible.
 - With a mouse, the **Comment** button sits beside the end of the selection. On touch screens it is centred at the bottom of the reading area, or at the top when the selection is near the bottom, so the system's Copy menu never covers it.
-- While composing a comment on selected text, keep the box beside the selection as it scrolls. Clamp the box to the visible viewport and preserve the draft, focus and caret.
+- Quote only the message text, even when the selection extends into the Outputs controls. While composing a comment on selected text, keep the box beside the selection as it scrolls. Clamp the box to the visible viewport and preserve the draft, focus and caret.
 - Drop, paste or pick images in the open comment. Pair each thumbnail with `[image: filename]` at the caret. Removing either removes both. Keep uploads local to the draft until Add comment; block submission while uploading or awaiting Retry or Dismiss. Cancel leaves the saved comment intact.
 
 - In a sent message, separate the last chat or document comment from the
@@ -313,7 +315,8 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
   folder keeps Back available. Images with only a temporary preview URL
   have no file path to pin.
 - An artifact can propose a message. Show the editable message and selection
-  together below the preview, outside the sandbox. Keep Cancel and Send
+  together below the preview, outside the sandbox. Start at the first line
+  so long requests open on the proposed action. Keep Cancel and Send
   (Queue during a turn) in the app. Preserve the chat composer's draft and
   attachments. Refresh subscribed data in place when the layout is unchanged.
   Default to this chat. Offer a new chat in the same project and show a link
@@ -489,7 +492,7 @@ With Spoken replies enabled in voice mode, automatically read the main assistant
 - The live Working line names the step the main agent is taking now. Once its update has ended, it says what the turn waits on, from live evidence only: the newest step of the subagent whose events are the latest (**Subagent · Reading a.py**, its description instead of *Subagent* when the turn has several), a background agent or shell the engine tracks, or that subagent without a nameable step; otherwise just **Waiting…**. It never repeats a step that has finished. The trace stays one collapsed line; opening it shows that subagent's card as running and open, with its newest steps last and the earlier ones counted above them.
 - A running turn the engine reports as silent never looks like work: its line reads **Not responding** with the alert glyph and no step, and a card below holds the decision, **Stop and continue** or **Stop**. Nothing stops by itself. When a step is still open the card says the chat *may* be stuck. While the disk is full, continuing is disabled and the card says why. On Home these chats sit under **Needs you** with the time they went silent; two or more share one **Stop and continue all**, which leaves out chats with an open step.
 - The agent's latest text stays readable under the collapsed Working line, drawn as the open trace's newest text step (the trace's gutter rule, message glyph and text style, never as reply prose, so it does not read as an answer), from its first streamed word until the next text replaces it or the turn ends. The Working line keeps naming the current step meanwhile. Keep Working visible until the reply can replace it in the same render or the turn ends without a reply. Draw the reply once and follow it to the bottom even when it is taller than the viewport. A reader who scrolled up stays put. Interim text folds into the finished trace. An open trace shows the text as its newest step, never twice. Text taller than ten lines is clipped with **Show more**; expanding keeps the reader's scroll position. A new text replaces the old one in place with only an opacity fade (none under reduced motion) and is announced politely once, when it is finished.
-- On Home, **Today** keeps all five labels visible and shows a small skeleton in each count’s place while the workspace’s usage loads. Show `0` for zero and a dash only for unavailable counts.
+- On Home, **Today** keeps all five labels visible and shows a small skeleton in each count’s place while the workspace’s usage loads. Show `0` for zero and a dash only for unavailable counts. Align averages and counts in separate columns. A neutral arrow compares today with the displayed 30-day average; omit it if either value is missing.
 - First-load skeletons mirror the loaded layout and preserve its dimensions. Announce the load once; keep decorative shapes quiet, avoid a second loading message, and keep existing data visible on refresh. Opening a chat is not a refresh: a cached transcript that may be out of date (its turn ended while the chat was closed) stays behind the skeleton until the fresh history lands, while an unchanged one paints at once. The first history response always replaces the skeleton, even when the last turn has no reply yet; a late reply appends. See [loading placeholders](web/README.md#loading-placeholders).
 - A disabled button looks unavailable, not just inert: `--fg3` text, no fill, `not-allowed` cursor, and no hover or press feedback (`.btn-primary:disabled`, the chat error card's actions). Say why next to it when the reason is not obvious.
 - Prefer visible, named controls. Every drag, swipe or hover action has a keyboard/touch path. Scope gesture capture to the surface that owns it. On Apple, a default shortcut never takes a key that types or edits text in a text field; a shortcut the user recorded may, and Settings says so. A shortcut has one owner; chat choices can claim workspace digits only while showing them on their own controls.

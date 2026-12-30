@@ -207,6 +207,16 @@ async function sendRequest(repeat = false) {
   }
 }
 
+function focusReview() {
+  const el = editor.value
+  if (!el) return
+  el.focus({ preventScroll: true })
+  // Start at the proposed message, not at the trailing selection JSON and
+  // artifact ID the textarea happens to end with.
+  el.setSelectionRange(0, 0)
+  el.scrollTop = 0
+}
+
 function cancelRequest() {
   if (pending.value) return
   draft.value = null
@@ -263,7 +273,7 @@ function onMessage(e: MessageEvent): void {
     target.value = 'current'
     remember.value = false
     draft.value = text
-    if (document.activeElement === frameEl.value) void nextTick(() => editor.value?.focus())
+    if (document.activeElement === frameEl.value) void nextTick(focusReview)
     progress('review')
     return
   }
@@ -422,38 +432,49 @@ defineExpose({ sendHighlights, enableComments, clearSelection, setBusy, frameEl,
       >{{ line || ' ' }}</span></code></pre>
     </template>
     <ArtifactAnswer v-if="scope && chatId && draft === null" ref="answerPanel" :key="scope" :chat-id="chatId" :frame="frameEl" @progress="progress" />
-    <div v-if="draft !== null" class="hav-request" @keydown.esc.stop="cancelRequest">
-      <label>
-        {{ t('Review message') }}
+    <div v-if="draft !== null" class="hav-request hav-review" role="region" :aria-label="t('Review message')" @keydown.esc.stop="cancelRequest">
+      <label class="hav-review-field">
+        <span class="hav-review-label">{{ t('Review message') }}</span>
         <textarea ref="editor" v-model="draft" :disabled="pending" rows="4" :maxlength="MAX_ARTIFACT_REQUEST" />
       </label>
-      <label v-if="target === 'current'" class="hav-remember">
-        <input v-model="remember" type="checkbox" :disabled="pending" />
-        {{ t('Keep this request for reuse while open') }}
-      </label>
+      <div class="hav-options">
+        <label class="hav-target">
+          <span>{{ t('Send to') }}</span>
+          <select v-model="target" class="routine-select" :aria-label="t('Send to')" :disabled="pending">
+            <option value="current">{{ t('This chat') }}</option>
+            <option value="new">{{ t('New chat') }}</option>
+          </select>
+        </label>
+        <label v-if="target === 'current'" class="hav-remember">
+          <input v-model="remember" type="checkbox" :disabled="pending" />
+          <span>{{ t('Keep this request for reuse while open') }}</span>
+        </label>
+      </div>
       <div class="hav-actions">
-        <select v-model="target" class="routine-select" :aria-label="t('Send to')" :disabled="pending">
-          <option value="current">{{ t('This chat') }}</option>
-          <option value="new">{{ t('New chat') }}</option>
-        </select>
-        <span v-if="modePending" role="status">{{ t('Wait for the permission mode to save') }}</span>
-        <span v-else-if="failed" role="alert" class="hav-note-error">{{ status === 'unconfirmed' ? statusText : t('Send failed. Try again.') }}</span>
-        <a v-if="failed && destination && destination !== chatId" :href="`/chat/${encodeURIComponent(destination)}`" @click="openDestination">{{ t('Open chat') }}</a>
-        <button type="button" class="btn-small" :disabled="pending" @click="cancelRequest">{{ t('Cancel') }}</button>
-        <button type="button" class="btn-primary" :disabled="!draft.trim() || modePending || pending" @click="sendRequest()">
-          {{ pending ? t('Sending…') : working && target === 'current' ? t('Queue') : t('Send') }}
-        </button>
+        <div class="hav-message">
+          <span v-if="modePending" role="status">{{ t('Wait for the permission mode to save') }}</span>
+          <span v-else-if="failed" role="alert" class="hav-note-error">{{ status === 'unconfirmed' ? statusText : t('Send failed. Try again.') }}</span>
+          <a v-if="failed && destination && destination !== chatId" :href="`/chat/${encodeURIComponent(destination)}`" @click="openDestination">{{ t('Open chat') }}</a>
+        </div>
+        <div class="hav-buttons">
+          <button type="button" class="btn-small" :disabled="pending" @click="cancelRequest">{{ t('Cancel') }}</button>
+          <button type="button" class="btn-primary" :disabled="!draft.trim() || modePending || pending" @click="sendRequest()">
+            {{ pending ? t('Sending…') : working && target === 'current' ? t('Queue') : t('Send') }}
+          </button>
+        </div>
       </div>
     </div>
-    <div v-else-if="scope && (statusText || shortcut || destination)" class="hav-request">
+    <div v-else-if="scope && (statusText || shortcut || destination)" class="hav-request hav-status">
       <div v-if="shortcut" class="hav-saved">{{ shortcut }}</div>
       <div class="hav-actions">
-        <span role="status">{{ statusText }}</span>
-        <a v-if="destination && destination !== chatId" :href="`/chat/${encodeURIComponent(destination)}`" @click="openDestination">{{ t('Open chat') }}</a>
-        <template v-if="shortcut">
+        <div class="hav-message">
+          <span role="status">{{ statusText }}</span>
+          <a v-if="destination && destination !== chatId" :href="`/chat/${encodeURIComponent(destination)}`" @click="openDestination">{{ t('Open chat') }}</a>
+        </div>
+        <div v-if="shortcut" class="hav-buttons">
           <button class="btn-small" type="button" :disabled="pending" @click="shortcut = ''">{{ t('Dismiss') }}</button>
           <button class="btn-secondary" type="button" :disabled="pending || modePending || working" @click="sendRequest(true)">{{ t('Run again') }}</button>
-        </template>
+        </div>
       </div>
     </div>
   </div>
@@ -461,38 +482,107 @@ defineExpose({ sendHighlights, enableComments, clearSelection, setBusy, frameEl,
 
 <style scoped>
 .hav-request {
+  flex: 0 1 auto;
   border-top: 1px solid var(--border);
-  padding: var(--space-2) var(--space-1);
-  max-height: 55%;
+  padding: var(--space-3) var(--space-2) var(--space-2);
+  max-height: 45%;
   overflow: auto;
   font-size: var(--text-sm);
   color: var(--fg2);
 }
-.hav-saved { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 5lh; overflow: auto; }
-.hav-remember { display: flex; gap: var(--space-2); align-items: center; min-height: var(--touch); }
-.hav-actions select { max-width: 100%; min-width: 0; min-height: var(--touch); }
-.hav-actions > :first-child { margin-inline-end: auto; }
-.hav-actions a { display: inline-flex; align-items: center; min-height: var(--touch); color: var(--accent); }
-.hav-request textarea {
-  display: block;
-  margin-block: var(--space-2);
-  width: 100%;
-  box-sizing: border-box;
-  resize: vertical;
-  font: inherit;
-  font-size: max(16px, var(--text-base));
+.hav-review { display: flex; flex-direction: column; gap: var(--space-2); }
+.hav-review-field { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
+.hav-review-label { color: var(--fg); font-weight: 650; }
+.hav-saved {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 5lh;
+  margin-bottom: var(--space-2);
+  overflow: auto;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
   background: var(--bg2);
   color: var(--fg);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: var(--space-2);
 }
+.hav-options {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
+}
+.hav-target {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 100%;
+}
+.hav-target > span { white-space: nowrap; }
+.hav-target select {
+  flex: 1 1 auto;
+  height: var(--touch);
+  max-width: 100%;
+  min-width: 0;
+  min-height: var(--touch);
+  font-size: max(16px, var(--text-sm));
+}
+.hav-remember {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  flex: 1 1 180px;
+  min-width: 0;
+  min-height: var(--touch);
+  line-height: 1.35;
+  cursor: pointer;
+}
+.hav-remember input { flex: 0 0 auto; width: 18px; height: 18px; accent-color: var(--accent); }
 .hav-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
   gap: var(--space-2);
+}
+.hav-message {
+  display: flex;
+  flex: 1 1 180px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.hav-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  margin-inline-start: auto;
+}
+.hav-actions a { display: inline-flex; align-items: center; min-height: var(--touch); color: var(--accent); }
+.hav-request textarea {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 6.5em;
+  max-height: 32vh;
+  resize: vertical;
+  font: inherit;
+  font-size: max(16px, var(--text-base));
+  line-height: 1.45;
+  background: var(--bg2);
+  color: var(--fg);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  padding: var(--space-2) var(--space-3);
+}
+.hav-request textarea:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  border-color: var(--accent);
 }
 .hav-actions button { min-width: var(--touch); min-height: var(--touch); }
 .hav {
@@ -544,16 +634,22 @@ defineExpose({ sendHighlights, enableComments, clearSelection, setBusy, frameEl,
 @media (max-width: 640px) {
   .hav { padding: var(--space-2) 0 0; }
   .hav-toolbar, .hav .hav-code { padding-inline: var(--space-4); }
-  .hav-request { padding-inline: var(--space-3); }
+  .hav-request { padding: var(--space-3); max-height: 50%; }
+  .hav-request textarea { max-height: 28vh; }
+  .hav-target, .hav-remember { flex-basis: 100%; }
+  .hav-message, .hav-buttons { flex-basis: 100%; margin-inline-start: 0; }
+  .hav-buttons button { flex: 1 1 0; }
 }
 /* White background because artifacts are ordinary web pages: a transparent
    frame over the dark PWA shell makes unstyled text unreadable. Artifacts that
    honour prefers-color-scheme paint over this anyway. */
 .hav-frame {
   /* Take the leftover height of the host pane instead of forcing a 320px
-     floor: inside FileViewerModal the frame is the only scroller (#2311). */
+     floor: inside FileViewerModal the frame is the only scroller (#2311).
+     Keep enough height for the page to stay usable when a review or answer
+     panel is also open below it. */
   flex: 1 1 0%;
-  min-height: 0;
+  min-height: 120px;
   width: 100%;
   border: 1px solid var(--border, #2e3258);
   border-radius: var(--radius-sm, 6px);

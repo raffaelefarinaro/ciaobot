@@ -110,6 +110,12 @@ test('Home folds At a glance when the pane stacks and restores it when docked', 
   await expect(pins).toBeVisible()
   await expect(glance.getByRole('button', { name: 'At a glance', exact: true })).toHaveCount(0)
   await expect(usage).toBeVisible()
+  await expect(glance.getByRole('heading', { name: 'At a glance' })).toHaveCount(0)
+  const arrows = glance.locator('.home-today .comparison')
+  await expect(arrows).toHaveCount(5)
+  const columns = await arrows.evaluateAll(nodes => nodes.map(node => Math.round(node.getBoundingClientRect().x)))
+  expect(new Set(columns).size).toBe(1)
+  await glance.screenshot({ path: info.outputPath('home-review-desktop.png') })
   await expect(draft).toBeFocused()
   await expect(draft).toHaveValue('Keep this draft')
 

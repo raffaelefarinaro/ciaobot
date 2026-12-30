@@ -205,10 +205,14 @@ describe('HomeTodayStats', () => {
     wrapper.unmount()
   })
 
-  it('keeps the averaging period available only to screen readers', () => {
-    get.mockReturnValue(new Promise(() => {}))
+  it('compares displayed counts with their 30-day averages, skipping unavailable values', async () => {
+    get.mockResolvedValue({ today: { ...TODAY, chats_opened: 10, messages_sent: 84, tasks_completed: null } })
     const wrapper = mountToday()
-    expect(wrapper.get('p.sr-only').text()).toBe('Averages over the last 30 days.')
+    await flushPromises()
+    expect(wrapper.get('.average-period').text()).toBe('Averages over the last 30 days.')
+    expect(wrapper.findAll('.comparison.level')).toHaveLength(1)
+    expect(wrapper.findAll('.comparison.below')).toHaveLength(1)
+    expect(wrapper.findAll('.comparison.above')).toHaveLength(2)
     wrapper.unmount()
   })
 
