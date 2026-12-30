@@ -40,8 +40,10 @@ test.describe('the command card', () => {
       data: { chat_id: CHAT_ID, kind: 'restart', params: {} },
     })
     const { action } = await response.json()
-    await boot(page, '/', '.home-answer .review')
-    await page.locator('.home-answer .review').focus()
+    await boot(page, '/', '.home-tier--needsYou .home-chat-item')
+    const row = page.locator('.home-tier--needsYou .home-chat-item').filter({ hasText: 'alpha first conversation' })
+    await expect(row).toContainText('waiting for you')
+    await row.focus()
     // Another client dismisses the other card while this control has focus.
     const dismissed = await page.request.post(`/api/chats/${CHAT_ID}/actions/${action.id}/dismiss`, { data: {} })
     expect(dismissed.ok()).toBe(true)

@@ -253,83 +253,43 @@ describe('HomeRecentChats lanes and tiers', () => {
     wrapper.unmount()
   })
 
-  it('only submits an explicitly confirmed, current native answer', async () => {
-    const store = seedChats()
-    const { default: HomeAnswer } = await import('../HomeAnswer.vue')
-    const respond = vi.spyOn(store, 'respondQuestion').mockReturnValue(true)
-    vi.spyOn(store, 'canAnswerHere').mockReturnValue(true)
+  it('opens the chat without exposing native choices or sending an answer', async () => {
+    const wrapper = await mountHome()
+    const store = useProjectStore()
+    const open = vi.spyOn(store, 'switchChat').mockResolvedValue(undefined)
+    const respond = vi.spyOn(store, 'respondQuestion')
     store.activeQuestions.needs = [{
       id: 'day', question: 'Which day?', header: '', allowOther: true, multiSelect: false,
       isSecret: false, requestId: 'one', sessionId: 'live', options: [{ label: 'Monday', value: 'mon' }],
     }]
-    const wrapper = mount(HomeAnswer, { props: { chatId: 'needs' } })
-    await wrapper.get('button').trigger('click')
-    expect(respond).not.toHaveBeenCalled()
-    await wrapper.get('input').setValue('Tuesday')
-    await wrapper.get('.btn-primary').trigger('click')
-    expect(respond).toHaveBeenCalledWith('needs', 'one', { day: ['Tuesday'] }, 'reply', 'live', 'home')
-    store.activeQuestions.needs = [{ ...store.activeQuestions.needs[0], requestId: 'two' }]
-    await nextTick()
-    expect(wrapper.get('input').element.value).toBe('')
-    expect(wrapper.get('.btn-primary').attributes('disabled')).toBeDefined()
-    store.activeQuestions.needs[0].stale = true
-    await nextTick()
-    expect(wrapper.find('input').exists()).toBe(false)
-    wrapper.unmount()
-  })
-
-  it('replaces Home answers with Open chat while ordinary replay owns the question', async () => {
-    const store = seedChats()
-    const { default: HomeAnswer } = await import('../HomeAnswer.vue')
-    const open = vi.spyOn(store, 'switchChat').mockResolvedValue(undefined)
-    const respond = vi.spyOn(store, 'respondQuestion')
-    vi.spyOn(store, 'canAnswerHere').mockReturnValue(true)
-    store.activeQuestions.needs = [{
-      id: 'choice', question: 'Choose?', header: '', allowOther: true, multiSelect: false,
-      isSecret: false, requestId: 'form', sessionId: 'session', options: [{ label: 'Monday' }],
-    }]
-    const wrapper = mount(HomeAnswer, { props: { chatId: 'needs' } })
-    await wrapper.get('input').setValue('Tuesday')
-    store.questionSubmissions.needs = {
-      requestId: 'form', sessionId: 'session', action: 'reply', answers: { choice: ['Monday'] },
-      queued: true, pending: false, error: 'No acknowledgement arrived; try again.', retryable: true,
-    }
-    await nextTick()
-    expect(wrapper.find('input').exists()).toBe(false)
-    expect(wrapper.get('button').text()).toBe('Open chat')
-    await wrapper.get('button').trigger('click')
+    await vi.dynamicImportSettled()
+    const line = wrapper.findAll('.chat-line').find(line => line.text().includes('Needs an answer'))!
+    expect(line.find('input, form, textarea').exists()).toBe(false)
+    expect(line.text()).not.toMatch(/Monday|Send answer/)
+    await line.get('.home-chat-item').trigger('click')
     expect(open).toHaveBeenCalledWith('needs')
     expect(respond).not.toHaveBeenCalled()
     wrapper.unmount()
   })
 
-  it('uses revision-checked input and leaves trusted actions to the chat', async () => {
-    const store = seedChats()
-    const { default: HomeAnswer } = await import('../HomeAnswer.vue')
+  it('leaves structured requests inside the chat', async () => {
+    const wrapper = await mountHome()
+    const store = useProjectStore()
     const answer = vi.spyOn(store, 'answerChatAction').mockResolvedValue(undefined)
     const open = vi.spyOn(store, 'switchChat').mockResolvedValue(undefined)
-    const start = vi.spyOn(store, 'startChatAction')
     store.chatActions.quiet = [{
       id: 'choice', kind: 'request_input', origin: 'agent', state: 'open', params: {}, error: '',
       revision: 'v1', created_at: 1, input: {
         question: 'Which launch date?', fields: [{ id: 'date', kind: 'text', label: 'Date', required: true }],
       },
     }]
-    const wrapper = mount(HomeAnswer, { props: { chatId: 'quiet' } })
     await vi.dynamicImportSettled()
-    await wrapper.get('input[type=text]').setValue('Monday')
-    expect(answer).not.toHaveBeenCalled()
-    await wrapper.get('form').trigger('submit')
-    expect(answer).toHaveBeenCalledWith('quiet', 'choice', 'v1', { date: 'Monday' })
-    store.chatActions.quiet = [{
-      id: 'command', kind: 'command', origin: 'engine', state: 'open', params: { command: 'echo test' },
-      error: '', created_at: 2,
-    }]
-    await nextTick()
-    expect(wrapper.find('form').exists()).toBe(false)
-    await wrapper.get('button').trigger('click')
+    const line = wrapper.findAll('.home-tier--needsYou .chat-line').find(line => line.text().includes('A quiet chat'))!
+    expect(line.find('form, input, textarea').exists()).toBe(false)
+    expect(line.text()).not.toMatch(/Which launch date|Submit answer/)
+    await line.get('.home-chat-item').trigger('click')
     expect(open).toHaveBeenCalledWith('quiet')
-    expect(start).not.toHaveBeenCalled()
+    expect(answer).not.toHaveBeenCalled()
     wrapper.unmount()
   })
 
@@ -357,11 +317,11 @@ describe('HomeRecentChats lanes and tiers', () => {
     store.chatActions.quiet.push({ ...store.chatActions.quiet[0], id: 'second', kind: 'restart' })
     await vi.dynamicImportSettled()
     expect(line.find('.home-command-review').exists()).toBe(false)
-    expect(line.get('.review').text()).toContain('Open chat')
+    expect(line.get('.home-chat-status').text()).toContain('waiting for you')
     wrapper.unmount()
   })
 
-  it.each([true, false])('returns focus only when the removed answer still owns it (inside: %s)', async inside => {
+  it.each([true, false])('preserves focus when mixed requests change (inside: %s)', async inside => {
     const wrapper = await mountHome()
     const store = useProjectStore()
     store.chatActions.quiet = [
@@ -370,11 +330,10 @@ describe('HomeRecentChats lanes and tiers', () => {
     ]
     await vi.dynamicImportSettled()
     const line = wrapper.findAll('.chat-line').find(line => line.text().includes('A quiet chat'))!
-    const row = line.get('.home-chat-item').element
+    const row = line.get<HTMLButtonElement>('.home-chat-item').element
     const elsewhere = wrapper.get<HTMLButtonElement>('.home-chat-item[title="Needs an answer"]').element
-    const answer = line.get<HTMLButtonElement>('.review').element
-    answer.focus()
-    expect(document.activeElement).toBe(answer)
+    row.focus()
+    expect(document.activeElement).toBe(row)
     store.chatActions.quiet.pop()
     if (!inside) elsewhere.focus()
     await nextTick()

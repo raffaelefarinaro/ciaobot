@@ -945,6 +945,13 @@ defineExpose({
   cursor: pointer;
 }
 .remove-drop:hover { background: var(--bg3); }
+/* Fit translated hints at large type without changing draft autosizing. */
+#home-intake-prompt:placeholder-shown { field-sizing: content; }
+@supports not (field-sizing: content) {
+  @media (max-width: 400px) {
+    #home-intake-prompt:placeholder-shown { min-height: calc(2lh + 24px); }
+  }
+}
 .home-intake-share {
   display: flex;
   flex-wrap: wrap;

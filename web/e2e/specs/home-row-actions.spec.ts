@@ -43,6 +43,27 @@ async function openPhone(page: Page, id: string) {
 test.describe('phone rows', () => {
   test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
 
+  test('Working keeps the same divider spacing when Search moves to Needs you', async ({ page }, info) => {
+    await page.addInitScript(() => {
+      localStorage.setItem('ciao-setup-card-dismissed', '1')
+      localStorage.setItem('ciao-theme', 'dark')
+    })
+    await openPhone(page, info.testId)
+    const working = page.locator('.home-tier--working .home-tier-label')
+    const gap = () => working.evaluate(el =>
+      el.getBoundingClientRect().bottom - el.querySelector('span')!.getBoundingClientRect().bottom)
+    await expect(working.locator('.home-list-search')).toBeVisible()
+    const before = await gap()
+    const response = await page.request.post('/__fixture__/chat-action', {
+      data: { chat_id: 'alpha-chat-2', kind: 'restart', params: {} },
+    })
+    expect(response.ok()).toBe(true)
+    await expect(page.locator('.home-tier--needsYou .home-list-search')).toBeVisible()
+    await expect(working.locator('button')).toHaveCount(0)
+    expect(await gap()).toBeCloseTo(before, 0)
+    await page.screenshot({ path: info.outputPath('working-spacing.png') })
+  })
+
   test('ellipsised titles keep clear of signals and time with no trailing menu dots', async ({ page }, info) => {
     await openPhone(page, info.testId)
     for (const width of [393, 320, 820]) {

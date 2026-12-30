@@ -68,13 +68,13 @@ async function submit() {
   <form v-if="action.input" ref="formEl" class="input-request" tabindex="-1" @submit.prevent="submit">
     <fieldset v-for="(field, fi) in action.input.fields" :key="field.id" :disabled="pending || disabled">
       <template v-if="field.kind === 'text'">
-        <label :for="`${action.id}-${field.id}`">{{ field.label }}<span v-if="field.required"> {{ t('(required)') }}</span></label>
+        <label :for="`${action.id}-${field.id}`">{{ field.label }}<span v-if="field.required" class="required">{{ t('(required)') }}</span></label>
         <DictationField :key="action.revision" @recording="dictating = $event">
           <input :id="`${action.id}-${field.id}`" v-model="answers[field.id]" type="text" maxlength="2000" :required="field.required">
         </DictationField>
       </template>
       <template v-else>
-        <legend>{{ field.label }}<span v-if="field.required">&nbsp;{{ t('(required)') }}</span></legend>
+        <legend>{{ field.label }}<span v-if="field.required" class="required">{{ t('(required)') }}</span></legend>
         <label v-for="(choice, ci) in field.choices" :key="choice.id" class="input-choice">
           <span v-if="numbered && !fi && ci < 9" class="question-option-key" aria-hidden="true">{{ ci + 1 }}</span>
           <input v-if="field.kind === 'single'" v-model="answers[field.id]" type="radio" :name="`${action.id}-${field.id}`" :value="choice.id"
@@ -94,10 +94,13 @@ async function submit() {
 .input-request { display: grid; gap: 12px; flex: 1 1 100%; min-width: 0; }
 fieldset { display: grid; gap: 8px; border: 0; padding: 0; margin: 0; min-width: 0; }
 legend, label { color: var(--fg); overflow-wrap: anywhere; }
+legend, label:not(.input-choice) { font-size: var(--text-sm); font-weight: 600; }
+.required { margin-inline-start: .4em; color: var(--fg2); font-weight: 400; }
 legend { margin-bottom: var(--space-1); }
 .input-choice { display: flex; align-items: center; gap: var(--space-2); min-height: 44px; cursor: pointer; }
 .input-choice input { flex: none; accent-color: var(--accent); }
-input[type="text"] { width: 100%; min-height: 44px; padding: 8px; color: var(--fg); background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius); font: inherit; }
+input[type="text"] { width: 100%; min-width: 0; min-height: var(--touch); padding: var(--space-2) var(--space-3); color: var(--fg); background: var(--bg2); border: 1px solid var(--border-strong); border-radius: var(--radius); font: inherit; }
+input[type="text"]:focus { border-color: var(--accent); }
 .input-request button { justify-self: start; }
 .input-request-status { margin: 0; color: var(--fg2); line-height: 1.5; }
 </style>

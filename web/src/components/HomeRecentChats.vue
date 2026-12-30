@@ -189,10 +189,6 @@
                     </template>
                   </ListRow>
                 </HomeChatActions>
-                <div v-if="entry.key === 'needsYou' && isActiveLane(lane) && chat.local !== false && !rowReview(chat)"
-                  class="home-answer" @vue:before-unmount="rowReview(chat) && returnAnswerFocus($event)">
-                  <HomeAnswer :chat-id="chat.chat_id" />
-                </div>
               </div>
             </div>
 
@@ -269,7 +265,6 @@ const ArchiveSuggestion = defineAsyncComponent(() => import('./ArchiveSuggestion
 
 type NewWorkspaceChatAction = { workspace: string; projectId: string; isCreating: boolean }
 const HomeStalledChats = defineAsyncComponent(() => import('./HomeStalledChats.vue'))
-const HomeAnswer = defineAsyncComponent(() => import('./HomeAnswer.vue'))
 // The hint and accessible label remain available without the decorative chunk.
 const HomeTerminalReview = defineAsyncComponent(() => import('./HomeTerminalReview.vue'))
 const EmptyChatSuggestion = defineAsyncComponent(() => import('./EmptyChatSuggestion.vue'))
@@ -613,7 +608,7 @@ function taskBadgeTitle(chat: ChatInfo): string {
 }
 
 // A sole suggestion is already revealed by the chat's NeedsYouStack on open.
-// Keep HomeAnswer and the status for mixed requests.
+// Mixed requests keep the ordinary waiting status.
 function terminalReview(chat: ChatInfo): boolean {
   return store.chatActions[chat.chat_id]?.[0]?.state === 'working' && !!rowReview(chat)
 }
@@ -629,14 +624,6 @@ function rowReview(chat: ChatInfo): string {
   if (action.kind !== 'system_setting') return ''
   const setting = SYSTEM_SETTING_TITLES[action.params.setting ?? '']
   return typeof setting === 'string' ? t('Review {setting}').replace('{setting}', t(setting)) : t('Review')
-}
-
-// Check ownership immediately before removal, while the focused control still
-// exists. A later tick could steal focus from another row or the composer.
-function returnAnswerFocus({ el }: VNode) {
-  if (el instanceof HTMLElement && el.contains(document.activeElement)) {
-    el.parentElement?.querySelector<HTMLElement>('.home-chat-item')?.focus()
-  }
 }
 
 function homeRowTitle(chat: ChatInfo): string {
@@ -756,7 +743,11 @@ defineExpose({ onArrow })
   align-items: center;
   gap: var(--space-1);
 }
-.home-recent--loading .home-tier-label { min-height: var(--touch); }
+/* Reserve the Search/Show all height even on tiers without a button. */
+.home-recent--loading .home-tier-label,
+.home-tier .home-tier-label {
+  min-height: calc(var(--touch) + var(--space-1) + 1px);
+}
 .recent-toggle + .home-list-search { margin-inline-start: 0; }
 @container (max-width: 23rem) {
   .recent-toggle + .home-list-search :deep(span) { display: none; }
@@ -951,8 +942,7 @@ defineExpose({ onArrow })
   flex-direction: column;
   min-width: 0;
 }
-.home-answer { display: grid; min-width: 0; }
-.home-answer:empty, .home-chat-status:empty { display: none; }
+.home-chat-status:empty { display: none; }
 .home-tier .home-tier-label {
   align-items: center;
   color: var(--fg);
