@@ -1961,7 +1961,7 @@ function onPanelDragOver(e: DragEvent): void {
   // Only a drag that carries files shows the zones; a dragged chat row or
   // text selection does not.
   if (!dragHasFiles(e.dataTransfer?.types)) return
-  dragOver.value = true
+  handleNativeFileDragEnter()
   hoverZone.value = dropZoneUnder(e)
 }
 function onPanelDragLeave(e: DragEvent): void {

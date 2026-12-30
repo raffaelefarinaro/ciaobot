@@ -149,6 +149,23 @@ describe('ChatPanel drop zones', () => {
     },
   )
 
+  it('renews the hint during a long drag and expires it after silent cancellation', async () => {
+    const { wrapper } = await mountPanel()
+    vi.useFakeTimers()
+    try {
+      await dragOver(wrapper)
+      await vi.advanceTimersByTimeAsync(2000)
+      await dragOver(wrapper)
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(wrapper.find('.drop-overlay').exists()).toBe(true)
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(wrapper.find('.drop-overlay').exists()).toBe(false)
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
+  })
+
   it('keeps the hint across children and clears it when leaving the panel', async () => {
     const { wrapper } = await mountPanel()
     try {

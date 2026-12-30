@@ -318,7 +318,9 @@ test('Home loads chat and file code only when the user needs it', async ({ page 
   // only the measured feature cost, keeping the existing overage visible.
   // Long-press row actions, deferred send progress and pending reply status:
   // Node 24.22.1 measured 323,299 on e5f40b848 and 323,793 combined (+494).
-  checkBundleBudget('Home', compressedHomeBytes, 317_594)
+  // #4295: the shared drag timeout and late-release protection bring Home
+  // to 323,982 compressed bytes on Node 22. Allow 200 bytes for this change.
+  checkBundleBudget('Home', compressedHomeBytes, 317_794)
   await page.screenshot({ path: testInfo.outputPath('home.png'), fullPage: true })
 
   await page.getByRole('button', { name: /^Notifications,/ }).first().click()
