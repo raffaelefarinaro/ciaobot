@@ -646,9 +646,9 @@ With no visible pins, show **＋ Pin something** while loading and when empty. A
 
 Home reuses each workspace’s in-memory artifact index for one minute (including empty lists) and Today counts for two minutes. On return, stale results stay visible during refresh. Artifact edits update and invalidate the index. Today counts expire at local midnight.
 
-**Show more** expands the first three ordinary recents. Questions, unread replies, working chats and rescue lanes have no such limit. Home offers an explicit answer for a connected, simple native question or an open structured input request. Other decisions open the owning chat. A choice alone never sends a message.
+**Show more** expands the first three ordinary recents. Questions, unread replies, working chats and rescue lanes have no such limit. Home keeps question previews read-only. The row opens the owning chat, where native questions and structured input requests can be answered.
 
-Home shows the entire question. A native answer requires an open chat socket at submission and is attempted once. If sending throws, the socket drops or acknowledgement times out, check the chat before trying again. Ordinary chat answers retain their reconnect queue. While an answer for the same request is queued, Home offers **Open chat** and the store blocks a competing Home response. The Add picker reports loading and errors by source, so an artifact refresh leaves chat and task results available.
+Chat answers retain their reconnect queue. The Add picker reports loading and errors by source, so an artifact refresh leaves chat and task results available.
 
 Creating an artifact from an HTML file in a chat keeps the current conversation open. The viewer saves a copy, resolves the artifact discussion and replaces the original pin with the managed entry page using the acknowledged pin revision. A newer pin wins. The source file remains available separately. The managed header uses the title from the existing revision check, including after a rename. Library-created artifacts can still have dedicated chats.
 
