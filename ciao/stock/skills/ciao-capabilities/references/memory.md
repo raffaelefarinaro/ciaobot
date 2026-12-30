@@ -2,6 +2,8 @@
 
 ## Memory and the vault (second brain)
 
+- **Workspace care chats.** In **Memory › Workspace care**, select **Open run chat** to read the latest available run, including an archived run. Care runs stay out of chat lists, chat search and project archives. Notifications still let you answer questions, review permission requests and investigate failures.
+
 - **Weekly category review.** Workspace Care checks recurring filename words, tags and folders of date-named notes against your configured categories. It samples examples before suggesting a change. A new category goes to Memory → Unsure for discussion; an existing type or tag suggestion appears under Hygiene. Care records suggestions to avoid repeating dismissed ones. It never creates a category or reclassifies valid notes on its own.
 
 - **Learning during a conversation.** A direct chat can offer one specific improvement while the evidence is fresh, even before archiving. A confirmed lasting correction or a repeatable fix with a verified result can justify an offer. Explain what would change next time and where. Check the existing guidance, proposals and prior decisions first. For skill and command suggestions check `ciao learning-digest` feedback and read the actual sources. Skip one-off preferences, duplicates and rejected ideas. A correction alone authorizes no write.

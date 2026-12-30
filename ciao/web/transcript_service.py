@@ -46,6 +46,7 @@ from ciao import cli_envelopes, provider_registry
 from ciao.tool_summary import summarize_claude_tool_input
 from ciao.background_notice import asks_the_person, format_finished_runs
 from ciao.models import ChatContext
+from ciao.schedules import is_care_schedule_id
 from ciao.transcripts import merge_transcript, parse_turn_log, turn_log_path
 from ciao.rate_limits import is_rate_limit_telemetry
 from ciao.web import chat_service
@@ -217,7 +218,7 @@ def search_workspace_chats(pcm, workspace: str, query: str, cursor: str | None) 
         chat = pcm._chats.get(chat_id)
         project = pcm._projects.get(chat.project_id) if chat else None
         if (chat is None or project is None or project.workspace != workspace
-                or project.is_system or chat.helper):
+                or project.is_system or chat.helper or is_care_schedule_id(getattr(chat, "schedule_id", ""))):
             continue
         key = (chat.last_activity_at or chat.created_at or "", chat.chat_id)
         if anchor is not None and key >= anchor:
@@ -292,6 +293,7 @@ def search_workspace_chats(pcm, workspace: str, query: str, cursor: str | None) 
                 or project.workspace != workspace
                 or project.is_system
                 or chat.helper
+                or is_care_schedule_id(getattr(chat, "schedule_id", ""))
                 or (project.workspace, project.kind, project.name) != original_project_identity
                 or (chat.project_id, chat.archived, chat.archive_path, chat.provider) != original_identity
                 or chat.chat_id not in pcm.workspace_scope(workspace)[1]

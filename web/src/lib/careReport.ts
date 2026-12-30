@@ -68,7 +68,7 @@ export interface CareReport {
   workspace: string
   report_path: string
   unsure_path: string
-  schedule: { id: string; enabled: boolean; last_status: string; last_run_at: string } | null
+  schedule: { id: string; enabled: boolean; last_status: string; last_run_at: string; last_run_chat_id?: string } | null
   running: { since: string; step: string; index: number; total: number } | null
 }
 

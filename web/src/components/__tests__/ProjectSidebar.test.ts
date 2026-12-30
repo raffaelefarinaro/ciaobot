@@ -271,6 +271,10 @@ describe('ProjectSidebar chat actions', () => {
     // A subtle number from a data attribute, not a dot or a pill.
     expect(chatsLink.attributes('data-count')).toBe('1')
     expect(chatsLink.attributes('aria-label')).toBe('Home — 1 chat needs attention')
+    store.chats[0].schedule_id = 'system-memory-curation@personal'
+    store.chats[0].last_error = 'Care failed'
+    await nextTick()
+    expect(chatsLink.attributes('data-count')).toBeUndefined()
 
     wrapper.unmount()
   })

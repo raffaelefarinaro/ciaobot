@@ -1745,7 +1745,7 @@ async def project_restore(request: Request) -> JSONResponse:
 async def project_chats(request: Request) -> JSONResponse:
     pcm = request.app.state.project_chat_manager
     project_id = request.path_params["project_id"]
-    chats = pcm.list_chats(project_id)
+    chats = (chat for chat in pcm.list_chats(project_id) if not is_care_schedule_id(chat.schedule_id))
     if request.query_params.get("archived") == "1":
         if pcm.get_project(project_id) is None:
             return JSONResponse({"error": "not found"}, status_code=404)
@@ -5586,11 +5586,17 @@ async def care_report(request: Request) -> JSONResponse:
             current = None
         entry = current[0] if current is not None else None
         if entry is not None:
+            run_id = ""
+            if pcm and entry.last_run_chat_id:
+                run = pcm.get_chat(entry.last_run_chat_id)
+                if run and (project := pcm.get_project(run.project_id)) and project.workspace == workspace:
+                    run_id = run.chat_id
             schedule = {
                 "id": entry.schedule_id,
                 "enabled": bool(entry.enabled),
                 "last_status": entry.last_status or "",
                 "last_run_at": entry.last_dispatched_at or "",
+                "last_run_chat_id": run_id,
             }
             recheck = getattr(sm, "care_rechecking_since", {}).get(schedule_id)
             if recheck:
@@ -7903,9 +7909,9 @@ async def menubar_chats_endpoint(request: Request) -> JSONResponse:
         project = pcm.get_project(chat.project_id)
         if project is None:
             continue
-        if is_memory_pass_chat(chat, project):
-            # The menu bar is a notification surface: a memory pass is app
-            # housekeeping and must not reach its count or rows, blocked or not.
+        if is_memory_pass_chat(chat, project) or is_care_schedule_id(getattr(chat, "schedule_id", "")):
+            # The tray and widgets count only chats they can show. Care
+            # approvals remain reachable in the app's notification inbox.
             continue
         activity = chat.last_activity_at or ""
         read = chat.last_read_at or ""

@@ -60,7 +60,8 @@ class _SearchConfig:
         return self.logs_root / "Chats"
 
 
-def test_workspace_search_returns_visible_text_and_excludes_helpers(tmp_path: Path) -> None:
+def test_workspace_search_excludes_helpers_and_care_before_scan(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(transcript_service, "CHAT_SEARCH_MAX_CANDIDATES", 1)
     first_path = tmp_path / "first.json"
     first_path.write_text(json.dumps({"turns": [{"prompt": "A literal <b>match</b> here"}]}))
     helper_path = tmp_path / "helper.json"
@@ -72,13 +73,15 @@ def test_workspace_search_returns_visible_text_and_excludes_helpers(tmp_path: Pa
     )
     helper = SimpleNamespace(**{**vars(first), "chat_id": "helper", "project_id": "normal",
                                 "title": "Internal", "helper": {"kind": "memory_pass"}})
+    care = SimpleNamespace(**{**vars(first), "chat_id": "care", "last_activity_at": "2026-01-03",
+                              "schedule_id": "system-memory-curation@work", "title": "match"})
     project = SimpleNamespace(workspace="work", kind="", is_system=False, is_auto=False, name="Project")
     manager = SimpleNamespace(
-        _chats={"one": first, "helper": helper},
+        _chats={"one": first, "helper": helper, "care": care},
         _projects={"normal": project},
         _config=_SearchConfig(tmp_path),
-        _transcripts=_TranscriptStore({"one": first_path, "helper": helper_path}),
-        workspace_scope=lambda workspace: ({"normal"}, {"one", "helper"}),
+        _transcripts=_TranscriptStore({"one": first_path, "helper": helper_path, "care": helper_path}),
+        workspace_scope=lambda workspace: ({"normal"}, {"one", "helper", "care"}),
         _parse_transcript_messages=lambda _text: [],
     )
 
@@ -88,6 +91,7 @@ def test_workspace_search_returns_visible_text_and_excludes_helpers(tmp_path: Pa
     assert result["items"][0]["snippet"] == "A literal <b>match</b> here"
     assert "path" not in result["items"][0]
     assert manager._transcripts.lookups == ["one"]
+    assert result["next_cursor"] is None
 
 
 def test_search_file_refuses_symlinks_and_non_regular_files(tmp_path: Path) -> None:

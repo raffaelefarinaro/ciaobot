@@ -242,7 +242,6 @@ import { vChatRise, enterChat } from '../lib/chatRise'
 import { computed, defineAsyncComponent, nextTick, ref, watch, type VNode } from 'vue'
 import { DEFAULT_CHAT_TITLE, useProjectStore } from '../stores/projects'
 import type { ChatInfo, ProjectInfo } from '../lib/types'
-import { isCareChat } from '../lib/automationWorkspace'
 import { SYSTEM_SETTING_TITLES } from '../lib/chatActions'
 import { chatActivityTimestamp, groupHomeTiers, hasAutomaticRetry, type HomeTierKey, type HomeTiers } from '../lib/homeLanes'
 import type { MemoryInsight } from '../lib/memoryInsights'
@@ -286,16 +285,9 @@ function hasTierLimit(lane: HomeLane, key: HomeTierKey): boolean {
 }
 
 const taskSignals = useTaskSignalsStore()
-// The Workspace care run's chat has its own entry (Memory > Workspace care and
-// Home's care signal), so it is not a Home chat. The one exception is a run
-// that needs the person (a permission or question card, a failed turn): Home
-// never hides those, and the care signal carries only the report's findings.
-const homeChats = computed<ChatInfo[]>(() => store.activeChatsAll.filter(
-  chat => !isCareChat(chat) || store.chatNeedsYou(chat.chat_id),
-))
 const blockingInsights = computed(() => store.memoryInsightRows.filter(row => row.blocking))
 const hasHomeActivity = computed(() => (
-  homeChats.value.length > 0 || blockingInsights.value.length > 0
+  store.activeChatsAll.length > 0 || blockingInsights.value.length > 0
 ))
 const lanesEl = ref<HTMLElement | null>(null)
 const mountedLanes = new Set<string>()
@@ -345,7 +337,7 @@ const insightsByWorkspace = computed(() => groupInsightsByWorkspace(blockingInsi
 const lanes = computed<HomeLane[]>(() => {
   const grouped = new Map<string, ChatInfo[]>()
   const unknown: ChatInfo[] = []
-  for (const chat of homeChats.value) {
+  for (const chat of store.activeChatsAll) {
     const workspace = store.projectFor(chat.chat_id)?.workspace
     if (!workspace) {
       unknown.push(chat)

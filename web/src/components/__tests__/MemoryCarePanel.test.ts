@@ -437,6 +437,14 @@ describe('MemoryCarePanel', () => {
     expect(care.report?.needs_you).toEqual([])
   })
 
+  it('opens the run directly even when it is absent from ordinary lists', async () => {
+    const openRun = vi.spyOn(useProjectStore(), 'openChatFromDeepLink').mockResolvedValue(undefined)
+    serve({ ...careReports.complete, schedule: { ...careReports.complete.schedule!, last_run_chat_id: 'care-run' } })
+    const wrapper = await mountPanel()
+    await wrapper.get('.mc-run-chat').trigger('click')
+    expect(openRun).toHaveBeenCalledWith('care-run')
+  })
+
   it('links to existing chats and refreshes the action when one is archived', async () => {
     const store = useProjectStore()
     store.projects = [{ project_id: 'g', workspace: CARE_WORKSPACE, is_auto: true, name: 'General' }] as never

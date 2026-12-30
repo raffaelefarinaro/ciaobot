@@ -1,11 +1,12 @@
 import { isMemoryPassChat } from './memoryPass'
+import { isCareChat } from './automationWorkspace'
 import type { ChatInfo } from './types'
 
 export const RECENT_CHAT_LIMIT = 5
 const sessionHistory = new Map<string, string[]>()
 
 export function isRecentChat(chat: ChatInfo): boolean {
-  return !chat.archived && chat.local !== false && !isMemoryPassChat(chat)
+  return !chat.archived && chat.local !== false && !isMemoryPassChat(chat) && !isCareChat(chat)
 }
 
 export function recentlyOpenedChatIds(workspace: string): string[] {

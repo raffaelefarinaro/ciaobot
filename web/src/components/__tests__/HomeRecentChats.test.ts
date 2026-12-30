@@ -398,7 +398,7 @@ describe('HomeRecentChats lanes and tiers', () => {
     expect(wrapper.findAll('.home-chat-item')).toHaveLength(2)
   })
 
-  it('keeps the Workspace care run chat out of the lanes, but not a user routine or a care run that needs you', async () => {
+  it('hides Workspace care even with a pending question, but keeps user routines', async () => {
     const wrapper = await mountHome()
     const store = useProjectStore()
     const base = { project_id: 'personal-project', archived: false, local: true, created_at: timestamp(60), last_activity_at: timestamp(60), last_read_at: timestamp(60) }
@@ -412,16 +412,15 @@ describe('HomeRecentChats lanes and tiers', () => {
     expect(titles).toContain('Morning routine')
     expect(titles).toContain('A quiet chat')
     expect(titles).not.toContain('Workspace care run')
-    // Needs the person (a question card): Home still surfaces it, in Needs you.
     store.chats = store.chats.map(c => c.chat_id === 'care'
       ? { ...c, pending_question: JSON.stringify({ questions: [{ question: 'Merge these notes?' }] }) }
       : c)
     await nextTick()
     titles = wrapper.findAll('.home-tier--needsYou .home-chat-title').map(el => el.text())
-    expect(titles).toContain('Workspace care run')
+    expect(titles).not.toContain('Workspace care run')
   })
 
-  it('keeps a care run that failed, or waits on a permission card, under Needs you', async () => {
+  it('keeps failed and permission-blocked care runs out of Home chat rows', async () => {
     const wrapper = await mountHome(false)
     const store = useProjectStore()
     const base = { project_id: 'personal-project', archived: false, local: true, created_at: timestamp(60), last_activity_at: timestamp(60), last_read_at: timestamp(60), schedule_id: 'system-memory-curation@personal' }
@@ -431,8 +430,7 @@ describe('HomeRecentChats lanes and tiers', () => {
     ] as unknown as typeof store.chats
     store.pendingPermissions = { 'care-perm': [{ request_id: 'r1', tool_name: 'Bash' }] } as unknown as typeof store.pendingPermissions
     await nextTick()
-    const titles = wrapper.findAll('.home-tier--needsYou .home-chat-title').map(el => el.text())
-    expect(titles).toEqual(expect.arrayContaining(['Care failed', 'Care permission']))
+    expect(wrapper.findAll('.home-chat-title')).toHaveLength(0)
   })
 
   it('does not show Home activity for a lane whose only chat is the care run', async () => {

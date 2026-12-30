@@ -165,6 +165,10 @@ Queue shows a source notice until the person chooses **Read linked evidence**.
 The exact sampled revision is shown as read-only text in Queue. Approval
 records a review without offering note creation for this source.
 
+Workspace care runs stay out of conversation lists, search and archives.
+Use **Open run chat** in Workspace care for the latest available run.
+Questions, approvals and failures remain available in Notifications.
+
 In Workspace care, **Decide in a chat**, **Fix with a chat** and **Optimize**
 send one request for advice and ask for approval before changes. Pin the note,
 report or guide beside the conversation. Show **Open chat** while that

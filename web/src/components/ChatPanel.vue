@@ -1651,6 +1651,7 @@ import { isLandingLandmarkFocus } from '../lib/landingFocus'
 import { isApplePlatform } from '../lib/platform'
 import { useKeyboardSettings } from '../composables/useKeyboardSettings'
 import { memoryPassChatId, memoryPassSource } from '../lib/memoryPass'
+import { isCareChat } from '../lib/automationWorkspace'
 import { useFileViewerStore } from '../stores/fileViewer'
 import { useTerminalStore } from '../stores/terminal'
 import AgentContextSection from './AgentContextSection.vue'
@@ -2765,7 +2766,8 @@ const mentionAgents = ref<MentionAgent[]>([])
 const mentionChats = computed<MentionChat[]>(() => {
   const activeProjects = new Map(store.projects.map(item => [item.project_id, item]))
   return store.chats
-    .filter(chatItem => !chatItem.archived && chatItem.local !== false && activeProjects.has(chatItem.project_id))
+    .filter(chatItem => !chatItem.archived && chatItem.local !== false
+      && !isCareChat(chatItem) && activeProjects.has(chatItem.project_id))
     .map(chatItem => ({
       chat_id: chatItem.chat_id,
       title: chatItem.title,

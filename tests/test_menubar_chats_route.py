@@ -73,15 +73,21 @@ def test_widget_details_keep_projects_and_a_separate_page_for_each_workspace() -
             archived=False, last_activity_at=f"2026-12-0{index}", last_read_at="",
             pending_question="", pending_permission="", helper={},
         )
-        for index, project_id in enumerate(("p2", "p1", "p1"), start=1)
+        for index, project_id in enumerate(("p2", "p1", "p1", "p1"), start=1)
     ]
+    chats[-1].schedule_id = "system-memory-curation@personal"
     client = _client(
         pcm=SimpleNamespace(list_chats=lambda: chats, get_project=projects.get),
         config=SimpleNamespace(workspaces=workspaces),
     )
+    tray = client.get("/api/menubar-chats").json()
+    assert [row["chat_id"] for row in tray["chats"]] == ["chat-3", "chat-2", "chat-1"]
+    assert tray["attention_count"] == 3
     payload = client.get("/api/menubar-chats?limit=1&widget=1").json()
     assert [row["chat_id"] for row in payload["chats"]] == ["chat-3"]
+    assert payload["attention_count"] == 3
     slices = {item["name"]: item for item in payload["widget_workspaces"]}
+    assert [row["chat_id"] for row in slices["personal"]["chats"]] == ["chat-3"]
     assert slices["work"]["color"] == "emerald"
     assert [(chat["chat_id"], chat["project_name"]) for chat in slices["work"]["chats"]] == [
         ("chat-1", "Release")
