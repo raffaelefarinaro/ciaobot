@@ -34,7 +34,11 @@ test.describe('Home first message starting state', () => {
           onclose: null as ((event: CloseEvent) => void) | null,
           onerror: null as ((event: Event) => void) | null,
           send(data: string | ArrayBufferLike | Blob | ArrayBufferView) {
-            state.__homeChatSocketSent = (state.__homeChatSocketSent ?? 0) + 1
+            // The socket also announces focus on open. Count actual turn
+            // submissions so a control frame cannot satisfy the assertion.
+            if (typeof data === 'string' && JSON.parse(data).runId) {
+              state.__homeChatSocketSent = (state.__homeChatSocketSent ?? 0) + 1
+            }
             real.send(data)
           },
           close() { real.close() },
