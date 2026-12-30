@@ -38,7 +38,7 @@ function eligible(chat: ChatInfo, drafts: Set<string>) {
     && workspace && workspace === store.activeWorkspace && store.projectFor(id)?.workspace === workspace
     && !store.projectFor(id)?.is_system && !hasHistory.value.has(id)
     && id !== store.activeChatId && id !== store.besideChatId && !store.messages[id]?.length
-    && !drafts.has(id) && !store.hasStagedAttachments(id) && !store.queuedFor(id).length
+    && !drafts.has(id) && !store.isHomeUpload(chat) && !store.hasStagedAttachments(id) && !store.queuedFor(id).length
     && !chat.pending_queue?.length && !chat.pending_takes?.length && !store.pendingQueueTakes[id]?.length
     && !store.chatIsRunning(id) && !store.chatNeedsYou(id)
 }

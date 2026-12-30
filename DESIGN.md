@@ -472,6 +472,7 @@ With Spoken replies enabled in voice mode, automatically read the main assistant
 - A requested input is a plain-text Needs you form with labelled native choices and text fields. Submit answer supplies information, not consent to another action; Dismiss does not continue the chat. Keep the composer draft intact and make retryable conflicts visible.
 - On Home, a chat waiting for an answer has one target: the chat row. Keep question previews read-only. Show fields, choices and submission controls only inside the open chat. Separate the required marker from the field label.
 - Home chat headings keep the same spacing above the divider whether or not they contain Search or Show all.
+- While a Home draft owns an attachment upload, keep its temporary chat out of recents, project lists and empty-chat cleanup. Show the chat when the draft is handed over.
 - Keep a chat in Working while the agent or its subagents are still working. Progress updates do not count as unread or trigger reply notifications. Independent background shells can run for hours, so they do not hold up a finished reply. Questions, approvals and actionable problems still get attention.
 - Ordinary replies appear in the conversation or as unread activity in other chats. Keep the bell and reserve in-app chat alerts for questions, approvals and actionable problems.
 - Keep chat visible beside the terminal when the free desktop pane has at least 704px. Focus the shell once its input is ready unless the user moved focus. Only the user presses Enter.

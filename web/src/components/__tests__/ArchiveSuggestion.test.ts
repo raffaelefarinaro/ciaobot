@@ -14,6 +14,7 @@ import { useHomePinOrderStore } from '../../stores/homePinOrder'
 import { useProjectStore } from '../../stores/projects'
 import ArchiveSuggestion from '../ArchiveSuggestion.vue'
 import HomeRecentChats from '../HomeRecentChats.vue'
+import HomeIntake from '../HomeIntake.vue'
 
 enableAutoUnmount(afterEach)
 beforeEach(() => {
@@ -82,6 +83,45 @@ it('requires current task data from the selected workspace before suggesting del
   tasks.health = readyHealth()
   await nextTick()
   expect(home.find('.empty-chat-suggestion').exists()).toBe(true)
+})
+
+it('keeps a Home upload out of cleanup and recents even when chat_created arrives first', async () => {
+  vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:home-preview')
+  vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+  const store = emptyChats(1)
+  const destination = { ...store.chats[0], chat_id: 'upload' }
+  let created!: (chat: ChatInfo) => void
+  vi.spyOn(store, 'createChat').mockImplementation(() => new Promise(resolve => { created = resolve }))
+  const upload = vi.spyOn(store, 'uploadImagesUnstaged').mockResolvedValue({
+    refs: ['first.png'], files: [], notices: [], failures: [],
+  })
+  const home = await mountCleanup()
+  const composer = mount(HomeIntake)
+  const file = new File(['photo'], 'photo.png', { type: 'image/png' })
+  await composer.get('form').trigger('drop', { dataTransfer: { files: [file], items: [] } })
+  await flushPromises()
+  store.chats.push(destination)
+  const check = () => {
+    expect(home.get('.empty-chat-suggestion .btn-danger').text()).toBe('Delete 1 empty chat')
+    expect(home.find('[data-chat-id="upload"]').exists()).toBe(false)
+    expect(store.projectChats('p').map(c => c.chat_id)).toEqual(['c0'])
+  }
+  await nextTick()
+  check()
+  created(destination)
+  await vi.waitFor(() => expect(upload).toHaveBeenCalled())
+  await composer.get('#home-intake-prompt').setValue('[Image 1] check and fix')
+  check()
+  composer.unmount()
+  await nextTick()
+  check()
+  const reopened = mount(HomeIntake)
+  vi.spyOn(store, 'sendMessage').mockReturnValue(true)
+  vi.spyOn(store, 'switchChat').mockResolvedValue(undefined)
+  await reopened.get('form').trigger('submit')
+  await flushPromises()
+  expect(store.sendMessage).toHaveBeenCalledWith('upload', '[Image 1] check and fix')
+  expect(store.activeChatsAll.map(c => c.chat_id)).toContain('upload')
 })
 
 it('offers cleanup on Home reload for a minute-old chat without reading history or deleting', async () => {
