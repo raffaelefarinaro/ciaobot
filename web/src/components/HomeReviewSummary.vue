@@ -1,14 +1,11 @@
 <template>
-  <section class="home-review-summary" :class="{ 'home-review-summary--closed': closed }" aria-labelledby="home-review-title">
-    <div class="home-review-head">
-      <h2 id="home-review-title" class="rail-title">
-        <button v-if="collapsible" type="button" class="home-sidebar-toggle"
-          :aria-expanded="!closed" aria-controls="home-review-body" @click="collapsed = !collapsed">
-          <AppIcon name="chevron" :size="15" />{{ t('At a glance') }}
-        </button>
-        <template v-else>{{ t('At a glance') }}</template>
-      </h2>
-    </div>
+  <section class="home-review-summary" :aria-label="t('At a glance')">
+    <h2 v-if="collapsible" class="rail-title">
+      <button type="button" class="home-sidebar-toggle"
+        :aria-expanded="!closed" aria-controls="home-review-body" @click="collapsed = !collapsed">
+        <AppIcon name="chevron" :size="15" />{{ t('At a glance') }}
+      </button>
+    </h2>
     <div id="home-review-body" class="home-review-body" :hidden="closed">
     <HomeRuntimeErrors v-if="runtimeIssues?.count" :initial-summary="runtimeIssues" />
 
@@ -249,9 +246,7 @@ function openItem(key: ReviewItem['key']) {
 
 <style scoped>
 /* The sidebar card and its docked rows belong to HomeSurface; only Home's own registers here. */
-.home-review-head { display: flex; align-items: center; min-height: 44px; margin-bottom: 6px; }
-.home-review-summary--closed .home-review-head { margin-bottom: 0; }
-.home-review-head .rail-title { margin: 0; font-size: var(--text-sm); color: var(--fg2); }
+.rail-title { margin: 0; font-size: var(--text-sm); color: var(--fg2); }
 .home-sidebar-toggle {
   display: inline-flex;
   align-items: center;

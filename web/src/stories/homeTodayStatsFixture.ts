@@ -11,7 +11,7 @@ export const statsWorkspaces = ['storybook-alpha', 'storybook-beta'] as const
 const today = {
   chats_opened: 12, messages_sent: 24, chats_archived: 2,
   projects_worked_on: 2, tasks_completed: 1,
-  avg_chats_opened_30d: 1.2, avg_messages_sent_30d: 8.4, avg_chats_archived_30d: 0.5,
+  avg_chats_opened_30d: 13, avg_messages_sent_30d: 8.4, avg_chats_archived_30d: 2,
   avg_projects_worked_on_30d: 1, avg_tasks_completed_30d: 0.2,
 }
 

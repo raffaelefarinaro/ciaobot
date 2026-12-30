@@ -75,7 +75,7 @@ describe('HomeReviewSummary', () => {
 
   it('counts only the active workspace and refreshes on scope changes', async () => {
     const wrapper = mountSummary()
-    expect(wrapper.get('#home-review-title').text()).toBe('At a glance')
+    expect(wrapper.get('.home-review-summary').attributes('aria-label')).toBe('At a glance')
     // A healthy workspace drops out; only what needs a look is listed.
     let titles = wrapper.findAll('.home-review-title').map(node => node.text())
     expect(titles).toEqual([])
@@ -112,10 +112,7 @@ describe('HomeReviewSummary', () => {
     useTaskStore().schedules = []
     const wrapper = mountSummary()
     const root = wrapper.get('.home-review-summary')
-    const title = root.get('.home-review-head #home-review-title')
-    expect(title.text()).toBe('At a glance')
-    expect(title.classes()).toContain('rail-title')
-    expect(title.find('button').exists()).toBe(false)
+    expect(root.find('h2').exists()).toBe(false)
     expect(root.find('.dock-toggle').exists()).toBe(false)
     expect(root.find('.home-memory').exists()).toBe(true)
     expect(root.find('.home-today').exists()).toBe(true)
@@ -133,11 +130,9 @@ describe('HomeReviewSummary', () => {
     expect(toggle.attributes('aria-expanded')).toBe('false')
     expect(toggle.attributes('aria-controls')).toBe(body.attributes('id'))
     expect(body.attributes('hidden')).toBeDefined()
-    expect(root.classes()).toContain('home-review-summary--closed')
     await toggle.trigger('click')
     expect(toggle.attributes('aria-expanded')).toBe('true')
     expect(body.attributes('hidden')).toBeUndefined()
-    expect(root.classes()).not.toContain('home-review-summary--closed')
     await wrapper.setProps({ collapsible: false })
     expect(root.find('.home-sidebar-toggle').exists()).toBe(false)
     expect(body.attributes('hidden')).toBeUndefined()

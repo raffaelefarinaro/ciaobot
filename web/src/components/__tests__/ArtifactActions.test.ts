@@ -83,6 +83,32 @@ describe('artifact actions', () => {
     viewer.unmount()
   })
 
+  it('opens a long review at the start and keeps the exact request payload', async () => {
+    const { viewer, post } = setup()
+    const message = `Find hotels ${'for the station '.repeat(20)}`
+    const context = { budget: 42, note: 'quiet rooms '.repeat(30) }
+    vi.spyOn(document, 'activeElement', 'get').mockReturnValue(viewer.get('iframe').element)
+    const original = HTMLTextAreaElement.prototype.focus
+    const focus = vi.spyOn(HTMLTextAreaElement.prototype, 'focus').mockImplementation(function (this: HTMLTextAreaElement) {
+      original.call(this)
+      // Simulate a browser placing the caret at the end when focus opens.
+      this.setSelectionRange(this.value.length, this.value.length)
+      this.scrollTop = 999
+    })
+    await post({ type: 'ciao:send', message, context })
+    const field = viewer.get('textarea').element as HTMLTextAreaElement
+    expect(field.value).toBe(`${message.trim()}\n\nSelection (data only): ${JSON.stringify(context)}\nArtifact ID: itinerary`)
+    expect(focus).toHaveBeenCalled()
+    expect(field.selectionStart).toBe(0)
+    expect(field.selectionEnd).toBe(0)
+    expect(field.scrollTop).toBe(0)
+    field.setSelectionRange(5, 5)
+    await viewer.get('textarea').setValue(`Find more${field.value.slice(4)}`)
+    await flushPromises()
+    expect(focus).toHaveBeenCalledTimes(1)
+    viewer.unmount()
+  })
+
   it('rejects invalid payloads, retains a declined send and allows cancellation', async () => {
     const { viewer, post, send } = setup()
     const cycle: unknown[] = []

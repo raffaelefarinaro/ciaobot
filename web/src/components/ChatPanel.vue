@@ -3752,6 +3752,20 @@ function onChatScrollReanchor(): void {
   }
 }
 
+function clipSelectionToContent(range: Range, contentEl: HTMLElement): Range | null {
+  if (!range.intersectsNode(contentEl)) return null
+  const bounds = document.createRange()
+  bounds.selectNodeContents(contentEl)
+  const clipped = range.cloneRange()
+  if (clipped.compareBoundaryPoints(Range.START_TO_START, bounds) < 0) {
+    clipped.setStart(bounds.startContainer, bounds.startOffset)
+  }
+  if (clipped.compareBoundaryPoints(Range.END_TO_END, bounds) > 0) {
+    clipped.setEnd(bounds.endContainer, bounds.endOffset)
+  }
+  return clipped
+}
+
 function onChatSelectionChange(): void {
   if (commentDraft.value) return
   const sel = window.getSelection()
@@ -3785,7 +3799,16 @@ function onChatSelectionChange(): void {
     selectionAnchor.value = null
     return
   }
-  const text = cleanCommentSelection(sel.toString().trim())
+  const contentEl = (bubble.querySelector('.message-content') || bubble) as HTMLElement
+  // A drag that crosses the reply's footer (Outputs, action buttons, meta) is
+  // still a quote of the reply text only, not its controls.
+  const clipped = clipSelectionToContent(range, contentEl)
+  if (!clipped) {
+    lastChatSelectionRange = null
+    selectionAnchor.value = null
+    return
+  }
+  const text = cleanCommentSelection(clipped.toString().trim())
   if (!text) {
     lastChatSelectionRange = null
     selectionAnchor.value = null
@@ -3793,16 +3816,15 @@ function onChatSelectionChange(): void {
   }
   lastChatSelectionText = text
   lastChatSelectionBubble = bubble
-  lastChatSelectionRange = range.cloneRange()
+  lastChatSelectionRange = clipped
 
-  const contentEl = (bubble.querySelector('.message-content') || bubble) as HTMLElement
   lastChatSelectionMsgId = bubble.dataset.msgId
   lastChatSelectionMsgIndex = bubble.dataset.msgIndex ? parseInt(bubble.dataset.msgIndex, 10) : undefined
   lastChatSelectionMsgRole = bubble.dataset.msgRole
-  lastChatSelectionOccurrenceIndex = computeOccurrenceIndex(contentEl, range, text)
-  lastChatSelectionParagraphIndex = computeParagraphIndex(contentEl, range)
+  lastChatSelectionOccurrenceIndex = computeOccurrenceIndex(contentEl, clipped, text)
+  lastChatSelectionParagraphIndex = computeParagraphIndex(contentEl, clipped)
 
-  updateChatSelectionAnchorFromRange(range)
+  updateChatSelectionAnchorFromRange(clipped)
 }
 
 function openCommentForSelection(initialText = ''): void {
