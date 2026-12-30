@@ -257,6 +257,7 @@ def validate_folder_path(config: Any, raw: str) -> str:
     if not os.access(resolved, os.R_OK | os.X_OK):
         raise ValueError(f"Shared brain folder is not accessible: {resolved}")
     try:
+        folder_io.require_responsive(resolved)
         with os.scandir(resolved):
             pass
     except OSError as exc:
@@ -717,6 +718,10 @@ def path_problem(config: Any, path: str) -> str:
         return "outside_install"
     if not os.path.isdir(path):
         return "missing"
+    try:
+        folder_io.require_responsive(path)
+    except TimeoutError:
+        return "inaccessible"
     marker = Path(path) / ".git"
     if marker.is_symlink() or not marker.is_dir():
         return "not_a_checkout"  # a pointer file, or no repository of its own
@@ -737,6 +742,7 @@ def link_problem(config: Any, link: SharedBrainLink) -> str:
     if not os.access(path, os.R_OK | os.X_OK):
         return "inaccessible"
     try:
+        folder_io.require_responsive(path)
         with os.scandir(path):
             pass
     except OSError:

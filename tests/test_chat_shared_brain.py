@@ -17,6 +17,7 @@ import pytest
 
 from ciao.config import CiaoConfig, SharedBrainLink, WorkspaceConfig
 from ciao.models import AgentRequest
+from ciao.os_support import folder_io
 from ciao.sessions import StateStore
 from ciao.transcripts import TranscriptStore
 from ciao.web.project_chats import ProjectChatManager
@@ -383,41 +384,97 @@ def test_write_instruction_rides_the_block_only_while_a_brain_is_enabled(tmp_pat
     assert "name=acme-ops" in mixed and "name=acme-notes" not in mixed and "write it directly" in mixed
 
 
+def _block_opens(monkeypatch: pytest.MonkeyPatch, folder: Path) -> tuple[threading.Event, list[str]]:
+    """Make the component walk to ``folder`` wait, like an unanswered macOS prompt.
+
+    A direct open still succeeds, as it did for the iCloud folder that froze the engine.
+    """
+    release = threading.Event()
+    blocked: list[str] = []
+    real_open = os.open
+
+    def slow_open(path, *args, **kwargs):
+        if kwargs.get("dir_fd") is not None and path == folder.name:
+            blocked.append(path)
+            assert release.wait(30)
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", slow_open)
+    return release, blocked
+
+
+def _wait_until_responsive() -> None:
+    deadline = time.monotonic() + 10
+    while folder_io._stalled and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert not folder_io._stalled
+
+
+@pytest.mark.parametrize("kind", ["git", "folder"])
 def test_blocked_shared_brain_folder_does_not_hold_the_turn(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, kind: str,
 ) -> None:
     """An open that waits on a macOS prompt or a dead volume must not freeze the event loop."""
-    from ciao import shared_brain_graph as graph
-
     manager = _build(tmp_path)
     brain = _brain(tmp_path, "acme-notes")
-    _link(manager, "work", SharedBrainLink(name="acme-notes", path=str(brain), identity="github.com/acme/notes"))
+    _link(manager, "work", SharedBrainLink(
+        name="acme-notes", path=str(brain), identity="github.com/acme/notes", kind=kind,
+    ))
     project = manager.create_project("Team", workspace="work")
     chat = manager.create_chat(project.project_id, provider="claude")
 
-    release = threading.Event()
-    opens: list[object] = []
-    real_open_chain = graph.folder_io.open_chain
-
-    def blocked_open_chain(root, parts):
-        opens.append(parts)
-        assert release.wait(30)
-        return real_open_chain(root, parts)
-
-    monkeypatch.setattr(graph.folder_io, "open_chain", blocked_open_chain)
-    monkeypatch.setattr(graph, "CHAT_FOLDER_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(folder_io, "RESPONSE_TIMEOUT_S", 0.05)
+    release, blocked = _block_opens(monkeypatch, brain)
     try:
         started = time.monotonic()
-        blocked = manager._build_prompt_prefix(chat)
-        manager._build_prompt_prefix(chat)
+        prefix = manager._build_prompt_prefix(chat)
+        for _ in range(3):
+            manager._build_prompt_prefix(chat)
         assert time.monotonic() - started < 10
-        assert "name=acme-notes unavailable" in blocked
-        assert len(opens) == 1  # later turns do not pile up blocked threads
+        assert "name=acme-notes unavailable" in prefix
+        assert "is not responding" in caplog.text
+        assert len(blocked) == 1  # later turns do not pile up blocked threads
     finally:
         release.set()
 
-    monkeypatch.setattr(graph, "CHAT_FOLDER_TIMEOUT_S", 10)
-    deadline = time.monotonic() + 10
-    while graph._stalled_folders and time.monotonic() < deadline:
-        time.sleep(0.01)
+    monkeypatch.setattr(folder_io, "RESPONSE_TIMEOUT_S", 10)
+    _wait_until_responsive()
     assert f"name=acme-notes path={brain}" in manager._build_prompt_prefix(chat)
+
+
+def test_blocked_shared_brain_folder_is_unavailable_to_every_reader(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Memory Map, setup status and Settings share the bounded open, so none of them waits."""
+    from ciao import shared_brain, shared_brain_graph
+    from ciao.brain_management import setup_state
+    from ciao.fts_search import ConnectedRegistration
+
+    manager = _build(tmp_path)
+    config = manager._config
+    brain = _brain(tmp_path, "acme-notes")
+    _link(manager, "work", SharedBrainLink(name="acme-notes", path=str(brain), identity="folder:x", kind="folder"))
+    config.persist_workspace_registry()
+    workspace = config.workspace("work")
+    assert workspace is not None
+    link = workspace.shared_brains[0]
+    runtime = Path(config.state_path).parent
+
+    def read() -> tuple[str, str, str]:
+        graph = shared_brain_graph.build_graph(config, workspace, ConnectedRegistration.capture(runtime))
+        return (graph["brains"][0]["status"], setup_state(config, workspace, link),
+                shared_brain.link_problem(config, link))
+
+    assert read() == ("available", "existing", "")
+    monkeypatch.setattr(folder_io, "RESPONSE_TIMEOUT_S", 0.05)
+    release, blocked = _block_opens(monkeypatch, brain)
+    try:
+        started = time.monotonic()
+        assert read() == ("unavailable", "unavailable", "inaccessible")
+        assert time.monotonic() - started < 10
+        assert len(blocked) == 1
+    finally:
+        release.set()
+    monkeypatch.setattr(folder_io, "RESPONSE_TIMEOUT_S", 10)
+    _wait_until_responsive()
+    assert read() == ("available", "existing", "")

@@ -19,14 +19,18 @@ from __future__ import annotations
 
 import ctypes
 import errno
+import logging
 import os
 import re
 import stat
 import struct
 import sys
+import threading
 from collections.abc import Callable
+from concurrent.futures import Future
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TypeVar
 from uuid import UUID
 
 from ciao.os_support.files import acl_blob_names_other_principals, descriptor_posix_acl_blob
@@ -42,6 +46,72 @@ _ATTR_VOL_CAPABILITIES = 0x00020000
 _ATTR_VOL_UUID = 0x00040000
 _VOL_CAP_FMT_PERSISTENTOBJECTIDS = 0x00000001
 _FSOPT_REPORT_FULLSIZE = 0x00000004
+
+logger = logging.getLogger(__name__)
+
+T = TypeVar("T")
+
+# Some callers run on the event loop, so this bounds the stall there.
+RESPONSE_TIMEOUT_S = 1.0
+_stalled: set[str] = set()
+_stalled_lock = threading.Lock()
+
+
+def run_bounded(key: str, operation: Callable[[], T]) -> T:
+    """Run a filesystem check that may never return, for ``RESPONSE_TIMEOUT_S`` at most.
+
+    Opening a folder can block for as long as macOS waits on a privacy prompt,
+    or a cloud or network volume stops answering, and an open cannot be
+    cancelled. The operation runs on its own daemon thread. One that misses the
+    limit raises ``TimeoutError`` (an ``OSError``), and so does every later call
+    with the same key, at once, until that thread returns. A dead folder
+    therefore costs one short wait and one thread.
+    """
+    with _stalled_lock:
+        if key in _stalled:
+            raise TimeoutError(errno.ETIMEDOUT, "the folder is not responding")
+    future: Future[T] = Future()
+
+    def work() -> None:
+        try:
+            result = operation()
+        except BaseException as exc:  # noqa: BLE001 - re-raised by the caller's result()
+            with _stalled_lock:
+                _stalled.discard(key)
+                future.set_exception(exc)
+        else:
+            with _stalled_lock:
+                _stalled.discard(key)
+                future.set_result(result)
+
+    threading.Thread(target=work, name="folder-check", daemon=True).start()
+    try:
+        return future.result(RESPONSE_TIMEOUT_S)
+    except TimeoutError:
+        with _stalled_lock:
+            if not future.done():
+                _stalled.add(key)
+                logger.warning(
+                    "Folder check %r is not responding and the folder is unavailable for now. "
+                    "On macOS, check for an unanswered permission prompt.", key,
+                )
+        raise
+
+
+def require_responsive(path: str) -> None:
+    """Raise ``TimeoutError`` when opening ``path`` blocks. Callers judge other errors.
+
+    Walks every component like the real readers do: an ancestor such as iCloud's
+    ``Mobile Documents`` can block while a direct open of the folder succeeds.
+    """
+    def probe() -> None:
+        try:
+            fd, _ = open_chain("/", (*Path(path).parts[1:], "."))
+        except OSError:
+            return
+        os.close(fd)
+
+    run_bounded(f"open:{path}", probe)
 
 
 @dataclass(frozen=True, slots=True)
