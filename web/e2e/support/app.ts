@@ -1,5 +1,21 @@
 import { expect, type Browser, type BrowserContextOptions, type Locator, type Page } from '@playwright/test'
 
+/** Chromium touch input exercises hit testing and the click synthesized on release. */
+export async function longPress(row: Locator) {
+  const page = row.page()
+  await page.clock.install()
+  await row.scrollIntoViewIfNeeded()
+  await settled(row)
+  const box = (await row.boundingBox())!
+  const cdp = await page.context().newCDPSession(page)
+  try {
+    const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] })
+    await page.clock.fastForward(600)
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+  } finally { await cdp.detach() }
+}
+
 /**
  * Give this browser context its own slice of the fixture's mutable state, so a
  * spec that rewrites the events snapshot cannot be seen by a spec running

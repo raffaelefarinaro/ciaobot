@@ -5,7 +5,9 @@
       <p class="hint">
         {{ desktop
           ? t('Ciaobot for Mac shows a macOS notification when a chat replies.')
-          : mobileApp
+          : iosApp
+            ? t('Get chat replies, requests for your input and any health alerts enabled on your servers.')
+          : androidApp
             ? t('The Ciaobot app notifies you when a chat replies or needs your answer.')
             : t('Ciaobot notifies you when a chat replies and the browser tab is in the background.') }}
         <a
@@ -21,7 +23,7 @@
          the fix on the line below, and the device action at the row's end. -->
     <div class="notif-rows">
       <div class="notif-row">
-        <span class="notif-key">{{ iosBridge ? t('Chat notifications') : t('Status') }}</span>
+        <span class="notif-key">{{ iosBridge ? t('Notifications') : t('Status') }}</span>
         <div class="notif-value" :class="{ 'notif-value--blocked': macBlocked }" role="status">
           <span class="notif-state">
             <span class="notif-dot" :class="`notif-dot--${status.tone}`" aria-hidden="true" />
@@ -40,7 +42,7 @@
             {{ iosState === 'denied' ? t('Open Settings') : t('Retry') }}
           </button>
           <SettingsSwitch v-else :checked="iosState === 'on'" :busy="iosBusy" :disabled="iosBusy"
-            :aria-label="t('Chat notifications')" @toggle="iosAction(iosState === 'on' ? 'disable' : 'enable')" />
+            :aria-label="t('Notifications')" @toggle="iosAction(iosState === 'on' ? 'disable' : 'enable')" />
         </span>
         <span v-else-if="mac && mac.action === 'toggle'" class="notif-end">
           <SettingsSwitch

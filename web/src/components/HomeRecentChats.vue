@@ -591,7 +591,7 @@ function workingPhrase(chat: ChatInfo): string {
   if (!store.chatIsWorking(chat.chat_id)) {
     const agents = store.chatRunningAgents(chat.chat_id)
     if (agents > 0) return agents === 1 ? t('1 subagent running') : t('{n} subagents running').replace('{n}', String(agents))
-    if (store.chatReplyPending(chat.chat_id)) return tierPhrase('working')
+    if (store.chatReplyPending(chat.chat_id)) return t('Reply pending')
     const shells = store.chatRunningShells(chat.chat_id)
     if (shells > 0) return runningShellsLabel(shells)
   }

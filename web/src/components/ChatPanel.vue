@@ -206,7 +206,7 @@
         </router-link>
       </section>
       <p
-        v-else-if="!blockingHistoryLoad && transcriptEmpty && !inputText.trim()"
+        v-else-if="!blockingHistoryLoad && transcriptEmpty && !inputText.trim() && !replyPending && !hasRunningWork"
         class="chat-empty-state chat-empty-hint"
       >{{ t('Start with a request') }}</p>
       <!-- Settled turns render inside ChatTranscriptTurns so a streamed chunk or
@@ -734,10 +734,14 @@
       </div>
       </ChatLiveTurn>
       <!-- Share Working's row so a wake changes the status in place. -->
-      <div v-else-if="hasRunningWork" class="background-activity" role="status">
+      <div v-else-if="hasRunningWork || replyPending" class="background-activity" role="status">
         <span v-if="runningWork.agents.length">
           <ActivityGlyph kind="working" />
           {{ runningWork.agents.length === 1 ? t('1 subagent running') : t('{n} subagents running').replace('{n}', String(runningWork.agents.length)) }}
+        </span>
+        <span v-else-if="replyPending">
+          <ActivityGlyph kind="working" />
+          {{ t('Reply pending') }}
         </span>
         <span v-if="backgroundShells">
           <ActivityGlyph kind="run" />
@@ -2494,6 +2498,8 @@ function compactContext() {
 // whenever something runs, streaming or not, so a background shell keeps its place.
 const runningWork = computed(() => (props.chatId ? composerRunningWork(store, props.chatId) : NO_RUNNING_WORK))
 const backgroundShells = computed(() => props.chatId ? store.chatRunningShells(props.chatId) : 0)
+// The engine can still owe a reply between the last child and the follow-up turn.
+const replyPending = computed(() => !!props.chatId && store.chatReplyPending(props.chatId))
 const hasRunningWork = computed(() => runningWork.value.agents.length > 0 || backgroundShells.value > 0)
 
 watch(

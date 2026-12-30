@@ -31,9 +31,14 @@ enum BackgroundRefresh {
         var current = Set<String>()
         for server in ServerStore.shared.servers {
             let client = CiaoClient(server: server)
+            let previous = WidgetSnapshot.load(serverID: server.id)
             if let feed = try? await client.chatFeed() {
-                let previous = WidgetSnapshot.load(serverID: server.id)
-                WidgetSnapshot.store(.init(feed: feed, working: previous?.working ?? [], updatedAt: Date()), serverID: server.id)
+                WidgetSnapshot.applyFeedRefresh(
+                    feed,
+                    serverID: server.id,
+                    expectedWorkingRevision: previous?.workingRevision,
+                    now: Date()
+                )
                 for chat in feed.chats where chat.needsInput || chat.unread {
                     let key = "\(server.id.uuidString)/\(chat.chatID)/\(chat.lastActivityAt)"
                     current.insert(key)

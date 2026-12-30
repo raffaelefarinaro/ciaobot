@@ -357,6 +357,45 @@ describe('ChatPanel live trace', () => {
     expect(wrapper.find('.trace-block.live .trace-body:not(.live-update)').exists()).toBe(false)
   })
 
+  it('shows Working, Thinking… and Stop at once when a first message waits for its socket', async () => {
+    const sockets: Array<{ onopen: (() => void) | null; open: () => void }> = []
+    class LateWebSocket {
+      static CONNECTING = 0
+      static OPEN = 1
+      static CLOSING = 2
+      static CLOSED = 3
+      readyState = LateWebSocket.CONNECTING
+      onopen: (() => void) | null = null
+      onmessage: ((event: { data: string }) => void) | null = null
+      onclose: ((event: CloseEvent) => void) | null = null
+      onerror: (() => void) | null = null
+      send = vi.fn()
+      close() { this.readyState = LateWebSocket.CLOSED; this.onclose?.({ code: 1000 } as CloseEvent) }
+      constructor(public url: string) { sockets.push(this) }
+      open() { this.readyState = LateWebSocket.OPEN; this.onopen?.() }
+    }
+    vi.stubGlobal('WebSocket', LateWebSocket)
+    vi.useFakeTimers()
+    const { wrapper, store } = await mountPanel()
+    store.messages['chat-1'] = []
+
+    // Home's first send happens before the new chat's socket is open.
+    store.sendMessage('chat-1', 'First message')
+    await flushPromises()
+
+    expect(wrapper.get('.message-wrap.user').text()).toContain('First message')
+    expect(wrapper.get('.trace-block.live .trace-summary').text()).toContain('Working')
+    expect(wrapper.get('.live-preview-text').text()).toBe('Thinking…')
+    expect(wrapper.find('.send-btn.is-stop').exists()).toBe(true)
+
+    sockets[0].open()
+    await vi.advanceTimersByTimeAsync(600)
+    await flushPromises()
+    expect(wrapper.get('.trace-block.live .trace-summary').text()).toContain('Working')
+    expect(wrapper.find('.send-btn.is-stop').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
   it('keeps Working mounted from the initial wait through tool results until the reply settles', async () => {
     vi.useFakeTimers()
     const { wrapper, send } = await mountWithSocket()

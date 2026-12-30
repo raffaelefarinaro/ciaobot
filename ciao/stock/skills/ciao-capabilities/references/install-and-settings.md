@@ -18,6 +18,8 @@ In the native Mac or iPhone app, open **Settings → Voice**.
 
 ## Widgets
 
+On iPhone, the Chats widget checks which chats are still working each time it refreshes. iOS chooses when to refresh. Offline, the widget shows cached conversations without a live Working indicator.
+
 Open the widget gallery on the Mac desktop or iPhone Home Screen and search for Ciaobot. **Ciaobot Usage** shows today's workspace activity in small, medium or large sizes. **Ciaobot Tasks** puts reviews first, **Ciaobot Chats** shows conversations needing attention and **Quick Actions** starts a chat, voice conversation or dictated draft. On Mac, open **Settings** from the Ciaobot menu bar icon and choose **Widget Workspace**.
 
 ## App and system surface
@@ -32,7 +34,7 @@ Open the widget gallery on the Mac desktop or iPhone Home Screen and search for 
   - **AI & tools**: Providers (connections, model defaults, Session insights and Claude context trimming), Skills, Connections (MCP), Subagents and Slash commands.
   - **Workspace**: Open Settings → General to change the workspace name or colour, or to archive it. Chats & models holds workspace defaults. Shared brains manages linked folders.
   - **System**: Manage workspaces (create, reorder, archive or restore), Devices & access, Backup, Workspace health, Updates and Server. Backup and Workspace health cover all workspaces.
-- **Server health**: [Settings → Server](/settings/advanced) shows CPU, memory, disk, engine uptime and diagnostics on the computer running Ciaobot. Server alerts are off by default. Turn them on there and allow notifications on each receiving device. Two consecutive readings trigger an alert, and two clear it. An offline engine cannot report its own outage.
+- **Server health**: [Settings → Server](/settings/advanced) shows CPU, memory, disk, engine uptime and diagnostics on the computer running Ciaobot. Server alerts are off by default. Turn them on there and allow notifications in the browser or the iPhone, iPad or Mac app. The Android app does not receive server health alerts. Two consecutive readings trigger an alert, and two clear it. An offline engine cannot report its own outage.
 - **Remote Mac controls**: on a connected Mac app, Settings → Server can prevent idle sleep, change start at sign-in and automatic updates, and check for updates. macOS approval or a Sparkle installation prompt may still need someone on the Mac.
 - **Portable recovery**: Settings → Server downloads an encrypted `.ciaobak` while idle. The owner types the password into Settings and keeps it separately. Never request it in chat. Restore creates a separate copy with manual instructions. Keep the old installation until the copy has been verified.
 - **Remote provider sign-in**: [Settings → Providers](/settings/providers) uses the existing terminal. For Codex device authorization, the owner opens the displayed link and enters the code there. Never request the code in chat. Providers that require localhost callbacks may still need a browser on the host.

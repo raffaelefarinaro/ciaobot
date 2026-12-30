@@ -166,12 +166,16 @@
       <div class="server-alerts-setting-main">
         <p id="server-alerts-setting-title" class="routine-name">{{ t('Health alerts') }}</p>
         <p id="server-alerts-detail" class="hint hint--compact">{{ alertsDetail }}</p>
-        <p v-if="alerts" class="server-alerts-push">
-          <template v-if="alerts.available">
+        <p v-if="alerts && alerts.available && !androidApp" class="server-alerts-push">
+          <template v-if="showBrowserPush">
             <span class="server-health-dot" :class="alerts.web_push ? 'server-health-dot--ok' : 'server-health-dot--off'" aria-hidden="true" />
             <span>{{ alerts.web_push ? t('Active browser push subscriptions.') : t('No active browser push subscriptions.') }}</span>
           </template>
-          <span>{{ t('Device notifications are opt-in in') }}
+          <span v-if="iosApp">{{ t('The Ciaobot app delivers health alerts when notifications are on in') }}
+            <a class="server-inline-link" href="/settings#settings-notifications">{{ t('Settings → Notifications') }}</a>.</span>
+          <span v-else-if="desktop">{{ t('Ciaobot for Mac delivers health alerts when notifications are on in') }}
+            <a class="server-inline-link" href="/settings#settings-notifications">{{ t('Settings → Notifications') }}</a>.</span>
+          <span v-else>{{ t('Device notifications are opt-in in') }}
             <a class="server-inline-link" href="/settings#settings-notifications">{{ t('Settings → Notifications') }}</a>.</span>
         </p>
         <p v-if="alertsError" class="action-result action-result--error" role="alert">
@@ -209,6 +213,7 @@ import { formatLocale } from '../../i18n'
 import { formatTime } from '../../lib/time'
 import SkeletonLoader from '../SkeletonLoader.vue'
 import SettingsSwitch from './SettingsSwitch.vue'
+import { isDesktopClient, isIosClient, isNativeMobileClient } from '../../lib/pwaPlatform'
 
 interface UsagePair {
   used: number
@@ -345,6 +350,14 @@ let disposed = false
 const lastCheckedIso = computed(() => lastCheckedAt.value?.toISOString() ?? '')
 const lastCheckedText = computed(() => (lastCheckedAt.value ? formatTime(lastCheckedAt.value.toISOString()) : ''))
 
+/** Native clients deliver health alerts themselves over the event stream (iOS
+ *  and Mac) or not at all (Android), so the server's browser Web Push count is
+ *  only meaningful in a browser. */
+const desktop = isDesktopClient()
+const iosApp = isIosClient()
+const androidApp = isNativeMobileClient() && !iosApp
+const showBrowserPush = !desktop && !iosApp && !androidApp
+
 const canToggleAlerts = computed(() =>
   !!alerts.value && alerts.value.available && !alertsLoading.value && !alertsSaving.value)
 
@@ -352,7 +365,12 @@ const alertsDetail = computed(() => {
   if (!alerts.value) {
     return alertsLoading.value ? t('Checking alert settings…') : t('Alerts are unavailable right now.')
   }
-  if (!alerts.value.available) return t('Push notifications are not configured on this server.')
+  if (!alerts.value.available) return t('Health alerts are not available on this server.')
+  if (androidApp) {
+    return alerts.value.enabled
+      ? t('Alerts are on. This Android app does not receive health alerts; use a browser or the Ciaobot iPhone or Mac app to receive them.')
+      : t('Alerts are off. This Android app does not receive health alerts; turn them on and use a browser or the Ciaobot iPhone or Mac app.')
+  }
   return alerts.value.enabled
     ? t('Alerts are on. The server notifies your devices when a health check needs attention.')
     : t('Alerts are off. Turn them on to be notified when a server health check needs attention.')

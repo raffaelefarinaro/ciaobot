@@ -70,6 +70,9 @@ beforeEach(() => {
 afterEach(() => {
   while (mounted.length) mounted.pop()!.unmount()
   document.body.innerHTML = ''
+  const globals = globalThis as Record<string, unknown>
+  delete globals.ciaobotNative
+  delete globals.__CIAOBOT_DESKTOP__
   vi.useRealTimers()
   vi.restoreAllMocks()
 })
@@ -411,7 +414,7 @@ describe('ServerHealth', () => {
     expect(view.get('[role="alert"]').text()).toContain('Could not save alert settings: write refused')
   })
 
-  it('disables alerts when the server reports push is not configured', async () => {
+  it('disables alerts when server alerts are unavailable', async () => {
     apiGet.mockImplementation(async (path: string) => {
       if (path === '/api/server/health') return health()
       if (path === '/api/server/alerts') return alerts({ available: false, enabled: false })
@@ -419,8 +422,77 @@ describe('ServerHealth', () => {
     })
     const view = await mountPanel()
     expect(view.get('[role="switch"]').attributes('disabled')).toBeDefined()
-    expect(view.text()).toContain('Push notifications are not configured on this server.')
+    expect(view.text()).toContain('Health alerts are not available on this server.')
+    expect(view.text()).not.toContain('Push notifications are not configured')
+    expect(view.find('a[href="/settings#settings-notifications"]').exists()).toBe(false)
+  })
+
+  it('shows the browser push status and opt-in link in a browser', async () => {
+    apiGet.mockImplementation(async (path: string) => {
+      if (path === '/api/server/health') return health()
+      if (path === '/api/server/alerts') return alerts({ enabled: true, web_push: true })
+      throw new Error('unexpected')
+    })
+    const view = await mountPanel()
+    expect(view.text()).toContain('Active browser push subscriptions.')
+    expect(view.text()).toContain('Device notifications are opt-in in')
     expect(view.find('a[href="/settings#settings-notifications"]').exists()).toBe(true)
+  })
+
+  it('does not call the iPhone app delivery a browser push subscription', async () => {
+    (globalThis as Record<string, unknown>).ciaobotNative = { platform: 'ios' }
+    apiGet.mockImplementation(async (path: string) => {
+      if (path === '/api/server/health') return health()
+      if (path === '/api/server/alerts') return alerts({ enabled: true, web_push: false })
+      throw new Error('unexpected')
+    })
+    const view = await mountPanel()
+    expect(view.text()).toContain('The Ciaobot app delivers health alerts when notifications are on in')
+    expect(view.text()).toContain('Settings → Notifications')
+    expect(view.text()).not.toContain('browser push')
+    expect(view.text()).not.toContain('Device notifications are opt-in')
+    expect(view.find('a[href="/settings#settings-notifications"]').exists()).toBe(true)
+    expect(view.get('[role="switch"]').attributes('aria-checked')).toBe('true')
+  })
+
+  it('does not show browser push status in the Mac app', async () => {
+    (globalThis as Record<string, unknown>).__CIAOBOT_DESKTOP__ = true
+    apiGet.mockImplementation(async (path: string) => {
+      if (path === '/api/server/health') return health()
+      if (path === '/api/server/alerts') return alerts({ enabled: true, web_push: true })
+      throw new Error('unexpected')
+    })
+    const view = await mountPanel()
+    expect(view.text()).toContain('Ciaobot for Mac delivers health alerts when notifications are on in')
+    expect(view.text()).not.toContain('browser push')
+    expect(view.text()).not.toContain('Device notifications are opt-in')
+    expect(view.find('a[href="/settings#settings-notifications"]').exists()).toBe(true)
+  })
+
+  it('states that the Android app does not receive health alerts', async () => {
+    (globalThis as Record<string, unknown>).ciaobotNative = { platform: 'android' }
+    apiGet.mockImplementation(async (path: string) => {
+      if (path === '/api/server/health') return health()
+      if (path === '/api/server/alerts') return alerts({ enabled: true, web_push: false })
+      throw new Error('unexpected')
+    })
+    const view = await mountPanel()
+    expect(view.text()).toContain('Alerts are on. This Android app does not receive health alerts;')
+    expect(view.text()).not.toContain('browser push')
+    expect(view.text()).not.toContain('Device notifications are opt-in')
+    expect(view.text()).not.toContain('Settings → Notifications')
+    expect(view.find('a[href="/settings#settings-notifications"]').exists()).toBe(false)
+    expect(view.get('[role="switch"]').attributes('aria-checked')).toBe('true')
+
+    apiGet.mockImplementation(async (path: string) => {
+      if (path === '/api/server/health') return health()
+      if (path === '/api/server/alerts') return alerts({ enabled: false, available: true, web_push: false })
+      throw new Error('unexpected')
+    })
+    const off = mount(ServerHealth)
+    mounted.push(off)
+    await flushPromises()
+    expect(off.text()).toContain('Alerts are off. This Android app does not receive health alerts;')
   })
 
   it('downloads a sanitized report with only known fields', async () => {

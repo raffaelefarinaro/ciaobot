@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
-import { boot, fixtureWrites, isolate, seedInbox, settled } from '../support/app'
+import { boot, fixtureWrites, isolate, longPress, seedInbox, settled } from '../support/app'
 
 test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, reducedMotion: 'reduce' })
 
@@ -64,14 +64,15 @@ test('Home swipes change read state and archive without opening the chat', async
   expect((await writes()).some(w => w.path.endsWith('/archive'))).toBe(false)
 })
 
-test('touch menus and Undo work without a swipe', async ({ page }, info) => {
+test('long pressing a row opens the touch menu and Undo works without a swipe', async ({ page }, info) => {
   await isolate(page, `menu-chat-${info.testId}`)
   const title = 'Shipping forecast'
   const now = new Date().toISOString()
   await seedInbox(page, { chats: { 'alpha-chat-1': { title, last_activity_at: now, last_read_at: now } } })
   await boot(page, '/', '.home-chat-row')
   const row = page.locator('.home-chat-item', { hasText: title })
-  await page.getByRole('button', { name: `More actions for ${title}` }).tap()
+  await expect(page.getByRole('button', { name: `More actions for ${title}` })).toHaveCSS('opacity', '0')
+  await longPress(row)
   await expect(page.getByRole('menuitem', { name: 'Mark unread' })).toBeVisible()
   await page.getByRole('menuitem', { name: 'Archive' }).tap()
   await expect(row).toHaveCount(0)

@@ -2914,6 +2914,7 @@ describe('deferred message sends', () => {
       const msgs = store.messages[chatId] || []
       expect(msgs.some(m => m.role === 'system' && m.content.includes('Could not send'))).toBe(true)
       expect(store.streaming[chatId]).toBe(false)
+      expect(store.isChatStreaming(chatId)).toBe(false)
       // The user's own message survives next to the error so ChatPanel's retry
       // has a user turn to resend, and it is no longer marked pending — the
       // pending state must not outlive the retry chain.
@@ -3170,7 +3171,7 @@ describe('deferred send visibility and re-send de-duplication', () => {
       expect(userBubbles(store, chatId, 'follow up')).toHaveLength(1)
 
       // A turn is running by the time the socket comes back.
-      store.streaming[chatId] = true
+      store.projectStreaming[chatId] = true
       const socket = lateSockets[0]
       socket.open()
       await vi.advanceTimersByTimeAsync(3000)
@@ -3183,6 +3184,80 @@ describe('deferred send visibility and re-send de-duplication', () => {
       expect(store.queuedMessages[chatId] || []).toHaveLength(1)
       expect(store.queuedMessages[chatId][0].text).toBe('follow up')
       expect(userBubbles(store, chatId, 'follow up')).toHaveLength(0)
+    } finally {
+      vi.useRealTimers()
+      vi.stubGlobal('WebSocket', FakeWebSocket)
+    }
+  })
+
+  test('shows Working immediately while a deferred first message waits for its socket', async () => {
+    try {
+      const store = useProjectStore()
+      const chatId = 'chat-deferred-starting'
+      store.activeChatId = chatId
+
+      store.sendMessage(chatId, 'first message')
+
+      // Home has already opened the chat and rendered the user bubble. The
+      // turn must look started before the socket opens, not after its retry.
+      expect(store.isChatStreaming(chatId)).toBe(true)
+      expect(store.chatIsWorking(chatId)).toBe(true)
+      expect(userBubbles(store, chatId, 'first message')).toHaveLength(1)
+      const socket = lateSockets[0]
+      socket.open()
+      await vi.advanceTimersByTimeAsync(600)
+
+      const frames = messageFrames(socket)
+      expect(frames).toHaveLength(1)
+      expect(frames[0].send_id).toBeTruthy()
+      expect(store.isChatStreaming(chatId)).toBe(true)
+      expect(store.streamStartedAtFor(chatId)).toBeGreaterThan(0)
+      expect(userBubbles(store, chatId, 'first message')).toHaveLength(1)
+    } finally {
+      vi.useRealTimers()
+      vi.stubGlobal('WebSocket', FakeWebSocket)
+    }
+  })
+
+  test('Stop leaves separately deferred messages intact', async () => {
+    try {
+      const store = useProjectStore()
+      const chatId = 'chat-deferred-follow-up'
+      store.activeChatId = chatId
+      store.sendMessage(chatId, 'cancel me')
+      store.sendMessage(chatId, 'keep this')
+      store.stopChat(chatId)
+      const socket = lateSockets[0]
+      socket.open()
+      await vi.advanceTimersByTimeAsync(600)
+      expect(messageFrames(socket).map(frame => frame.text)).toEqual(['keep this'])
+      expect(userBubbles(store, chatId, 'keep this')).toHaveLength(1)
+    } finally {
+      vi.useRealTimers()
+      vi.stubGlobal('WebSocket', FakeWebSocket)
+    }
+  })
+
+  test('Stop cancels a deferred send before its retry reaches the socket', async () => {
+    try {
+      const store = useProjectStore()
+      const chatId = 'chat-deferred-stop'
+      store.activeChatId = chatId
+      store.sendMessage(chatId, 'cancel me')
+      expect(store.isChatStreaming(chatId)).toBe(true)
+      expect(userBubbles(store, chatId, 'cancel me')).toHaveLength(1)
+
+      store.stopChat(chatId)
+      expect(store.isChatStreaming(chatId)).toBe(false)
+      expect(store.chatIsWorking(chatId)).toBe(false)
+      expect(store.streamStartedAtFor(chatId)).toBe(0)
+      expect(userBubbles(store, chatId, 'cancel me')).toHaveLength(0)
+
+      const socket = lateSockets[0]
+      socket.open()
+      await vi.advanceTimersByTimeAsync(3000)
+      expect(messageFrames(socket)).toHaveLength(0)
+      expect(store.isChatStreaming(chatId)).toBe(false)
     } finally {
       vi.useRealTimers()
       vi.stubGlobal('WebSocket', FakeWebSocket)

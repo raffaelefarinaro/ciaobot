@@ -19,19 +19,24 @@ struct ChatsProvider: AppIntentTimelineProvider {
     private func entry(for configuration: ChatsWidgetIntent) async -> ChatsEntry {
         guard let server = configuration.resolvedServer else { return ChatsEntry(date: .now, state: .noServer) }
         let cached = WidgetSnapshot.load(serverID: server.id)
-        // Working state comes from the app's live socket; trust it only while fresh.
-        let working = cached.flatMap { Date().timeIntervalSince($0.updatedAt) < 10 * 60 ? $0.working : nil } ?? []
         let client = CiaoClient(server: server)
         guard client.isSignedIn else { return ChatsEntry(date: .now, state: .signedOut(server)) }
         do {
             let feed = try await client.chatFeed()
-            WidgetSnapshot.store(.init(feed: feed, working: cached?.working ?? [], updatedAt: Date()), serverID: server.id)
-            return ChatsEntry(date: .now, state: .feed(server, ChatTiers.tiered(feed.chats, working: working),
-                                                       attention: feed.attentionCount, updatedAt: .now, live: true))
+            let snapshot = WidgetSnapshot.applyFeedRefresh(
+                feed,
+                serverID: server.id,
+                expectedWorkingRevision: cached?.workingRevision,
+                now: Date()
+            )
+            return ChatsEntry(date: .now, state: .feed(server, ChatTiers.tiered(feed.chats, working: snapshot.working),
+                                                       attention: feed.attentionCount, updatedAt: snapshot.updatedAt, live: true))
         } catch CiaoClientError.signedOut {
             return ChatsEntry(date: .now, state: .signedOut(server))
         } catch {
             guard let cached else { return ChatsEntry(date: .now, state: .unavailable(server)) }
+            // A cached row cannot establish live activity, especially on Lock
+            // Screen widgets that have no room to show the age of the data.
             return ChatsEntry(date: .now, state: .feed(server, ChatTiers.tiered(cached.feed.chats, working: []),
                                                        attention: cached.feed.attentionCount, updatedAt: cached.updatedAt, live: false))
         }
