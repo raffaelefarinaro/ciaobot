@@ -743,7 +743,11 @@ defineExpose({ onArrow })
   align-items: center;
   gap: var(--space-1);
 }
-.home-recent--loading .home-tier-label { min-height: var(--touch); }
+/* Reserve the Search/Show all height even on tiers without a button. */
+.home-recent--loading .home-tier-label,
+.home-tier .home-tier-label {
+  min-height: calc(var(--touch) + var(--space-1) + 1px);
+}
 .recent-toggle + .home-list-search { margin-inline-start: 0; }
 @container (max-width: 23rem) {
   .recent-toggle + .home-list-search :deep(span) { display: none; }
