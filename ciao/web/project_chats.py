@@ -7249,10 +7249,11 @@ class ProjectChatManager:
     def _shared_brain_context(self, chat: ChatInfo, project: ProjectInfo | None) -> tuple[str, str]:
         """Stable shared context and fingerprint, with explicit revocation when empty.
 
-        Re-check each root and approved origin without Git subprocesses.
+        Re-check each root and approved origin without Git subprocesses, bounded
+        in time because this runs on the event loop.
         The fingerprint includes routing and reachability, never the fetch date.
         """
-        from ciao.shared_brain_graph import chat_folder_available
+        from ciao.shared_brain_graph import chat_folder_state
 
         pairs = self._shared_brain_pairs(chat, project)
         if not pairs:
@@ -7264,13 +7265,8 @@ class ProjectChatManager:
         routing: dict[str, str] = {}
         for name, path in pairs:
             link = links.get(path)
-            unavailable = (link is None or bool(shared_brain.link_problem(self._config, link))
-                           or not chat_folder_available(link))
-            fetched = (
-                (shared_brain.fetched_at(path) or "")[:10]
-                if not unavailable and link is not None and link.kind == "git"
-                else ""
-            )
+            available, fetched = chat_folder_state(self._config, link) if link is not None else (False, "")
+            unavailable = not available
             brains.append((name, path, unavailable, fetched))
             if link is not None and not unavailable:
                 routing[name] = brain_routing({

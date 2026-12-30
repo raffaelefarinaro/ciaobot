@@ -8,6 +8,8 @@ import asyncio
 import dataclasses
 import os
 import subprocess
+import threading
+import time
 from pathlib import Path
 from urllib.parse import quote
 
@@ -379,3 +381,43 @@ def test_write_instruction_rides_the_block_only_while_a_brain_is_enabled(tmp_pat
     ))
     mixed = manager._build_prompt_prefix(chat)
     assert "name=acme-ops" in mixed and "name=acme-notes" not in mixed and "write it directly" in mixed
+
+
+def test_blocked_shared_brain_folder_does_not_hold_the_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An open that waits on a macOS prompt or a dead volume must not freeze the event loop."""
+    from ciao import shared_brain_graph as graph
+
+    manager = _build(tmp_path)
+    brain = _brain(tmp_path, "acme-notes")
+    _link(manager, "work", SharedBrainLink(name="acme-notes", path=str(brain), identity="github.com/acme/notes"))
+    project = manager.create_project("Team", workspace="work")
+    chat = manager.create_chat(project.project_id, provider="claude")
+
+    release = threading.Event()
+    opens: list[object] = []
+    real_open_chain = graph.folder_io.open_chain
+
+    def blocked_open_chain(root, parts):
+        opens.append(parts)
+        assert release.wait(30)
+        return real_open_chain(root, parts)
+
+    monkeypatch.setattr(graph.folder_io, "open_chain", blocked_open_chain)
+    monkeypatch.setattr(graph, "CHAT_FOLDER_TIMEOUT_S", 0.05)
+    try:
+        started = time.monotonic()
+        blocked = manager._build_prompt_prefix(chat)
+        manager._build_prompt_prefix(chat)
+        assert time.monotonic() - started < 10
+        assert "name=acme-notes unavailable" in blocked
+        assert len(opens) == 1  # later turns do not pile up blocked threads
+    finally:
+        release.set()
+
+    monkeypatch.setattr(graph, "CHAT_FOLDER_TIMEOUT_S", 10)
+    deadline = time.monotonic() + 10
+    while graph._stalled_folders and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert f"name=acme-notes path={brain}" in manager._build_prompt_prefix(chat)
