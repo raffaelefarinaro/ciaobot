@@ -159,23 +159,37 @@ _SILENT = "[silent]"
 class TurnText:
     """Top-level text of one turn.
 
-    ``result`` is all of it; ``final_text`` the last segment after the last
-    top-level tool call. Subagent text (events with a parent) is excluded.
+    ``result`` is all of it; ``final_text`` the last segment delimited by
+    a top-level tool call or a new message id. Subagent text is excluded.
     """
 
     _segments: list[str] = field(default_factory=lambda: [""])
     _split: bool = False
     _seen_tools: set[str] = field(default_factory=set)
+    _message_id: str | None = None
 
     _prefix: str = ""
     silent: bool = False
+
+    def _split_segment(self) -> list[AssistantTextDelta]:
+        pending = self.finish()
+        self.silent = False
+        self._split = True
+        self._segments.append("")
+        self._message_id = None
+        return pending
 
     def feed(self, event: StreamEvent) -> list[StreamEvent]:
         """Return only displayable events, holding a possible prefix until its boundary."""
         if isinstance(event, (AssistantTextDelta, ToolUseEvent)) and event.parent_tool_use_id is not None:
             return [event]
+        pending: list[StreamEvent] = []
         if isinstance(event, AssistantTextDelta):
             chunk = event.text
+            if event.message_id and chunk:
+                if self._message_id and self._message_id != event.message_id:
+                    pending.extend(self._split_segment())
+                self._message_id = event.message_id
             if not self._segments[-1]:
                 if self.silent:
                     chunk = chunk.lstrip()
@@ -184,13 +198,13 @@ class TurnText:
                     candidate = chunk.lstrip()
                     if _SILENT.startswith(candidate):
                         self._prefix = chunk
-                        return []
+                        return pending
                     self._prefix = ""
                     if candidate.startswith(_SILENT) and candidate[len(_SILENT)].isspace():
                         self.silent = True
                         chunk = candidate[len(_SILENT):].lstrip()
             if not chunk:
-                return []
+                return pending
             self._segments[-1] += chunk
             event.text = chunk
         elif isinstance(event, ToolUseEvent) and event.type == "tool_use":
@@ -199,12 +213,9 @@ class TurnText:
                 if event.tool_use_id in self._seen_tools:
                     return [event]
                 self._seen_tools.add(event.tool_use_id)
-            pending = self.finish()
-            self.silent = False
-            self._split = True
-            self._segments.append("")
-            return [*pending, event]
-        return [event]
+            pending.extend(self._split_segment())
+        pending.append(event)
+        return pending
 
     def finish(self) -> list[AssistantTextDelta]:
         """An exact marker at segment end is silent; shorter prefixes are literal."""
@@ -784,7 +795,11 @@ class UpdateNormalizer:
             text = chunk_text(u)
             if text is None:
                 return []
-            return [AssistantTextDelta(type="text", text=text, parent_tool_use_id=parent)]
+            message_id = u.get("messageId")
+            return [AssistantTextDelta(
+                type="text", text=text, parent_tool_use_id=parent,
+                message_id=message_id if isinstance(message_id, str) else None,
+            )]
         if kind == "agent_thought_chunk":
             text = chunk_text(u)
             if text is None:
