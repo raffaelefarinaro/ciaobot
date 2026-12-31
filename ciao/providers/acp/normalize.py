@@ -321,6 +321,22 @@ def _display_name(call: _Call) -> str:
     return call.name
 
 
+def _telemetry_name(call: _Call) -> str:
+    """The tool's own name, never its title: a title can quote a command, a path or other arguments.
+
+    An unnamed call falls back to its kind, unless its title is a bare
+    ``server_tool`` identifier, which is how some agents name an MCP call.
+    """
+    shown = _display_name(call)
+    if shown != call.name:
+        return shown
+    if call.claude_tool:
+        return call.claude_tool
+    if call.named or (call.kind != "execute" and "_" in call.name and call.name.isidentifier()):
+        return call.name
+    return call.kind or "tool"
+
+
 def _agent_summary(raw: Any) -> str:
     """``[type] description`` as the live Agent summary formats it. The prompt is never kept."""
     if not isinstance(raw, Mapping):
@@ -954,6 +970,7 @@ class UpdateNormalizer:
         return ToolUseEvent(
             type="tool_use",
             tool_name=name,
+            telemetry_name=_telemetry_name(call),
             tool_input=_summary(call, raw, name),
             tool_use_id=call_id,
             parent_tool_use_id=call.parent,

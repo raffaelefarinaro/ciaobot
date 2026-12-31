@@ -68,9 +68,6 @@ class StateStore:
         cs.active_model = model
         self.save()
 
-    def get_mode(self, ctx: ChatContext) -> BridgeMode:
-        return self.get_context(ctx).mode
-
     def update_session(self, session_id: str | None, ctx: ChatContext) -> None:
         if session_id:
             data = self.get_context(ctx).session

@@ -100,15 +100,6 @@ the card retryable; an ambiguous admission consumes it to prevent a duplicate.
 `/dismiss` cancels the pending request, not terminal
 input that has already been delivered.
 
-The scoped `mail_draft_handoff` action carries a transient `draft` and `revision`
-in the signed-in browser's normal action snapshot. Its MCP proposal requires an
-active attended execution window. Successful turn completion retains the scoped
-card after grant retirement; failed or stopped turns clear it. The browser edits locally and
-copies plain text with an attachment filename checklist; no file is copied and no
-provider draft is created. `/start` is refused. `/continue` consumes the open
-action once and starts a fixed unsent-status turn, without draft content; busy or
-stale scopes conflict. `/dismiss` removes it without a wake. Neither route accepts
-edited text or sends mail.
 | POST | `/api/chats/{chat_id}/prompt` | Submit a user prompt, with optional `images` (refs from `/images`). Returns 400 `{error}` without starting a turn when an image ref is unknown or malformed, rather than sending without it. Follow-ups queue behind a running turn and briefly behind the agent's own late reply; background shells and subagents never hold them. If the previous turn has closed admission but still owns the chat, returns 409 `{error, retryable:true}` without accepting the prompt. Returns 409 `{error:"chat is archived", archived:true}` if the chat was archived; start a new chat (or `continue`) instead of retrying |
 | GET | `/api/chats/{chat_id}/messages` | Load persisted chat messages. On a paginated request, repeat `send_id` up to 100 times to reconcile uncertain sends. The optional `send_receipts` map includes only requested IDs this chat currently owns: `{turn_index}` for an admitted turn, `{pending:true}` for a queued send. A receipt confirms admission, not provider success. A missing ID may have expired from the bounded turn history; absence does not establish rejection. WS admission failures (`error` or `server_restarting`) carry the supplied send ID so clients can identify a rejected draft. |
 | GET | `/api/chats/{chat_id}/messages/part` | Fetch one full history row by absolute index (lazy expansion) |

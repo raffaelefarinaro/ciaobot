@@ -28,7 +28,8 @@ def _replay(name: str) -> list[ToolUseEvent]:
     n = _normalizer()
     events: list[ToolUseEvent] = []
     for line in (FIXTURES / name).read_text().splitlines():
-        events.extend(n.feed(json.loads(line)["params"]["update"]))
+        frame = json.loads(line)
+        events.extend(n.feed(frame["params"]["update"] if "params" in frame else frame.get("update", frame)))
     return events
 
 
@@ -321,3 +322,23 @@ def test_an_acknowledged_path_with_a_dot_dot_segment_is_refused() -> None:
     frames = _opencode_call("c-ackdd", "sleep 9", background=True, output=text,
                             metadata={"status": "running", "shellID": "sh_abc", "pid": 7})
     assert _result(_feed_all(frames), "c-ackdd").output_path == ""
+
+
+@pytest.mark.parametrize("fixture", ["claude_agent_subagent.jsonl", "updates_codex.jsonl", "updates_opencode.jsonl"])
+def test_recorded_names_never_quote_a_title(fixture: str) -> None:
+    names = {e.telemetry_name for e in _replay(fixture) if e.type == "tool_use" and e.telemetry_name}
+    assert names and all(name.isidentifier() for name in names), names
+
+
+def test_an_unnamed_call_is_recorded_by_kind_unless_its_title_is_an_mcp_tool() -> None:
+    def recorded(title: str, kind: str) -> str:
+        (event,) = _normalizer().feed({
+            "sessionUpdate": "tool_call", "toolCallId": "c", "title": title, "kind": kind, "status": "pending",
+        })
+        assert isinstance(event, ToolUseEvent)
+        return event.telemetry_name
+
+    assert recorded("curl -H 'Authorization: Bearer SECRET' x", "execute") == "execute"
+    assert recorded("run_secret", "execute") == "execute"
+    assert recorded("Read notes/private.md", "read") == "read"
+    assert recorded("mcp__ciaobot__task", "other") == "mcp__ciaobot__task"

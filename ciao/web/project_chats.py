@@ -20,7 +20,7 @@ import unicodedata
 import uuid
 from collections import deque
 from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine, Iterable, Iterator, Mapping, Sequence
-from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
+from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext, suppress
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from datetime import UTC, datetime, timedelta
@@ -294,7 +294,6 @@ from ciao.config import (
     image_too_large_message,
     registered_workspace_name,
 )
-from ciao import shared_brain
 from ciao.context.capsule import (
     build_context_capsule,
     render_linked_repo_block,
@@ -306,6 +305,7 @@ from ciao.context.capsule import (
 )
 from ciao.background_notice import asks_the_person
 from ciao.frontmatter import split_frontmatter
+from ciao.jsonio import append_capped_jsonl
 from ciao.model_tiers import MAX_MODEL_ID_CHARS, is_tier
 from ciao.repo_link import read_repo_instructions, repo_state
 from ciao.models import (
@@ -461,23 +461,12 @@ _RETRY_STATUSES = {"pending", "stopped", ""}
 # ProjectChatManager._is_worth_announcing_follow_up.
 _FOLLOW_UP_ANNOUNCE_MIN_CHARS = 4
 
-# Patterns an unattended parent emits while still waiting on its background
-# subagents. A run that ended on one of these never synthesized its agents'
-# results — the follow-up turn died before producing a report — so the run is
-# not done even though the turn completed "cleanly". Matched loosely against
-# the whole flattened reply (case-insensitive, anchored on the waiting
-# phrase) so wording changes do not defeat the guard.
-_INTERIM_SUBAGENT_PATTERNS = tuple(
-    re.compile(pattern, re.IGNORECASE)
-    for pattern in (
-        r"\bwaiting on\b",
-        r"\bwaiting for\b.*\bsubagent",
-        r"\bstill running\b.*\bsubagent",
-        r"\bshall report back\b",
-        r"\bwill report back\b",
-        r"\breport back once\b",
-    )
-)
+# The registry audit is folded once it passes this size (see _compact_registry_audit).
+_REGISTRY_AUDIT_MAX_BYTES = 8 * 1024 * 1024
+_REGISTRY_AUDIT_KEEP_LINES = 5000
+# Tool telemetry keeps the newest rows: weeks of heavy use, a few megabytes.
+_TOOL_TELEMETRY_MAX_BYTES = 8 * 1024 * 1024
+_TOOL_TELEMETRY_KEEP_LINES = 20_000
 # Prompt used to resume a session after a mid-response connection drop. The
 # original prompt is NOT replayed — the partial turn already ran (and may have
 # executed tools), so we resume the existing session and ask it to continue,
@@ -867,6 +856,32 @@ def _reply_plain_text(text: str) -> str:
         # Every other token is syntax: markers, emphasis/link open and close,
         # rules. It carries no text, and block boundaries are the separators.
     return "\n\n".join(blocks)
+
+
+def _registry_json(payload: dict[str, Any]) -> str:
+    """The registry's file text. Compact: ``indent`` would bypass the C encoder.
+
+    The registry is written on the event loop at every turn boundary, and with
+    a few thousand chats the pure-Python encoder held it for ~70 ms longer.
+    """
+    return json.dumps(payload, separators=(",", ":"))
+
+
+def _audit_statuses(lines: Iterable[str], kind: str) -> dict[str, str]:
+    """Each record's last status in registry audit ``lines``: present or deleted."""
+    statuses: dict[str, str] = {}
+    for line in lines:
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        changes = event.get(kind) if isinstance(event, dict) else None
+        if not isinstance(changes, dict):
+            continue
+        for change, status in (("added", "present"), ("updated", "present"), ("deleted", "deleted")):
+            for key in changes.get(change) or ():
+                statuses[key] = status
+    return statuses
 
 
 def _copy_payload(value: Any) -> Any:
@@ -1426,6 +1441,17 @@ class ChatInfo:
             or any(action.state in ("open", "working", "waiting") for action in self.actions)
         )
 
+    def record_turn_source(self, index: int, *, unattended: bool, origin: str, hops: int) -> None:
+        """Mark who sent turn ``index``, replacing what a turn before a reset left there."""
+        key = str(index)
+        for markers, value in (
+            (self.user_turn_unattended, unattended), (self.user_turn_origin, origin), (self.user_turn_hops, hops),
+        ):
+            if value:
+                markers[key] = value
+            else:
+                markers.pop(key, None)
+
     def record_send_time(self, index: int, *, unattended: bool, origin: str) -> str:
         """A wake isn't a read. Only its announced answer changes recency."""
         sent_at = chat_service._activity_iso()
@@ -1597,21 +1623,6 @@ class ChatInfo:
             return
         self.user_turn_send_ids[key] = recorded[0] if len(recorded) == 1 else recorded
         _prune_send_id_history(self.user_turn_send_ids)
-
-    def remove_send_ids(self, turn_index: int, send_ids: list[str]) -> None:
-        """Remove selected IDs from a turn without disturbing other owners."""
-        key = str(turn_index)
-        previous = self.user_turn_send_ids.get(key)
-        recorded = [previous] if isinstance(previous, str) else (
-            list(previous) if isinstance(previous, list) else []
-        )
-        remaining = [send_id for send_id in recorded if send_id not in send_ids]
-        if not remaining:
-            self.user_turn_send_ids.pop(key, None)
-        else:
-            self.user_turn_send_ids[key] = (
-                remaining[0] if len(remaining) == 1 else remaining
-            )
 
 
 def chat_pin_payload(chat: ChatInfo) -> dict[str, Any]:
@@ -2463,7 +2474,7 @@ class ProjectChatManager:
             assert self._path is not None
             tmp = self._path.with_name(f".{self._path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
             try:
-                tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8", newline="")
+                tmp.write_text(_registry_json(payload), encoding="utf-8", newline="")
                 tmp.replace(self._path)
             finally:
                 tmp.unlink(missing_ok=True)
@@ -2549,41 +2560,67 @@ class ProjectChatManager:
                 handle.write(json.dumps(event, sort_keys=True) + "\n")
                 handle.flush()
                 os.fsync(handle.fileno())
+                size = handle.tell()
         except OSError:
             # The registry remains authoritative. An audit failure must not
             # turn a successful user mutation into a reported API failure.
             logger.exception("Failed to append registry audit %s", audit_path)
             if strict:
                 raise
+            return
+        if size > _REGISTRY_AUDIT_MAX_BYTES:
+            self._compact_registry_audit(audit_path)
 
-    def _audited_chat_status(self, chat_id: str) -> str:
-        """Return ``present``, ``deleted``, or ``unknown`` from the audit log."""
+    @staticmethod
+    def _compact_registry_audit(audit_path: Path) -> None:
+        """Fold old audit lines into one that keeps each record's last known status.
 
-        if not self._path:
-            return "unknown"
-        audit_path = self._path.with_name(f"{self._path.stem}.audit.jsonl")
-        if not audit_path.exists():
-            return "unknown"
-        status = "unknown"
+        Recovery only asks whether a chat or project was last present or
+        deleted, so the folded line answers the same as the lines it replaces.
+        The caller holds the registry lock, so nothing is appended meanwhile.
+        """
+        tmp = audit_path.with_name(f".{audit_path.name}.{os.getpid()}.tmp")
         try:
-            with audit_path.open(encoding="utf-8") as handle:
-                for line in handle:
-                    try:
-                        event = json.loads(line)
-                    except json.JSONDecodeError:
-                        continue
-                    changes = event.get("chats")
-                    if not isinstance(changes, dict):
-                        continue
-                    if chat_id in changes.get("deleted", []):
-                        status = "deleted"
-                    elif chat_id in changes.get("added", []) or chat_id in changes.get(
-                        "updated", []
-                    ):
-                        status = "present"
+            with audit_path.open(encoding="utf-8", errors="replace") as handle:
+                lines = handle.readlines()
+            old, kept = lines[:-_REGISTRY_AUDIT_KEEP_LINES], lines[-_REGISTRY_AUDIT_KEEP_LINES:]
+            if sum(map(len, kept)) > _REGISTRY_AUDIT_MAX_BYTES // 2:
+                # Unusually long lines: fold them all, or every save would compact again.
+                old, kept = lines, []
+            folded: dict[str, Any] = {
+                "timestamp": chat_service._now_iso(), "pid": os.getpid(), "reason": "audit_compacted",
+            }
+            for kind in ("projects", "chats"):
+                status = _audit_statuses(old, kind)
+                folded[kind] = {
+                    "added": sorted(key for key, value in status.items() if value == "present"),
+                    "updated": [],
+                    "deleted": sorted(key for key, value in status.items() if value == "deleted"),
+                }
+            with tmp.open("w", encoding="utf-8", newline="") as handle:
+                handle.write(json.dumps(folded, sort_keys=True) + "\n")
+                handle.writelines(kept)
+                handle.flush()
+                os.fsync(handle.fileno())
+            tmp.replace(audit_path)
+        except OSError:
+            logger.exception("Failed to compact registry audit %s", audit_path)
+            with suppress(OSError):
+                tmp.unlink(missing_ok=True)
+
+    def _audited_chat_statuses(self) -> dict[str, str]:
+        """Each audited chat's last status, ``present`` or ``deleted``."""
+        if not self._path:
+            return {}
+        audit_path = self._path.with_name(f"{self._path.stem}.audit.jsonl")
+        try:
+            with audit_path.open(encoding="utf-8", errors="replace") as handle:
+                return _audit_statuses(handle, "chats")
+        except FileNotFoundError:
+            return {}
         except OSError:
             logger.exception("Failed to read registry audit %s", audit_path)
-        return status
+            return {}
 
     def _save(self, *, reason: str = "registry_mutation") -> None:
         self._save_checked(reason=reason)
@@ -2756,7 +2793,7 @@ class ProjectChatManager:
                 prepared = copy.deepcopy(payload) if _recovery_expected is not None else payload
                 if _recovery_expected is not None:
                     prepared["chats"][_recovery_expected[0]]["retry_recovery"]["state"] = "prepared"
-                tmp.write_text(json.dumps(prepared, indent=2), encoding="utf-8", newline="")
+                tmp.write_text(_registry_json(prepared), encoding="utf-8", newline="")
                 tmp.replace(self._path)
                 if _recovery_expected is None:
                     record_commit()
@@ -2768,7 +2805,7 @@ class ProjectChatManager:
                     **({"strict": True} if _recovery_expected is not None else {}),
                 )
                 if _recovery_expected is not None:
-                    tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8", newline="")
+                    tmp.write_text(_registry_json(payload), encoding="utf-8", newline="")
                     try:
                         tmp.replace(self._path)
                     except OSError:
@@ -3691,6 +3728,7 @@ class ProjectChatManager:
         """
 
         recovered = 0
+        audited: dict[str, str] | None = None
         for (
             context_key,
             provider_name,
@@ -3706,7 +3744,10 @@ class ProjectChatManager:
 
             provider = str(transcript.get("provider") or provider_name or "claude")
             session_id = str(transcript.get("session_id") or "")
-            audit_status = self._audited_chat_status(context_key)
+            if audited is None:
+                # One pass over the log answers every orphan.
+                audited = self._audited_chat_statuses()
+            audit_status = audited.get(context_key, "unknown")
             if audit_status == "deleted":
                 continue
             if provider_registry.flag(provider, "session_blob_on_disk"):
@@ -6148,6 +6189,28 @@ class ProjectChatManager:
             or chat.chat_id in self._reload_continuations or self._streaming.teardown_unsettled(chat.chat_id)
         )
 
+    @staticmethod
+    def _automated_turn(chat: ChatInfo, index: int) -> bool:
+        """Whether turn ``index`` was sent by automation or another agent, not a person."""
+        key = str(index)
+        return bool(
+            chat.user_turn_unattended.get(key) or chat.user_turn_hops.get(key)
+            or chat.user_turn_origin.get(key, "") not in ("", "retry")
+        )
+
+    @classmethod
+    def archive_offer_ruled_out(cls, chat: ChatInfo) -> bool:
+        """Whether this chat's role, images or automated start exclude archive offers for good.
+
+        Unlike the rest of ``archive_candidate``, none of this clears by waiting,
+        so a turn can be told up front not to try. Later loop or background
+        turns do not count: ``archive_candidate`` asks who sent the latest one.
+        """
+        return bool(
+            chat.helper or chat.memory_draft or chat.queue_care or chat.artifact_id or chat.schedule_id
+            or any(chat.user_turn_images.values()) or cls._automated_turn(chat, 0)
+        )
+
     def archive_candidate(self, chat: ChatInfo, *, during_turn: bool = False) -> bool:
         """Skip ownership I/O unless a review surface could actually show this chat."""
         cid = chat.chat_id
@@ -6167,10 +6230,7 @@ class ProjectChatManager:
         project = self.get_project(chat.project_id)
         if (
             self.get_chat(cid) is not chat or project is None or project.is_system
-            or chat.helper or chat.memory_draft or chat.queue_care or chat.artifact_id
-            or any(chat.user_turn_images.values()) or chat.schedule_id or any(chat.user_turn_unattended.values())
-            or any(chat.user_turn_hops.values())
-            or any(origin not in ("", "retry") for origin in chat.user_turn_origin.values())
+            or self.archive_offer_ruled_out(chat) or self._automated_turn(chat, chat.user_turn_count - 1)
             or not self._suggestions_allowed(chat)
         ):
             return False
@@ -7389,9 +7449,10 @@ class ProjectChatManager:
             stream = self._broker.get(chat.chat_id)
             if stream and stream.previous_archive_suggestion and not stream.foreground_origin and not stream.background:
                 capsule += "\n[An archive suggestion was offered for this chat immediately before this turn.]"
+            elif stream and self.archive_offer_ruled_out(chat):
+                capsule += "\n[Archive suggestions are unavailable in this chat. Skip suggest_archive; honor explicit archive requests.]"
             elif (stream and not stream.foreground_origin and not stream.background and chat.mode != "plan"
-                  and not chat.helper and not chat.schedule_id and not chat.artifact_id
-                  and not any(chat.user_turn_images.values()) and not chat.pending_queue):
+                  and not chat.pending_queue):
                 capsule += (
                     "\n[Before replying: if the user’s final deliverable is verified and nothing remains, "
                     "call chat {action:'suggest_archive'} once. Skip for questions, ongoing work, "
@@ -7994,9 +8055,9 @@ class ProjectChatManager:
         if event.control_surface:
             record["control_surface"] = event.control_surface
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with path.open("a", encoding="utf-8", newline="") as handle:
-                handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+            append_capped_jsonl(
+                path, record, max_bytes=_TOOL_TELEMETRY_MAX_BYTES, keep_lines=_TOOL_TELEMETRY_KEEP_LINES,
+            )
         except OSError:
             logger.exception("Failed writing agent tool telemetry")
 
@@ -9689,7 +9750,7 @@ class ProjectChatManager:
             payload["revision"] = int(payload.get("revision", 0) or 0) + 1
             tmp = self._path.with_name(f".{self._path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
             try:
-                tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8", newline="")
+                tmp.write_text(_registry_json(payload), encoding="utf-8", newline="")
                 tmp.replace(self._path)
                 self._append_registry_audit(revision=payload["revision"], reason="stop_recovery",
                     project_mutations={}, chat_mutations={"added": [], "updated": [chat_id], "deleted": []})
@@ -10683,23 +10744,6 @@ class ProjectChatManager:
         flat = " ".join((text or "").strip().splitlines()).strip()
         return len(flat) >= _FOLLOW_UP_ANNOUNCE_MIN_CHARS
 
-    @staticmethod
-    def _is_interim_subagent_text(text: str) -> bool:
-        """True when ``text`` reads as "still waiting on my subagents".
-
-        An unattended run whose final output is one of these interim messages
-        never synthesized its background agents' results: the completion turn
-        died before producing a report, so anything the run was supposed to do
-        with the results (write the log, commit) did not happen. Used by
-        :meth:`dispatch_schedule` to keep such a run visible instead of
-        auto-archiving a stub (the 2026-08-30 daily-log failure). Reply delivery
-        uses tracked work independently of this schedule classification.
-        """
-        flat = " ".join((text or "").strip().splitlines()).strip()
-        if not flat:
-            return False
-        return any(p.search(flat) for p in _INTERIM_SUBAGENT_PATTERNS)
-
     def on_turn_started(
         self, callback: Callable[[str, "ChatStream"], None]
     ) -> None:
@@ -10960,12 +11004,7 @@ class ProjectChatManager:
                         if image_refs:
                             chat_meta.user_turn_images[str(turn_index)] = list(image_refs)
                         sent_at_iso = chat_meta.record_send_time(turn_index, unattended=unattended, origin=origin)
-                        if unattended:
-                            chat_meta.user_turn_unattended[str(turn_index)] = True
-                        if origin:
-                            chat_meta.user_turn_origin[str(turn_index)] = origin
-                        if hops > 0:
-                            chat_meta.user_turn_hops[str(turn_index)] = hops
+                        chat_meta.record_turn_source(turn_index, unattended=unattended, origin=origin, hops=hops)
                         if send_id:
                             chat_meta.record_send_id(turn_index, send_id)
                         if queue_entries:

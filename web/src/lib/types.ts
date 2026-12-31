@@ -403,17 +403,7 @@ export interface ChatPinState {
 }
 
 /** A needs-you kind the engine can raise on a chat. */
-export type ChatActionKind = 'command' | 'permission_mode' | 'device_code' | 'system_setting' | 'restart' | 'limit' | 'request_input' | 'provider_settings' | 'mail_draft_handoff'
-
-export interface MailDraft {
-  from_account: string
-  to: string[]
-  cc: string[]
-  bcc: string[]
-  subject: string
-  body: string
-  attachments: string[]
-}
+export type ChatActionKind = 'command' | 'permission_mode' | 'device_code' | 'system_setting' | 'restart' | 'limit' | 'request_input' | 'provider_settings'
 
 export interface InputField {
   id: string
@@ -445,7 +435,6 @@ export interface ChatAction {
   created_at: number
   revision?: string
   input?: InputRequest
-  draft?: MailDraft
 }
 
 /** The memory pass's step on an archived chat's postprocess record. */
@@ -1101,14 +1090,6 @@ export interface ProviderConfigSettings {
   connections?: Record<string, ProviderConnection>
 }
 
-export interface AdminStatus {
-  cost: number
-  branch: string
-  models: string[]
-  default_model: string
-  default_mode: string
-}
-
 export interface LocalStatus {
   git_repo: boolean
   branch: string | null
@@ -1132,14 +1113,6 @@ export interface SkillInventoryItem {
   path: string
   content?: string
   installed_targets: string[]
-}
-
-export interface SkillInventory {
-  counts: {
-    custom: number
-    stock: number
-  }
-  skills: SkillInventoryItem[]
 }
 
 // ── Settings command inventory ───────────────────────────────────────────

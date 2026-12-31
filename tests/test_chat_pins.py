@@ -1318,3 +1318,23 @@ def test_chat_pin_states_lists_every_persisted_chat(tmp_path: Path) -> None:
     }
     for other in restored.list_chats():
         assert other.chat_id in states
+
+
+def test_file_surface_accepts_an_absolute_path_only_inside_the_workspace(tmp_path: Path) -> None:
+    """Agents hold absolute paths from their own file tools; containment is the check."""
+    manager = _make_manager(tmp_path)
+    chat = _one_chat(manager)
+    inside = tmp_path / "personal" / "report.md"
+    inside.write_text("1", encoding="utf-8")
+    outside = tmp_path / "secret.md"
+    outside.write_text("2", encoding="utf-8")
+    (tmp_path / "personal" / "link.md").symlink_to(outside)
+    plane = _control_plane(manager)
+
+    result = plane.file_surface(_principal(chat.chat_id), str(inside))
+    assert result["data"]["path"] == "report.md" and result["data"]["pinned"]
+
+    for path in (str(outside), "../secret.md", str(tmp_path / "personal" / "link.md"), "link.md", "/etc/hosts"):
+        with pytest.raises(ControlPlaneError) as info:
+            plane.file_surface(_principal(chat.chat_id), path)
+        assert info.value.code == "path_forbidden"

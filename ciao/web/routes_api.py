@@ -9708,8 +9708,8 @@ def _housekeeping_context(request: Request) -> "operator_actions.DetectionContex
     """Build the cheap detection context from the request's app state.
 
     The package-status fetcher is the cached one the app already owns (see
-    ``make_cached_package_status`` in ``app.py``), so detection never blocks
-    on GitHub. The schedule manager, when present, exposes the missed one-time
+    ``make_cached_package_status`` in ``app.py``). An expired cache asks GitHub
+    or runs a provider CLI, so callers detect in a worker thread. The schedule manager, when present, exposes the missed one-time
     reminders. ``provider_checks_fetcher`` is the cached, offline provider-CLI
     check (``provider_versions.make_cached_checks``); absent, the provider
     update tile stays silent.
@@ -9737,7 +9737,7 @@ async def list_housekeeping(request: Request) -> JSONResponse:
     from ciao import operator_actions
 
     context = _housekeeping_context(request)
-    actions = operator_actions.detect_actions(context)
+    actions = await asyncio.to_thread(operator_actions.detect_actions, context)
     return JSONResponse({"actions": [action.as_dict() for action in actions]})
 
 
@@ -9759,7 +9759,7 @@ async def run_housekeeping_action(request: Request) -> JSONResponse:
         return JSONResponse({"error": str(exc)}, status_code=404)
     except Exception as exc:  # noqa: BLE001 — a failed run is a tile, not a crash
         logger.exception("operator action %s failed", action_id)
-        actions = operator_actions.detect_actions(context)
+        actions = await asyncio.to_thread(operator_actions.detect_actions, context)
         # The condition persisted, so the same id is still detected. Replace its
         # detail with the failure text so the client shows a failed tile rather
         # than silently re-offering the button as though nothing happened.
@@ -9781,7 +9781,7 @@ async def run_housekeeping_action(request: Request) -> JSONResponse:
                 ],
             }
         )
-    actions = operator_actions.detect_actions(context)
+    actions = await asyncio.to_thread(operator_actions.detect_actions, context)
     return JSONResponse(
         {
             "ok": True,
@@ -9810,7 +9810,7 @@ async def dismiss_housekeeping_action(request: Request) -> JSONResponse:
         result, summary = operator_actions.dismiss_action(action_id, context)
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, status_code=404)
-    actions = operator_actions.detect_actions(context)
+    actions = await asyncio.to_thread(operator_actions.detect_actions, context)
     return JSONResponse(
         {
             "ok": True,

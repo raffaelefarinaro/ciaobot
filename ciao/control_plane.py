@@ -1266,12 +1266,18 @@ class CiaoControlPlane:
 
     @staticmethod
     def _safe_relative(root: Path, relative_path: str, *, must_exist: bool = False) -> Path:
-        raw = Path(relative_path)
-        if raw.is_absolute() or "\x00" in relative_path:
-            raise ControlPlaneError("invalid_path", "Use a relative path inside the active root.")
-        target = (root / raw).resolve()
+        """``relative_path`` resolved under ``root``, or a refusal.
+
+        An absolute path is accepted when it resolves inside ``root``: agents
+        hold absolute paths from their own file tools, and containment is what
+        the check protects, not the spelling.
+        """
+        if "\x00" in relative_path:
+            raise ControlPlaneError("invalid_path", "The path contains a null character.")
+        target = (root / relative_path).resolve()
         if not target.is_relative_to(root.resolve()):
-            raise ControlPlaneError("path_forbidden", "The path resolves outside the active root.")
+            raise ControlPlaneError(
+                "path_forbidden", f"The path resolves outside the workspace folder {root}. Use a file inside it.")
         if must_exist and not target.exists():
             raise ControlPlaneError("file_not_found", f"'{relative_path}' was not found.")
         return target
@@ -1363,8 +1369,9 @@ class CiaoControlPlane:
     ) -> dict[str, Any]:
         """Usage statistics for the caller's workspace (``ciao stats``).
 
-        The same payload ``GET /api/stats`` returns, scoped to the principal's
-        workspace. Registry facts are copied here on the event loop; the file
+        The payload ``GET /api/stats`` returns, scoped to the principal's
+        workspace, with ``daily_messages`` cut to the range: the full year the
+        Usage page's heatmap draws is mostly zeros and ~4k tokens to an agent. Registry facts are copied here on the event loop; the file
         reads run in a worker thread.
         """
         from ciao import usage_stats as stats
@@ -1379,6 +1386,7 @@ class CiaoControlPlane:
         data: dict[str, Any] = await asyncio.to_thread(
             stats.compute_usage_stats, sources, range_days
         )
+        data["daily_messages"] = data["daily_messages"][-range_days:]
         return _ok(data)
 
     def memory_status(self, principal: AgentPrincipal) -> dict[str, Any]:
@@ -2614,11 +2622,11 @@ class CiaoControlPlane:
         self, principal: AgentPrincipal, workflow: str, situation: str, candidates: list[str],
         workspace_guard: Callable[[], contextlib.AbstractContextManager[None]],
     ) -> dict[str, Any]:
-        from ciao.interaction_learning import CATEGORIES, recommend, semantic_label
+        from ciao.interaction_learning import CATEGORIES, generic_label, recommend
         from ciao.web.commands import resolve_reply_items, validate_reply_items
 
-        if (not (workflow or situation) or (candidates and not situation)
-                or any(value and not semantic_label(value) for value in (workflow, situation))):
+        workflow, situation = generic_label(workflow), generic_label(situation)
+        if not (workflow or situation) or (candidates and not situation):
             raise ControlPlaneError("invalid_action", "Use 2–5 generic hyphenated categories from: "
                                     + " ".join(sorted(CATEGORIES)))
         if candidates:
@@ -2710,6 +2718,11 @@ class CiaoControlPlane:
             self.pcm.dismiss_archive_suggestion(chat)
             stream.archive_suggestion = None
             return _ok({"chat_id": principal.chat_id, "archive_suggestion_dismissed": True})
+        if self.pcm.archive_offer_ruled_out(chat):
+            raise ControlPlaneError(
+                "archive_suggestion_unavailable",
+                "Archive suggestions are off for this chat: it has images or was started by automation. Do not retry.",
+            )
         if not self.pcm.archive_candidate(chat, during_turn=True):
             raise ControlPlaneError("chat_busy", "This chat cannot receive an archive suggestion.")
         stream.archive_suggestion = (stream.execution, chat.archive_activity_generation)

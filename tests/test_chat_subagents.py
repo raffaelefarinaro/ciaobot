@@ -367,20 +367,6 @@ def test_a_landed_follow_up_discards_the_parked_announce(tmp_path: Path) -> None
     assert calls == []
 
 
-def test_the_interim_pattern_still_decides_whether_to_park() -> None:
-    """Parking is gated on the prose heuristic, which is safe to be broad:
-    a false positive only defers the announce to the watcher, which always
-    releases it. A real result is announced immediately."""
-    from ciao.web.project_chats import ProjectChatManager
-
-    assert ProjectChatManager._is_interim_subagent_text(
-        "Dispatched three agents; I'll report back once they finish."
-    )
-    assert not ProjectChatManager._is_interim_subagent_text(
-        "Done — all three agents reported; the changelog is updated."
-    )
-
-
 # ── the drain releases the park at count zero ────────────────────────────────
 
 

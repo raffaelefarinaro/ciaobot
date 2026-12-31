@@ -128,7 +128,7 @@ export function renderBody(component: Component, props: Record<string, unknown>,
             component: route, routerRoutes: options.routerRoutes,
             seed: (pinia) => {
               const action = props.action as ChatAction | undefined
-              if ((action?.kind === 'provider_settings' || action?.kind === 'mail_draft_handoff') && typeof props.chatId === 'string') {
+              if (action?.kind === 'provider_settings' && typeof props.chatId === 'string') {
                 useProjectStore(pinia).chatActions[props.chatId] = [action]
               }
             },

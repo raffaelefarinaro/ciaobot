@@ -717,5 +717,3 @@ export function createChatAnnotations(deps: ChatAnnotationsDeps) {
     consumePreparedAttachments,
   }
 }
-
-export type ChatAnnotations = ReturnType<typeof createChatAnnotations>

@@ -78,6 +78,18 @@ def semantic_label(value: str) -> bool:
                 and set(value.split("-")) <= CATEGORIES)
 
 
+def generic_label(value: str) -> str:
+    """``value`` reduced to its taxonomy words, or ``""`` when too few remain.
+
+    Models label with natural words ("fix-mobile-sidebar"). Dropping the unknown
+    ones keeps the label generic and private without costing a second call.
+    """
+    if not isinstance(value, str) or len(value) > 120:
+        return ""
+    label = "-".join([word for word in value.split("-") if word in CATEGORIES][:5])
+    return label if semantic_label(label) else ""
+
+
 def _context(value: str) -> bool:
     return value in _STAGES or (value.startswith("at:") and semantic_label(value[3:]))
 

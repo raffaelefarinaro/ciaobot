@@ -34,7 +34,6 @@ from ciao.file_kernel import queue_lock
 
 PROPOSALS_PARTS = ("Workspace", proposal_files.PROPOSALS_DIR)
 OPEN_STATUSES = ("draft", "ready")
-SKILL_EDIT = "skill-edit"
 # A real folder holds a handful. At most MAX_ITEMS open skill edits are listed,
 # and at most MAX_READS proposal files are read to find them (applied,
 # rejected and other kinds count toward the reads only).
