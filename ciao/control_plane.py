@@ -2734,7 +2734,8 @@ class CiaoControlPlane:
     ) -> dict[str, Any]:
         """Capture the attached turn synchronously under the MCP admission guard."""
         from ciao.workspaces import (
-            WorkspaceRegistryConflict, acquire_workspace_registry, ensure_registry_current, registry_owner_scope,
+            WorkspaceRegistryBusy, WorkspaceRegistryConflict, acquire_workspace_registry,
+            ensure_registry_current, registry_owner_scope,
         )
 
         target_id = self._resolve_chat_id(principal, chat_id)
@@ -2795,6 +2796,8 @@ class CiaoControlPlane:
                     ):
                         raise ControlPlaneError("chat_busy", "The chat changed or its turn did not finish successfully.")
                     yield
+            except WorkspaceRegistryBusy as exc:
+                raise ControlPlaneError("registry_busy", "Workspace registration is busy.", retryable=True) from exc
             except WorkspaceRegistryConflict as exc:
                 raise ControlPlaneError("execution_unverified", "Workspace registration is unavailable.", retryable=True) from exc
 

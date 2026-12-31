@@ -19,18 +19,30 @@ from __future__ import annotations
 
 import ctypes
 import errno
+import logging
 import os
 import re
 import stat
 import struct
 import sys
+import threading
 from collections.abc import Callable
+from concurrent.futures import Future
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TypeVar
 from uuid import UUID
 
 from ciao.os_support.files import acl_blob_names_other_principals, descriptor_posix_acl_blob
 from ciao.os_support.private import is_private_descriptor_strict
+
+logger = logging.getLogger(__name__)
+_T = TypeVar("_T")
+
+# Callers hold engine-wide locks while they open a linked folder.
+FOLDER_OPEN_TIMEOUT_S = 5.0
+_stalled: set[str] = set()
+_stalled_lock = threading.Lock()
 
 _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 _DIRECTORY = getattr(os, "O_DIRECTORY", 0)
@@ -65,6 +77,58 @@ class FolderChanged(OSError):
 
 class UnsupportedFilesystem(OSError):
     """The volume cannot carry the operation tag that proves this write."""
+
+
+class FolderUnresponsive(OSError):
+    """The folder did not open in time, so it is unavailable for now."""
+
+
+def bounded(key: str, call: Callable[[], _T], timeout: float, *, discard: Callable[[_T], None] | None = None) -> _T:
+    """Run one blocking folder access on its own thread, for at most ``timeout`` seconds.
+
+    An open can wait for as long as macOS shows a privacy prompt, or a cloud or
+    network volume stops answering, and it cannot be cancelled. After a timeout
+    every access with the same ``key`` fails at once until the blocked call
+    returns, so a dead folder costs one wait and one thread. ``discard``
+    releases a result that arrives too late.
+    """
+    with _stalled_lock:
+        if key in _stalled:
+            raise FolderUnresponsive(errno.ETIMEDOUT, "the folder is not responding")
+    future: Future[_T] = Future()
+    abandoned = False
+
+    def run() -> None:
+        try:
+            result = call()
+        except BaseException as exc:  # noqa: BLE001 - re-raised by the caller's result()
+            with _stalled_lock:
+                _stalled.discard(key)
+                future.set_exception(exc)
+            return
+        with _stalled_lock:
+            _stalled.discard(key)
+            late = abandoned
+            if not late:
+                future.set_result(result)
+        if late and discard is not None:
+            discard(result)
+
+    threading.Thread(target=run, name="folder-access", daemon=True).start()
+    try:
+        return future.result(timeout)
+    except TimeoutError:
+        with _stalled_lock:
+            if not future.done():
+                abandoned = True
+                _stalled.add(key)
+        if not abandoned:
+            return future.result()
+        logger.warning(
+            "A linked folder did not open within %g s and is unavailable for now. "
+            "On macOS, check for an unanswered permission prompt.", timeout,
+        )
+        raise FolderUnresponsive(errno.ETIMEDOUT, "the folder is not responding") from None
 
 
 def _directory_flags() -> int:
@@ -139,6 +203,14 @@ def open_chain(root_path: str, parts: tuple[str, ...]) -> tuple[int, list[Direct
     except BaseException:
         os.close(parent)
         raise
+
+
+def open_linked_chain(parts: tuple[str, ...]) -> tuple[int, list[DirectoryIdentity]]:
+    """``open_chain`` from "/" for a folder outside the install, within a time limit."""
+    return bounded(
+        os.path.join("/", *parts[:-1]), lambda: open_chain("/", parts), FOLDER_OPEN_TIMEOUT_S,
+        discard=lambda opened: os.close(opened[0]),
+    )
 
 
 def revalidate_chain(

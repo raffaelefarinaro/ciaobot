@@ -114,6 +114,7 @@ def safe_mcp_error(code: str, retryable: bool = False) -> dict[str, Any]:
         "task_delete_requires_user": "Deletion requires a direct request naming one exact title, task ID or internal task link. Omit permanent for review.",
         "task_title_not_unique": "Cannot verify one exact task title. Ask the user to identify the task by its internal link.",
         "execution_unverified": "This managed MCP operation requires a current chat execution.",
+        "registry_busy": "Another Ciaobot operation is using the workspace registration. Retry in a few seconds. If it stays busy, tell the user; do not retry in a loop.",
         "agent_hop_limit": (
             f"Agents already started this turn {MAX_AGENT_HOPS} times in a row; "
             "report back to the user instead of starting another turn."
@@ -2251,7 +2252,8 @@ class CiaoMcpService:
     ) -> Iterator[None]:
         """Admit a scoped operation under the live attachment's workspace registration."""
         from ciao.workspaces import (
-            WorkspaceRegistryConflict, acquire_workspace_registry, ensure_registry_current, registry_owner_scope,
+            WorkspaceRegistryBusy, WorkspaceRegistryConflict, acquire_workspace_registry,
+            ensure_registry_current, registry_owner_scope,
         )
 
         assert self.control_plane is not None
@@ -2284,6 +2286,8 @@ class CiaoMcpService:
                             or stream.execution is None or stream.execution.turn != turn):
                         raise ControlPlaneError("execution_unverified", "Managed MCP turn is no longer current.")
                 yield
+        except WorkspaceRegistryBusy as exc:
+            raise ControlPlaneError("registry_busy", "Workspace registration is busy.", retryable=True) from exc
         except WorkspaceRegistryConflict as exc:
             raise ControlPlaneError("execution_unverified", "Workspace registration is unavailable.", retryable=True) from exc
 
@@ -2292,7 +2296,8 @@ class CiaoMcpService:
     ) -> Callable[[Callable[[Callable[[], None] | None], dict[str, Any]]], dict[str, Any]]:
         """Capture admission state; the worker never reads the live chat stream."""
         from ciao.workspaces import (
-            WorkspaceRegistryConflict, acquire_workspace_registry, ensure_registry_current, registry_owner_scope,
+            WorkspaceRegistryBusy, WorkspaceRegistryConflict, acquire_workspace_registry,
+            ensure_registry_current, registry_owner_scope,
         )
 
         access = get_access_token()
@@ -2322,6 +2327,8 @@ class CiaoMcpService:
                             )
 
                     return effect(check_before_write)
+            except WorkspaceRegistryBusy as exc:
+                raise ControlPlaneError("registry_busy", "Workspace registration is busy.", retryable=True) from exc
             except WorkspaceRegistryConflict as exc:
                 raise ControlPlaneError(
                     "execution_unverified", "Workspace registration is unavailable.", retryable=True,

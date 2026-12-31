@@ -418,6 +418,6 @@ def test_blocked_shared_brain_folder_does_not_hold_the_turn(
 
     monkeypatch.setattr(graph, "CHAT_FOLDER_TIMEOUT_S", 10)
     deadline = time.monotonic() + 10
-    while graph._stalled_folders and time.monotonic() < deadline:
+    while graph.folder_io._stalled and time.monotonic() < deadline:
         time.sleep(0.01)
     assert f"name=acme-notes path={brain}" in manager._build_prompt_prefix(chat)
