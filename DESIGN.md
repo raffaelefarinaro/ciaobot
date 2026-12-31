@@ -376,6 +376,8 @@ Reuse production spacing and radius roles. Squared tags label attributes; pills 
 
 ## Components
 
+- A sent chat mention uses one underlined title link. Put the sidebar’s activity and unread marks inside that link, with the chat header’s archive box alone for archived targets. Idle, read chats need no mark. Include the state in the accessible name and tooltip. Honor reduced motion. Keep task, file, project, agent, command and skill references inline with their type icon, a quiet accent tint and a visible focus outline. The task lane is text. Inspecting a command, agent or skill never starts it.
+
 - On direct sends from Home and chat, lift the text and image/file chips from the composer into the new user bubble over 230 ms. Fade the bubble in as they land. Home's first optimistic bubble takes the place of the panel rise, even while connecting. For standalone dictation Send, reveal the merged final text in place for 170 ms and hold for 240 ms before lifting. Editing during this pause keeps a draft. Reduced motion skips the pause and travel. A queued message lifts from its own visible row only when the turn starts. Leave the current draft, focus and scroll position alone. Skip travel for ambiguous sources, deferred in-chat sends, conversational voice, comment blocks, clipping and incompatible wrapping.
 - Open an attached image from its chip and return to the visible chip on close (310 ms). Keep the viewer modal throughout. An early close reverses the entrance.
 - At the end of a live reply, fold the visible Working preview into Activity over 260 ms. Show the answer immediately. Preserve an expanded trace and never replay the handoff on a history refresh.

@@ -629,11 +629,11 @@ describe('composer focus on opening a chat', () => {
   test.each(['pointerdown', 'keydown', 'focusin'])('startup focus yields to %s while assets load', async (event) => {
     let release!: () => void
     const assets = new Promise<void>(resolve => { release = resolve })
-    apiGet.mockImplementation(path => path === '/api/agent-assets'
+    apiGet.mockImplementation(path => path === '/api/agent-assets?workspace=personal'
       ? assets.then(() => ({ subagents: [] }))
       : Promise.reject(new Error('no server')))
     const { wrapper } = await mountLayout()
-    expect(apiGet).toHaveBeenCalledWith('/api/agent-assets')
+    expect(apiGet).toHaveBeenCalledWith('/api/agent-assets?workspace=personal')
     const other = document.createElement('button')
     document.body.append(other)
     if (event === 'focusin') other.focus()
@@ -655,7 +655,7 @@ describe('composer focus on opening a chat', () => {
   test('temporary landing landmark focus does not cancel the pending composer focus', async () => {
     let release!: () => void
     const assets = new Promise<void>(resolve => { release = resolve })
-    apiGet.mockImplementation(path => path === '/api/agent-assets'
+    apiGet.mockImplementation(path => path === '/api/agent-assets?workspace=personal'
       ? assets.then(() => ({ subagents: [] }))
       : Promise.reject(new Error('no server')))
     const { wrapper } = await mountLayout()
@@ -672,7 +672,7 @@ describe('composer focus on opening a chat', () => {
   test('a later user focus still cancels pending focus after the landing landmark', async () => {
     let release!: () => void
     const assets = new Promise<void>(resolve => { release = resolve })
-    apiGet.mockImplementation(path => path === '/api/agent-assets'
+    apiGet.mockImplementation(path => path === '/api/agent-assets?workspace=personal'
       ? assets.then(() => ({ subagents: [] }))
       : Promise.reject(new Error('no server')))
     const { wrapper } = await mountLayout()
@@ -684,6 +684,19 @@ describe('composer focus on opening a chat', () => {
     await flushPromises()
     await nextTick()
     expect(document.activeElement).toBe(other)
+    wrapper.unmount()
+  })
+
+  test('the mention picker offers only chats and projects from this workspace', async () => {
+    const { wrapper } = await mountLayout()
+    const store = useProjectStore()
+    store.projects.push({ ...store.projects[0]!, project_id: 'other', name: 'Private project', workspace: 'work' })
+    store.chats.push({ ...store.chats[0]!, chat_id: 'chat-aaaa1111', title: 'Private thread', project_id: 'other' })
+    await wrapper.get('textarea.chat-input').setValue('@')
+    await flushPromises()
+    const picker = wrapper.get('.mention-picker')
+    expect(picker.text()).toContain('General')
+    expect(picker.text()).not.toContain('Private')
     wrapper.unmount()
   })
 
