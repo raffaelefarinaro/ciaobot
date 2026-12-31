@@ -7,7 +7,7 @@
  * person can get wrong: the pane never asks for a password, it obtains the
  * grant itself and lists the shells, opening one gives the session a screen
  * and a connection, closing the pane detaches without stopping the shell,
- * closing a session tab stops only that session,
+ * confirming End stops only the selected session,
  * and a takeover refusal is offered as something to do rather than a dead
  * end.
  *
@@ -353,7 +353,8 @@ describe('TerminalPane', () => {
     const store = useTerminalStore()
     await store.openWorkspaceForSettings('personal')
     const wrapper = await mountPane()
-    expect(wrapper.text()).toContain('No shell is open for this workspace yet.')
+    expect(wrapper.get('.tp-new').attributes('disabled')).toBeDefined()
+    expect(wrapper.find('.tp-keys').exists()).toBe(false)
     expect(wrapper.get('[role="alert"]').text()).toContain('End a session in this workspace')
     const tabs = wrapper.findAll('[role="tab"]')
     expect(tabs.map(tab => tab.attributes('tabindex'))).toEqual(['0', '-1', '-1', '-1'])
@@ -467,6 +468,7 @@ describe('TerminalPane', () => {
     const wrapper = await mountPane()
     await store.open({ workspace: 'personal' })
     await flushPromises()
+    expect(wrapper.text()).toContain('No shell is open for this workspace yet.')
     const button = wrapper.get('.tp-new')
     ;(button.element as HTMLElement).focus()
     await button.trigger('click')
@@ -508,12 +510,24 @@ describe('TerminalPane', () => {
     const tabs = wrapper.findAll('[role="tab"]')
     ;(tabs[0].element as HTMLElement).focus()
     expect(store.activeSession).toBeNull()
-    await wrapper.findAll('.tp-session-end')[0].trigger('click')
+    expect(wrapper.find('.tp-session-end').exists()).toBe(false)
+    // A store failure can coexist with capacity, but the UI requires selection first.
+    await store.endSession('s0')
     expect(wrapper.findAll('[role="alert"]')).toHaveLength(2)
     await tabs[0].trigger('keydown', { key: 'ArrowRight' })
+    await flushPromises()
     expect(store.activeSession?.session_id).toBe('s1')
     expect(store.capacityError).toBe('')
-    expect(sockets).toHaveLength(0)
+    expect(wrapper.get('.tp-session-end').text()).toBe('Remove')
+    await wrapper.get('.tp-session-end').trigger('click')
+    expect(wrapper.get('.tp-confirm-end').text()).toBe('Remove session')
+    await wrapper.get('.tp-confirm-end').trigger('click')
+    await flushPromises()
+    expect(apiDel).toHaveBeenLastCalledWith('/api/terminal/sessions/s1')
+    expect(wrapper.get('[role="alert"]').text()).toContain('could not be ended')
+    expect(store.activeSession?.session_id).toBe('s1')
+    // Selecting the exited session opens its read-only replay.
+    expect(sockets).toHaveLength(1)
     wrapper.unmount()
   })
 
@@ -617,7 +631,9 @@ describe('TerminalPane', () => {
     const tabs = wrapper.findAll('[role="tab"]')
     expect(tabs).toHaveLength(2)
     expect(tabs[0].text()).toContain('work')
-    expect(tabs[1].text()).toContain('ended')
+    expect(tabs[0].attributes('title')).toContain('/tmp/work')
+    expect(tabs[1].attributes('title')).toContain('/tmp/other')
+    expect(tabs[1].text()).toMatch(/ended/i)
     expect(wrapper.get('[role="tablist"]').attributes('aria-label')).toBe('Terminal sessions')
     expect(wrapper.find('button[aria-label="New terminal session"]').exists()).toBe(true)
     wrapper.unmount()
@@ -627,6 +643,35 @@ describe('TerminalPane', () => {
     { location: 'repo', folder: '/src/ciaobot' },
     { location: 'workspace', folder: '/ciao/personal' },
   ]
+
+  it('replaces a missing shell with one recovery choice and no stale terminal chrome', async () => {
+    serve([sessionInfo('s1')], {}, BOTH_FOLDERS)
+    const wrapper = await mountPane()
+    await useTerminalStore().open({ chatId: 'c1' })
+    await flushPromises()
+    serve([], {}, BOTH_FOLDERS)
+    sockets[0].close(4404)
+    await flushPromises()
+    expect(wrapper.get('.tp-chooser h3').text()).toBe('Previous session unavailable')
+    expect(wrapper.findAll('.tp-chooser-option')).toHaveLength(2)
+    expect(wrapper.find('.tp-sessions, .tp-error, .tp-phase, .tp-hint, .tp-keys').exists()).toBe(false)
+    expect(apiPost).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('never offers a default launch while the folder list is pending', async () => {
+    let resolve!: (value: unknown) => void
+    apiGet.mockResolvedValueOnce(statusPayload()).mockReturnValueOnce(new Promise(done => { resolve = done }))
+    const wrapper = await mountPane()
+    const opening = useTerminalStore().open({ chatId: 'c1' })
+    await flushPromises()
+    expect(wrapper.find('.tp-loading').exists()).toBe(true)
+    expect(wrapper.find('.tp-new').exists()).toBe(false)
+    resolve({ sessions: [], locations: BOTH_FOLDERS })
+    await opening
+    expect(wrapper.findAll('.tp-chooser-option')).toHaveLength(2)
+    wrapper.unmount()
+  })
 
   it('asks whether to open the shell in the workspace or the repository', async () => {
     serve([], {}, BOTH_FOLDERS)
@@ -659,12 +704,13 @@ describe('TerminalPane', () => {
     await flushPromises()
     expect(wrapper.find('.tp-chooser').exists()).toBe(false)
 
-    await wrapper.get('button[aria-label="New terminal session"]').trigger('click')
+    await wrapper.get('.tp-new').trigger('click')
 
     expect(apiPost).not.toHaveBeenCalledWith('/api/terminal/sessions', expect.anything())
     expect(wrapper.findAll('.tp-chooser-option')).toHaveLength(2)
     await wrapper.get('.tp-chooser-cancel').trigger('click')
     expect(wrapper.find('.tp-chooser').exists()).toBe(false)
+    expect(store.activeSession?.session_id).toBe('s1')
     wrapper.unmount()
   })
 
@@ -704,47 +750,45 @@ describe('TerminalPane', () => {
     wrapper.unmount()
   })
 
-  it('offers on-screen keys once a screen is open, and each sends the bytes a hardware key would', async () => {
-    serve([sessionInfo('s1')])
-    const store = useTerminalStore()
-    const wrapper = await mountPane()
-    await store.open({ chatId: 'c1' })
-    await flushPromises()
-    sockets[0].receive({
-      type: 'ready', session_id: 's1', folder: '/tmp/work', cols: 80, rows: 24,
-      seq: 0, replay_start: 0, truncated: false,
-    })
-    await flushPromises()
-    expect(store.phase).toBe('live')
-
+  it('sends hardware key bytes from both pages and switches pages without sending input', async () => {
+    const wrapper = await livePane()
     const row = wrapper.get('[role="toolbar"][aria-label="Terminal keys"]')
-    const expected: Array<[string, string]> = [
-      ['Escape', '\x1b'],
+    const primary: Array<[string, string]> = [
       ['Tab', '\t'],
       ['Control C', '\x03'],
-      ['Control D', '\x04'],
       ['Up arrow', '\x1b[A'],
       ['Down arrow', '\x1b[B'],
-      ['Left arrow', '\x1b[D'],
-      ['Right arrow', '\x1b[C'],
       ['Enter', '\r'],
     ]
-    const [paste, ...keys] = row.findAll('button')
-    expect(paste.text()).toBe('Paste')
-    expect(keys.map((k) => k.attributes('aria-label'))).toEqual(expected.map(([name]) => name))
-    for (const [name, bytes] of expected) {
-      const key = keys.find((k) => k.attributes('aria-label') === name)!
-      expect(key.attributes('disabled')).toBeUndefined()
-      await key.trigger('click')
-      const inputs = sockets[0].ofType('input')
-      expect(inputs.at(-1)?.data, name).toBe(btoa(bytes))
+    const secondary: Array<[string, string]> = [
+      ['Escape', '\x1b'],
+      ['Left arrow', '\x1b[D'],
+      ['Right arrow', '\x1b[C'],
+      ['Control D', '\x04'],
+      ['Enter', '\r'],
+    ]
+    async function pressKeys(page: Array<[string, string]>) {
+      for (const [name, bytes] of page) {
+        const key = row.get(`button[aria-label="${name}"]`)
+        expect(key.attributes('disabled')).toBeUndefined()
+        await key.trigger('click')
+        expect(sockets[0].ofType('input').at(-1)?.data, name).toBe(btoa(bytes))
+      }
     }
-    // The same path a keystroke takes: nine keys, nine input frames.
-    expect(sockets[0].ofType('input')).toHaveLength(expected.length)
+    const labels = () => row.findAll('button').map(key => key.attributes('aria-label'))
+    expect(labels()).toEqual(['Paste', 'Tab', 'Control C', 'Up arrow', 'Down arrow', 'More keys', 'Enter'])
+    await pressKeys(primary)
+    await row.get('[aria-label="More keys"]').trigger('click')
+    expect(labels()).toEqual(['Back', 'Escape', 'Left arrow', 'Right arrow', 'Control D', 'Enter'])
+    expect(document.activeElement).toBe(row.get('[aria-label="Back"]').element)
+    await pressKeys(secondary)
+    await row.get('[aria-label="Back"]').trigger('click')
+    expect(row.find('[aria-label="Tab"]').exists()).toBe(true)
+    expect(sockets[0].ofType('input')).toHaveLength(primary.length + secondary.length)
     wrapper.unmount()
   })
 
-  it('renders no key row without a screen, and disables the keys until the session is live', async () => {
+  it('hides the key row until the session is live and again on takeover', async () => {
     serve([])
     const store = useTerminalStore()
     const wrapper = await mountPane()
@@ -752,25 +796,25 @@ describe('TerminalPane', () => {
     await flushPromises()
     expect(wrapper.find('.tp-keys').exists()).toBe(false)
 
-    // A session with a screen but no live connection yet: the row is there
-    // for the layout, and the keys wait.
     await store.createSession()
     await flushPromises()
-    expect(wrapper.find('.tp-keys').exists()).toBe(true)
     expect(store.phase).not.toBe('live')
-    const key = wrapper.get('.tp-key')
-    expect(key.attributes('disabled')).toBeDefined()
-    await key.trigger('click')
-    expect(sockets.at(-1)?.ofType('input') ?? []).toHaveLength(0)
+    expect(wrapper.find('.tp-keys').exists()).toBe(false)
+    sockets[0].receive({
+      type: 'ready', session_id: 's-new', folder: '/tmp/work', cols: 80, rows: 24,
+      seq: 0, replay_start: 0, truncated: false,
+    })
+    await flushPromises()
+    expect(wrapper.find('.tp-keys').exists()).toBe(true)
+    sockets[0].close(4409)
+    await flushPromises()
+    expect(wrapper.find('.tp-keys').exists()).toBe(false)
+    expect(sockets[0].ofType('input')).toHaveLength(0)
     wrapper.unmount()
   })
 
   it('does not take the focus from the shell when a key is tapped', async () => {
-    serve([sessionInfo('s1')])
-    const store = useTerminalStore()
-    const wrapper = await mountPane()
-    await store.open({ chatId: 'c1' })
-    await flushPromises()
+    const wrapper = await livePane()
 
     const key = wrapper.get('.tp-key').element
     const down = new Event('pointerdown', { bubbles: true, cancelable: true })
@@ -857,6 +901,7 @@ describe('TerminalPane', () => {
     screen.FakeScreen.instances.at(-1)!.applicationCursorKeys = true
     await wrapper.get('[aria-label="Up arrow"]').trigger('click')
     expect(sockets[0].ofType('input').at(-1)?.data).toBe(btoa('\x1bOA'))
+    await wrapper.get('[aria-label="More keys"]').trigger('click')
     await wrapper.get('[aria-label="Left arrow"]').trigger('click')
     expect(sockets[0].ofType('input').at(-1)?.data).toBe(btoa('\x1bOD'))
     await wrapper.get('[aria-label="Escape"]').trigger('click')
@@ -879,34 +924,99 @@ describe('TerminalPane', () => {
     return wrapper
   }
 
-  it('pastes the clipboard from the key row', async () => {
+  it('prefills the clipboard for review and sends only the edited text on Insert', async () => {
     vi.stubGlobal('navigator', { platform: navigator.platform, userAgent: navigator.userAgent, clipboard: { readText: async () => 'https://a.test/?code=1' } })
     const wrapper = await livePane()
-    await wrapper.findAll('.tp-key').find(key => key.text() === 'Paste')!.trigger('click')
+    await wrapper.get('.tp-key[aria-label="Paste"]').trigger('click')
     await flushPromises()
-    expect(screen.FakeScreen.instances.at(-1)!.pasted).toEqual(['https://a.test/?code=1'])
+    const field = wrapper.get<HTMLTextAreaElement>('textarea.tp-paste-field')
+    expect(field.element.value).toBe('https://a.test/?code=1')
+    await field.setValue('https://a.test/?code=2')
+    expect(screen.FakeScreen.instances.at(-1)!.pasted).toEqual([])
+    expect(sockets[0].ofType('input')).toHaveLength(0)
+    await wrapper.get('.tp-insert').trigger('click')
+    expect(screen.FakeScreen.instances.at(-1)!.pasted).toEqual(['https://a.test/?code=2'])
     expect(wrapper.find('.tp-paste').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('keeps a manual edit when clipboard permission resolves late', async () => {
+    let release!: (text: string) => void
+    const clipboard = { readText: () => new Promise<string>(resolve => { release = resolve }) }
+    vi.stubGlobal('navigator', { platform: navigator.platform, userAgent: navigator.userAgent, clipboard })
+    const wrapper = await livePane()
+    await wrapper.get('.tp-key[aria-label="Paste"]').trigger('click')
+    const field = wrapper.get<HTMLTextAreaElement>('textarea.tp-paste-field')
+    await field.setValue('edited')
+    release('stale clipboard')
+    await flushPromises()
+    expect(field.element.value).toBe('edited')
+    expect(screen.FakeScreen.instances.at(-1)!.pasted).toEqual([])
+    await wrapper.get('.tp-insert').trigger('click')
+    expect(screen.FakeScreen.instances.at(-1)!.pasted).toEqual(['edited'])
+    wrapper.unmount()
+  })
+
+  it('reviews native paste before xterm and keeps rejected input editable', async () => {
+    const wrapper = await livePane()
+    const view = screen.FakeScreen.instances.at(-1)!
+    const direct = vi.fn()
+    const input = document.createElement('textarea')
+    view.element.append(input)
+    input.addEventListener('paste', direct)
+    const paste = Object.assign(new Event('paste', { bubbles: true, cancelable: true }), {
+      clipboardData: { getData: () => 'pwd\nls' },
+    })
+    input.dispatchEvent(paste)
+    await flushPromises()
+    expect(paste.defaultPrevented).toBe(true)
+    expect(direct).not.toHaveBeenCalled()
+    expect(wrapper.get<HTMLTextAreaElement>('.tp-paste-field').element.value).toBe('pwd\nls')
+    view.paste = text => view.type(text)
+    const send = vi.spyOn(useTerminalStore(), 'sendInput').mockReturnValueOnce(false)
+    await wrapper.get('.tp-insert').trigger('click')
+    expect(send).toHaveBeenCalledOnce()
+    expect(wrapper.get<HTMLTextAreaElement>('.tp-paste-field').element.value).toBe('pwd\nls')
+    await wrapper.get('.tp-insert').trigger('click')
+    expect(wrapper.find('.tp-paste-field').exists()).toBe(false)
     wrapper.unmount()
   })
 
   it('takes the paste in a field when the clipboard cannot be read', async () => {
     vi.stubGlobal('navigator', { platform: navigator.platform, userAgent: navigator.userAgent, clipboard: undefined })
     const wrapper = await livePane()
-    await wrapper.findAll('.tp-key').find(key => key.text() === 'Paste')!.trigger('click')
+    await wrapper.get('.tp-key[aria-label="Paste"]').trigger('click')
     await flushPromises()
-    await wrapper.get('.tp-paste-field').trigger('paste', { clipboardData: { getData: () => 'pasted by hand' } })
+    await wrapper.get('textarea.tp-paste-field').setValue('pasted by hand')
+    expect(screen.FakeScreen.instances.at(-1)!.pasted).toEqual([])
+    expect(sockets[0].ofType('input')).toHaveLength(0)
+    await wrapper.get('.tp-insert').trigger('click')
     expect(screen.FakeScreen.instances.at(-1)!.pasted).toEqual(['pasted by hand'])
     expect(wrapper.find('.tp-paste').exists()).toBe(false)
     wrapper.unmount()
   })
 
-  it('shows the key row only under a coarse pointer, with 44px keys', () => {
+  it('warns before a multiline paste and discards it on Cancel', async () => {
+    vi.stubGlobal('navigator', { platform: navigator.platform, userAgent: navigator.userAgent, clipboard: undefined })
+    const wrapper = await livePane()
+    await wrapper.get('.tp-key[aria-label="Paste"]').trigger('click')
+    await wrapper.get('.tp-paste-field').setValue('pwd\nls')
+    expect(wrapper.get('.tp-paste [role="alert"]').text()).toContain('Multiple lines may run immediately')
+    await wrapper.get('.tp-paste-cancel').trigger('click')
+    expect(wrapper.find('.tp-paste').exists()).toBe(false)
+    expect(screen.FakeScreen.instances.at(-1)!.pasted).toEqual([])
+    expect(sockets[0].ofType('input')).toHaveLength(0)
+    wrapper.unmount()
+  })
+
+  it('shows 44px keys for coarse pointers and narrow panes', () => {
     // jsdom has no layout engine, so the rules are asserted from the sheet
-    // the pane ships: hidden by default, shown for a coarse pointer, and each
+    // the pane ships: hidden by default, shown for touch or narrow panes, and each
     // key at the shared touch size.
     const row = readFileSync(join(__dirname, '..', 'TerminalKeyRow.vue'), 'utf8')
     expect(row).toMatch(/\.tp-keys \{[^}]*display:\s*none/)
     expect(row).toMatch(/@media \(pointer: coarse\) \{\s*\.tp-keys \{ display: flex; \}/)
+    expect(row).toMatch(/@container \(max-width: 540px\) \{\s*\.tp-keys \{ display: flex; \}/)
     expect(row).toMatch(/\.tp-key \{[^}]*min-width:\s*var\(--touch\)[^}]*min-height:\s*var\(--touch\)/)
 
     // The pane shows its touch sentence only under the same coarse pointer.
@@ -916,16 +1026,9 @@ describe('TerminalPane', () => {
   })
 
   it('tells a touch user where the shell\'s keys are', async () => {
-    serve([sessionInfo('s1')])
-    const store = useTerminalStore()
-    const wrapper = await mountPane()
-    await store.open({ chatId: 'c1' })
-    await flushPromises()
-    sockets[0].receive({
-      type: 'ready', session_id: 's1', folder: '/tmp/work', cols: 80, rows: 24,
-      seq: 0, replay_start: 0, truncated: false,
-    })
-    await flushPromises()
+    const wrapper = await livePane()
+    expect(wrapper.find('.tp-hint').exists()).toBe(false)
+    await wrapper.get('.tp-help').trigger('click')
 
     expect(wrapper.get('.tp-hint .tp-hint-touch').text())
       .toBe('On a touch screen, the keys under the terminal send them.')
@@ -969,7 +1072,7 @@ describe('TerminalPane', () => {
     wrapper.unmount()
   })
 
-  it('ends a session from its tab close control', async () => {
+  it('keeps the session on Cancel and ends it only after confirmation', async () => {
     serve([sessionInfo('s1')])
     const store = useTerminalStore()
     const wrapper = await mountPane()
@@ -977,15 +1080,24 @@ describe('TerminalPane', () => {
     await flushPromises()
 
     await wrapper.get('.tp-session-end').trigger('click')
+    expect(wrapper.find('.tp-confirm-end').exists()).toBe(true)
+    await wrapper.get('.tp-cancel').trigger('click')
+    expect(wrapper.find('.tp-confirm-end').exists()).toBe(false)
+    expect(apiDel).not.toHaveBeenCalled()
+    expect(store.activeSession?.session_id).toBe('s1')
+    expect(sockets[0].closed).toBe(false)
+    await wrapper.get('.tp-session-end').trigger('click')
+    await wrapper.get('.tp-confirm-end').trigger('click')
     await flushPromises()
 
+    expect(apiDel).toHaveBeenCalledTimes(1)
     expect(apiDel).toHaveBeenCalledWith('/api/terminal/sessions/s1')
     expect(store.sessions).toHaveLength(0)
     expect(store.activeSession).toBeNull()
     wrapper.unmount()
   })
 
-  it('switches tabs and ends only the session whose tab was closed', async () => {
+  it('offers one End control and targets only the newly selected session', async () => {
     serve([sessionInfo('s1'), sessionInfo('s2', { folder: '/tmp/other' })])
     const store = useTerminalStore()
     const wrapper = await mountPane()
@@ -993,14 +1105,18 @@ describe('TerminalPane', () => {
     await flushPromises()
 
     const tabs = wrapper.findAll('[role="tab"]')
+    expect(wrapper.findAll('.tp-session-end')).toHaveLength(1)
     await tabs[1].trigger('click')
     expect(store.activeSession?.session_id).toBe('s2')
-    await wrapper.get('button[aria-label="End terminal session /tmp/work"]').trigger('click')
+    expect(wrapper.findAll('.tp-session-end')).toHaveLength(1)
+    await wrapper.get('.tp-session-end').trigger('click')
+    expect(apiDel).not.toHaveBeenCalled()
+    await wrapper.get('.tp-confirm-end').trigger('click')
     await flushPromises()
 
-    expect(apiDel).toHaveBeenCalledWith('/api/terminal/sessions/s1')
-    expect(store.sessions.map((session) => session.session_id)).toEqual(['s2'])
-    expect(store.activeSession?.session_id).toBe('s2')
+    expect(apiDel).toHaveBeenCalledTimes(1)
+    expect(apiDel).toHaveBeenCalledWith('/api/terminal/sessions/s2')
+    expect(store.sessions.map((session) => session.session_id)).toEqual(['s1'])
     wrapper.unmount()
   })
 
@@ -1013,6 +1129,7 @@ describe('TerminalPane', () => {
 
     const tabs = wrapper.findAll('[role="tab"]')
     await tabs[0].trigger('keydown', { key: 'ArrowRight' })
+    await flushPromises()
 
     expect(store.activeSession?.session_id).toBe('s2')
     expect(document.activeElement).toBe(tabs[1].element)
@@ -1032,7 +1149,7 @@ describe('TerminalPane', () => {
     expect(store.phase).toBe('takeover')
     const panel = wrapper.get('.tp-takeover')
     expect(wrapper.find('.tp-takeover').exists()).toBe(true)
-    expect(panel.text()).toContain('Another connection took over')
+    expect(panel.text()).toContain('Another device controls this session.')
 
     await wrapper.get('.tp-takeover-button').trigger('click')
     await flushPromises()
@@ -1154,19 +1271,16 @@ describe('TerminalPane', () => {
     wrapper.unmount()
   })
 
-  it('says what the terminal is: a shell on the engine, not a sandbox', async () => {
-    serve([sessionInfo('s1')])
-    const store = useTerminalStore()
-    const wrapper = await mountPane()
-    await store.open({ chatId: 'c1' })
-    await flushPromises()
-
-    expect(wrapper.get('.tp-warning').text()).toContain('not a sandbox')
-    // The status line names the engine, the folder and the platform.
+  it('keeps host and platform visible and puts the full folder and warning in help', async () => {
+    const wrapper = await livePane()
+    expect(wrapper.find('.tp-warning').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('/tmp/work')
     const status = wrapper.get('.tp-status').text()
     expect(status).toContain('engine.local')
-    expect(status).toContain('/tmp/work')
     expect(status).toContain('macos')
+    await wrapper.get('.tp-help').trigger('click')
+    expect(wrapper.get('.tp-warning').text()).toContain('not a sandbox')
+    expect(wrapper.text()).toContain('/tmp/work')
     wrapper.unmount()
   })
 
@@ -1177,7 +1291,7 @@ describe('TerminalPane', () => {
     const source = readFileSync(join(__dirname, '..', 'TerminalPane.vue'), 'utf8')
     expect(source).toMatch(/@media \(pointer: coarse\)/)
     expect(source).toMatch(/min-height:\s*var\(--touch\)/)
-    expect(source).toMatch(/\.tp-tab-wrap \{[^}]*min-height:\s*var\(--touch\)/)
+    expect(source).toMatch(/\.tp-tab\s*[^{}]*\{[^}]*min-height:\s*var\(--touch\)/)
   })
 
   it('draws no frame of its own in the tile: the tile is the window', () => {
