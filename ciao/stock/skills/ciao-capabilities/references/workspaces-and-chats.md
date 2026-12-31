@@ -2,7 +2,7 @@
 
 ## Chats, projects, and workspaces
 
-- **Mobile composer:** tapping Send or Queue leaves the toolbar unselected. If you use a keyboard and the focused queue row disappears, focus returns to a toolbar button without opening the on-screen keyboard.
+- **Mobile composer:** Send and Queue dismiss the on-screen keyboard once the app accepts the message. If the connection is down, the draft stays focused. If you use a keyboard and the focused queue row disappears, focus returns to a toolbar button without opening the on-screen keyboard.
 
 - Hierarchy: **workspace → project → chat**. A workspace is a life area (personal, work, a client); each workspace holds projects; each project holds chats plus durable context (files, notes, decisions) that Ciaobot injects into every chat inside it — the agent doesn't rediscover what you're working on each time.
 - **Workspaces can have their own vault root, default provider, model overrides and tool deny-list; MCP servers come from each workspace's own `.mcp.json`.** Engine-wide provider defaults are in Settings → Providers; a workspace can override them in Settings → Chats & models. Claude context trimming for the active workspace is in Settings → Providers. In-chat, `context {action:'workspaces'}` lists configured workspaces and `context {action:'get'}` reports the active one.
