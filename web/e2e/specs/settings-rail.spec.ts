@@ -50,7 +50,7 @@ test('remote Mac keeps global and shared bindings separate and opens the local p
   await local.getByText('⌥⌘J').click()
   await expect(local.getByText('⌥⌘J')).toHaveAttribute('aria-pressed', 'true')
   await page.screenshot({ path: info.outputPath('remote-mac-shortcuts.png') })
-  const search = page.getByRole('searchbox')
+  const search = page.getByRole('searchbox', { name: 'Search settings' })
   await search.fill('new chat')
   await expect(page.locator('.settings-nav-item')).toHaveCount(2)
   await page.getByRole('link', { name: /^New chat\s*Preferences/ }).click()
@@ -78,7 +78,7 @@ test('search opens the correct workspace asset without starting an edit', async 
     skills: [{ name: 'monthly-summary', label: 'custom', content: 'Read the previous month.' }],
   } }))
   await boot(page, '/settings', '.settings-main')
-  const search = page.getByRole('searchbox')
+  const search = page.getByRole('searchbox', { name: 'Search settings' })
   await search.fill('monthly-summary')
   await page.getByRole('link', { name: /monthly-summary.*Skills/ }).click()
   await expect(page.locator('.skill-row.expanded')).toBeFocused()
@@ -90,7 +90,7 @@ test('search expands Developer for a checkout action without executing it', asyn
     json: { restart_only: false, git_repo: true, dirty: false, branch: 'main' },
   }))
   await boot(page, '/settings', '.settings-main')
-  await page.getByRole('searchbox').fill('sync with remote')
+  await page.getByRole('searchbox', { name: 'Search settings' }).fill('sync with remote')
   await page.getByRole('link', { name: /Sync with Remote.*Server/ }).click()
   await expect(page.locator('.developer-toggle')).toHaveAttribute('aria-expanded', 'true')
   await expect(page.locator('#program-sync')).toBeFocused()
@@ -106,7 +106,7 @@ test('desktop shows one copy of the resources and groups language with appearanc
   for (const path of ['features.html', 'companions.html', '/releases']) {
     await expect(page.locator(`a[href$="${path}"]`)).toHaveCount(1)
   }
-  await page.getByRole('searchbox').fill('workspace 7')
+  await page.getByRole('searchbox', { name: 'Search settings' }).fill('workspace 7')
   await page.getByRole('link', { name: /Switch to workspace 7/ }).click()
   await expect(page.locator('#shortcut-workspace7 button').first()).toBeFocused()
   await expect(page.locator('#shortcut-workspace7')).toHaveClass(/settings-found/)

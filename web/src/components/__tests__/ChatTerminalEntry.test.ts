@@ -252,6 +252,25 @@ describe('the ways into the browser terminal', () => {
     return wrapper
   }
 
+  it('runs Quick actions for the panel’s chat with Chat details closed', async () => {
+    const post = vi.spyOn(api, 'post').mockResolvedValue({ ok: true } as never)
+    const { wrapper, terminal } = await mountChat(makeProject())
+    const openFolder = vi.spyOn(useFileViewerStore(pinia), 'openFolder').mockResolvedValue(true)
+    await wrapper.get('[aria-label="Hide chat details"]').trigger('click')
+    expect(wrapper.find('.chat-rail-open').exists()).toBe(false)
+
+    // Use the public surface that a parent template ref can access.
+    const panel = wrapper.vm.$.exposed!
+    await panel.openTerminal()
+    expect(terminal.target).toEqual({ chatId: 'chat-1' })
+    expect(post).toHaveBeenCalledWith('/api/terminal/sessions', { chat_id: 'chat-1' })
+    panel.openWorkspaceFolder()
+    expect(openFolder).toHaveBeenCalledWith('', 'chat-1')
+    panel.showDetails()
+    await flushPromises()
+    expect(wrapper.find('.chat-rail-open').exists()).toBe(true)
+  })
+
   it('opens the terminal for a chat with no repository', async () => {
     const post = vi.spyOn(api, 'post').mockResolvedValue({ ok: true } as never)
     const { wrapper, terminal } = await mountChat(makeProject())

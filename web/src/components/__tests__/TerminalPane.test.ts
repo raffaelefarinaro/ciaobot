@@ -26,6 +26,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import TerminalPane from '../TerminalPane.vue'
+import { applyKeyboardSettings } from '../../composables/useKeyboardSettings'
 import { useTerminalStore } from '../../stores/terminal'
 
 const apiGet = vi.hoisted(() => vi.fn())
@@ -879,7 +880,7 @@ describe('TerminalPane', () => {
   }
 
   it('pastes the clipboard from the key row', async () => {
-    vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { clipboard: { readText: async () => 'https://a.test/?code=1' } }))
+    vi.stubGlobal('navigator', { platform: navigator.platform, userAgent: navigator.userAgent, clipboard: { readText: async () => 'https://a.test/?code=1' } })
     const wrapper = await livePane()
     await wrapper.findAll('.tp-key').find(key => key.text() === 'Paste')!.trigger('click')
     await flushPromises()
@@ -889,7 +890,7 @@ describe('TerminalPane', () => {
   })
 
   it('takes the paste in a field when the clipboard cannot be read', async () => {
-    vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { clipboard: undefined }))
+    vi.stubGlobal('navigator', { platform: navigator.platform, userAgent: navigator.userAgent, clipboard: undefined })
     const wrapper = await livePane()
     await wrapper.findAll('.tp-key').find(key => key.text() === 'Paste')!.trigger('click')
     await flushPromises()
@@ -1042,6 +1043,40 @@ describe('TerminalPane', () => {
     expect(attach).toHaveLength(1)
     expect(attach[0].takeover).toBe(true)
     wrapper.unmount()
+  })
+
+  it('offers Apple Quick actions before xterm consumes a custom chord, keeping Ctrl+K in the shell', async () => {
+    vi.stubGlobal('__CIAOBOT_DESKTOP__', true)
+    serve([sessionInfo('s1')])
+    const store = useTerminalStore()
+    const onQuickActions = vi.fn((event: KeyboardEvent) => event.preventDefault())
+    const wrapper = mount(TerminalPane, { props: { onQuickActions }, attachTo: document.body })
+    try {
+      await store.open({ chatId: 'c1' })
+      await flushPromises()
+      const surface = wrapper.get('.tp-surface').element
+      const shell = vi.fn()
+      surface.addEventListener('keydown', shell)
+      const press = (code: string, metaKey = true) => surface.dispatchEvent(new KeyboardEvent('keydown', {
+        code, metaKey, ctrlKey: !metaKey, bubbles: true, cancelable: true,
+      }))
+      press('KeyK', false)
+      press('KeyN')
+      expect(onQuickActions).not.toHaveBeenCalled()
+      expect(press('KeyK')).toBe(false)
+      applyKeyboardSettings({ keyboard_shortcuts: { quickActions: 'Mod+ArrowRight' } })
+      expect(press('KeyK')).toBe(true)
+      expect(press('ArrowRight')).toBe(false)
+      expect(onQuickActions).toHaveBeenCalledTimes(2)
+      expect(shell).toHaveBeenCalledTimes(3)
+      onQuickActions.mockImplementationOnce(() => {})
+      expect(press('ArrowRight')).toBe(true)
+      expect(shell).toHaveBeenCalledTimes(4)
+    } finally {
+      applyKeyboardSettings({ keyboard_shortcuts: {} })
+      vi.unstubAllGlobals()
+      wrapper.unmount()
+    }
   })
 
   it('keeps the digits and the IME out of the app, and lets the terminal have them', async () => {

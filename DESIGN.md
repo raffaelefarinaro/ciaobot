@@ -260,7 +260,9 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
 
 - In a sent message, separate the last chat or document comment from the
   user's new text with one thin rule. Omit it when comments stand alone.
-- The Projects heading groups three icon buttons: Search chats, New project (+), and Completed projects. Keep their translated titles and accessible names. The collapsed rail keeps its search shortcut.
+- Quick actions comes first in the sidebar and collapsed rail. Match the Home row size. Show the configured shortcut on the left inside the expanded search input and in the rail tooltip. Open the same dialog on mobile. Put focused chat or project commands first, then creation, view and navigation. Keep the dialog top fixed while results change. While the terminal is open, Close terminal replaces Open terminal; it detaches like the pane's ×. Preserve the invoking focus on dismissal. The Projects heading keeps New project (+) and Completed projects.
+- In Chats, start a query with `>` to filter commands only. A bare `>` lists all available commands. Skip chat search in this mode. Treat the prefix literally in second-step inputs.
+- An ellipsis opens a second step in Quick actions. A text step (Rename, New project) has no submit button: Enter saves, and the field asks phone keyboards for a Done key. Backspace from an empty field returns to the previous query. Rank recent commands among matches only. Store only command IDs locally. Keep tasks and automations scoped to the active workspace.
 
 - Show assistant images only in the file viewer. Use the image description
   or filename as a compact link in chat, even after the viewer closes.
@@ -294,9 +296,11 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
   warning. Project pages open the library with their project filter selected.
 - Home pairs the search icon with **Search** on the first populated heading. Working and Recent chats each show three by default. **Show all (N)** counts the whole group, including visible chats, and expands only that group. Keep both touch targets full height; omit the Search label when space is tight.
 - When activity brings a chat to the top of its group on Home or in the sidebar, move it into place over 320ms and shift its neighbors over 260ms. Fade a 13% accent tint by 650ms. Enter from 10px below when previously hidden. Skip motion for reduced motion, changes of view, archiving and updates in place.
-- Reuse the sidebar search dialog for Chats, Artifacts and Automations. Start
-  in the invoking section, retain the query when switching sections and
-  restrict results to the active workspace. Opening a result never runs it.
+- Quick actions and its shortcut open the scope selector on **Chats**, as does
+  Search on Home. Search in **Artifacts** or **Automations** opens the same
+  dialog with that list selected. Keep the query when switching scopes.
+  Show commands only in Chats. Search the active workspace; opening an
+  automation shows its details without running it.
 - Swipe right to toggle read status, Home pin or schedule pause. Swipe left
   to archive a chat or artifact, or delete a removable automation. Leave edge
   navigation and vertical scrolling alone. Provide the same actions without

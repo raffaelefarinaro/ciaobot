@@ -2,7 +2,7 @@ import { t } from '../i18n'
 import { isApplePlatform } from './platform'
 import { isDesktopClient } from './pwaPlatform'
 
-export type ShortcutId = 'newChat' | 'archiveChat' | 'toggleSidebar' | 'modelPicker' | 'fontIncrease' | 'fontDecrease' | 'closeChat' | 'previousChat' | 'nextChat' | 'recentChats' | 'splitChat' | 'focusPaneLeft' | 'focusPaneRight' | `workspace${1|2|3|4|5|6|7|8|9}`
+export type ShortcutId = 'quickActions' | 'newChat' | 'archiveChat' | 'toggleSidebar' | 'modelPicker' | 'fontIncrease' | 'fontDecrease' | 'closeChat' | 'previousChat' | 'nextChat' | 'recentChats' | 'splitChat' | 'focusPaneLeft' | 'focusPaneRight' | `workspace${1|2|3|4|5|6|7|8|9}`
 export type SendMode = 'modifier' | 'enter'
 /** `browser` is a browser off Apple; `apple-browser` includes the installed PWA. */
 export type ShortcutProfile = 'browser' | 'apple-browser' | 'mac-app' | 'mac-app-legacy'
@@ -28,6 +28,7 @@ export interface KeyboardSettings {
 }
 
 export const DEFAULT_SHORTCUTS: Record<ShortcutId, string> = {
+  quickActions: 'Mod+KeyK',
   newChat: 'Alt+KeyN',
   archiveChat: 'Alt+Backspace',
   toggleSidebar: 'Alt+KeyS',
@@ -43,6 +44,7 @@ export const DEFAULT_SHORTCUTS: Record<ShortcutId, string> = {
 }
 
 export const SHORTCUT_LABELS: Record<ShortcutId, string> = {
+  quickActions: 'Quick actions',
   newChat: 'New chat',
   archiveChat: 'Archive chat',
   toggleSidebar: 'Show or hide the sidebar',

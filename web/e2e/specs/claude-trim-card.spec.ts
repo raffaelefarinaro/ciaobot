@@ -51,7 +51,7 @@ test.describe('Claude context trimming card', () => {
       json: { connections: { claude: { label: 'Claude', state: 'disabled' } } },
     }))
     await boot(page, '/settings/providers', '#connection-claude')
-    const search = page.getByRole('searchbox')
+    const search = page.getByRole('searchbox', { name: 'Search settings' })
     for (const term of ['Claude context trimming', 'Extra denied tools', 'Notebook editing']) {
       await search.fill(term)
       await expect(page.locator('.settings-nav-list [role="status"]')).toHaveText('No matching settings.')

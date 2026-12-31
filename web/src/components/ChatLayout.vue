@@ -2,6 +2,12 @@
   <div class="chat-layout" data-ios-home-switcher data-native-home-switcher :class="{ 'sidebar-open': !sidebarCollapsed }">
     <ProjectSidebar
       ref="projectSidebarRef"
+      v-model:quick-open="quickOpen"
+      :commands="commands"
+      :step="quickStep"
+      @back="quickStep = undefined"
+      @submit="submitQuick"
+      @run="runCommand"
       :collapsed="sidebarCollapsed && !sidebarClosing"
       :class="{ 'sidebar--closing': sidebarClosing }"
       :mode="viewMode"
@@ -195,10 +201,10 @@
         />
         <!-- Preserve the pin and any unsaved edits while the shell borrows the tile. -->
         <PinnedFilePanel v-if="fileInTile" v-show="!terminalDocked" ref="pinnedFilePanelRef" :key="activePinKey" :file-path="panelPath" :close-disabled="pinWritePending" @close="unpinCurrent" />
-        <TerminalPane v-if="terminalMounted && terminalInTile" in-tile :chat-id="activePinKey" :focus-handoff="terminalFocusHandoff" @open="terminalOpen = $event" />
+        <TerminalPane @quick-actions="onQuickKeydown" v-if="terminalMounted && terminalInTile" in-tile :chat-id="activePinKey" :focus-handoff="terminalFocusHandoff" @open="terminalOpen = $event" />
       </div>
       <!-- The drawer is for narrow panes and phones. -->
-      <TerminalPane v-if="terminalMounted && !terminalInTile" :chat-id="activePinKey" :focus-handoff="terminalFocusHandoff" @open="terminalOpen = $event" />
+      <TerminalPane @quick-actions="onQuickKeydown" v-if="terminalMounted && !terminalInTile" :chat-id="activePinKey" :focus-handoff="terminalFocusHandoff" @open="terminalOpen = $event" />
     </div>
     <FileViewerModal v-if="fileViewerMounted" :opener="fileViewerOpener" />
     <ItemPeekHost v-if="itemPeekMounted" />
@@ -222,6 +228,11 @@ import { isFolderPin, useFileViewerStore } from '../stores/fileViewer'
 import { api } from '../lib/api'
 import { artifactUrl, managedArtifactId, type Artifact } from '../lib/artifacts'
 import { useItemPeekStore } from '../stores/itemPeek'
+import { useTaskSignalsStore } from '../stores/taskSignals'
+import { useWorkspaceSchedules } from '../composables/useWorkspaceSchedules'
+import { useChatActions } from '../composables/useChatActions'
+import type { Step } from '../lib/quickActions'
+import { errorMessage } from '../lib/errorMessage'
 import { useTaskStore } from '../stores/tasks'
 import { useNotificationInboxStore } from '../stores/notificationInbox'
 import { useMemoryMapStore } from '../stores/memoryMap'
@@ -366,7 +377,7 @@ const homeRef = ref<InstanceType<typeof HomeSurface> | null>(null)
 const projectSidebarRef = ref<InstanceType<typeof ProjectSidebar> | null>(null)
 const schedulePanelRef = ref<any>(null)
 // ProjectView is loaded on first visit, so the ref is typed by what is called on it.
-const projectViewRef = ref<{ selectAdjacent?: (direction: -1 | 1) => boolean } | null>(null)
+const projectViewRef = ref<{ canComplete: boolean; doComplete: () => void; selectAdjacent?: (direction: -1 | 1) => boolean } | null>(null)
 // The task board is loaded on first visit too.
 const taskBoardRef = ref<{
   selectAdjacent?: (direction: -1 | 1) => boolean
@@ -1651,6 +1662,69 @@ function onUnreservedKeydown(e: KeyboardEvent) {
 
 }
 
+const quickStep = ref<Step>()
+const actionChat = shallowRef<typeof store.activeChat>(null)
+const schedules = useWorkspaceSchedules()
+const chatActions = useChatActions()
+const signals = useTaskSignalsStore()
+
+async function submitQuick(value: string) {
+  const step = quickStep.value
+  if (!step?.submit || step.busy || !value.trim()) return
+  step.busy = true
+  step.error = ''
+  try {
+    await step.submit(value.trim())
+    if (quickStep.value === step) {
+      quickOpen.value = false
+      onChatSelected()
+    }
+  } catch (error) {
+    step.error = errorMessage(error)
+  } finally {
+    step.busy = false
+  }
+}
+
+const quickOpen = ref(false)
+const actionPanel = shallowRef<typeof focusedPanel.value>(null)
+watch(quickOpen, open => {
+  quickStep.value = undefined
+  actionChat.value = open ? (besideInTile.value && focusedPane.value === 'beside' ? besideChat.value : store.activeChat) : null
+  actionPanel.value = open ? focusedPanel.value : null
+}, { flush: 'sync' })
+watch(() => [route.fullPath, store.activeWorkspace], () => { quickOpen.value = false })
+
+function onQuickKeydown(event: KeyboardEvent) {
+  if (event.defaultPrevented || event.isComposing || event.keyCode === 229
+    || event.getModifierState('AltGraph') || !matchesShortcut(event, 'quickActions')) return
+  if (!quickOpen.value && (overlayOpen.value || pendingNewChat.value
+    || document.querySelector('[data-dismissable-layer], [aria-modal="true"], dialog[open]'))) return
+  event.preventDefault()
+  if (!event.repeat) quickOpen.value = !quickOpen.value
+}
+
+const commands = computed(() => {
+  if (!quickOpen.value) return []
+  if (quickStep.value) return quickStep.value.choices ?? []
+  return projectSidebarRef.value?.quickActions?.buildQuickActions({
+    store, signals, chatActions, schedules, keyboard, shortcutProfile, fontScale, router,
+    quickStep, actionChat, actionPanel, terminalOpen, activePinKey, besideInTile, splitFits,
+    closeBeside, openBeside, projectIdParam, projectViewRef, projectSidebarRef,
+    chooseNewChat, handleNewChatShortcut, viewMode, showNewSchedule, sidebarCollapsed,
+  }) ?? []
+})
+
+async function runCommand(id: string) {
+  const command = commands.value.find(row => row.id === id)
+  if (!command) return
+  if (command.more) { command.run(); return }
+  quickOpen.value = false
+  if (id !== 'toggleSidebar') onChatSelected()
+  await nextTick()
+  await command.run()
+}
+
 function onShortcutKeydown(e: KeyboardEvent) {
   if (!shortcutsActive.value) return
   // See onUnreservedKeydown: the new-chat dialog owns the keyboard while open.
@@ -1873,6 +1947,7 @@ onMounted(() => {
   window.addEventListener('touchcancel', onTouchEnd, { passive: true })
   // Arrow keys and Esc are not browser-reserved, so they bind in the PWA too.
   window.addEventListener('keydown', onUnreservedKeydown)
+  window.addEventListener('keydown', onQuickKeydown)
   window.addEventListener('keydown', onShortcutKeydown)
   window.addEventListener('ciaobot-widget-new-chat', handleWidgetNewChat)
   if (macNavigation) void import('../lib/macAppSettings')
@@ -1890,6 +1965,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('touchend', onTouchEnd)
   window.removeEventListener('touchcancel', onTouchEnd)
   window.removeEventListener('keydown', onUnreservedKeydown)
+  window.removeEventListener('keydown', onQuickKeydown)
   window.removeEventListener('keydown', onShortcutKeydown)
   window.removeEventListener('ciaobot-widget-new-chat', handleWidgetNewChat)
   macNavigation?.abort()

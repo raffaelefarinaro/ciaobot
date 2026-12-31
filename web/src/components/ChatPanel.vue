@@ -2634,6 +2634,10 @@ watch(drawerShown, (open) => {
 // the drawer steps aside when the terminal opens, rather than leaving a
 // dead, inert pane on top of the screen.
 const terminal = useTerminalStore()
+function openTerminal() {
+  if (chat.value) return terminal.openChatTerminal(chat.value.chat_id)
+}
+
 watch(() => terminal.visible, (open) => {
   if (open && drawerShown.value) inspectorOpen.value = false
 })
@@ -6084,10 +6088,15 @@ async function saveTitle() {
     finishingTitle = false
     if (!ready || !editingTitle.value || field !== titleDictation.value) return
   }
-  if (titleValue.value.trim() && titleValue.value !== chat.value.title) {
-    await store.renameChat(chat.value.chat_id, titleValue.value.trim())
-  }
+  await renameChat(titleValue.value)
   editingTitle.value = false
+}
+
+async function renameChat(value: string) {
+  const title = value.trim()
+  if (title && chat.value && title !== chat.value.title) {
+    await store.renameChat(chat.value.chat_id, title)
+  }
 }
 // A picker already open when the fold hides its chip closes with it.
 watch(() => questionCardVisible.value, visible => { if (visible && modelChipFolded()) showModelPicker.value = false })
@@ -6454,7 +6463,12 @@ function archiveActiveChat() {
 }
 
 // Expose app-level shortcuts to the layout, which owns the global keydown.
-defineExpose({ confirmDictationExit, toggleModelPicker, archiveActiveChat, handleQuestionShortcut, handlePermissionShortcut, handleChoiceShortcut, handleSendShortcut, selectAdjacentChat, openRecentChats, focusComposer })
+defineExpose({
+  openTerminal, openWorkspaceFolder, showDetails, confirmDictationExit, toggleModelPicker,
+  archiveActiveChat, handleQuestionShortcut, handlePermissionShortcut, handleChoiceShortcut, handleSendShortcut,
+  selectAdjacentChat, openRecentChats, focusComposer, renameChat, permissionModes,
+  selectPermissionMode, pickerModelSections, selectModel,
+})
 
 // Keep the focused draft or question field visible after layout changes.
 let composerFrame = 0

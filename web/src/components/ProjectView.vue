@@ -866,7 +866,7 @@ function selectAdjacent(direction: -1 | 1): boolean {
   return titleRailRef.value ? titleRailRef.value.slide(direction) : titleRail.step(direction)
 }
 
-defineExpose({ selectAdjacent })
+defineExpose({ selectAdjacent, canComplete, doComplete })
 
 // ── Name edit ──────────────────────────────────────────────────────────
 const editingName = ref(false)

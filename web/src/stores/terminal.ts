@@ -1148,6 +1148,10 @@ export const useTerminalStore = defineStore('terminal', () => {
     }
   }
 
+  function openChatTerminal(chatId: string): Promise<void> {
+    return open({ chatId }, { ensureSession: true })
+  }
+
   async function openWorkspaceForSettings(workspace: string): Promise<'opened' | 'busy' | 'invalid'> {
     if (!workspace || workspace !== workspace.trim()) return 'invalid'
     if (visible.value) {
@@ -1736,6 +1740,7 @@ export const useTerminalStore = defineStore('terminal', () => {
     chatSwitch,
     // actions
     open,
+    openChatTerminal,
     openWorkspaceForSettings,
     hide,
     followChat,

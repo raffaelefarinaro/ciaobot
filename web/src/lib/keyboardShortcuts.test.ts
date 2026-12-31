@@ -206,3 +206,15 @@ describe('Command zoom by character', () => {
     expect(fires(shifted, 'fontIncrease', 'mac-app', false, { fontDecrease: 'Mod+Shift+Equal' })).toBe(false)
   })
 })
+
+it('reserves Command+K on Apple and Ctrl+K elsewhere unless an existing shortcut owns it', () => {
+  const settings = { keyboard_shortcuts: {}, keyboard_send_mode: 'modifier' as const, revision: '' }
+  const command = new KeyboardEvent('keydown', { code: 'KeyK', metaKey: true })
+  const control = new KeyboardEvent('keydown', { code: 'KeyK', ctrlKey: true })
+  expect(matchesConfiguredShortcut(control, settings, 'quickActions', 'browser')).toBe(true)
+  for (const profile of ['mac-app', 'mac-app-legacy', 'apple-browser'] as const) {
+    expect(matchesConfiguredShortcut(command, settings, 'quickActions', profile)).toBe(true)
+    expect(matchesConfiguredShortcut(control, settings, 'quickActions', profile)).toBe(false)
+    expect(effectiveBinding({ ...settings, keyboard_shortcuts: { newChat: 'Mod+KeyK' } }, 'quickActions', profile)).toBe('disabled')
+  }
+})

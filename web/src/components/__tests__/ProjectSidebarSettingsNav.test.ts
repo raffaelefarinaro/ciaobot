@@ -78,7 +78,7 @@ describe('ProjectSidebar settings nav', () => {
   it('indexes workspace controls and omits Mac-only controls in browsers', async () => {
     const wrapper = await mountSettingsSidebar('/settings')
     try {
-      const search = wrapper.get('input[type="search"]')
+      const search = wrapper.get('.settings-nav-list input[type="search"]')
       for (const term of ['Default harness', 'Thinking', 'Permission mode', 'Session insights']) {
         await search.setValue(term)
         expect(wrapper.get('.settings-nav-list a[href="/settings/workspace#settings-chats-and-models"]').text()).toContain(term)
@@ -99,7 +99,7 @@ describe('ProjectSidebar settings nav', () => {
     }) } } })
     try {
       const wrapper = await mountSettingsSidebar('/settings')
-      const search = wrapper.get('input[type="search"]')
+      const search = wrapper.get('.settings-nav-list input[type="search"]')
       await search.setValue('New chat from anywhere')
       expect(wrapper.find('.settings-nav-list a').exists()).toBe(false)
       await search.setValue('Install Updates Automatically')
@@ -117,7 +117,7 @@ describe('ProjectSidebar settings nav', () => {
   it('matches controls, shows their destination and clears an empty result', async () => {
     const wrapper = await mountSettingsSidebar('/settings/extensions#mcp')
     expect(wrapper.get('a.settings-nav-item.active').text()).toBe('Connections (MCP)')
-    const input = wrapper.get('input[type="search"]')
+    const input = wrapper.get('.settings-nav-list input[type="search"]')
     await input.setValue('  FoNT  ')
     const results = wrapper.findAll('.settings-nav-list a')
     expect(results).toHaveLength(4)

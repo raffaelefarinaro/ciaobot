@@ -823,6 +823,160 @@ describe('ChatLayout', () => {
     wrapper.unmount()
   })
 
+  it('toggles Quick actions from an input but yields to another dialog', async () => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1180 })
+
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/', component: EmptyStub }],
+    })
+    await router.push('/')
+    await router.isReady()
+
+    const store = useProjectStore()
+    store.projects = [{
+      project_id: 'project-1',
+      name: 'General',
+      workspace: 'personal',
+    }] as unknown as typeof store.projects
+    store.bootstrapped = true
+    vi.spyOn(store, 'fetchAll').mockResolvedValue()
+    vi.spyOn(store, 'newChatInProject').mockResolvedValue(undefined)
+
+    const taskStore = useTaskStore()
+    vi.spyOn(taskStore, 'fetchSchedules').mockResolvedValue()
+
+    const { default: ChatLayout } = await import('../ChatLayout.vue')
+    const wrapper = mount(ChatLayout, {
+      global: {
+        plugins: [router],
+        stubs: {
+          ChatPanel: ChatPanelStub,
+
+          ProjectView: EmptyStub,
+          SchedulePanel: EmptyStub,
+          SettingsView: EmptyStub,
+          FileViewerModal: EmptyStub,
+          PinnedFilePanel: EmptyStub,
+          PaneHeader: EmptyStub,
+          HomeRecentChats: EmptyStub,
+        },
+      },
+    })
+    await vi.dynamicImportSettled()
+
+    const input = document.createElement('input')
+    document.body.append(input)
+    const toggle = () => input.dispatchEvent(new KeyboardEvent('keydown', {
+      key: 'k', code: 'KeyK', ctrlKey: true, cancelable: true, bubbles: true,
+    }))
+    try {
+      input.setAttribute('data-dismissable-layer', '')
+      expect(toggle()).toBe(true)
+      input.removeAttribute('data-dismissable-layer')
+      expect(toggle()).toBe(false)
+      await vi.dynamicImportSettled()
+      await flushPromises()
+      const dialog = wrapper.getComponent({ name: 'ChatSearchDialog' })
+      expect(dialog.props('open')).toBe(true)
+      expect(dialog.props('rows').some((row: { id: string }) => row.id === 'newChat')).toBe(true)
+      // Go to mirrors the sidebar's pages, in the sidebar's order (ProjectSidebar.test pins the same list).
+      const pages = dialog.props('rows').map((row: { id: string }) => row.id).filter((id: string) => id.startsWith('/'))
+      expect(pages).toEqual(['/', '/schedules', '/memory', '/tasks', '/artifacts', '/stats', '/settings'])
+      const signals = useTaskSignalsStore()
+      signals.loadedWorkspace = 'another-workspace'
+      signals.tasks = [{ id: 'invoice', title: 'Pay invoice' }] as typeof signals.tasks
+      taskStore.schedules = [
+        { schedule_id: 'weekly', title: 'Weekly digest', workspace: store.activeWorkspace },
+        { schedule_id: 'private', title: 'Other digest', workspace: 'another-workspace' },
+      ] as typeof taskStore.schedules
+      await nextTick()
+      const ids = () => dialog.props('rows').map((row: { id: string }) => row.id)
+      expect(ids()).not.toContain('task:invoice')
+      expect(ids()).toContain('automation:weekly')
+      expect(ids()).not.toContain('automation:private')
+      signals.loadedWorkspace = store.activeWorkspace
+      await nextTick()
+      expect(ids()).toContain('task:invoice')
+      const create = vi.spyOn(store, 'createProject').mockResolvedValue(store.projects[0]!)
+      dialog.vm.$emit('run', 'newProject')
+      await flushPromises()
+      expect(dialog.props('step')).toMatchObject({ text: true })
+      dialog.vm.$emit('back')
+      await flushPromises()
+      expect(dialog.props('step')).toBeUndefined()
+      expect(create).not.toHaveBeenCalled()
+      dialog.vm.$emit('run', 'newProject')
+      await flushPromises()
+      dialog.vm.$emit('submit', 'Launch')
+      await flushPromises()
+      expect(create).toHaveBeenCalledWith('Launch')
+      expect(dialog.props('open')).toBe(false)
+      expect(toggle()).toBe(false)
+      await flushPromises()
+      expect(toggle()).toBe(false)
+      await flushPromises()
+      expect(dialog.props('open')).toBe(false)
+    } finally {
+      input.remove()
+      wrapper.unmount()
+    }
+  })
+
+  it('offers Close terminal in Quick actions while the terminal is open', async () => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1280 })
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/chat/:chatId?', component: EmptyStub }],
+    })
+    await router.push('/chat/chat-1')
+    await router.isReady()
+
+    const store = useProjectStore()
+    store.projects = [{ project_id: 'project-1', name: 'General', workspace: 'personal' }] as unknown as typeof store.projects
+    store.chats = [{ chat_id: 'chat-1', project_id: 'project-1', title: 'Chat one' }] as unknown as typeof store.chats
+    store.activeChatId = 'chat-1'
+    store.bootstrapped = true
+    vi.spyOn(store, 'fetchAll').mockResolvedValue()
+    vi.spyOn(useTaskStore(), 'fetchSchedules').mockResolvedValue()
+
+    terminalPanelWanted.value = true
+    const terminal = useTerminalStore()
+    terminal.visible = true
+    terminal.target = { chatId: 'chat-1' }
+    const hide = vi.spyOn(terminal, 'hide')
+
+    const { default: ChatLayout } = await import('../ChatLayout.vue')
+    const wrapper = mount(ChatLayout, {
+      global: {
+        plugins: [router],
+        stubs: {
+          ChatPanel: ChatPanelStub, ProjectView: EmptyStub,
+          SchedulePanel: EmptyStub, SettingsView: EmptyStub, FileViewerModal: EmptyStub,
+          PinnedFilePanel: EmptyStub, PaneHeader: EmptyStub, HomeRecentChats: EmptyStub,
+        },
+      },
+    })
+    try {
+      await vi.waitFor(() => {
+        expect(wrapper.find('.terminal-pane').exists()).toBe(true)
+      }, { timeout: 10_000 })
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', code: 'KeyK', ctrlKey: true, cancelable: true, bubbles: true }))
+      await vi.dynamicImportSettled()
+      await flushPromises()
+      const dialog = wrapper.getComponent({ name: 'ChatSearchDialog' })
+      const rows = () => dialog.props('rows') as { id: string; label: string }[]
+      expect(rows().find(row => row.id === 'terminal')?.label).toBe('Close terminal')
+      expect(rows().some(row => row.label === 'Open terminal')).toBe(false)
+      dialog.vm.$emit('run', 'terminal')
+      await flushPromises()
+      expect(hide).toHaveBeenCalledTimes(1)
+    } finally {
+      terminalPanelWanted.value = false
+      wrapper.unmount()
+    }
+  })
+
   it('Option+N starts in the project Home already names instead of asking again', async () => {
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1180 })
 

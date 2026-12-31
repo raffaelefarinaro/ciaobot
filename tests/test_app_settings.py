@@ -76,16 +76,17 @@ def test_keyboard_preferences_accept_chat_step_shortcuts(tmp_path):
     assert fresh.settings.keyboard_shortcuts == {"previousChat": "Alt+BracketLeft", "nextChat": "disabled"}
 
 
-def test_keyboard_preferences_accept_recent_chats_shortcut(tmp_path):
+@pytest.mark.parametrize("shortcut", ["recentChats", "quickActions"])
+def test_keyboard_preferences_accept_navigation_shortcuts(tmp_path, shortcut):
     path = tmp_path / "app_settings.json"
     store = AppSettingsStore(path)
-    store.update({"keyboard_shortcuts": {"recentChats": "Mod+KeyR"}})
+    store.update({"keyboard_shortcuts": {shortcut: "Mod+KeyR"}})
 
     fresh = AppSettingsStore(path)
-    assert fresh.settings.keyboard_shortcuts == {"recentChats": "Mod+KeyR"}
+    assert fresh.settings.keyboard_shortcuts == {shortcut: "Mod+KeyR"}
 
-    fresh.update({"keyboard_shortcuts": {"recentChats": "disabled"}})
-    assert AppSettingsStore(path).settings.keyboard_shortcuts == {"recentChats": "disabled"}
+    fresh.update({"keyboard_shortcuts": {shortcut: "disabled"}})
+    assert AppSettingsStore(path).settings.keyboard_shortcuts == {shortcut: "disabled"}
 
 
 @pytest.mark.parametrize("binding", ["Ctrl+KeyK", "Ctrl+Mod+KeyS", "Ctrl+Mod+Alt+Shift+KeyS"])

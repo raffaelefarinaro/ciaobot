@@ -56,6 +56,11 @@ test.describe('archived chat', () => {
     // archived notice is the assertion, not an incidental detail.
     await boot(page, `/chat/${ARCHIVED_CHAT}`, '.archived-notice')
     await expect(page.locator('.archived-notice')).toContainText('This chat is archived.')
+    await page.keyboard.press('Control+k')
+    const palette = page.getByRole('dialog', { name: 'Quick actions' })
+    await expect(palette.getByRole('option', { name: 'Chat details' })).toBeVisible()
+    await expect(palette.getByRole('option', { name: /^(Change (model|permission mode)|Move to project)/ })).toHaveCount(0)
+    await page.keyboard.press('Escape')
     await expect(page.locator('.continue-chat-btn')).toBeVisible()
     // #618 added the memory-pass link to this same footer, so it was
     // unreachable for the same reason; it renders off the memory-pass record the

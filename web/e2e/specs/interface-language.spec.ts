@@ -8,7 +8,7 @@ test('a translated setting can be found and focused from another page', async ({
   await isolate(page, 'interface-language-search')
   await boot(page, '/settings/devices', '#password')
   await expect(page.locator('html')).toHaveAttribute('lang', 'it')
-  await page.getByRole('searchbox').fill('lingua dell’interfaccia')
+  await page.getByRole('searchbox', { name: 'Cerca nelle impostazioni' }).fill('lingua dell’interfaccia')
   await page.getByRole('link', { name: /Lingua dell’interfaccia.*Preferenze.*Aspetto e lingua/ }).click()
   await expect(page.locator(picker)).toBeFocused()
   await expect(page.locator(picker)).toHaveClass(/settings-found/)

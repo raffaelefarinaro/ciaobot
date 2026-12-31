@@ -1639,6 +1639,33 @@ describe('ChatPanel recovery model picker', () => {
     localStorage.clear()
   })
 
+  it('keeps provider handover confirmation when a Quick actions model change is cancelled', async () => {
+    const { wrapper, store } = await mountPanel({ chat: { session_id: 'sess-1' } })
+    const handover = vi.spyOn(store, 'handoverChat').mockResolvedValue(undefined as never)
+    askConfirm.mockResolvedValueOnce(false)
+    const panel = wrapper.vm.$.exposed!
+    expect(panel.pickerModelSections.value).toContainEqual(expect.objectContaining({ key: 'opencode' }))
+    await panel.selectModel('openai/gpt-5.6', 'opencode')
+    expect(askConfirm).toHaveBeenCalledOnce()
+    expect(handover).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('applies Quick actions title and mode choices to the panel chat', async () => {
+    const { wrapper, store } = await mountPanel()
+    const rename = vi.spyOn(store, 'renameChat').mockResolvedValue(undefined as never)
+    const update = vi.spyOn(store, 'updateChat').mockResolvedValue(undefined as never)
+    const panel = wrapper.vm.$.exposed!
+    await panel.renameChat('   ')
+    expect(rename).not.toHaveBeenCalled()
+    await panel.renameChat('  New title  ')
+    expect(rename).toHaveBeenCalledWith('chat-1', 'New title')
+    expect(panel.permissionModes).toContain('plan')
+    await panel.selectPermissionMode('plan')
+    expect(update).toHaveBeenCalledWith('chat-1', { mode: 'plan' })
+    wrapper.unmount()
+  })
+
   function picker(wrapper: VueWrapper) {
     return wrapper.findComponent(ModelSelectorStub)
   }

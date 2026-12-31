@@ -250,7 +250,7 @@ test('Font size search focuses Increase at the minimum without changing the size
   await boot(page, '/settings#appearance', '.font-scale-row')
   const row = page.locator('#font-size')
   await expect(row.getByRole('button', { name: 'Decrease' })).toBeDisabled()
-  await page.getByRole('searchbox').fill('Font size')
+  await page.getByRole('searchbox', { name: 'Search settings' }).fill('Font size')
   await page.getByRole('link', { name: /Font size.*Appearance/ }).press('Enter')
   await expect(row.getByRole('button', { name: 'Increase' })).toBeFocused()
   await expect(row).toHaveClass(/settings-found/)
