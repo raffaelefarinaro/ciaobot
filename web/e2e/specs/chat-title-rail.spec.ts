@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 import { COMPOSER, boot, isolate, settled } from '../support/app'
 
 /**
@@ -8,7 +8,92 @@ import { COMPOSER, boot, isolate, settled } from '../support/app'
  * [alpha-chat-1, alpha-chat-2].
  */
 
+const switcher = (page: Page) => page.getByRole('dialog', { name: 'Chats in alpha' })
+
 for (const width of [390, 1280]) {
+  test(`chat activity counts other open workspace chats and filters without duplicates at ${width}px`, async ({ page }, info) => {
+    await isolate(page, `chat-activity-${info.testId}`)
+    await page.setViewportSize({ width, height: 800 })
+    await page.addInitScript(() => {
+      localStorage.setItem('ciao-recent-chats:alpha', JSON.stringify([
+        'alpha-chat-1', 'alpha-chat-3', 'alpha-build', 'alpha-chat-2', 'alpha-review', 'alpha-plan',
+      ]))
+    })
+    await page.route(/\/api\/chats(\?.*)?$/, async route => {
+      const response = await route.fetch()
+      const chats = await response.json() as Array<Record<string, unknown>>
+      const base = chats.find(chat => chat.chat_id === 'alpha-chat-1')!
+      const unread = { last_read_at: '', last_activity_at: '2026-01-02T09:05:00Z', last_snippet: 'Done' }
+      await route.fulfill({ response, json: [
+        ...chats,
+        { ...base, chat_id: 'alpha-plan', title: 'Plan the release' },
+        { ...base, chat_id: 'alpha-review', title: 'Review the draft', ...unread },
+        { ...base, chat_id: 'alpha-build', title: 'Build the app' },
+        { ...base, chat_id: 'alpha-check', title: 'Check the logs', ...unread },
+        { ...base, chat_id: 'alpha-test', title: 'Run the tests', project_id: 'alpha-notes',
+          last_activity_at: '2026-01-01T09:06:00Z', last_read_at: '2026-01-01T09:06:00Z' },
+        { ...base, chat_id: 'alpha-ship', title: 'Ship the app' },
+      ] })
+    })
+    // Leave the current, archived, memory-pass and other workspace chats running
+    // throughout. None should contribute to either the header or the switcher.
+    const excluded = ['alpha-chat-1', 'alpha-chat-3', 'alpha-chat-5', 'beta-chat-1']
+    const streams = (ids: string[]) => page.request.post('/__fixture__/streams', {
+      data: { chat_ids: [...excluded, ...ids] },
+    })
+    await streams(['alpha-build', 'alpha-test', 'alpha-ship'])
+    await boot(page, '/chat/alpha-chat-1', COMPOSER)
+    const title = page.locator('.chat-title-row .title-rail-item[aria-current="page"]')
+    await expect(page.locator('.chat-title-row .title-rail-track, .chat-title-row .title-rail-seg')).toHaveCount(0)
+    const project = title.locator('.title-rail-project')
+    await expect(project).toContainText('General')
+    for (const count of ['2', '3']) {
+      const counter = title.getByText(count, { exact: true })
+      await expect(counter).toBeVisible()
+      const [label, badge] = await Promise.all([project.boundingBox(), counter.boundingBox()])
+      expect(badge!.y + badge!.height / 2).toBeGreaterThanOrEqual(label!.y)
+      expect(badge!.y + badge!.height / 2).toBeLessThanOrEqual(label!.y + label!.height)
+    }
+    await title.click()
+    const menu = switcher(page)
+    const rows = menu.locator('.recent-chat-title')
+    const order = menu.locator('.recent-chat-heading, .recent-chat-title')
+    const all = [
+      'Recently opened', 'Build the app', 'alpha second conversation', 'Review the draft',
+      'To read', 'Check the logs', 'Working', 'Run the tests', 'Ship the app', 'Earlier', 'Plan the release',
+    ]
+    await expect(order).toHaveText(all)
+    await expect(menu.getByRole('img', { name: 'Working', exact: true })).toHaveCount(3)
+    await expect(menu.getByRole('img', { name: 'Unread chat' })).toHaveCount(2)
+    await settled(menu)
+    await page.screenshot({ path: info.outputPath(`chat-activity-${width}.png`), animations: 'disabled' })
+
+    const tab = (name: string) => menu.getByRole('tab', { name, exact: true })
+    await expect(tab('All')).toHaveAttribute('aria-selected', 'true')
+    await tab('To read (2)').click()
+    await expect(rows).toHaveText(['Review the draft', 'Check the logs'])
+    await tab('To read (2)').press('ArrowRight')
+    await expect(tab('Working (3)')).toBeFocused()
+    await expect(rows).toHaveText(['Run the tests', 'Build the app', 'Ship the app'])
+    await tab('Earlier').click()
+    await expect(rows).toHaveText(['alpha second conversation', 'Plan the release'])
+    await tab('All').click()
+    await expect(order).toHaveText(all)
+
+    // A socket change must update the open list and the header together.
+    await streams(['alpha-test'])
+    await expect(tab('Working (1)')).toBeVisible()
+    await expect(title.getByText('1', { exact: true })).toBeVisible()
+    await expect(title.getByText('3', { exact: true })).toHaveCount(0)
+    await expect(menu.getByRole('button', { name: /Run the tests/ }).getByRole('img', { name: 'Working' })).toBeVisible()
+    await streams([])
+    await expect(tab('Working (0)')).toBeVisible()
+    await expect(title.getByText('1', { exact: true })).toHaveCount(0)
+    await expect(title.getByText('2', { exact: true })).toBeVisible()
+    await tab('Working (0)').click()
+    await expect(menu.getByRole('status')).toHaveText('No matching active chats.')
+  })
+
   test(`the chat title opens recently viewed chats with live status at ${width}px`, async ({ page }, testInfo) => {
     await isolate(page, `recent-chat-title-${width}-${testInfo.workerIndex}`)
     await page.setViewportSize({ width, height: 800 })
@@ -27,11 +112,13 @@ for (const width of [390, 1280]) {
     await boot(page, '/chat/alpha-chat-1', COMPOSER)
 
     const title = page.locator('.title-rail-item[aria-current="page"]')
-    const recents = page.getByRole('dialog', { name: 'Recently opened in alpha' })
+    const recents = switcher(page)
     await title.click()
     await expect(title).toHaveAttribute('aria-expanded', 'true')
     const row = recents.getByRole('button', { name: /alpha second conversation/ })
-    await expect(recents.getByRole('button')).toHaveCount(1)
+    await expect(recents.locator('.recent-chat-row')).toHaveCount(1)
+    await expect(recents.getByText('To read (1)', { exact: true })).toBeVisible()
+    await expect(recents.getByRole('tab', { name: 'Working (0)' })).toBeVisible()
     if (width === 390) {
       await expect(recents.getByText('alpha first conversation')).toBeHidden()
       await expect(recents.locator('.current-chat-name')).toBeHidden()
@@ -74,7 +161,7 @@ test.describe('chat title rail, desktop', () => {
     await isolate(page, `title-rail-desktop-${testInfo.workerIndex}`)
   })
 
-  test('centres the title with the neighbours off-screen, puts the state track on the header\'s bottom edge, and slides to the next chat with the arrow key', async ({ page }) => {
+  test('centres the title without a segment track and slides to the next chat with the arrow key', async ({ page }) => {
     await boot(page, '/chat/alpha-chat-1', COMPOSER)
 
     const current = page.locator('.title-rail-item[aria-current="page"]')
@@ -95,8 +182,6 @@ test.describe('chat title rail, desktop', () => {
     const title = await box('.title-rail-item[aria-current="page"] .chat-title')
     const block = await box('.title-rail-item[aria-current="page"]')
     const strip = await box('.title-rail-strip')
-    const track = await box('.title-rail-track')
-    const head = await box('.chat-panel .pane-header')
     // Centred on the chat's reading column (not the header, which also spans the
     // actions and Chat details), with close on the block's vertical centre.
     const column = await box('.messages-content')
@@ -106,12 +191,7 @@ test.describe('chat title rail, desktop', () => {
     // The neighbour is off-screen until a swipe or step brings it in.
     const next = await box('.title-rail-item:not([aria-current]) .title-rail-title')
     expect(next.left).toBeGreaterThanOrEqual(strip.right - 1)
-    // The track sits on the header's bottom edge, centred under the title, below the project line.
-    expect(Math.abs(track.bottom - head.bottom)).toBeLessThanOrEqual(2)
-    expect(Math.abs(track.centreX - column.centreX)).toBeLessThanOrEqual(2)
-    const project = await box('.title-rail-item[aria-current="page"] .title-rail-project')
-    expect(track.top).toBeGreaterThan(project.bottom)
-    await expect(page.locator('.title-rail-track .title-rail-seg')).toHaveCount(2)
+    await expect(header.locator('.title-rail-track, .title-rail-seg')).toHaveCount(0)
 
     await current.focus()
     await page.keyboard.press('ArrowRight')
@@ -177,7 +257,7 @@ test.describe('chat title rail, desktop', () => {
     await expect(page.locator('.chat-panel')).not.toHaveClass(/rail-leaning/)
   })
 
-  test('with 13 chats the track keeps one segment per chat inside the rail and the header stays 61px', async ({ page }) => {
+  test('with 13 chats the header stays 61px and the keyboard reaches every other chat', async ({ page }) => {
     // Eleven more chats in alpha, copied from alpha-chat-2 so they share its
     // project. The fixture itself stays as it is for the other specs.
     await page.route(/\/api\/chats(\?.*)?$/, async route => {
@@ -189,13 +269,22 @@ test.describe('chat title rail, desktop', () => {
     })
     await boot(page, '/chat/alpha-chat-1', COMPOSER)
 
-    await expect(page.locator('.title-rail-track .title-rail-seg')).toHaveCount(13)
+    await expect(page.locator('.chat-title-row .title-rail-track, .chat-title-row .title-rail-seg')).toHaveCount(0)
     expect(await page.locator('.chat-panel .pane-header').evaluate(el => el.getBoundingClientRect().height)).toBe(61)
-    const [strip, track] = await page.locator('.title-rail-strip, .title-rail-track').evaluateAll(
-      els => els.map(el => { const b = el.getBoundingClientRect(); return { left: b.left, right: b.right } }),
-    )
-    expect(track.left).toBeGreaterThanOrEqual(strip.left)
-    expect(track.right).toBeLessThanOrEqual(strip.right)
+    await page.locator(COMPOSER).press('Alt+KeyR')
+    const rows = switcher(page).locator('.recent-chat-row')
+    await expect(rows).toHaveCount(12)
+    await expect(rows.first()).toBeFocused()
+    await page.keyboard.press('ArrowUp')
+    await expect(rows.last()).toBeFocused()
+    await page.keyboard.press('ArrowDown')
+    await expect(rows.first()).toBeFocused()
+    await page.keyboard.press('End')
+    await expect(rows.last()).toBeFocused()
+    await page.keyboard.press('Home')
+    await expect(rows.first()).toBeFocused()
+    await page.keyboard.press('Alt+KeyR')
+    await expect(rows.nth(1)).toBeFocused()
   })
 
   test('a chat still being named shows a title-sized shimmer in the rail, and the header stays 61px', async ({ page }) => {
@@ -302,7 +391,7 @@ test.describe('chat title rail, desktop', () => {
 
     const composer = page.locator(COMPOSER)
     const title = page.locator('.title-rail-item[aria-current="page"]')
-    const recents = page.getByRole('dialog', { name: 'Recently opened in alpha' })
+    const recents = switcher(page)
     const row = recents.getByRole('button', { name: /alpha second conversation/ })
     await composer.click()
     const draft = await composer.inputValue()
@@ -379,7 +468,7 @@ test.describe('chat title rail, phone', () => {
   test('a touch drag switches chats; a short one springs back', async ({ page }) => {
     await boot(page, '/chat/alpha-chat-1', COMPOSER)
     const strip = page.locator('.title-rail-strip')
-    const recent = page.getByRole('dialog', { name: 'Recently opened in alpha' })
+    const recent = switcher(page)
     const box = (await strip.boundingBox())!
     const cdp = await page.context().newCDPSession(page)
     const y = box.y + box.height / 2

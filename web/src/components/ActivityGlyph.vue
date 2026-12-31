@@ -11,6 +11,10 @@
       <rect x="7.2" y="4.6" width="1.6" height="4.4" class="activity-glyph-knock" />
       <rect x="7.2" y="10" width="1.6" height="1.6" class="activity-glyph-knock" />
     </svg>
+    <svg v-else-if="kind === 'unread'" width="14" height="9" viewBox="0 0 16 10" aria-hidden="true">
+      <path d="M1 5C4 .8 12 .8 15 5C12 9.2 4 9.2 1 5Z" fill="none" stroke="currentColor" stroke-width="1.6" />
+      <circle cx="8" cy="5" r="2.2" fill="currentColor" />
+    </svg>
     <template v-else-if="kind === 'run'">
       <svg class="activity-glyph-prompt" width="7" height="11" viewBox="0 0 7 11" aria-hidden="true">
         <path d="M3.5 0.5V10.5M6 3.1C5.8 2.2 4.9 1.6 3.5 1.6 2 1.6 1 2.3 1 3.4 1 4.6 2.2 5 3.5 5.4 4.8 5.8 6 6.3 6 7.6 6 8.7 5 9.4 3.5 9.4 2 9.4 1 8.8 0.9 7.9" />
@@ -40,7 +44,7 @@
 // a blinking block cursor. Anything that wants the owner (a question, a failure, a stuck
 // pass) is a filled alert triangle, still.
 // Decorative only: the caller owns the accessible name.
-export type ActivityGlyphKind = 'working' | 'run' | 'alert'
+export type ActivityGlyphKind = 'working' | 'run' | 'alert' | 'unread'
 defineProps<{ kind: ActivityGlyphKind }>()
 
 // Chase step of each of the 9 grid cells in row-major order; -1 is the dim
