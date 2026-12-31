@@ -1,7 +1,13 @@
 import { t } from '../i18n'
 import { computed, nextTick, ref, toValue, watch, type MaybeRefOrGetter, type Ref } from 'vue'
 
-type MentionKind = 'file' | 'agent' | 'chat' | 'project'
+type MentionKind = 'file' | 'agent' | 'chat' | 'project' | 'task'
+
+export interface MentionTask {
+  id: string
+  title: string
+  lane: string
+}
 
 export interface MentionFile {
   path: string
@@ -58,12 +64,13 @@ export function findMentionTrigger(text: string, cursor: number): MentionTrigger
   return at < 0 ? null : { start: at, end, query: match[1] || '' }
 }
 
-/** Build the two supported mention sources from existing API response shapes. */
+/** Build the picker rows from the composer's available sources. */
 export function buildMentionItems(
   files: MentionFile[],
   agents: MentionAgent[],
   chats: MentionChat[] = [],
   projects: MentionProject[] = [],
+  tasks: MentionTask[] = [],
 ): MentionItem[] {
   const items: MentionItem[] = []
   const seen = new Set<string>()
@@ -114,6 +121,19 @@ export function buildMentionItems(
     })
   }
 
+  for (const task of tasks) {
+    const title = task.title.trim()
+    const key = `task:${task.id}`
+    if (!title || !task.id || seen.has(key)) continue
+    seen.add(key)
+    items.push({
+      kind: 'task',
+      label: title,
+      insertText: `task/${task.id}`,
+      description: `${t('Task')} · ${task.lane}`,
+    })
+  }
+
   for (const file of files) {
     const vaultPath = file.vault_path.trim()
     if (!vaultPath) continue
@@ -150,13 +170,13 @@ export interface UseMentionPickerOptions {
   agents: MaybeRefOrGetter<MentionAgent[]>
   chats?: MaybeRefOrGetter<MentionChat[]>
   projects?: MaybeRefOrGetter<MentionProject[]>
+  tasks?: MaybeRefOrGetter<MentionTask[]>
 }
 
 /**
  * Cursor-aware mention menu state for the plain textarea composer.
  *
- * The selected value is deliberately plain text: the backend receives the
- * same vault path or named-agent token that the existing context surfaces use.
+ * Only the plain reference token is inserted; display labels can change.
  */
 export function useMentionPicker(options: UseMentionPickerOptions) {
   const trigger = ref<MentionTrigger | null>(null)
@@ -167,6 +187,7 @@ export function useMentionPicker(options: UseMentionPickerOptions) {
     toValue(options.agents),
     toValue(options.chats) || [],
     toValue(options.projects) || [],
+    toValue(options.tasks) || [],
   ))
   const filteredItems = computed(() => {
     const active = trigger.value

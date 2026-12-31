@@ -1,6 +1,7 @@
 <template>
   <div ref="panelEl" class="chat-panel" data-rail-host :class="{ 'chat-panel--rail': railShown, 'chat-rise': riseOwned }" @dragover.prevent="onPanelDragOver" @dragleave="onPanelDragLeave" @drop.prevent="onPanelDrop" @click="handlePanelClick">
     <ComposerDropOverlay v-if="dragOver" ref="dropOverlay" :host="dropHostKind" :hover="hoverZone" />
+    <InlineMentionDialog :detail="inlineMentions.detail.value" @close="inlineMentions.close" />
 
     <!-- Header. No page tag: the project context control below and the chat
          title already name this surface, so a "chat" marker beside them would
@@ -292,7 +293,7 @@
                     <span class="message-file-name">{{ f.name }}</span>
                   </li>
                 </ul>
-                <div class="message-body" v-html="renderUserMessage(userText(item.msg.content))"></div>
+                <div class="message-body" v-chat-mentions v-html="renderUserMessage(userText(item.msg.content))"></div>
               </div>
               <!-- An automation's tick, not something the reader typed.
                    Without this the two are indistinguishable in the
@@ -1793,6 +1794,10 @@ import { useMentionPicker,
   type MentionFile,
   type MentionProject,
 } from '../composables/useMentionPicker'
+import { useMentionTasks } from '../composables/useMentionTasks'
+import { useChatMentions } from '../composables/useChatMentions'
+import { useInlineMentions } from '../composables/useInlineMentions'
+import InlineMentionDialog from './InlineMentionDialog.vue'
 import { revealHighlightedPickerRow, useSlashCommands } from '../composables/useSlashCommands'
 import { useThinkingPreference } from '../composables/useThinkingPreference'
 import { useTypeToComment } from '../composables/useTypeToComment'
@@ -1800,6 +1805,7 @@ import { useChatComposer } from '../composables/useChatComposer'
 import ChatCommentPopover from './ChatCommentPopover.vue'
 import SlashCommandPicker from './SlashCommandPicker.vue'
 import { handleAppLinkClick } from '../lib/appLinks'
+import { rememberMention, restoreMention } from '../lib/mentionReturn'
 
 // Load the stack and its cards together so reveal runs against mounted controls.
 const NeedsYouStack = defineAsyncComponent({
@@ -2378,6 +2384,7 @@ onMounted(() => {
 })
 
 const project = computed(() => view.project)
+const { vChatMentions } = useChatMentions(() => project.value?.workspace)
 watch([
   () => chat.value?.chat_id,
   () => chat.value?.provider,
@@ -2788,7 +2795,7 @@ interface ContextProjectFile {
 }
 const projectFiles = ref<ContextProjectFile[]>([])
 const mentionAgents = ref<MentionAgent[]>([])
-const mentionChats = computed<MentionChat[]>(() => {
+const openableChats = computed<MentionChat[]>(() => {
   const activeProjects = new Map(store.projects.map(item => [item.project_id, item]))
   return store.chats
     .filter(chatItem => !chatItem.archived && chatItem.local !== false
@@ -2803,16 +2810,21 @@ const mentionChats = computed<MentionChat[]>(() => {
       local: chatItem.local,
     }))
 })
-const mentionProjects = computed<MentionProject[]>(() => store.projects.map(projectItem => ({
-  project_id: projectItem.project_id,
-  name: projectItem.name,
-  workspace: projectItem.workspace,
-})))
+const mentionChats = computed(() => openableChats.value.filter(item => item.workspace === project.value?.workspace))
+const mentionProjects = computed<MentionProject[]>(() => store.projects
+  .filter(item => item.workspace === project.value?.workspace)
+  .map(projectItem => ({
+    project_id: projectItem.project_id,
+    name: projectItem.name,
+    workspace: projectItem.workspace,
+  })))
 const mentionFiles = computed<MentionFile[]>(() => projectFiles.value.map(file => ({
   path: file.path,
   vault_path: file.vault_path,
 })))
+const mentionTasks = useMentionTasks(() => project.value?.workspace, () => store.activeWorkspace)
 const mentionPicker = useMentionPicker({
+  tasks: mentionTasks,
   draft: inputText,
   input: inputEl,
   files: mentionFiles,
@@ -2823,41 +2835,58 @@ const mentionPicker = useMentionPicker({
 const filteredMentions = mentionPicker.filteredItems
 const mentionHighlightIdx = mentionPicker.highlightIndex
 const showMentionPicker = mentionPicker.showPicker
+const inlineMentions = useInlineMentions({
+  workspace: () => project.value?.workspace || '',
+  commands: slash.commands,
+  agents: mentionAgents,
+  projects: mentionProjects,
+  files: mentionFiles,
+  tasks: mentionTasks,
+})
 
 function refreshComposerPickers(): void {
   mentionPicker.refresh()
   slash.refresh()
 }
 
-async function loadProjectFiles() {
-  if (!project.value || !project.value.vault_folder) {
-    projectFiles.value = []
-    return
-  }
-  try {
-    const resp = await fetch(`/api/projects/${project.value.project_id}/files`, {
-      credentials: 'same-origin',
-    })
-    projectFiles.value = resp.ok ? await resp.json() : []
-  } catch {
-    projectFiles.value = []
-  }
-}
-
-// Feeds the @-mention picker's file list.
+// Both the picker and existing transcript references consume these catalogs.
+// Clear on scope change and ignore a late response from the previous pane.
 watch(
-  () => [project.value?.project_id, project.value?.vault_folder] as const,
-  () => { if (project.value?.vault_folder) loadProjectFiles() },
+  [() => project.value?.project_id, () => project.value?.vault_folder],
+  async ([id, folder], _, onCleanup) => {
+    projectFiles.value = []
+    if (!id || !folder) return
+    const controller = new AbortController()
+    onCleanup(() => controller.abort())
+    try {
+      const resp = await fetch(`/api/projects/${encodeURIComponent(id)}/files`, {
+        credentials: 'same-origin', signal: controller.signal,
+      })
+      const files = resp.ok ? await resp.json() : []
+      if (!controller.signal.aborted && Array.isArray(files)) projectFiles.value = files
+    } catch {
+      // A missing catalog leaves file tokens as plain text.
+    }
+  },
   { immediate: true }
 )
 
-async function loadMentionAgents(): Promise<void> {
+const mentionWorkspace = computed(() => project.value?.workspace || store.activeWorkspace || '')
+let initialAgents: Promise<void>
+watch(mentionWorkspace, (workspace, _, onCleanup) => {
+  let current = true
+  onCleanup(() => { current = false })
+  mentionAgents.value = []
+  initialAgents = loadMentionAgents(workspace, () => current)
+}, { immediate: true })
+
+async function loadMentionAgents(workspace: string, current: () => boolean): Promise<void> {
+  if (!workspace) return
   try {
-    const response = await api.get<AgentAssetsResponse>('/api/agent-assets')
-    mentionAgents.value = Array.isArray(response.subagents) ? response.subagents : []
+    const response = await api.get<AgentAssetsResponse>(`/api/agent-assets?workspace=${encodeURIComponent(workspace)}`)
+    if (current() && Array.isArray(response.subagents)) mentionAgents.value = response.subagents
   } catch {
     // Mentions are an enhancement; an unavailable asset catalog leaves files usable.
-    mentionAgents.value = []
   }
 }
 
@@ -4313,7 +4342,7 @@ onMounted(async () => {
     messagesResizeObserver.observe(messagesContentEl.value)
   }
   await loadModels()
-  await loadMentionAgents()
+  await initialAgents
   notifyChatFocused(chat.value?.chat_id)
   nextTick(() => {
     autoResize()
@@ -4358,12 +4387,11 @@ const artifactPathsKey = computed(() => JSON.stringify(railFiles.value.flatMap(r
   row.artifactId ? [[row.artifactId, row.file_path]] : [])))
 const artifactPaths = computed(() => new Map<string, string>(JSON.parse(artifactPathsKey.value)))
 
-// The conversations the @-mention picker offers are the conversations this
-// reader can open. Use that same set for message references so a reference
-// can never link a chat the picker omits (see lib/chatLinks.ts).
+// Bare IDs use picker eligibility. Explicit user mentions can also resolve
+// archives through useChatMentions without adding them to picker results.
 function reachableChatLinks(): [string, string][] {
   const pairs: [string, string][] = []
-  for (const chat of mentionChats.value) {
+  for (const chat of openableChats.value) {
     if (!isChatId(chat.chat_id)) continue
     pairs.push([chat.chat_id, chat.title || ''])
   }
@@ -4404,7 +4432,7 @@ const MAX_MD_CACHE_SIZE = 500
 const mdCacheEpoch = ref(0)
 // Invalidate once per batch of changes to file links, chat links or the
 // chat that owns local links, even when the message text stays the same.
-watch([() => knownFilePaths.value.join('|'), knownChatLinksKey, () => props.chatId], () => {
+watch([() => knownFilePaths.value.join('|'), knownChatLinksKey, () => props.chatId, inlineMentions.catalog], () => {
   mdCache.clear()
   userMdCache.clear()
   assistantMdCache.clear()
@@ -4445,9 +4473,9 @@ function renderAssistantMarkdown(text: string): string {
   const cached = assistantMdCache.get(text)
   if (cached !== undefined) return cached
 
-  const rendered = renderSafeMarkdown(text, knownFilePaths.value, knownChatLinks.value, {
+  const rendered = inlineMentions.decorate(renderSafeMarkdown(text, knownFilePaths.value, knownChatLinks.value, {
     openLocal: true, chatId: props.chatId, fileMentionTargets: targets, artifactPaths: artifacts,
-  })
+  }), text)
   if (assistantMdCache.size >= MAX_MD_CACHE_SIZE) {
     const firstKey = assistantMdCache.keys().next().value
     if (firstKey !== undefined) assistantMdCache.delete(firstKey)
@@ -4465,7 +4493,9 @@ function renderUserMessage(text: string): string {
   const cached = userMdCache.get(text)
   if (cached !== undefined) return cached
 
-  const rendered = renderSafeUserMarkdown(text, knownFilePaths.value, knownChatLinks.value, { openLocal: true })
+  const rendered = inlineMentions.decorate(renderSafeUserMarkdown(text, knownFilePaths.value, knownChatLinks.value, {
+    openLocal: true, chatMentions: true,
+  }), text)
   if (userMdCache.size >= MAX_MD_CACHE_SIZE) {
     const firstKey = userMdCache.keys().next().value
     if (firstKey !== undefined) userMdCache.delete(firstKey)
@@ -4547,8 +4577,12 @@ function handleFileLinkClick(e: MouseEvent): void {
 // output that is rebuilt on each streamed token, so they can only be reached
 // by delegation — a per-button listener would be dropped on every re-render.
 function handlePanelClick(e: MouseEvent): void {
+  if (inlineMentions.handleClick(e)) return
   if (handleCodeCopyClick(e)) return
-  if (handleAppLinkClick(e)) return
+  if (handleAppLinkClick(e)) {
+    if (messagesEl.value) rememberMention(messagesEl.value, props.chatId, e.target)
+    return
+  }
   if (handleOpenLocalFileClick(e, (m) => errorToast(store, t => [t('Could not open file'), m]))) return
   handleFileLinkClick(e)
 }
@@ -5306,6 +5340,20 @@ watch(() => props.chatId, () => {
 watch(blockingHistoryLoad, (loading, wasLoading) => {
   if (!loading && wasLoading) nextTick(stickToBottomIfNeeded)
 })
+
+watch([messagesEl, () => props.chatId, blockingHistoryLoad], async ([root, id, loading], _, onCleanup) => {
+  if (!root || !id || loading) return
+  let current = true
+  let stop: (() => void) | undefined
+  onCleanup(() => { current = false; stop?.() })
+  await nextTick()
+  if (!current) return
+  stop = restoreMention(root, id, () => {
+    cancelStartupFocus()
+    lastScrollTop = root.scrollTop
+    isNearBottom.value = root.scrollHeight - root.clientHeight - root.scrollTop <= 1
+  })
+}, { flush: 'post' })
 
 watch(() => view.isStreaming, (streaming) => {
   if (streaming) resetLiveTraceState()
