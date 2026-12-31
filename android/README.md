@@ -39,8 +39,15 @@ notifications. Older engines show a separate server button above the page.
 The app watches
 events in the foreground. WorkManager checks for changes in the background
 at a nominal 15-minute interval; Android can defer this. There is no
-external push relay. Chats, Tasks and Usage widgets follow the active
-server. Tasks and Usage use the first workspace.
+external push relay.
+
+Chats, Tasks, Usage and Quick Actions widgets match the iOS widgets' tiers,
+words, glyphs and workspace colours at small, medium and large sizes. They
+follow the active server; Tasks and Usage use its first workspace. Offline,
+Chats keeps its last list without a Working state and shows its age. Signing
+out clears it. **New chat**, **Voice** and **Dictate** create a chat in the
+default project and open it inside the loaded page, so drafts survive. A tap
+expires after 15 seconds, and each recording still asks for confirmation.
 
 Share text, links or files to Ciaobot, select a project and review before
 sending. Dictation uses Android 12+ on-device recognition with confirmation
@@ -62,4 +69,11 @@ a production engine for these tests.
 4. Check microphone denial, a missing language, dictation across a pause,
    foreground playback, and interruption on background or server switch.
 5. Enable notifications, open a result and check the widget destinations.
-   Sign out, then verify the widget no longer displays private data.
+   Add all four widgets, resize them, switch light and dark, and try each
+   Quick Action with the app closed and open. Stop the server and check the
+   offline states. Sign out, then verify no widget displays private data.
+
+`WidgetViewsTest` draws every widget at each size in light, dark and large
+text, fails when a row is cut off, and leaves PNGs in the app's external
+`files/widgets` directory. After a visual change, replace the picker previews
+in `res/drawable-nodpi` and `res/drawable-night-nodpi` from those PNGs.

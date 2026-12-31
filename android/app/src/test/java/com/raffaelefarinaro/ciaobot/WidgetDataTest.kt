@@ -1,5 +1,7 @@
 package com.raffaelefarinaro.ciaobot
 
+import java.time.Instant
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -16,6 +18,7 @@ class WidgetDataTest {
         assertTrue(validWidgetPath("/chat/a_Z-12"))
         val route = scopedPath("/widget/tasks/${"a".repeat(32)}", "A+B & café")
         assertTrue(validWidgetPath(route))
+        assertTrue(validWidgetPath(scopedPath("/widget/tasks/new", "Work")))
         assertTrue(route.contains("A%2BB%20%26%20caf%C3%A9"))
         for (path in listOf("//evil", "/chat/..", "/chat/a%2Fb", "/chat/a?x", "/chat/${"a".repeat(201)}",
             "/widget/tasks", "/widget/tasks/no?workspace=w", "$route&workspace=x", "$route#other")) {
@@ -41,26 +44,62 @@ class WidgetDataTest {
         assertNotEquals(reply.key, reply.copy(needsInput = true).key)
     }
 
+    @Test fun widgetPageAddsProjectsAndWorkspaceColours() {
+        val rows = parseChats(JSONObject("""{"chats":[{"chat_id":"a","workspace":"Work"},{"chat_id":"b","workspace":"Old"}],
+            "widget_workspaces":[{"name":"Work","color":"amber","chats":[{"chat_id":"a","project_name":"Launch"}]}]}"""))
+        assertEquals("Launch" to "amber", rows[0].project to rows[0].color)
+        assertEquals("" to null, rows[1].project to rows[1].color)
+    }
+
+    @Test fun agesReadPythonTimestamps() {
+        val now = Instant.parse("2026-12-31T12:00:00Z")
+        fun age(raw: String) = shortAge(parseTime(raw)!!, now)
+        assertEquals("now", age("2026-12-31T12:00:30+00:00"))
+        assertEquals("5m", age("2026-12-31T11:55:00.123456"))
+        assertEquals("3h", age("2026-12-31T10:00:00+01:00"))
+        assertEquals("2d", age("2026-12-29T12:00:00Z"))
+        assertNull(age("2026-12-01T12:00:00Z"))
+        assertNull(parseTime(""))
+    }
+
+    @Test fun onlyWholeRowsAreCounted() {
+        fun fits(space: Float) = fitting(listOf(1, 1, 2), space, 40f, 20f, 10f) { it }
+        assertEquals(0, fits(59f))
+        assertEquals(1, fits(60f))
+        assertEquals(2, fits(169f))
+        assertEquals(3, fits(170f))
+    }
+
+    @Test fun serverLabelKeepsPrivateHostsShort() {
+        assertEquals("studio", serverLabel("https://studio.tailnet.ts.net"))
+        assertEquals("studio:8443", serverLabel("https://studio.local:8443"))
+        assertEquals("example.org", serverLabel("https://example.org"))
+    }
+
     @Test fun boardUsesLaneAndSequenceOrderAndChecksScope() {
-        val a = "a".repeat(32)
-        val b = "b".repeat(32)
-        val c = "c".repeat(32)
+        val (a, b, c) = listOf("a", "b", "c").map { it.repeat(32) }
         val board = JSONObject("""{"workspace":"Work","order":{"sequences":{"backlog":["$b","$b","$c"]}},
             "tasks":[{"id":"wrong","title":"Bad","status":"in_review"},
-            {"id":"$a","title":"Last","status":"backlog"},
-            {"id":"$b","title":"Second","status":"backlog","attempt_state":"running"},
-            {"id":"$c","title":"First","status":"in_review"}]}""")
-        val lines = taskLines(board, "Work")
-        assertEquals(listOf("Review · First", "Working · Second", "To do · Last"), lines.map { it.text })
-        assertTrue(lines.all { validWidgetPath(it.path) })
-        assertThrows(IllegalArgumentException::class.java) { taskLines(board, "Other") }
+            {"id":"$a","title":"Last","status":"backlog","attempt_state":"needs_you","attempt_unreported":true},
+            {"id":"$b","title":"Second","status":"backlog","attempt_state":"running","project_id":"p"},
+            {"id":"$c","title":"First","status":"in_review","attempt_state":"ready_for_review"}]}""")
+        val projects = JSONArray("""[{"project_id":"p","name":"App","workspace":"Work"}]""")
+        val tasks = parseTasks(board, projects, "Work")
+        assertEquals(listOf("In review/First/Work", "To do/Second/App", "To do/Last/Work"),
+            tasks.cards.map { "${it.lane}/${it.title}/${it.project}" })
+        assertEquals(listOf(null, Tier.WORKING, null), tasks.cards.map { it.mark })
+        assertTrue(tasks.cards.first().review && tasks.unreadable)
+        assertThrows(IllegalArgumentException::class.java) { parseTasks(board, projects, "Other") }
     }
 
     @Test fun usageRequiresMatchingWorkspaceAndNonnegativeCounts() {
-        val stats = JSONObject("""{"workspace":"Work","today":{"messages_sent":42,"chats_opened":3,"tasks_completed":0}}""")
-        assertEquals("Messages sent   42", usageLines(stats, "Work").first().text)
-        assertThrows(IllegalArgumentException::class.java) { usageLines(stats, "Other") }
+        val stats = JSONObject("""{"workspace":"Work","today":{"messages_sent":42,"chats_opened":3,"tasks_completed":0,
+            "chats_archived":1,"projects_worked_on":2,"avg_messages_sent_30d":35.5,"avg_chats_opened_30d":null}}""")
+        val rows = parseUsage(stats, "Work")
+        assertEquals(UsageRow("Messages sent", 42, 35.5), rows[0])
+        assertNull(rows[1].average)
+        assertThrows(IllegalArgumentException::class.java) { parseUsage(stats, "Other") }
         stats.getJSONObject("today").put("tasks_completed", -1)
-        assertThrows(IllegalArgumentException::class.java) { usageLines(stats, "Work") }
+        assertThrows(IllegalArgumentException::class.java) { parseUsage(stats, "Work") }
     }
 }

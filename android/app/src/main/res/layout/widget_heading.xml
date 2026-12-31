@@ -1,0 +1,28 @@
+<LinearLayout
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical">
+    <ImageView
+        android:id="@+id/widget_gap"
+        android:layout_width="match_parent"
+        android:layout_height="8dp"
+        android:contentDescription="@null" />
+    <TextView
+        android:id="@+id/widget_heading"
+        android:layout_width="match_parent"
+        android:layout_height="21sp"
+        android:ellipsize="end"
+        android:gravity="center_vertical"
+        android:includeFontPadding="false"
+        android:maxLines="1"
+        android:textColor="@color/ciao_secondary_text"
+        android:textSize="12sp"
+        android:fontFamily="monospace" />
+    <ImageView
+        android:id="@+id/widget_rule"
+        android:layout_width="match_parent"
+        android:layout_height="1dp"
+        android:background="@color/ciao_divider"
+        android:contentDescription="@null" />
+</LinearLayout>

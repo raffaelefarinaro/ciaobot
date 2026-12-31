@@ -85,6 +85,7 @@ class MainActivity : ComponentActivity() {
         var current by remember { mutableStateOf(Servers.active(this)) }
         var path by rememberSaveable { mutableStateOf<String?>(null) }
         var revision by remember { mutableIntStateOf(0) }
+        var quick by remember { mutableStateOf<QuickLaunch?>(null) }
         var choosing by rememberSaveable { mutableStateOf(current == null) }
         var known by remember { mutableStateOf(Servers.origins(this)) }
         val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
@@ -105,7 +106,13 @@ class MainActivity : ComponentActivity() {
         LaunchedEffect(request) {
             val launch = request ?: return@LaunchedEffect
             val target = launch.getStringExtra("origin") ?: current
+            quick = null
+            val action = quickLaunch(launch)
             if (launch.getBooleanExtra("servers", false)) choosing = true
+            else if (action != null && target != null && target in known) {
+                select(target)
+                quick = action
+            }
             else if (target != null && target in known && (launch.hasExtra("path") || launch.hasExtra("origin"))) {
                 select(target, launch.getStringExtra("path"))
             }
@@ -113,7 +120,8 @@ class MainActivity : ComponentActivity() {
         }
         current?.let { origin ->
             key(origin, revision) {
-                Browser(this, origin, ServerAddress.destination(origin, path), choosing) { choosing = true }
+                Browser(this, origin, ServerAddress.destination(origin, path), choosing,
+                    quick, { quick = null }) { choosing = true }
             }
         }
         if (choosing || current == null) {

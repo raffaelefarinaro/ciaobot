@@ -46,7 +46,9 @@ internal class ShareDelivery(
         val request = Request.Builder().url(url).header("Cookie", cookie)
             .header("Accept", "application/json")
         if (body != null) request.post(OneShot(body))
-        return client.newCall(request.build()).execute().use {
+        // The engine closes idle connections. A read may retry on a new one; a write never repeats.
+        val http = if (body == null) client.newBuilder().retryOnConnectionFailure(true).build() else client
+        return http.newCall(request.build()).execute().use {
             if (promptChat != null && !it.isSuccessful && (it.code !in 400..499 || it.code == 408)) {
                 throw ShareUnconfirmed(promptChat)
             }

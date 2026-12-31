@@ -1,0 +1,9 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="17dp" android:height="17dp" android:viewportWidth="788" android:viewportHeight="788">
+    <!-- The resting frame of web/src/lib/ciaoRing.ts. -->
+    <group android:translateX="-226" android:translateY="-214">
+        <path android:strokeColor="#000000" android:strokeWidth="110" android:strokeLineCap="round"
+            android:pathData="M718.8,334.7A295,295 0 1 0 768.5,876.5"/>
+        <path android:fillColor="#000000" android:pathData="M778.7,346a91,91 0 1 0 182,0a91,91 0 1 0 -182,0M807.1,800.1a56,56 0 1 0 112,0a56,56 0 1 0 -112,0"/>
+    </group>
+</vector>

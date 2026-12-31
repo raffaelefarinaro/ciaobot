@@ -6,7 +6,7 @@ The app follows the phone’s light or dark mode when appearance is set to **Sys
 
 The Android app connects to the computer running Ciaobot. In **Settings → Devices & access** on the computer, find the HTTPS QR code or address. Scan it or enter the address on Android, check the server name, tap **Connect**, then sign in. Use the Tailscale HTTPS address for private access. If prompted, update Android System WebView for separate server sessions.
 
-Tap the server name in the Home header to switch computers, forget a sign-in or manage notifications. Android schedules background checks, so alerts may be delayed. Chats, Tasks and Usage widgets follow the active server. Tasks and Usage show its first workspace. The Android share sheet opens a review screen before sending. Dictation requires Android 12 or newer and an installed on-device recognizer. Playback needs a local Android voice. This build does not install Mac voice models.
+Tap the server name in the Home header to switch computers, forget a sign-in or manage notifications. Android schedules background checks, so alerts may be delayed. Chats, Tasks, Usage and Quick Actions widgets follow the active server. Tasks and Usage show its first workspace. The Android share sheet opens a review screen before sending. Dictation requires Android 12 or newer and an installed on-device recognizer. Playback needs a local Android voice. This build does not install Mac voice models.
 
 ## Voice and dictation
 
@@ -26,6 +26,8 @@ In the native Mac or iPhone app, open **Settings → Voice**.
 On iPhone, the Chats widget checks which chats are still working each time it refreshes. iOS chooses when to refresh. Offline, the widget shows cached conversations without a live Working indicator.
 
 Open the widget gallery on the Mac desktop or iPhone Home Screen and search for Ciaobot. **Ciaobot Usage** shows today's workspace activity in small, medium or large sizes. **Ciaobot Tasks** puts reviews first, **Ciaobot Chats** shows conversations needing attention and **Quick Actions** starts a chat, voice conversation or dictated draft. On Mac, open **Settings** from the Ciaobot menu bar icon and choose **Widget Workspace**.
+
+On Android, touch and hold the Home Screen, open **Widgets** and choose Ciaobot for the same four widgets. Resize Chats, Tasks or Usage to show more. Each Voice or Dictate recording asks for confirmation.
 
 ## App and system surface
 

@@ -39,16 +39,14 @@ internal fun feedback(kind: String, sdk: Int): Int? = when (kind) {
 }
 
 @Composable
-fun Browser(activity: ComponentActivity, origin: String, destination: String, covered: Boolean, servers: () -> Unit) {
+internal fun Browser(activity: ComponentActivity, origin: String, destination: String, covered: Boolean,
+            quick: QuickLaunch?, quickDone: () -> Unit, servers: () -> Unit) {
     var loading by remember { mutableStateOf(true) }
     var failed by remember { mutableStateOf(false) }
     var canBack by remember { mutableStateOf(false) }
     var drawerOpen by remember { mutableStateOf(false) }
     var integrated by remember { mutableStateOf(false) }
-    val host = Uri.parse(origin).host.orEmpty()
-    val label = if (host.endsWith(".ts.net") || host.endsWith(".local"))
-        host.substringBefore('.') + Uri.parse(origin).port.let { if (it > 0) ":$it" else "" }
-        else origin.substringAfter("://")
+    val label = serverLabel(origin)
     val connected = Updates.connections[origin] ?: if (loading) "connecting" else "signedOut"
     val others = Updates.waiting.filterKeys { it != origin }.values.sum()
     val count = Servers.origins(activity).size
@@ -84,6 +82,13 @@ fun Browser(activity: ComponentActivity, origin: String, destination: String, co
     }
     val uploads = remember { Uploads() }
     Downloads(view, origin, !covered && !failed)
+    LaunchedEffect(quick) {
+        if (quick == null) return@LaunchedEffect
+        openQuickAction(view, origin, quick) {
+            !hidden && !failed && !loading && activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        }
+        quickDone()
+    }
     // Login and logout are fetch requests in the PWA. Neither needs a page load.
     LaunchedEffect(view) {
         var previous = Servers.cookie(origin)

@@ -15,15 +15,19 @@
         android:icon="@drawable/ciaobot" android:theme="@style/CiaoTheme">
         <receiver android:name=".ChatsWidget" android:label="Ciaobot chats" android:exported="false">
             <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>
-            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_info"/>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_chats"/>
         </receiver>
         <receiver android:name=".TasksWidget" android:label="Ciaobot tasks" android:exported="false">
             <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>
-            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_info"/>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_tasks"/>
         </receiver>
         <receiver android:name=".UsageWidget" android:label="Ciaobot usage" android:exported="false">
             <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>
-            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_info"/>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_usage"/>
+        </receiver>
+        <receiver android:name=".QuickActionsWidget" android:label="Ciaobot quick actions" android:exported="false">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_quick"/>
         </receiver>
         <activity android:name=".LauncherActivity" android:exported="true"
             android:theme="@android:style/Theme.NoDisplay">

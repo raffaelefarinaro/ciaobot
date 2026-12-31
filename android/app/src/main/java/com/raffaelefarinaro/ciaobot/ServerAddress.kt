@@ -3,6 +3,13 @@ package com.raffaelefarinaro.ciaobot
 import java.net.URI
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
+/** The computer's name for private hosts, as the app and its widgets show it. */
+internal fun serverLabel(origin: String): String {
+    val url = origin.toHttpUrlOrNull() ?: return origin
+    if (!url.host.endsWith(".ts.net") && !url.host.endsWith(".local")) return origin.substringAfter("://")
+    return url.host.substringBefore('.') + origin.substringAfter(url.host)
+}
+
 object ServerAddress {
     fun parse(input: String, scanned: Boolean = false): String? {
         val raw = input.trim()
