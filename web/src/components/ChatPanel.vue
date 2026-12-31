@@ -1667,7 +1667,7 @@ import { useResizeObserver } from '@vueuse/core'
 import { plainText } from '../lib/searchText'
 import { useProjectStore } from '../stores/projects'
 import { errorMessage } from '../lib/errorMessage'
-import { isIosClient, nativeHaptic } from '../lib/pwaPlatform'
+import { nativeHaptic } from '../lib/pwaPlatform'
 import { isLandingLandmarkFocus } from '../lib/landingFocus'
 import { isApplePlatform } from '../lib/platform'
 import { useKeyboardSettings } from '../composables/useKeyboardSettings'
@@ -5096,9 +5096,9 @@ let voiceAttachmentFailed = false
 const voiceOptionsOpen = ref(false)
 const router = useRouter()
 const voiceState = {
-  // A warm panel can mount before router.push commits. iOS cancels capture
-  // and drops replies addressed to the previous URL when that URL changes.
-  get handoffPending() { return isIosClient() && router?.currentRoute?.value.params.chatId !== props.chatId },
+  // A warm panel can mount before router.push commits. Start capture only
+  // after the destination chat owns the URL, regardless of the native host.
+  get handoffPending() { return router?.currentRoute?.value.params.chatId !== props.chatId },
   get archived() { return !!chat.value?.archived },
   get active() { return !props.inactive && !!chat.value },
   // Staged attachments ride on the spoken message; only typed text is an
