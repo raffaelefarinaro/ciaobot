@@ -3,12 +3,9 @@
 from __future__ import annotations
 
 import hashlib
-import logging
 import os
 import stat
-import threading
 import unicodedata
-from concurrent.futures import Future
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from itertools import islice
@@ -25,12 +22,8 @@ from ciao.config import CiaoConfig, SharedBrainLink, WorkspaceConfig
 from ciao.fts_search import ConnectedRegistration, ConnectedWorkspaceChanged
 from ciao.os_support import folder_io
 
-logger = logging.getLogger(__name__)
-
 # The chat turn asks for this on the event loop, so it bounds the stall there.
 CHAT_FOLDER_TIMEOUT_S = 1.0
-_stalled_folders: set[str] = set()
-_stalled_folders_lock = threading.Lock()
 
 MAX_SHARED_NOTES = 96
 MAX_OWN_NOTES = 192
@@ -121,7 +114,7 @@ class ProtectedRoots:
             parts = _absolute_parts(placement)
             if not parts:
                 continue  # Any protected root at "/" already failed the path check.
-            parent_fd, chain = folder_io.open_chain("/", parts)
+            parent_fd, chain = folder_io.open_linked_chain(parts)
             try:
                 ancestry = folder_io.directory_ancestry(parent_fd)
                 if ancestry != tuple(reversed(chain)):
@@ -168,7 +161,7 @@ def _protected_roots(config: CiaoConfig, registration: ConnectedRegistration) ->
     ancestors: set[folder_io.DirectoryIdentity] = set()
     for path in resolved:
         try:
-            fd, chain = folder_io.open_chain("/", (*_absolute_parts(path), "."))
+            fd, chain = folder_io.open_linked_chain((*_absolute_parts(path), "."))
         except FileNotFoundError:
             continue
         try:
@@ -489,7 +482,7 @@ def _open_scan_root(
 ) -> Iterator[Directory]:
     # Starting at "/" makes O_NOFOLLOW apply to the absolute path's ancestors as well.
     parts = _absolute_parts(root)
-    fd, chain = folder_io.open_chain("/", (*parts, "."))
+    fd, chain = folder_io.open_linked_chain((*parts, "."))
     try:
         if folder_io.is_dataless(os.fstat(fd)):
             raise OSError("directory is not locally available")
@@ -540,45 +533,12 @@ def _chat_folder_state(config: CiaoConfig, link: SharedBrainLink) -> tuple[bool,
 
 
 def chat_folder_state(config: CiaoConfig, link: SharedBrainLink) -> tuple[bool, str]:
-    """(available, last fetch date) for one link, within ``CHAT_FOLDER_TIMEOUT_S``.
-
-    Opening a folder can block for as long as macOS waits on a privacy prompt,
-    or a cloud or network volume stops answering, and an open cannot be
-    cancelled. The check runs on its own daemon thread. A folder that missed
-    the limit reads as unavailable at once until that thread returns, so it
-    costs one short wait and one thread, never a frozen engine.
-    """
-    key = link.path
-    with _stalled_folders_lock:
-        if key in _stalled_folders:
-            return False, ""
-    future: Future[tuple[bool, str]] = Future()
-
-    def check() -> None:
-        try:
-            result = _chat_folder_state(config, link)
-        except BaseException as exc:  # noqa: BLE001 - re-raised by the caller's result()
-            outcome: tuple[tuple[bool, str] | None, BaseException | None] = (None, exc)
-        else:
-            outcome = (result, None)
-        with _stalled_folders_lock:
-            _stalled_folders.discard(key)
-            if outcome[1] is not None:
-                future.set_exception(outcome[1])
-            elif outcome[0] is not None:
-                future.set_result(outcome[0])
-
-    threading.Thread(target=check, name="shared-brain-check", daemon=True).start()
+    """(available, last fetch date) for one link, within ``CHAT_FOLDER_TIMEOUT_S``."""
     try:
-        return future.result(CHAT_FOLDER_TIMEOUT_S)
-    except TimeoutError:
-        with _stalled_folders_lock:
-            if not future.done():
-                _stalled_folders.add(key)
-        logger.warning(
-            "Shared brain %r did not open within %.0f s and is unavailable for now. "
-            "On macOS, check for an unanswered permission prompt.", link.name, CHAT_FOLDER_TIMEOUT_S,
+        return folder_io.bounded(
+            f"chat:{link.path}", lambda: _chat_folder_state(config, link), CHAT_FOLDER_TIMEOUT_S,
         )
+    except folder_io.FolderUnresponsive:
         return False, ""
 
 

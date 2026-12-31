@@ -1574,6 +1574,23 @@ async def test_memory_queue_questions_require_current_turn_and_workspace(
 
 
 @pytest.mark.asyncio
+async def test_a_busy_registry_is_not_reported_as_a_missing_turn(managed_question_turn) -> None:
+    from ciao.workspaces import acquire_workspace_registry
+
+    service, _, _, stream = managed_question_turn
+    token = stream.managed_mcp.bearer
+    assert service.registry.mark_discovered(token)
+    assert service.registry.begin_execution(token, unattended=False)
+    dispatcher = AgentDispatcher(service)
+    args = {"question": "Keep this setting?"}
+    with acquire_workspace_registry(service.config):
+        _, denied = await dispatcher.dispatch(token, "memory_queue_question_ask", args)
+    assert denied["error"]["code"] == "registry_busy" and denied["error"]["retryable"] is True
+    _, created = await dispatcher.dispatch(token, "memory_queue_question_ask", args)
+    assert created["ok"]
+
+
+@pytest.mark.asyncio
 async def test_memory_queue_questions_confine_sources_and_lookup_to_workspace(managed_question_turn) -> None:
     from ciao.memory_queue_intake import registered_queue
 

@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import os
+import threading
+import time
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import date
@@ -9,7 +12,7 @@ from functools import partial
 
 import pytest
 
-from ciao import shared_brain_review as review
+from ciao import shared_brain, shared_brain_review as review
 from ciao.config import CiaoConfig, SharedBrainLink, WorkspaceConfig
 from ciao.fts_search import ConnectedRegistration, ConnectedWorkspaceChanged
 from ciao.os_support import folder_io
@@ -513,3 +516,119 @@ def test_revocation_at_ack_publication_preserves_checkpoint(registered_brains):
     with pytest.raises(ConnectedWorkspaceChanged):
         rotation.acknowledge("first", openers, [page.page_id], publish_guard=revoke)
     assert state.read_bytes() == before
+
+
+def test_blocked_folder_open_releases_the_registry(registered_brains, monkeypatch):
+    """An open behind an unanswered macOS prompt must not keep every other chat out of the registry."""
+    roots, openers, runtime = registered_brains
+    (roots["team"] / "Note.md").write_text("A note")
+    config, _, _, _ = openers["team"].args
+    rotation = _rotation(runtime / "care.json", openers)
+    release = threading.Event()
+    opened: list[int] = []
+    attempts: list[tuple[str, ...]] = []
+    real = folder_io.open_chain
+
+    def open_chain(root, parts):
+        if parts[-2] != "team":
+            return real(root, parts)
+        attempts.append(parts)
+        assert release.wait(30)
+        result = real(root, parts)
+        opened.append(result[0])
+        return result
+
+    monkeypatch.setattr(folder_io, "open_chain", open_chain)
+    monkeypatch.setattr(folder_io, "FOLDER_OPEN_TIMEOUT_S", 0.05)
+    try:
+        for _ in range(2):
+            with pytest.raises(folder_io.FolderUnresponsive):
+                rotation.sample("team", openers["team"], "run")
+            with acquire_workspace_registry(config):
+                pass
+        assert len(attempts) == 1  # a stalled folder costs one thread
+    finally:
+        release.set()
+    deadline = time.monotonic() + 10
+    while folder_io._stalled and time.monotonic() < deadline:
+        time.sleep(0.01)
+    monkeypatch.setattr(folder_io, "FOLDER_OPEN_TIMEOUT_S", 10)
+    assert rotation.sample("team", openers["team"], "run").notes
+
+
+def test_a_folder_that_opens_too_late_is_closed():
+    release, closed = threading.Event(), threading.Event()
+
+    def call():
+        assert release.wait(30)
+        return 7
+
+    late: list[int] = []
+
+    def discard(value):
+        late.append(value)
+        closed.set()
+
+    with pytest.raises(folder_io.FolderUnresponsive):
+        folder_io.bounded("late", call, 0.01, discard=discard)
+    release.set()
+    assert closed.wait(10) and late == [7]
+    assert folder_io.bounded("late", lambda: 8, 10, discard=discard) == 8
+    assert late == [7]
+
+
+def test_bounded_passes_on_the_folders_own_error():
+    def call():
+        raise TimeoutError("the volume timed out")
+
+    with pytest.raises(TimeoutError, match="the volume timed out"):
+        folder_io.bounded("error", call, 10)
+    assert "error" not in folder_io._stalled
+
+
+def _block_listing(monkeypatch, folder):
+    """Hold every listing of ``folder`` until the returned event is set."""
+    release = threading.Event()
+    real = os.scandir
+
+    def scandir(path="."):
+        if path == str(folder):
+            assert release.wait(30)
+        return real(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    monkeypatch.setattr(folder_io, "FOLDER_OPEN_TIMEOUT_S", 0.3)
+    return release
+
+
+def test_linking_a_blocked_folder_is_refused_in_time(registered_brains, tmp_path, monkeypatch):
+    _, openers, _ = registered_brains
+    config, _, _, _ = openers["team"].args
+    folder = tmp_path.resolve() / "new"
+    folder.mkdir()
+    release = _block_listing(monkeypatch, folder)
+    try:
+        with pytest.raises(ValueError, match="not accessible"):
+            shared_brain.validate_folder_path(config, str(folder))
+    finally:
+        release.set()
+
+
+@pytest.mark.asyncio
+async def test_updating_a_blocked_checkout_keeps_the_event_loop_running(registered_brains, tmp_path, monkeypatch):
+    _, openers, _ = registered_brains
+    config, _, _, _ = openers["team"].args
+    folder = tmp_path.resolve() / "checkout"
+    (folder / ".git").mkdir(parents=True)
+    release = _block_listing(monkeypatch, folder)
+    try:
+        update = asyncio.create_task(shared_brain._update_unlocked(config, folder, []))
+        ticks = 0
+        while not update.done():
+            await asyncio.sleep(0.01)
+            ticks += 1
+        with pytest.raises(folder_io.FolderUnresponsive):
+            await update
+        assert ticks > 3
+    finally:
+        release.set()
