@@ -2,7 +2,7 @@
   <div ref="root" class="empty-state">
     <div class="home-workbench">
       <div class="home-main">
-        <HomeIntake />
+        <HomeIntake ref="intake" />
         <HousekeepingStrip v-if="needsStrip" />
         <HomeNoticeReopen />
         <HomeOnboardingResume />
@@ -89,7 +89,9 @@ onMounted(() => {
 
 const emit = defineEmits<{ 'choose-new-chat': [workspace: string] }>()
 const homeRecentRef = ref<InstanceType<typeof HomeRecentChats> | null>(null)
+const intake = ref<InstanceType<typeof HomeIntake> | null>(null)
 defineExpose({
+  voiceActions: computed(() => intake.value?.voiceActions),
   onArrow: (key: string) => homeRecentRef.value?.onArrow?.(key) ?? false,
 })
 </script>

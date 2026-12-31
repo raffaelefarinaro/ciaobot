@@ -17,7 +17,7 @@ export interface SearchItem {
 
 // Use the same workspace boundaries as the lists. Never send the search
 // text to an automation, or open an artifact chat while finding its title.
-export async function loadListResults(scope: Exclude<SearchScope, 'chats'>, workspace: string): Promise<SearchItem[]> {
+export async function loadListResults(scope: Extract<SearchScope, 'artifacts' | 'automations'>, workspace: string): Promise<SearchItem[]> {
   const store = useProjectStore()
   const projects = new Map(store.projects.filter(p => p.workspace === workspace).map(p => [p.project_id, p.name]))
   if (scope === 'artifacts') {

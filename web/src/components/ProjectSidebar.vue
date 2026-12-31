@@ -54,14 +54,16 @@
       </button>
       </div>
       <template v-if="!collapsed">
-        <input
-          v-model="launcherQuery" type="search" class="nav-item sidebar-search-item"
-          :aria-label="t('Quick actions')" :title="quickTitle"
-          :placeholder="[quickHint, t('Quick actions')].filter(Boolean).join('  ')"
-          autocomplete="off" aria-haspopup="dialog"
-          @click="chatSearchOpen = true" @keydown.enter.prevent="chatSearchOpen = true"
-          @input="chatSearchOpen = true"
-        />
+        <div class="sidebar-search">
+          <input
+            v-model="launcherQuery" type="search" class="nav-item sidebar-search-item"
+            :aria-label="t('Search')" :title="quickTitle" :placeholder="t('Search')"
+            autocomplete="off" aria-haspopup="dialog"
+            @click="chatSearchOpen = true" @keydown.enter.prevent="chatSearchOpen = true"
+            @input="chatSearchOpen = true"
+          />
+          <kbd v-if="quickHint && !launcherQuery" aria-hidden="true">{{ quickHint }}</kbd>
+        </div>
         <!-- Every row here leaves for a page, so any click closes the phone drawer,
              including on the page already open behind it. -->
         <nav class="nav-links" :aria-label="t('Primary navigation')" @click="closeDrawerOnLink">
@@ -220,7 +222,7 @@
       </template>
     </div>
     <div v-if="collapsed" class="sidebar-history-rail">
-      <button type="button" class="sidebar-search-rail touch-hit" :aria-label="t('Quick actions')" :title="quickTitle" @click="chatSearchOpen = true">
+      <button type="button" class="sidebar-search-rail touch-hit" :aria-label="t('Search')" :title="quickTitle" @click="chatSearchOpen = true">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 5 5" /></svg>
       </button>
       <div class="sidebar-history sidebar-history--rail" role="group" :aria-label="t('History')">
@@ -250,7 +252,7 @@
       <NotificationBell class="sidebar-rail-bell" @navigate="emit('chat-selected')" />
     </div>
     <ChatSearchDialog v-if="chatSearchMounted" :open="chatSearchOpen" :initial-scope="searchScope" :workspace="store.activeWorkspace"
-      :initial-query="launcherQuery" :step="step" :rows="commands"
+      :initial-query="launcherQuery" :recent-chats="store.recentChats" :step="step" :rows="commands"
       @back="emit('back')" @submit="emit('submit', $event)" @run="emit('run', $event)"
       :is-archiving="store.isArchiving" :ask-busy="chatSearchAsking" :ask-error="chatSearchError"
       @close="chatSearchOpen = false" @select="openSearchedChat" @navigate="openSearchResult" @ask="askAboutSearch" />
@@ -1039,15 +1041,12 @@ const store = useProjectStore()
 const chatActions = useChatActions()
 const chatSearchOpen = defineModel<boolean>('quickOpen', { default: false })
 const launcherQuery = ref('')
-const searchScope = ref<SearchScope>('chats')
-watch(chatSearchOpen, open => {
-  if (!open) launcherQuery.value = ''
-})
+const searchScope = ref<SearchScope>('all')
 const quickHint = computed(() => {
   const binding = effectiveBinding(keyboardSettings.value, 'quickActions', shortcutProfile)
   return binding === 'disabled' ? '' : displayBinding(binding, appleKeyboard)
 })
-const quickTitle = computed(() => [t('Quick actions'), quickHint.value].filter(Boolean).join(' · '))
+const quickTitle = computed(() => [t('Search'), quickHint.value].filter(Boolean).join(' · '))
 useEventBus(openListSearch).on(scope => {
   searchScope.value = scope
   chatSearchOpen.value = true
@@ -1063,7 +1062,10 @@ const chatSearchAsking = ref(false)
 const chatSearchError = ref('')
 watch(chatSearchOpen, open => {
   chatSearchError.value = ''
-  if (!open) searchScope.value = 'chats'
+  if (!open) {
+    launcherQuery.value = ''
+    searchScope.value = 'all'
+  }
 })
 function askAboutSearch(query: string, workspace: string) {
   return quickActions.value?.askAboutSearch(query, workspace, {
@@ -2420,10 +2422,22 @@ async function confirmDeleteChat(chatId: string) {
   min-width: 0;
 }
 
+.sidebar-search {
+  position: relative;
+  margin-top: 10px;
+}
+.sidebar-search kbd {
+  position: absolute;
+  inset-inline-end: 11px;
+  top: 50%;
+  transform: translateY(-50%);
+  pointer-events: none;
+  font: var(--text-xs) var(--font-mono);
+  color: var(--fg3);
+}
 .nav-item.sidebar-search-item {
   box-sizing: border-box;
   width: 100%;
-  margin-top: 10px;
   background: var(--bg);
   border-color: var(--border);
   font: inherit;
