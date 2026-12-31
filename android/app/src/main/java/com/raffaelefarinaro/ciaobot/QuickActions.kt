@@ -48,7 +48,7 @@ internal fun quickLaunch(intent: Intent): QuickLaunch? = intent.getStringExtra(Q
 internal suspend fun openQuickAction(view: WebView, origin: String, launch: QuickLaunch, canAct: () -> Boolean) {
     // The app has no recording below Android 12 (`Voice.kt`). Say so before creating an empty chat.
     if (launch.action != "chat" && Build.VERSION.SDK_INT < 31) {
-        Toast.makeText(view.context, "Voice and dictation require Android 12 or newer.", Toast.LENGTH_LONG).show()
+        Toast.makeText(view.context, tr("Voice and dictation require Android 12 or newer."), Toast.LENGTH_LONG).show()
         return
     }
     val finished = withTimeoutOrNull(launch.remaining) {
@@ -68,7 +68,7 @@ internal suspend fun openQuickAction(view: WebView, origin: String, launch: Quic
             null
         }
         if (chat == null) {
-            Toast.makeText(view.context, "Couldn’t start a new chat. Try again.", Toast.LENGTH_LONG).show()
+            Toast.makeText(view.context, tr("Couldn’t start a new chat. Try again."), Toast.LENGTH_LONG).show()
             return@withTimeoutOrNull
         }
         if (view.url != source || !canAct()) return@withTimeoutOrNull
@@ -91,7 +91,7 @@ internal suspend fun openQuickAction(view: WebView, origin: String, launch: Quic
         }
     }
     if (finished == null && canAct()) {
-        Toast.makeText(view.context, "Ciaobot took too long to respond. Try again.", Toast.LENGTH_LONG).show()
+        Toast.makeText(view.context, tr("Ciaobot took too long to respond. Try again."), Toast.LENGTH_LONG).show()
     }
 }
 

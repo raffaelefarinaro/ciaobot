@@ -13,19 +13,19 @@
         android:allowBackup="false" android:dataExtractionRules="@xml/data_extraction_rules"
         android:networkSecurityConfig="@xml/network_security"
         android:icon="@drawable/ciaobot" android:theme="@style/CiaoTheme">
-        <receiver android:name=".ChatsWidget" android:label="Ciaobot chats" android:exported="false">
+        <receiver android:name=".ChatsWidget" android:label="@string/chats_widget" android:exported="false">
             <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_chats"/>
         </receiver>
-        <receiver android:name=".TasksWidget" android:label="Ciaobot tasks" android:exported="false">
+        <receiver android:name=".TasksWidget" android:label="@string/tasks_widget" android:exported="false">
             <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_tasks"/>
         </receiver>
-        <receiver android:name=".UsageWidget" android:label="Ciaobot usage" android:exported="false">
+        <receiver android:name=".UsageWidget" android:label="@string/usage_widget" android:exported="false">
             <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_usage"/>
         </receiver>
-        <receiver android:name=".QuickActionsWidget" android:label="Ciaobot quick actions" android:exported="false">
+        <receiver android:name=".QuickActionsWidget" android:label="@string/quick_widget" android:exported="false">
             <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_quick"/>
         </receiver>

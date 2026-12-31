@@ -5,6 +5,7 @@ on:
     branches: [develop, main]
     paths:
       - 'android/**'
+      - 'mac/Localization/**'
       - 'mac/Phonon/**'
       - 'mac/scripts/rust_notices.py'
       - '.github/workflows/android.yml'

@@ -53,10 +53,10 @@ internal class ShareDelivery(
                 throw ShareUnconfirmed(promptChat)
             }
             when (it.code) {
-                401, 403 -> throw ShareProblem("Sign in to this server in Ciaobot and try again.")
-                413 -> throw ShareProblem("The upload is too large for this server.")
+                401, 403 -> throw ShareProblem(tr("Sign in to this server in Ciaobot and try again."))
+                413 -> throw ShareProblem(tr("The upload is too large for this server."))
             }
-            if (!it.isSuccessful) throw ShareProblem("The server refused the request (${it.code}).")
+            if (!it.isSuccessful) throw ShareProblem(tr("The server refused the request ({code}).", "code" to it.code))
             it.body?.string() ?: throw IOException()
         }
     }
@@ -93,7 +93,7 @@ internal class ShareDelivery(
                 .addFormDataPart("file0", upload.name, upload.file.asRequestBody(upload.mime.toMediaType()))
                 .build()
             val result = request("chats/$chat/$route", body)
-            val failure = ShareProblem("Couldn’t attach ${upload.name}. Retry or remove it.")
+            val failure = ShareProblem(tr("Couldn’t attach {name}. Retry or remove it.", "name" to upload.name))
             val file = if (image) {
                 val row = JSONArray(result).optJSONObject(0) ?: throw failure
                 if (!row.isNull("error")) throw failure

@@ -139,6 +139,10 @@ internal fun Browser(activity: ComponentActivity, origin: String, destination: S
                     message.type != androidx.webkit.WebMessageCompat.TYPE_STRING) return@addWebMessageListener
                 val action = message.data.orEmpty()
                 if (action == "integrated") integrated = true
+                else if (action.startsWith("language:")) {
+                    // This page is always the active server's, even behind the server list.
+                    if (Language.report(activity, action.removePrefix("language:"))) Updates.languageChanged(activity)
+                }
                 else if (action == "drawerOpen" || action == "drawerClosed") drawerOpen = action == "drawerOpen"
                 else if (!hidden && !failed && web.hasWindowFocus()) {
                     if (action == "switchServer") servers()
@@ -161,6 +165,9 @@ internal fun Browser(activity: ComponentActivity, origin: String, destination: S
                     serverLabel: async () => label,
                     switchServer: () => androidHome.postMessage('switchServer')
                   });
+                  ((window.webkit ??= {}).messageHandlers ??= {}).ciaobotLanguage = {
+                    postMessage: choice => androidHome.postMessage('language:' + choice)
+                  };
                   const observer = new MutationObserver(() => {
                     if (document.querySelector('[data-native-home-switcher]')) {
                       observer.disconnect();
@@ -254,20 +261,20 @@ internal fun Browser(activity: ComponentActivity, origin: String, destination: S
             AndroidView({ view }, Modifier.fillMaxSize())
             if (failed) Surface(Modifier.fillMaxSize()) {
                 Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.Center) {
-                    Text("Can’t load Ciaobot", style = MaterialTheme.typography.headlineSmall)
-                    Text("Check your connection to $origin, then try again.", Modifier.padding(vertical = 16.dp))
-                    Button({ failed = false; view.loadUrl(destination) }) { Text("Retry") }
+                    Text(tr("Can’t load Ciaobot"), style = MaterialTheme.typography.headlineSmall)
+                    Text(tr("Check your connection to {server}, then try again.", "server" to origin), Modifier.padding(vertical = 16.dp))
+                    Button({ failed = false; view.loadUrl(destination) }) { Text(tr("Retry")) }
                 }
             }
         }
     }
     external?.let { uri ->
-        AlertDialog(onDismissRequest = { external = null }, title = { Text("Open in browser?") },
+        AlertDialog(onDismissRequest = { external = null }, title = { Text(tr("Open in browser?")) },
             text = { Text(uri.toString(), maxLines = 5, overflow = TextOverflow.Ellipsis) },
             confirmButton = { TextButton({
                 external = null
                 runCatching { activity.startActivity(Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE)) }
-            }) { Text("Open") } }, dismissButton = { TextButton({ external = null }) { Text("Cancel") } })
+            }) { Text(tr("Open")) } }, dismissButton = { TextButton({ external = null }) { Text(tr("Cancel")) } })
     }
 }
 

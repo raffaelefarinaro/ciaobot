@@ -41,6 +41,8 @@ android {
     namespace = "com.raffaelefarinaro.ciaobot"
     compileSdk = 36
     sourceSets["main"].apply {
+        // Native translations, shared with the Mac and iOS apps (`Language.kt`).
+        assets.srcDir("../../mac/Localization")
         assets.srcDir(toby.map { it.dir("assets") })
         assets.srcDir(toby.map { it.dir("notices") })
         jniLibs.srcDir(toby.map { it.dir("jniLibs") })

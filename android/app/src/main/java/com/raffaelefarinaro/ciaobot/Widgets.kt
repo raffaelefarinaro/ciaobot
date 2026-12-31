@@ -31,24 +31,24 @@ class QuickActionsWidget : CiaobotWidget()
 
 internal object Widgets {
     private val quickActions = QuickActionsWidget::class.java
-    private val boards = mapOf(TasksWidget::class.java to "Tasks", UsageWidget::class.java to "Usage")
+    private val boards get() = mapOf(TasksWidget::class.java to tr("Tasks"), UsageWidget::class.java to tr("Usage"))
 
     private fun ids(context: Context, provider: Class<out CiaobotWidget>) = AppWidgetManager.getInstance(context)
         .getAppWidgetIds(ComponentName(context, provider))
 
     fun noServer(context: Context) {
         forget(context)
-        problem(context, null, ChatsWidget::class.java, "Chats", "Add a server", "Open Ciaobot to connect.")
-        for ((provider, title) in boards) problem(context, null, provider, title, "Add a server", "Open Ciaobot to connect.")
+        problem(context, null, ChatsWidget::class.java, tr("Chats"), tr("Add a server"), tr("Open Ciaobot to connect."))
+        for ((provider, title) in boards) problem(context, null, provider, title, tr("Add a server"), tr("Open Ciaobot to connect."))
         render(context, null, quickActions) { quickActions() }
     }
 
     fun signedOut(context: Context, origin: String) {
         forget(context)
-        val detail = "Sign in to ${serverLabel(origin)} in Ciaobot."
-        problem(context, origin, ChatsWidget::class.java, "Chats", "Signed out", detail)
-        problem(context, origin, TasksWidget::class.java, "Tasks", "Sign in to see tasks", detail)
-        problem(context, origin, UsageWidget::class.java, "Usage", "Sign in to see usage", detail)
+        val detail = tr("Sign in to {server} in Ciaobot.", "server" to serverLabel(origin))
+        problem(context, origin, ChatsWidget::class.java, tr("Chats"), tr("Signed out"), detail)
+        problem(context, origin, TasksWidget::class.java, tr("Tasks"), tr("Sign in to see tasks"), detail)
+        problem(context, origin, UsageWidget::class.java, tr("Usage"), tr("Sign in to see usage"), detail)
         render(context, origin, quickActions) { quickActions() }
     }
 
@@ -58,14 +58,14 @@ internal object Widgets {
         val feed = saved.getString("feed", null)?.takeIf { saved.getString("origin", null) == origin }
             ?.let { runCatching { JSONObject(it) }.getOrNull() }
         if (feed == null) {
-            problem(context, origin, ChatsWidget::class.java, "Chats", "Can’t reach ${serverLabel(origin)}",
-                "Chats show here when it’s back.")
+            problem(context, origin, ChatsWidget::class.java, tr("Chats"), tr("Can't reach {server}", "server" to serverLabel(origin)),
+                tr("Chats show here when it's back."))
         } else {
             val rows = parseChats(feed).map { it.copy(working = false) }.sortedBy { it.tier }
             chats(context, origin, rows, feed, Instant.ofEpochMilli(saved.getLong("time", 0)), live = false)
         }
-        problem(context, origin, TasksWidget::class.java, "Tasks", "Task board unavailable", "")
-        problem(context, origin, UsageWidget::class.java, "Usage", "Usage unavailable", "")
+        problem(context, origin, TasksWidget::class.java, tr("Tasks"), tr("Task board unavailable"), "")
+        problem(context, origin, UsageWidget::class.java, tr("Usage"), tr("Usage unavailable"), "")
         render(context, origin, quickActions) { quickActions() }
     }
 
@@ -89,12 +89,12 @@ internal object Widgets {
             val board = attempt(stopped) {
                 parseTasks(JSONObject(get(scopedPath("/api/tasks", name))), JSONArray(get("/api/projects")), name)
             }
-            if (board == null) problem(context, origin, TasksWidget::class.java, "Tasks", "Task board unavailable", "")
+            if (board == null) problem(context, origin, TasksWidget::class.java, tr("Tasks"), tr("Task board unavailable"), "")
             else render(context, origin, TasksWidget::class.java) { tasks(board, color, name) }
         }
         if (usage) {
             val rows = attempt(stopped) { parseUsage(JSONObject(get(scopedPath("/api/stats?range=today", name))), name) }
-            if (rows == null) problem(context, origin, UsageWidget::class.java, "Usage", "Usage unavailable", "")
+            if (rows == null) problem(context, origin, UsageWidget::class.java, tr("Usage"), tr("Usage unavailable"), "")
             else render(context, origin, UsageWidget::class.java) { usage(rows, color, name) }
         }
     }

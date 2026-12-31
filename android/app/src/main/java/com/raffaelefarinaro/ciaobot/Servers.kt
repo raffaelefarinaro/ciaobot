@@ -2,6 +2,7 @@ package com.raffaelefarinaro.ciaobot
 
 import android.app.Application
 import android.content.Context
+import android.content.res.Configuration
 import android.webkit.CookieManager
 import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewFeature
@@ -17,11 +18,18 @@ import org.json.JSONObject
 class CompanionApp : Application() {
     override fun onCreate() {
         super.onCreate()
+        Language.load(this)
         // The OS can kill a share task before its ViewModel runs onCleared.
         cacheDir.listFiles()?.filter { it.name.startsWith("share-") && it.isDirectory }
             ?.forEach { it.deleteRecursively() }
         Servers.initialize(this)
         if (Servers.supported) Updates.start(this)
+    }
+
+    // The phone's languages changed while the app follows them.
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (Language.load(this) && Servers.supported) Updates.languageChanged(this)
     }
 }
 
@@ -72,12 +80,12 @@ object Servers {
                 val status = runCatching { JSONObject(response.peekBody(65536).string()) }.getOrNull()
                 if (response.code == 200 && status != null &&
                     (status.has("phases") || status.has("overall_ready"))) null
-                else "This address didn’t return Ciaobot’s startup status. Check the address on your computer."
+                else tr("This address didn’t return Ciaobot’s startup status. Check the address on your computer.")
             }
         } catch (_: javax.net.ssl.SSLException) {
-            "Android couldn’t verify this server’s certificate. Check its HTTPS address."
+            tr("Android couldn’t verify this server’s certificate. Check its HTTPS address.")
         } catch (_: java.io.IOException) {
-            "Can’t reach Ciaobot. Check that your computer is awake and connected to the same network or Tailscale."
+            tr("Can’t reach Ciaobot. Check that your computer is awake and connected to the same network or Tailscale.")
         }
     }
 }

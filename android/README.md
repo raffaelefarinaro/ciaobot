@@ -56,6 +56,12 @@ events in the foreground. WorkManager checks for changes in the background
 at a nominal 15-minute interval; Android can defer this. There is no
 external push relay.
 
+Native text follows **Settings → Interface language** like the iOS and Mac apps:
+the page reports the choice, and Auto uses the phone's languages. `tr("…")`
+(`Language.kt`) reads the shared catalogs in `../mac/Localization`; add new text
+to all five. The widget picker and launcher shortcuts always follow the phone,
+from `res/values-*`. `tests/test_native_strings.py` checks both.
+
 Chats, Tasks, Usage and Quick Actions widgets match the iOS widgets' tiers,
 words, glyphs and workspace colours at small, medium and large sizes. They
 follow the active server; Tasks and Usage use its first workspace. Offline,

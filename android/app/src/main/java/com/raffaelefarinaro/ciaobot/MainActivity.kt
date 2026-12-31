@@ -63,7 +63,7 @@ class MainActivity : ComponentActivity() {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     Box(Modifier.safeDrawingPadding().imePadding()) {
                         if (Servers.supported) CompanionScreen()
-                        else Text("Update Android System WebView to connect securely to Ciaobot.", Modifier.padding(32.dp))
+                        else Text(tr("Update Android System WebView to connect securely to Ciaobot."), Modifier.padding(32.dp))
                     }
                 }
             }
@@ -176,16 +176,16 @@ private fun ServerPicker(
         result.contents?.let {
             adding = true
             address = ServerAddress.parse(it, scanned = true).orEmpty()
-            error = if (address.isEmpty()) "Scan the server QR code shown in Ciaobot Settings." else null
+            error = if (address.isEmpty()) tr("Scan the server QR code shown in Ciaobot Settings.") else null
         }
         if (result.originalIntent?.getBooleanExtra("MISSING_CAMERA_PERMISSION", false) == true) {
             adding = true
-            error = "Allow camera access to scan, or enter the address below."
+            error = tr("Allow camera access to scan, or enter the address below.")
         }
     }
     fun scan() {
         scanner.launch(ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE)
-            .setBeepEnabled(false).setPrompt("Scan the QR code on your computer"))
+            .setBeepEnabled(false).setPrompt(tr("Scan the QR code on your computer")))
     }
     if (!adding && known.isEmpty()) {
         Welcome(::scan) { adding = true }
@@ -202,39 +202,39 @@ private fun ServerPicker(
             Column(Modifier.widthIn(max = 480.dp).fillMaxWidth().padding(24.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (!adding) {
-                    Text("Servers", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                    Text(tr("Servers"), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
                     known.forEach { origin ->
                         ListItem(
                             headlineContent = { Text(origin) },
-                            supportingContent = if (origin == current) {{ Text("Connected server") }} else null,
-                            trailingContent = { TextButton({ removing = origin }, enabled = !checking) { Text("Forget") } },
+                            supportingContent = if (origin == current) {{ Text(tr("Connected server")) }} else null,
+                            trailingContent = { TextButton({ removing = origin }, enabled = !checking) { Text(tr("Forget")) } },
                             modifier = Modifier.clickable(enabled = !checking) { select(origin) }
                         )
                     }
-                    TextButton(notificationSettings) { Text(if (notifications) "Notification settings" else "Enable notifications") }
-                    Button({ adding = true }, Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text("Add Server") }
-                    if (current != null) TextButton({ select(current) }, Modifier.align(Alignment.CenterHorizontally)) { Text("Done") }
+                    TextButton(notificationSettings) { Text(if (notifications) tr("Notification settings") else tr("Enable notifications")) }
+                    Button({ adding = true }, Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text(tr("Add Server")) }
+                    if (current != null) TextButton({ select(current) }, Modifier.align(Alignment.CenterHorizontally)) { Text(tr("Done")) }
                     return@Column
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Add Server", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall,
+                    Text(tr("Add Server"), Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.Bold)
-                    TextButton(::cancel, enabled = !checking) { Text("Cancel") }
+                    TextButton(::cancel, enabled = !checking) { Text(tr("Cancel")) }
                 }
                 val focus = remember { FocusRequester() }
                 LaunchedEffect(Unit) { if (address.isEmpty()) focus.requestFocus() }
                 OutlinedTextField(address, { address = it; error = null }, Modifier.fillMaxWidth().focusRequester(focus),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
-                    enabled = !checking, singleLine = true, label = { Text("Server address") },
+                    enabled = !checking, singleLine = true, label = { Text(tr("Server address")) },
                     placeholder = { Text("https://computer.example.ts.net") }, isError = error != null)
                 if (address.trim().startsWith("http://", true)) {
-                    Text("HTTP is unencrypted. Only connect on a network you trust.", color = MaterialTheme.colorScheme.error)
+                    Text(tr("HTTP is unencrypted. Only connect on a network you trust."), color = MaterialTheme.colorScheme.error)
                 }
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 Button({
                     val origin = ServerAddress.parse(address)
                     if (origin == null) {
-                        error = "Use the HTTPS address shown in Devices & access. Check that Tailscale is connected."
+                        error = tr("Use the HTTPS address shown in Devices & access. Check that Tailscale is connected.")
                     } else {
                         checking = true
                         error = null
@@ -245,16 +245,16 @@ private fun ServerPicker(
                         }
                     }
                 }, Modifier.fillMaxWidth().heightIn(min = 52.dp), enabled = address.isNotBlank() && !checking) {
-                    Text(if (checking) "Checking server…" else "Connect")
+                    Text(if (checking) tr("Checking server…") else tr("Connect"))
                 }
-                TextButton(::scan, Modifier.align(Alignment.CenterHorizontally), enabled = !checking) { Text("Scan QR Code") }
+                TextButton(::scan, Modifier.align(Alignment.CenterHorizontally), enabled = !checking) { Text(tr("Scan QR Code")) }
             }
         }
     }
     removing?.let { origin ->
-        AlertDialog(onDismissRequest = { removing = null }, title = { Text("Forget server?") },
-            text = { Text("Remove $origin and its sign-in from this device. Chats on your computer will stay there.") },
-            confirmButton = { TextButton({ removing = null; forget(origin) }) { Text("Forget") } },
-            dismissButton = { TextButton({ removing = null }) { Text("Cancel") } })
+        AlertDialog(onDismissRequest = { removing = null }, title = { Text(tr("Forget server?")) },
+            text = { Text(tr("Remove {server} and its sign-in from this device. Chats on your computer will stay there.", "server" to origin)) },
+            confirmButton = { TextButton({ removing = null; forget(origin) }) { Text(tr("Forget")) } },
+            dismissButton = { TextButton({ removing = null }) { Text(tr("Cancel")) } })
     }
 }

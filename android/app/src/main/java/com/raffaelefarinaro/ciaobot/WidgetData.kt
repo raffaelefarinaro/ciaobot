@@ -34,11 +34,27 @@ internal fun validWidgetPath(path: String): Boolean {
 }
 
 /** Home's tiers in its order and words (`ChatGlanceStatus` on iOS and Mac). */
-internal enum class Tier(val heading: String, val phrase: String, val glyphName: String?) {
-    NEEDS_YOU("needs you", "waiting for you", "Needs your answer"),
-    UNREAD("unread", "new reply", "Unread chat"),
-    WORKING("working", "agent is working", "Working"),
-    EARLIER("earlier", "no new activity", null)
+internal enum class Tier {
+    NEEDS_YOU, UNREAD, WORKING, EARLIER;
+
+    val heading get() = when (this) {
+        NEEDS_YOU -> tr("needs you")
+        UNREAD -> tr("unread")
+        WORKING -> tr("working")
+        EARLIER -> tr("earlier")
+    }
+    val phrase get() = when (this) {
+        NEEDS_YOU -> tr("waiting for you")
+        UNREAD -> tr("new reply")
+        WORKING -> tr("agent is working")
+        EARLIER -> tr("no new activity")
+    }
+    val glyphName get() = when (this) {
+        NEEDS_YOU -> tr("Needs your answer")
+        UNREAD -> tr("Unread chat")
+        WORKING -> tr("Working")
+        EARLIER -> null
+    }
 }
 
 internal data class ChatRow(
@@ -67,7 +83,7 @@ internal fun parseChats(feed: JSONObject): List<ChatRow> {
         .associate { it.text("chat_id") to displayText(it.text("project_name")) }
     return feed.getJSONArray("chats").rows().mapNotNull {
         val id = it.text("chat_id").takeIf(chatID::matches) ?: return@mapNotNull null
-        ChatRow(id, displayText(it.text("title")).ifEmpty { "Untitled chat" }, displayText(it.text("workspace")),
+        ChatRow(id, displayText(it.text("title")).ifEmpty { tr("Untitled chat") }, displayText(it.text("workspace")),
             it.text("last_activity_at").take(64), it.opt("needs_input") == true,
             it.opt("unread") == true, it.opt("working") == true,
             projects[id].orEmpty(), colors[it.text("workspace")])
@@ -75,9 +91,9 @@ internal fun parseChats(feed: JSONObject): List<ChatRow> {
 }
 
 internal fun attentionText(count: Int) = when {
-    count <= 0 -> "nothing needs your attention"
-    count == 1 -> "1 chat needs your attention"
-    else -> "$count chats need your attention"
+    count <= 0 -> tr("nothing needs your attention")
+    count == 1 -> tr("1 chat needs your attention")
+    else -> tr("{n} chats need your attention", "n" to count)
 }
 
 /** The engine writes Python ISO timestamps, with an offset or without one (UTC). */
@@ -88,10 +104,10 @@ internal fun parseTime(raw: String): Instant? = runCatching { OffsetDateTime.par
 internal fun shortAge(then: Instant, now: Instant): String? {
     val seconds = maxOf(0, now.epochSecond - then.epochSecond)
     return when {
-        seconds < 60 -> "now"
-        seconds < 3600 -> "${seconds / 60}m"
-        seconds < 86_400 -> "${seconds / 3600}h"
-        seconds < 7 * 86_400 -> "${seconds / 86_400}d"
+        seconds < 60 -> tr("now")
+        seconds < 3600 -> tr("{n}m", "n" to seconds / 60)
+        seconds < 86_400 -> tr("{n}h", "n" to seconds / 3600)
+        seconds < 7 * 86_400 -> tr("{n}d", "n" to seconds / 86_400)
         else -> null
     }
 }
@@ -124,14 +140,14 @@ internal fun parseTasks(board: JSONObject, projects: JSONArray, workspace: Strin
     val names = projects.rows().filter { it.text("workspace") == workspace }
         .associate { it.text("project_id") to displayText(it.text("name")) }
     val order = board.optJSONObject("order")?.optJSONObject("sequences")
-    val lanes = linkedMapOf("in_review" to "In review", "backlog" to "To do", "in_progress" to "In progress")
+    val lanes = linkedMapOf("in_review" to tr("In review"), "backlog" to tr("To do"), "in_progress" to tr("In progress"))
     val cards = lanes.flatMap { (lane, label) ->
         val sequence = order?.optJSONArray(lane) ?: JSONArray()
         val ids = (0 until sequence.length()).map { sequence.optString(it) }
         (ids + byID.keys).distinct().mapNotNull { byID[it] }.filter { it.text("status") == lane }.map {
             // A turn that ended without a report asked for nothing.
             val attempt = if (it.opt("attempt_unreported") == true) "" else it.text("attempt_state")
-            TaskCard(it.text("id"), displayText(it.text("title")).ifEmpty { "Untitled task" }, label,
+            TaskCard(it.text("id"), displayText(it.text("title")).ifEmpty { tr("Untitled task") }, label,
                 names[it.text("project_id")].orEmpty().ifEmpty { displayText(workspace) },
                 when (attempt) { "needs_you" -> Tier.NEEDS_YOU; "running" -> Tier.WORKING; else -> null },
                 attempt == "ready_for_review")
@@ -146,8 +162,8 @@ internal fun parseUsage(stats: JSONObject, workspace: String): List<UsageRow> {
     require(stats.getString("workspace") == workspace)
     val today = stats.getJSONObject("today")
     return listOf(
-        "Messages sent" to "messages_sent", "Chats opened" to "chats_opened", "Tasks completed" to "tasks_completed",
-        "Chats archived" to "chats_archived", "Projects worked on" to "projects_worked_on"
+        tr("Messages sent") to "messages_sent", tr("Chats opened") to "chats_opened", tr("Tasks completed") to "tasks_completed",
+        tr("Chats archived") to "chats_archived", tr("Projects worked on") to "projects_worked_on"
     ).map { (label, field) ->
         UsageRow(label, today.getLong(field).also { require(it >= 0) },
             (today.opt("avg_${field}_30d") as? Number)?.toDouble()?.takeIf { it.isFinite() })

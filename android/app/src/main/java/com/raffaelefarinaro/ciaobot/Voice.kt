@@ -56,14 +56,14 @@ internal fun speechPack(target: Locale, tags: List<String>, auto: Boolean): Loca
 
 internal fun recognitionError(code: Int, locale: Locale): String = when (code) {
     SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE ->
-        "Install the offline speech pack for ${locale.toLanguageTag()} in Android settings, then try again."
+        tr("Install the offline speech pack for {language} in Android settings, then try again.", "language" to locale.toLanguageTag())
     SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED ->
-        "Android cannot dictate offline in ${locale.toLanguageTag()}. Choose another language in Settings → Voice."
-    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Allow microphone access for Ciaobot in Android settings."
-    SpeechRecognizer.ERROR_AUDIO -> "Android couldn’t record audio. Check the microphone and try again."
-    SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Android speech recognition is busy. Try again in a moment."
-    SpeechRecognizer.ERROR_TOO_MANY_REQUESTS -> "Android paused speech recognition. Wait a moment and try again."
-    else -> "Android’s offline recognizer stopped (error $code). Try again."
+        tr("Android cannot dictate offline in {language}. Choose another language in Settings → Voice.", "language" to locale.toLanguageTag())
+    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> tr("Allow microphone access for Ciaobot in Android settings.")
+    SpeechRecognizer.ERROR_AUDIO -> tr("Android couldn’t record audio. Check the microphone and try again.")
+    SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> tr("Android speech recognition is busy. Try again in a moment.")
+    SpeechRecognizer.ERROR_TOO_MANY_REQUESTS -> tr("Android paused speech recognition. Wait a moment and try again.")
+    else -> tr("Android’s offline recognizer stopped (error {code}). Try again.", "code" to code)
 }
 
 // Android ends a recognition request at silence. The PWA ends a take only on Finish.
@@ -129,7 +129,7 @@ class Voice(private val activity: ComponentActivity, private val view: WebView, 
             activity.lifecycleScope.launch {
                 activity.lifecycle.withResumed {
                     if (active !== request) return@withResumed
-                    if (!granted) complete("error", "Allow microphone access and try again.")
+                    if (!granted) complete("error", tr("Allow microphone access and try again."))
                     else startCapture(request)
                 }
             }
@@ -209,8 +209,8 @@ class Voice(private val activity: ComponentActivity, private val view: WebView, 
                 if (locale.language.isEmpty() || rate !in 0.5f..2f ||
                     (text != null && (text.isBlank() || text.length > TextToSpeech.getMaxSpeechInputLength())) ||
                     (text == null && !validListen(body))
-                ) return request.emit("error", "Invalid voice request.")
-                if (current != null) complete("error", "Voice request interrupted.")
+                ) return request.emit("error", tr("Invalid voice request."))
+                if (current != null) complete("error", tr("Voice request interrupted."))
                 active = request
                 if (text == null) return confirm(request)
                 if (!TobyNative.available) return speak(request)
@@ -243,19 +243,19 @@ class Voice(private val activity: ComponentActivity, private val view: WebView, 
         }
         if (action == "status" || modelDialog != null || active?.take != null) return respond("status")
         val title = when (action) {
-            "download" -> "Download and use Fluid Speech Pro (801 MB) from Hugging Face?"
-            "remove" -> "Remove Fluid Speech Pro and use Android dictation?"
-            "cancel" -> "Cancel the Fluid Speech Pro download?"
-            "fluid" -> "Use Fluid Speech Pro for dictation?"
-            "android" -> "Use Android for dictation?"
+            "download" -> tr("Download and use Fluid Speech Pro (801 MB) from Hugging Face?")
+            "remove" -> tr("Remove Fluid Speech Pro and use Android dictation?")
+            "cancel" -> tr("Cancel the Fluid Speech Pro download?")
+            "fluid" -> tr("Use Fluid Speech Pro for dictation?")
+            "android" -> tr("Use Android for dictation?")
             else -> return respond("status")
         }
         modelDialog = AlertDialog.Builder(activity).setTitle(title)
-            .setMessage("This change applies to every server on this device.")
-            .setPositiveButton(android.R.string.ok) { source, _ ->
+            .setMessage(tr("This change applies to every server on this device."))
+            .setPositiveButton(tr("OK")) { source, _ ->
                 if (source === modelDialog && foreground() && active?.take == null) respond(action) else respond("status")
             }
-            .setNegativeButton(android.R.string.cancel) { _, _ -> respond("status") }
+            .setNegativeButton(tr("Cancel")) { _, _ -> respond("status") }
             .setOnCancelListener { respond("status") }
             .setOnDismissListener { if (it === modelDialog) modelDialog = null }.show()
     }
@@ -265,15 +265,15 @@ class Voice(private val activity: ComponentActivity, private val view: WebView, 
 
     private fun confirm(request: Request) {
         if (Build.VERSION.SDK_INT < 31 || (!useFluid(request) && !SpeechRecognizer.isOnDeviceRecognitionAvailable(activity))) {
-            return complete("error", "On-device dictation requires Android 12 and a local speech recognizer.")
+            return complete("error", tr("On-device dictation requires Android 12 and a local speech recognizer."))
         }
         request.emit("preparing")
         dialog = AlertDialog.Builder(activity)
-            .setTitle("Start dictation?")
-            .setMessage("Use the microphone for this recording? Speech is recognized on this device. The transcript goes to $paired.")
-            .setNegativeButton(android.R.string.cancel) { _, _ -> decline(request) }
+            .setTitle(tr("Start dictation?"))
+            .setMessage(tr("Use the microphone for this recording? Speech is recognized on this device. The transcript goes to {server}.", "server" to paired))
+            .setNegativeButton(tr("Cancel")) { _, _ -> decline(request) }
             .setOnCancelListener { decline(request) }
-            .setPositiveButton("Record") { _, _ ->
+            .setPositiveButton(tr("Record")) { _, _ ->
                 if (request !== active || !foreground()) return@setPositiveButton
                 if (activity.checkSelfPermission(RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
                     startCapture(request)
@@ -285,7 +285,7 @@ class Voice(private val activity: ComponentActivity, private val view: WebView, 
     }
 
     private fun decline(request: Request) {
-        if (active === request) complete("error", "Dictation cancelled.")
+        if (active === request) complete("error", tr("Dictation cancelled."))
     }
 
     private fun startCapture(request: Request) {
@@ -319,9 +319,9 @@ class Voice(private val activity: ComponentActivity, private val view: WebView, 
             if (!foreground()) return@launch stop()
             if (transcript != null) {
                 if (session.overloaded && request.take?.finishing == false) {
-                    dialog = AlertDialog.Builder(activity).setTitle("Recording stopped")
-                        .setMessage("Transcription fell behind. Tap Stop to insert the words recorded so far.")
-                        .setPositiveButton(android.R.string.ok, null).show()
+                    dialog = AlertDialog.Builder(activity).setTitle(tr("Recording stopped"))
+                        .setMessage(tr("Transcription fell behind. Tap Stop to insert the words recorded so far."))
+                        .setPositiveButton(tr("OK"), null).show()
                     request.earlyTranscript = transcript
                     return@launch
                 }
@@ -329,7 +329,7 @@ class Voice(private val activity: ComponentActivity, private val view: WebView, 
             }
             // Once speech has started we cannot silently replace it with a new recording.
             if (!started && request.take?.finishing == false) startSegment(request)
-            else complete("error", "Fluid Speech Pro could not transcribe this recording. Try Android in Settings → Voice.")
+            else complete("error", tr("Fluid Speech Pro could not transcribe this recording. Try Android in Settings → Voice."))
         }
     }
 
@@ -403,7 +403,7 @@ class Voice(private val activity: ComponentActivity, private val view: WebView, 
                 return startSegment(request)
             }
             if (match(support?.pendingOnDeviceLanguages.orEmpty()) != null) {
-                return complete("error", "Android is downloading ${target.displayLanguage}. Try dictation when it finishes.")
+                return complete("error", tr("Android is downloading {language}. Try dictation when it finishes.", "language" to target.getDisplayLanguage(Language.locale)))
             }
             val pack = match(support?.supportedOnDeviceLanguages.orEmpty())
                 ?: if (error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE) target else null
@@ -424,15 +424,16 @@ class Voice(private val activity: ComponentActivity, private val view: WebView, 
 
     @androidx.annotation.RequiresApi(33)
     private fun offerPack(request: Request, pack: Locale) {
+        val language = pack.getDisplayName(Language.locale)
         dialog = AlertDialog.Builder(activity)
-            .setTitle("Download offline dictation?")
-            .setMessage("Android needs the ${pack.displayName} speech pack. Recording has stopped. Download the pack, then tap the microphone again.")
-            .setNegativeButton(android.R.string.cancel) { _, _ -> decline(request) }
+            .setTitle(tr("Download offline dictation?"))
+            .setMessage(tr("Android needs the {language} speech pack. Recording has stopped. Download the pack, then tap the microphone again.", "language" to language))
+            .setNegativeButton(tr("Cancel")) { _, _ -> decline(request) }
             .setOnCancelListener { decline(request) }
-            .setPositiveButton("Download") { _, _ ->
+            .setPositiveButton(tr("Download")) { _, _ ->
                 if (active !== request || !foreground()) return@setPositiveButton
                 downloadingPack = true
-                val pending = "Requested ${pack.displayName} from Android. Try dictation when the download finishes."
+                val pending = tr("Requested {language} from Android. Try dictation when the download finishes.", "language" to language)
                 fun finishDownload(message: String) {
                     if (active !== request || !downloadingPack) return
                     packTimeout?.let(main::removeCallbacks)
@@ -460,7 +461,7 @@ class Voice(private val activity: ComponentActivity, private val view: WebView, 
                         packTimeout = Runnable { finishDownload(pending) }.also { main.postDelayed(it, 30000) }
                         service.triggerModelDownload(intent, activity.mainExecutor, object : ModelDownloadListener {
                             override fun onProgress(completedPercent: Int) {}
-                            override fun onSuccess() = finishDownload("${pack.displayName} is ready. Tap the microphone to dictate.")
+                            override fun onSuccess() = finishDownload(tr("{language} is ready. Tap the microphone to dictate.", "language" to language))
                             override fun onScheduled() = finishDownload(pending)
                             override fun onError(error: Int) {
                                 if (active !== request || recognizer !== service) return
@@ -488,11 +489,11 @@ class Voice(private val activity: ComponentActivity, private val view: WebView, 
         if (packTimeout != null || downloadingPack) return complete("final", take.segment(null).orEmpty())
         val service = recognizer ?: return complete("final", take.segment(null).orEmpty())
         service.stopListening()
-        main.postDelayed({ if (active === request) complete("error", "Dictation timed out.") }, 8000)
+        main.postDelayed({ if (active === request) complete("error", tr("Dictation timed out.")) }, 8000)
     }
 
     private fun speakToby(request: Request) {
-        request.emit("loading", "Preparing Phonon…")
+        request.emit("loading", tr("Preparing Phonon…"))
         val player = toby ?: TobyPlayer(activity.applicationContext).also { toby = it }
         player.speak(requireNotNull(request.text), request.rate) { event ->
             main.post {
@@ -502,10 +503,10 @@ class Voice(private val activity: ComponentActivity, private val view: WebView, 
                     TobyPlayer.Event.READY -> request.emit("ready")
                     TobyPlayer.Event.END -> complete("end")
                     TobyPlayer.Event.FALLBACK -> {
-                        request.emit("fallback", "Phonon unavailable. Using Android voice.")
+                        request.emit("fallback", tr("Phonon unavailable. Using Android voice."))
                         speak(request)
                     }
-                    TobyPlayer.Event.ERROR -> complete("error", "Phonon playback interrupted.")
+                    TobyPlayer.Event.ERROR -> complete("error", tr("Phonon playback interrupted."))
                 }
             }
         }
@@ -541,7 +542,7 @@ class Voice(private val activity: ComponentActivity, private val view: WebView, 
             engine?.shutdown()
             engine = null
             initialized = false
-            complete("error", "Android speech timed out. Try again.")
+            complete("error", tr("Android speech timed out. Try again."))
         }.also { main.postDelayed(it, timeout) }
     }
 
@@ -590,8 +591,8 @@ class Voice(private val activity: ComponentActivity, private val view: WebView, 
     fun stop() {
         modelDialog?.dismiss()
         modelDialog = null
-        complete("error", if (permissionFor != null) "After allowing microphone access, try again."
-            else "Voice request interrupted.")
+        complete("error", if (permissionFor != null) tr("After allowing microphone access, try again.")
+            else tr("Voice request interrupted."))
     }
 
     private fun release() {
@@ -636,6 +637,6 @@ class Voice(private val activity: ComponentActivity, private val view: WebView, 
 
     private companion object {
         const val CHANNEL = "ciaoAndroidVoice"
-        const val NO_VOICE = "Install an offline text-to-speech voice for this language."
+        val NO_VOICE get() = tr("Install an offline text-to-speech voice for this language.")
     }
 }

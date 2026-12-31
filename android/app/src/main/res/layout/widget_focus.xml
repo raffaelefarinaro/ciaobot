@@ -19,14 +19,19 @@
             android:scaleType="center" />
         <TextView
             android:id="@+id/widget_heading"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
             android:ellipsize="end"
             android:gravity="center_vertical"
             android:includeFontPadding="false"
             android:maxLines="1"
             android:textColor="@color/ciao_secondary_text"
             android:textSize="12sp"
+            android:autoSizeTextType="uniform"
+            android:autoSizeMinTextSize="9.5sp"
+            android:autoSizeMaxTextSize="12sp"
+            android:autoSizeStepGranularity="0.5sp"
+            android:layout_weight="1"
             android:fontFamily="monospace" />
     </LinearLayout>
     <TextView

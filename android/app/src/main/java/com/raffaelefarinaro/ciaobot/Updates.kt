@@ -52,9 +52,7 @@ object Updates {
         if (events == null) {
             events = ForegroundEvents(app).also { app.registerActivityLifecycleCallbacks(it) }
         }
-        requireNotNull(app.getSystemService(NotificationManager::class.java)).createNotificationChannel(
-            NotificationChannel(CHANNEL, "Chat results", NotificationManager.IMPORTANCE_DEFAULT)
-        )
+        createChannel(app)
         val request = PeriodicWorkRequest.Builder(UpdateWorker::class.java, 15, TimeUnit.MINUTES)
             .setInitialDelay(15, TimeUnit.MINUTES).build()
         // Runs offline too: widgets must stop showing yesterday's usage or a finished agent as working.
@@ -62,6 +60,17 @@ object Updates {
         if (context is MainActivity && context.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) {
             events?.onActivityStarted(context)
         }
+    }
+
+    /** Creating an existing channel again only renames it. */
+    private fun createChannel(context: Context) =
+        requireNotNull(context.getSystemService(NotificationManager::class.java)).createNotificationChannel(
+            NotificationChannel(CHANNEL, tr("Chat results"), NotificationManager.IMPORTANCE_DEFAULT)
+        )
+
+    fun languageChanged(context: Context) {
+        createChannel(context)
+        refresh(context)
     }
 
     fun refresh(context: Context) {
@@ -233,7 +242,7 @@ class UpdateWorker(context: Context, params: WorkerParameters) : Worker(context,
                     .setSmallIcon(android.R.drawable.stat_notify_chat)
                     .setContentTitle(chat.title)
                     .setSubText(chat.workspace.ifEmpty { origin.substringAfter("://") })
-                    .setContentText(if (chat.needsInput) "Ciaobot is waiting for your answer." else "New result.")
+                    .setContentText(if (chat.needsInput) tr("Ciaobot is waiting for your answer.") else tr("New result."))
                     .setContentIntent(updateIntent(app, origin, "/chat/${chat.id}"))
                     .setVisibility(Notification.VISIBILITY_PRIVATE).setAutoCancel(true).build()
                 notifications.notify("$origin/${chat.id}", 1, notification)

@@ -3,10 +3,12 @@ package com.raffaelefarinaro.ciaobot
 import android.app.PendingIntent
 import android.content.Context
 import android.content.res.Configuration
+import android.graphics.Typeface
 import android.os.Build
 import android.text.SpannableString
 import android.text.Spanned
-import android.text.format.DateUtils
+import android.text.TextPaint
+import android.text.format.DateFormat
 import android.text.style.TypefaceSpan
 import android.util.SizeF
 import android.util.TypedValue
@@ -14,6 +16,8 @@ import android.view.View
 import android.widget.RemoteViews
 import java.text.NumberFormat
 import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import kotlin.math.roundToInt
 
 /**
@@ -42,21 +46,22 @@ internal class WidgetViews(
         size.height - dp(14f) - dp(6f) - dp(8f) - sp(22f) - if (footer) dp(1f) + sp(34f) else 0f
 
     fun chats(rows: List<ChatRow>, attention: Int, updated: Instant, live: Boolean, now: Instant): RemoteViews {
-        val age = if (now.epochSecond - updated.epochSecond < 60) "just now"
-            else DateUtils.getRelativeTimeSpanString(updated.toEpochMilli(), now.toEpochMilli(), DateUtils.MINUTE_IN_MILLIS)
-        val card = card("Chats", rows.firstOrNull()?.color, rows.firstOrNull()?.let { "/chat/${it.id}" } ?: "/")
-        if (!small) footer(card, if (live) attentionText(attention) else "Updated $age", "New chat", quick("chat"))
-        if (rows.isEmpty()) return card.also { it.add(message("No open chats", if (small && !live) "Updated $age" else "")) }
+        val age = if (now.epochSecond - updated.epochSecond < 60) tr("Updated just now")
+            else tr("Updated {age}", "age" to Language.ago(updated, now))
+        val card = card(tr("Chats"), rows.firstOrNull()?.color, rows.firstOrNull()?.let { "/chat/${it.id}" } ?: "/")
+        if (!small) footer(card, if (live) attentionText(attention) else age, tr("New chat"), quick("chat"))
+        if (rows.isEmpty()) return card.also { it.add(message(tr("No open chats"), if (small && !live) age else "")) }
         if (small) {
             val top = rows.first()
             val more = rows.drop(1).count { it.tier != Tier.EARLIER }
             card.add(focus(top.title, top.tier.takeIf { it != Tier.EARLIER }?.heading, icon(top.tier), top.tier.glyphName,
                 top.project.ifEmpty { top.workspace }, top.color,
-                if (more > 0) "+$more more" else if (!live) "Updated $age" else ""))
+                if (more > 0) tr("+{n} more", "n" to more) else if (!live) age else ""))
             return card
         }
         val fits = fitting(rows, bodyHeight(footer = true), sp(ROW), if (large) heading + dp(1f) else 0f,
             if (large) dp(GAP) else 0f) { if (large) it.tier else 0 }
+        val shortDate = DateTimeFormatter.ofPattern(DateFormat.getBestDateTimePattern(Language.locale, "MMMd"), Language.locale)
         var previous: Tier? = null
         for (chat in rows.take(fits)) {
             if (large && chat.tier != previous) card.add(heading(chat.tier.heading, rule = true, first = previous == null))
@@ -66,8 +71,7 @@ internal class WidgetViews(
             glyph(row, R.id.widget_glyph, icon(chat.tier), chat.color, chat.tier.glyphName, View.INVISIBLE)
             row.setViewVisibility(R.id.widget_state, View.GONE)
             row.setTextViewText(R.id.widget_time, parseTime(chat.activity)?.let {
-                shortAge(it, now) ?: DateUtils.formatDateTime(context, it.toEpochMilli(),
-                    DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_ABBREV_MONTH or DateUtils.FORMAT_NO_YEAR)
+                shortAge(it, now) ?: shortDate.format(it.atZone(ZoneId.systemDefault()))
             }.orEmpty())
             card.add(row)
         }
@@ -76,11 +80,11 @@ internal class WidgetViews(
 
     fun tasks(board: TaskBoard, color: String?, workspace: String): RemoteViews {
         fun path(id: String) = scopedPath("/widget/tasks/$id", workspace)
-        val card = card("Tasks", color, path(board.cards.firstOrNull()?.id ?: "new"))
-        val progress = "${board.working} in progress"
-        if (!small) footer(card, progress, "New task", open(path("new")), open(scopedPath("/widget/tasks", workspace)))
+        val card = card(tr("Tasks"), color, path(board.cards.firstOrNull()?.id ?: "new"))
+        val progress = tr("{n} in progress", "n" to board.working)
+        if (!small) footer(card, progress, tr("New task"), open(path("new")), open(scopedPath("/widget/tasks", workspace)))
         if (board.cards.isEmpty()) {
-            card.add(message(if (board.unreadable) "Check task board" else "No open tasks", if (small) progress else ""))
+            card.add(message(if (board.unreadable) tr("Check task board") else tr("No open tasks"), if (small) progress else ""))
             return card
         }
         if (small) {
@@ -106,20 +110,25 @@ internal class WidgetViews(
     }
 
     fun usage(rows: List<UsageRow>, color: String?, workspace: String): RemoteViews {
-        val card = card("Usage", color, "/stats")
+        val card = card(tr("Usage"), color, "/stats")
         val body = bodyHeight(footer = false)
         val tall = large && body >= sp(22f) + 5 * (sp(21f) + 16)
         val padding = if (tall) 8f else 3f
         val fits = ((body - sp(22f)) / (sp(21f) + 2 * padding)).toInt()
         val count = if (small) minOf(2, fits) else if (tall) 5 else minOf(3, fits)
-        val head = usageRow(displayText(workspace), "Today", "30-day avg.", 11f, 11f, 3f)
+        val head = usageRow(displayText(workspace), tr("Today"), tr("30-day avg."), 11f, 11f, 3f)
         head.recolor(R.id.widget_label, R.color.ciao_secondary_text)
         head.recolor(R.id.widget_today, R.color.ciao_secondary_text)
         card.add(head)
-        val number = NumberFormat.getInstance().apply { maximumFractionDigits = 1 }
+        val number = NumberFormat.getInstance(Language.locale).apply { maximumFractionDigits = 1 }
+        // The narrow size wraps a long label where two lines fit.
+        val tallEnough = small && body >= sp(22f) + count * (sp(34f) + 2 * padding)
         for (row in rows.take(count.coerceAtLeast(1))) {
             card.add(usageRow(row.label, number.format(row.today), row.average?.let(number::format) ?: "—",
-                if (tall) 15f else 13f, if (tall) 18f else 16f, padding))
+                if (tall) 15f else 13f, if (tall) 18f else 16f, padding).also {
+                val room = size.width - dp(14f) * 2 - dp(8f) - wordWidth(number.format(row.today), 16f)
+                it.setInt(R.id.widget_label, "setMaxLines", if (tallEnough && wordWidth(row.label, 13f) <= room) 2 else 1)
+            })
         }
         card.setInt(R.id.widget_body, "setGravity", android.view.Gravity.CENTER_VERTICAL)
         return card
@@ -130,10 +139,18 @@ internal class WidgetViews(
 
     fun quickActions(): RemoteViews {
         val views = RemoteViews(context.packageName, R.layout.widget_quick_actions)
-        views.setTextViewText(R.id.widget_source, server.ifEmpty { "Add a server" })
+        views.setTextViewText(R.id.widget_source, server.ifEmpty { tr("Add a server") })
         views.setOnClickPendingIntent(android.R.id.background, open("/"))
         for ((id, action) in listOf(R.id.widget_chat to "chat", R.id.widget_voice to "voice", R.id.widget_dictate to "dictate")) {
             views.setOnClickPendingIntent(id, quick(action))
+        }
+        // The layout's own text follows the phone, not the choice in Ciaobot.
+        val rowHeight = (size.height - dp(24f) - sp(22f)) / 3
+        for ((id, label) in listOf(R.id.widget_chat_label to tr("New chat"), R.id.widget_voice_label to tr("Voice"),
+            R.id.widget_dictate_label to tr("Dictate"))) {
+            val wraps = rowHeight >= sp(32f) && wordWidth(label, 16f) <= size.width - dp(68f)
+            views.setInt(id, "setMaxLines", if (wraps) 2 else 1)
+            views.setTextViewText(id, label)
         }
         return views
     }
@@ -240,6 +257,13 @@ internal class WidgetViews(
     private fun night() =
         context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
 
+    /** The longest word, which a second line would otherwise split. */
+    private fun wordWidth(text: String, size: Float) = TextPaint().run {
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, size, context.resources.displayMetrics)
+        text.split(' ').maxOf(::measureText) / context.resources.displayMetrics.density
+    }
+
     private fun medium(text: String) = SpannableString(text).apply {
         setSpan(TypefaceSpan("sans-serif-medium"), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
     }
@@ -252,7 +276,7 @@ internal class WidgetViews(
     }
 
     private fun icon(task: TaskCard) = if (task.review) R.drawable.widget_dot else task.mark?.let(::icon)
-    private fun markName(task: TaskCard) = if (task.review) "Ready to review" else task.mark?.glyphName
+    private fun markName(task: TaskCard) = if (task.review) tr("ready to review") else task.mark?.glyphName
 
     private companion object {
         const val ROW = 42f

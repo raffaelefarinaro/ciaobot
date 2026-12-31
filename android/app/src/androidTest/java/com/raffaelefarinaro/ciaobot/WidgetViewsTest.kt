@@ -14,7 +14,10 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import java.time.Instant
+import org.json.JSONObject
+import org.junit.After
 import org.junit.Assert.*
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -83,6 +86,14 @@ class WidgetViewsTest {
         }
     }
 
+    private val saved = instrumentation.targetContext.getSharedPreferences("language", Context.MODE_PRIVATE)
+        .getString("choice", null) ?: "auto"
+
+    private fun language(choice: String) = instrumentation.runOnMainSync { Language.report(instrumentation.targetContext, choice) }
+
+    @Before fun english() = language("en")
+    @After fun restore() = language(saved)
+
     @Test fun everySizeShowsWholeRows() {
         for (night in listOf(false, true)) for (scale in listOf(1f, 1.3f)) {
             val config = Configuration(instrumentation.targetContext.resources.configuration).apply {
@@ -105,6 +116,34 @@ class WidgetViewsTest {
                     problem("Chats", "Signed out", "Sign in to studio in Ciaobot.")
                 }
                 draw(context, "quick-$name-$mode", size) { quickActions() }
+            }
+        }
+        assertTrue(cut.joinToString("\n"), cut.isEmpty())
+    }
+
+    @Test fun everyLanguageFits() {
+        val target = instrumentation.targetContext
+        for (language in Language.supported - "en") for (scale in listOf(1f, 1.3f)) {
+            language(language)
+            assertEquals(language, Language.code)
+            assertNotEquals("New chat", tr("New chat"))
+            val context = target.createConfigurationContext(
+                Configuration(target.resources.configuration).apply { fontScale = scale })
+            val lanes = TaskBoard(board.cards.map {
+                it.copy(lane = when (it.lane) { "In review" -> tr("In review"); "To do" -> tr("To do"); else -> tr("In progress") })
+            }, 2, false)
+            val stats = parseUsage(JSONObject("""{"workspace":"Work","today":{"messages_sent":1042,"avg_messages_sent_30d":35.5,
+                "chats_opened":8,"tasks_completed":6,"chats_archived":3,"projects_worked_on":4}}"""), "Work")
+            for ((name, size) in sizes) {
+                val file = "$name-$language" + if (scale > 1) "-large-text" else ""
+                draw(context, "chats-$file", size) { chats(chats, 2, now, true, now) }
+                draw(context, "chats-offline-$file", size) { chats(chats.takeLast(3), 0, now.minusSeconds(7200), false, now) }
+                draw(context, "tasks-$file", size) { tasks(lanes, "emerald", "Work") }
+                draw(context, "usage-$file", size) { usage(stats, "blue", "Work") }
+                draw(context, "signed-out-$file", size) {
+                    problem(tr("Tasks"), tr("Sign in to see tasks"), tr("Sign in to {server} in Ciaobot.", "server" to "studio"))
+                }
+                draw(context, "quick-$file", size) { quickActions() }
             }
         }
         assertTrue(cut.joinToString("\n"), cut.isEmpty())

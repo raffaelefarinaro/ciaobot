@@ -79,6 +79,10 @@
                 android:maxLines="1"
                 android:textColor="@color/ciao_secondary_text"
                 android:textSize="12sp"
+                android:autoSizeTextType="uniform"
+                android:autoSizeMinTextSize="9.5sp"
+                android:autoSizeMaxTextSize="12sp"
+                android:autoSizeStepGranularity="0.5sp"
                 android:layout_weight="1" />
             <TextView
                 android:id="@+id/widget_action"

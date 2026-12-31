@@ -39,7 +39,7 @@ On Android, touch and hold the Home Screen, open **Widgets** and choose Ciaobot 
 
 - Use scoped `chat {action:'reload'}` after changing tools; report a refusal instead of claiming success. Operator and provider CLI utilities remain separate.
 - In Settings, the **Help & resources** group links to **Documentation**, **Tool pairing** and **Open source releases**. **Settings → About Ciaobot → What can Ciaobot do?** suggests asking “What can you do?” in any chat for a tour.
-- **Interface language:** During setup or in **Settings → Appearance & language → Interface language**, choose **Auto (device language)**, English, Italian, German, French, Spanish or Turkish. The choice is saved in this browser.
+- **Interface language:** During setup or in **Settings → Appearance & language → Interface language**, choose **Auto (device language)**, English, Italian, German, French, Spanish or Turkish. The choice is saved in this browser. The Mac, iPhone and Android apps, their widgets and notifications follow it. Text the phone draws itself, such as the widget gallery, follows the device language.
 - **Colour themes:** **Settings → Appearance & language → Colour theme** offers 14 named themes beside the default, each with a light and a dark side. **New theme…** copies the selected one so you can change its colours, body font and text contrast. Settings changed before 2.3 are kept as **My theme**.
 - **Search Settings** by section or control name. On a phone, use Back to return to the filtered list.
   - **Preferences**: Appearance & language, Notifications, Keyboard shortcuts, Voice where supported and This Mac in the Mac app.

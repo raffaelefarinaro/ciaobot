@@ -96,11 +96,11 @@ internal class ShareReview : ViewModel() {
                 }
                 message = draft.text
                 items = draft.items
-                if (message.isBlank() && items.isEmpty()) readError = "No text or files to share."
+                if (message.isBlank() && items.isEmpty()) readError = tr("No text or files to share.")
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                readError = "Couldn’t read this share. Try fewer items or shorter text."
+                readError = tr("Couldn’t read this share. Try fewer items or shorter text.")
             } finally {
                 loading = false
             }
@@ -108,7 +108,7 @@ internal class ShareReview : ViewModel() {
     }
 
     private fun delivery(server: String): ShareDelivery {
-        val cookie = Servers.cookie(server) ?: throw ShareProblem("Sign in to this server in Ciaobot first.")
+        val cookie = Servers.cookie(server) ?: throw ShareProblem(tr("Sign in to this server in Ciaobot first."))
         return ShareDelivery(server, cookie)
     }
 
@@ -124,12 +124,12 @@ internal class ShareReview : ViewModel() {
                 val api = delivery(server)
                 projects = withContext(Dispatchers.IO) { api.projects() }
                 project = projects.firstOrNull { it.general } ?: projects.firstOrNull()
-                if (project == null) destinationError = "No projects available on this server."
+                if (project == null) destinationError = tr("No projects available on this server.")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 ensureActive()
-                destinationError = (e as? ShareProblem)?.explanation ?: "Couldn’t load projects."
+                destinationError = (e as? ShareProblem)?.explanation ?: tr("Couldn’t load projects.")
             }
         }
     }
@@ -156,7 +156,7 @@ internal class ShareReview : ViewModel() {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                error = (e as? ShareProblem)?.explanation ?: "Couldn’t send. Check your connection and retry."
+                error = (e as? ShareProblem)?.explanation ?: tr("Couldn’t send. Check your connection and retry.")
             } finally {
                 sending = false
             }
@@ -178,34 +178,34 @@ private fun ShareForm(review: ShareReview, close: () -> Unit, open: (String) -> 
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("Share to Ciaobot", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
-                TextButton(close, enabled = !sending) { Text(if (finishedChat == null) "Cancel" else "Done") }
+                Text(tr("Share to Ciaobot"), Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
+                TextButton(close, enabled = !sending) { Text(if (finishedChat == null) tr("Cancel") else tr("Done")) }
             }
             val chat = finishedChat
             if (chat != null) {
                 if (unconfirmed) {
-                    Text("Delivery unconfirmed", style = MaterialTheme.typography.titleMedium)
-                    Text("The agent may already be running. Open the chat to check before sharing again.")
-                } else Text("Sent to ${project?.label}.")
-                Button({ open(chat) }) { Text("Open chat") }
+                    Text(tr("Delivery unconfirmed"), style = MaterialTheme.typography.titleMedium)
+                    Text(tr("The agent may already be running. Open the chat to check before sharing again."))
+                } else Text(tr("Sent to {project}.", "project" to project?.label.orEmpty()))
+                Button({ open(chat) }) { Text(tr("Open chat")) }
             } else if (servers.isEmpty()) {
-                Text("Open Ciaobot and add your server first.")
+                Text(tr("Open Ciaobot and add your server first."))
             } else if (readError != null) {
                 Text(readError.orEmpty(), color = MaterialTheme.colorScheme.error)
             } else {
-                SharePicker("Server", origin, servers, editable, { it }, ::selectServer)
+                SharePicker(tr("Server"), origin, servers, editable, { it }, ::selectServer)
                 val problem = destinationError
                 if (problem != null) {
                     Text(problem, color = MaterialTheme.colorScheme.error)
-                    TextButton({ selectServer(origin) }) { Text("Retry") }
+                    TextButton({ selectServer(origin) }) { Text(tr("Retry")) }
                 } else {
-                    SharePicker("Project", project?.label ?: "Loading projects…", projects, editable,
+                    SharePicker(tr("Project"), project?.label ?: tr("Loading projects…"), projects, editable,
                         { it.label }, { project = it })
                 }
                 OutlinedTextField(
                     message, { if (it.length <= MAX_TEXT) message = it },
                     Modifier.fillMaxWidth(), enabled = editable && !loading,
-                    label = { Text(if (loading) "Reading share…" else "Message") },
+                    label = { Text(if (loading) tr("Reading share…") else tr("Message")) },
                     minLines = 3, maxLines = 8,
                 )
                 items.forEachIndexed { index, item ->
@@ -219,14 +219,14 @@ private fun ShareForm(review: ShareReview, close: () -> Unit, open: (String) -> 
                             item.upload?.file?.delete()
                             items = items.filterIndexed { i, _ -> index != i }
                             error = null
-                        }, enabled = editable) { Text("Remove") }
+                        }, enabled = editable) { Text(tr("Remove")) }
                     }
                 }
-                if (items.any { it.problem != null }) Text("Remove unreadable items to send the rest.")
-                Text("Starts a new chat. The agent runs on your computer.", style = MaterialTheme.typography.bodyMedium)
+                if (items.any { it.problem != null }) Text(tr("Remove unreadable items to send the rest."))
+                Text(tr("Starts a new chat. The agent runs on your computer."), style = MaterialTheme.typography.bodyMedium)
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 Button(::send, Modifier.fillMaxWidth(), enabled = canSend) {
-                    Text(if (sending) "Sending…" else "Send")
+                    Text(if (sending) tr("Sending…") else tr("Send"))
                 }
             }
         }
@@ -241,7 +241,7 @@ private fun <T> SharePicker(
     var expanded by remember { mutableStateOf(false) }
     Box {
         OutlinedButton({ expanded = true }, Modifier.fillMaxWidth(), enabled = enabled && options.isNotEmpty()) {
-            Text("$label: $selection", Modifier.weight(1f))
+            Text(tr("{label}: {value}", "label" to label, "value" to selection), Modifier.weight(1f))
             Text("▾")
         }
         DropdownMenu(expanded, { expanded = false }) {
