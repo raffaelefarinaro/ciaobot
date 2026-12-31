@@ -144,6 +144,17 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
   same visible page. If iOS interrupts inference, the app retries locally once on
   return. Cancel, navigation and server changes discard the take. Force-quitting
   the app also loses it.
+- **Send automatically (experimental).** The app bundles the same pinned Silero
+  and Smart Turn Core ML models as the Mac via `mac/scripts/voice-endpoint.sh`.
+  With `window.ciaoVoiceAutoSend` and the preference enabled, `manual: true`
+  plus `autoSend: true` requests foreground detection on the existing audio tap.
+  `endpoint` starts a short grace period in the page. `endpointConfirmed`
+  requires 1.28 seconds of further quiet. `continued` or **Keep listening**
+  cancels the send. `endpointFailed` restores manual control.
+  Apple can emit `hypothesis` text to guard against
+  incomplete phrases; Fluid supplies only final text. The page still requests
+  `finish` and checks the final transcript before sending. Playback never
+  monitors the microphone. Phonon shortens trailing silence per synthesis prompt.
 - **Manual conversation turns.** The page sees `window.ciaoManualVoice = true` and
   voice mode adds `manual: true` to `listen` by default. The turn uses the chosen
   dictation engine (Fluid or Apple), sends no partial captions or deadlines and

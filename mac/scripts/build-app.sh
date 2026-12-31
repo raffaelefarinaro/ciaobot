@@ -137,6 +137,7 @@ scripts/install-sparkle-framework.sh "$xcframework" "$(uname -m)" "$frameworks" 
 # supplies stub executables with no Swift package or dependency checkouts.
 if [ -f Package.swift ]; then
     sh scripts/embed-swift-licenses.sh "$resources/ThirdPartyLicenses"
+    sh scripts/voice-endpoint.sh "$resources"
 fi
 if [ -n "$phonon" ]; then
     sh scripts/phonon.sh embed "$bundle/Contents" CiaobotMac

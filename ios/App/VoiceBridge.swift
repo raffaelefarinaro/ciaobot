@@ -557,9 +557,13 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
     """
 
     nonisolated static func listenLanguage(_ body: [String: Any]) -> String? {
-        guard Set(body.keys).isSubset(of: ["op", "id", "language", "continuous", "manual"]),
-              body["continuous"] == nil || body["continuous"] is Bool,
-              body["manual"] == nil || body["manual"] is Bool,
+        guard Set(body.keys).isSubset(of: ["op", "id", "language", "continuous", "manual", "autoSend"]),
+              ["continuous", "manual", "autoSend"].allSatisfy({ key in
+                  guard let value = body[key] else { return true }
+                  guard let number = value as? NSNumber else { return false }
+                  return CFGetTypeID(number) == CFBooleanGetTypeID()
+              }),
+              body["autoSend"] == nil || (manual(body) && body["autoSend"] as? Bool == true),
               manual(body) != (body["continuous"] as? Bool == true) else { return nil }
         return (body["language"] ?? "auto") as? String
     }
@@ -632,6 +636,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
     private var finalization: FluidFinalization?
     private var taskToken = UUID()
     private var captureToken = UUID()
+    private var endpoint: VoiceEndpoint?
 
     init(server: Server) {
         self.server = server
@@ -697,7 +702,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
     }
 
     func handle(_ body: [String: Any], from page: WKWebView, foreground: Bool) {
-        guard let op = body["op"] as? String else { return }
+        guard let op = body["op"] as? String, op == "listen" || body["autoSend"] == nil else { return }
         if op == "conversation" {
             guard let active = body["active"] as? Bool, !active || foreground else { return }
             if active {
@@ -750,6 +755,14 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
             location = page.url
             if op == "listen" {
                 dictation = .authorizing
+                if body["autoSend"] as? Bool == true, VoiceEndpointAssets.available {
+                    endpoint = VoiceEndpoint { [weak self, captureToken] event in
+                        guard let self, self.captureToken == captureToken, self.endpoint != nil,
+                              self.inputStream != nil || event == .endpointFailed else { return }
+                        if event == .endpointFailed { self.endpoint = nil }
+                        self.emit(event.rawValue)
+                    }
+                }
                 emit("preparing")
                 preparing = Task { [weak self, token] in
                     await self?.listen(language, token: token)
@@ -1038,6 +1051,8 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
     }
 
     private func endAudio() {
+        endpoint?.cancel()
+        endpoint = nil
         engine?.stop()
         if inputStream != nil { engine?.inputNode.removeTap(onBus: 0) }
         self.engine = nil
@@ -1059,9 +1074,11 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
     // AVAudioEngine invokes the tap on its audio thread, outside the main actor.
     private nonisolated static func installTap(_ node: AVAudioNode,
                                                stream: DictationInput? = nil,
+                                               endpoint: VoiceEndpoint? = nil,
                                                report: @escaping @MainActor (Float) -> Void) {
         node.installTap(onBus: 0, bufferSize: 1024, format: nil) { buffer, _ in
             stream?.append(buffer)
+            endpoint?.append(buffer)
             let level = VoiceMeter.level(buffer)
             DispatchQueue.main.async { report(level) }
         }
@@ -1110,7 +1127,8 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
 
     private func analyzed(_ event: LiveSpeechAnalyzer.Event) {
         switch event {
-        case .partial: break
+        case .partial(let text):
+            if endpoint != nil { emit("hypothesis", text: text) }
         case .final(let text): complete("final", text: text)
         case .error: complete("error", text: tr("On-device dictation failed."))
         }
@@ -1174,7 +1192,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else { return false }
         inputStream = stream
-        Self.installTap(input, stream: stream) { [weak self, captureToken] level in
+        Self.installTap(input, stream: stream, endpoint: endpoint) { [weak self, captureToken] level in
             guard let self, self.captureToken == captureToken, self.inputStream != nil else { return }
             self.emit("level", mic: level)
         }
@@ -1195,7 +1213,8 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
         let failed = error != nil
         if let result {
             let hypothesis = VoiceTranscript.Hypothesis(result)
-            _ = transcript.update(hypothesis)
+            let text = transcript.update(hypothesis)
+            if endpoint != nil { emit("hypothesis", text: text) }
         }
         if failed || result?.isFinal == true {
             // Apple also ends a task after a long pause with "No speech detected".

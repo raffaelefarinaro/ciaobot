@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { boot, COMPOSER, isolate } from '../support/app'
+import { boot, COMPOSER, isolate, settled } from '../support/app'
 import { snapshot, toolCall } from '../../src/test/agUiFixtures'
 
 test('archived messages keep playback controls in the read-only footer', async ({ page, browserName }) => {
@@ -61,6 +61,19 @@ test('Listen stays reachable above a draft while reading earlier paragraphs', as
 })
 
 type MacVoiceOp = { op: string; id: string; focused?: boolean; background?: boolean }
+
+async function captureVoice(page: Page, state: string) {
+  const root = page.locator('html')
+  const light = await root.evaluate(el => el.classList.contains('theme-light'))
+  for (const theme of ['light', 'dark']) {
+    await root.evaluate((el, enabled) => el.classList.toggle('theme-light', enabled), theme === 'light')
+    const name = `${state}-${theme}`
+    const path = test.info().outputPath(`${name}.png`)
+    await page.screenshot({ path, animations: 'disabled' })
+    await test.info().attach(name, { path, contentType: 'image/png' })
+  }
+  await root.evaluate((el, enabled) => el.classList.toggle('theme-light', enabled), light)
+}
 
 async function macVoiceBridge(page: Page) {
   await page.addInitScript(() => {
@@ -315,7 +328,7 @@ for (const phone of [true, false]) {
           ops.push(op)
           if (op === 'listen') {
             emit('recording')
-            for (const mic of [.2, .7, .4, .9, .5]) emit('level', { mic, output: 0 })
+            for (let i = 0; i < 40; i++) emit('level', { mic: (1 + (i * 7) % 20) / 20, output: 0 })
           }
           if (op === 'finish') emit('final', { text: 'Check the calendar' })
           if (op === 'speak') setTimeout(() => emit('end'))
@@ -339,7 +352,8 @@ for (const phone of [true, false]) {
       const dock = page.locator('.voice-text')
       const mic = page.getByRole('button', { name: 'Dictate follow-up' })
       await expect(dock).toContainText(phone ? 'Hold to talk' : 'Hold Space to talk')
-      await page.screenshot({ path: test.info().outputPath('hold-ready.png') })
+      await expect(dock).toContainText('Thinking')
+      await captureVoice(page, 'hold-ready')
       const before = await mic.boundingBox()
       if (phone) {
         await mic.hover()
@@ -355,7 +369,7 @@ for (const phone of [true, false]) {
         expect(Math.abs(centre(held)[0] - x)).toBeLessThanOrEqual(1)
         expect(Math.abs(centre(held)[1] - y)).toBeLessThanOrEqual(1)
       }
-      await page.screenshot({ path: test.info().outputPath('hold-recording.png') })
+      await captureVoice(page, 'hold-recording')
       expect(await ops()).toEqual(['listen', 'finish', 'listen'])
       if (phone) await page.mouse.up()
       else await page.keyboard.up('Space')
@@ -367,6 +381,110 @@ for (const phone of [true, false]) {
 for (const phone of [true, false]) {
   test.describe(phone ? 'Phone Listen' : 'Desktop Listen', () => {
     test.use({ viewport: phone ? { width: 375, height: 812 } : { width: 1280, height: 800 }, hasTouch: phone })
+    test('automatic voice sending waits for a confirmed pause after Keep listening', async ({ page, browserName }) => {
+      await isolate(page, `auto-voice-${browserName}-${phone}`)
+      await page.addInitScript(phone => {
+        const voiceOps: MacVoiceOp[] = []
+        const postMessage = (message: MacVoiceOp) => {
+          const { op, id } = message
+          if (op !== 'listen' && op !== 'finish') return
+          voiceOps.push(message)
+          const detail = op === 'listen' ? { id, type: 'recording' } : { id, type: 'final', text: 'Check the calendar.' }
+          window.dispatchEvent(new CustomEvent('ciao-voice', { detail }))
+        }
+        Object.assign(window, {
+          ciaoManualVoice: true, ciaoVoiceTurns: true, ciaoVoiceAutoSend: true, voiceOps,
+          ...(phone ? { ciaobotNative: { platform: 'ios' } } : {}),
+          webkit: { messageHandlers: { ciaoVoice: { postMessage } } },
+        })
+      }, phone)
+      await boot(page, '/settings/advanced#voice-models', '#voice-settings')
+      const toggle = page.getByRole('switch', { name: 'Send automatically (experimental)' })
+      await expect(toggle).not.toBeChecked()
+      if (phone) await toggle.tap()
+      else await toggle.click()
+      await expect(toggle).toBeChecked()
+      await expect(toggle).toBeInViewport({ ratio: 1 })
+      await page.screenshot({ path: test.info().outputPath('auto-settings.png'), animations: 'disabled' })
+
+      await page.clock.install()
+      await boot(page, '/chat/alpha-chat-1', COMPOSER)
+      await page.getByRole('button', { name: 'Start voice mode' }).click()
+      const bar = page.locator('.voice-dock .composer-bar--voice')
+      const dock = bar.locator('.voice-text')
+      await expect(dock).toContainText('Sends after a pause')
+      const ops = () => page.evaluate(() => (window as unknown as { voiceOps: MacVoiceOp[] }).voiceOps)
+      const [listen] = await ops()
+      expect(listen).toMatchObject({ op: 'listen', manual: true, autoSend: true })
+      const waves = dock.locator('.chat-input svg.waves')
+      const timer = bar.locator('.recording-pill')
+      await expect(waves).toBeInViewport({ ratio: 1 })
+      await expect(timer).toHaveAttribute('data-elapsed', /^\d+:\d\d$/)
+      await settled(bar)
+      // Each vertical stroke in the microphone path is one sample.
+      const heights = () => waves.locator('path.mic').evaluate(path =>
+        Array.from(path.getAttribute('d')!.matchAll(/v([\d.]+)/g), match => Number(match[1])))
+      const silence = await heights()
+      expect(silence.length).toBeGreaterThan(2)
+      expect(Math.max(...silence)).toBeGreaterThan(0)
+      expect(Math.max(...silence)).toBeLessThanOrEqual(5)
+      const controls = ['End voice mode', 'Composer options', 'Send']
+        .map(name => bar.getByRole('button', { name, exact: true }))
+      for (const control of controls) await expect(control).toBeInViewport({ ratio: 1 })
+      const geometry = () => Promise.all([bar, ...controls].map(control => control.boundingBox()))
+      const before = await geometry()
+      await page.evaluate(id => {
+        for (let i = 0; i < 40; i++) {
+          const mic = (1 + (i * 7) % 20) / 20
+          window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id, type: 'level', mic, output: 0 } }))
+        }
+      }, listen.id)
+      await expect.poll(async () => {
+        const bars = (await heights()).filter(height => height > Math.max(...silence) + 1)
+        return new Set(bars.map(height => Math.round(height))).size
+      }).toBeGreaterThan(2)
+      await captureVoice(page, 'auto-listening')
+      expect(await geometry()).toEqual(before)
+      const emit = (type: 'endpoint' | 'continued' | 'endpointConfirmed') =>
+        page.evaluate(detail => { window.dispatchEvent(new CustomEvent('ciao-voice', { detail })) }, { id: listen.id, type })
+      // Freeze the grace period across screenshots and pointer input, even on slow CI workers.
+      await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now()) + 1000))
+      await emit('endpoint')
+      const keep = bar.getByRole('button', { name: 'Keep listening' })
+      await expect(dock).toContainText('Sending soon…')
+      await expect(keep).toBeInViewport({ ratio: 1 })
+      await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeInViewport({ ratio: 1 })
+      await expect(waves).toBeHidden()
+      await expect(timer).toBeHidden()
+      await captureVoice(page, 'auto-pending')
+      await expect(bar.getByRole('button', { name: 'Mute', exact: true })).toHaveCount(0)
+      expect(await geometry()).toEqual(before)
+      const [, end, options] = before
+      const center = (await keep.boundingBox())!
+      expect(center.x).toBeGreaterThanOrEqual(end!.x + end!.width - 1)
+      expect(center.x + center.width).toBeLessThanOrEqual(options!.x + 1)
+      expect(Math.abs(center.y + center.height / 2 - end!.y - end!.height / 2)).toBeLessThanOrEqual(2)
+      if (phone) await keep.tap()
+      else await keep.click()
+      await expect(keep).toBeHidden()
+      await expect(waves).toBeVisible()
+      await expect(timer).toBeVisible()
+      await expect.poll(geometry).toEqual(before)
+      await page.clock.runFor(900)
+      await emit('endpointConfirmed')
+      expect(await ops()).toEqual([listen])
+
+      await emit('continued')
+      await emit('endpoint')
+      await page.clock.runFor(900)
+      await expect(keep).toBeVisible()
+      expect(await ops()).toEqual([listen])
+      await emit('endpointConfirmed')
+      await page.clock.resume()
+      await expect.poll(ops).toEqual([listen, { op: 'finish', id: listen.id }])
+      await expect(page.locator('.message-wrap.user')).toContainText(['Check the calendar.'])
+    })
+
     test('native playback highlights across formatting without reflow', async ({ page, browserName }) => {
       await isolate(page, `listen-${browserName}-${phone}`)
       await page.request.post('/__fixture__/transcript', { data: { shape: 'listen' } })

@@ -174,6 +174,50 @@ afterEach(() => {
 })
 
 describe('ChatPanel voice composer', () => {
+  it('offers Keep listening during automatic send and leaves manual Send available', async () => {
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    vi.stubGlobal('ciaoVoiceAutoSend', true)
+    localStorage.setItem('ciao.voice.autoSend', 'true')
+    const { wrapper } = await mountPanel()
+    await wrapper.get('[aria-label="Start voice mode"]').trigger('click')
+    const id = listenId()
+    for (const type of ['recording', 'endpoint']) {
+      window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id, type } }))
+    }
+    await flushPromises()
+    await vi.waitFor(() => expect(wrapper.find('.voice-dock .status').text()).toBe('Sending soon…'))
+    await wrapper.get('.keep-listening').trigger('click')
+    expect(wrapper.get('.voice-dock .status').text()).toBe('Listening…')
+    expect(listenId()).toBe(id)
+    await wrapper.get('.voice-dock [aria-label="Send"]').trigger('click')
+    expect(postMessage).toHaveBeenLastCalledWith({ op: 'finish', id })
+    await wrapper.get('[aria-label="End voice mode"]').trigger('click')
+    wrapper.unmount()
+  })
+  it.each(['comment', 'file', 'options'])('requires manual Send after interacting with %s during grace', async kind => {
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    vi.stubGlobal('ciaoVoiceAutoSend', true)
+    localStorage.setItem('ciao.voice.autoSend', 'true')
+    const { wrapper, store } = await mountPanel()
+    await wrapper.get('[aria-label="Start voice mode"]').trigger('click')
+    const id = listenId()
+    for (const type of ['recording', 'endpoint']) {
+      window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id, type } }))
+    }
+    await vi.waitFor(() => expect(wrapper.find('.keep-listening').exists()).toBe(true))
+    if (kind === 'options') {
+      await wrapper.get('.composer-more-btn').trigger('keydown', { key: 'ArrowDown' })
+      await flushPromises()
+      expect(wrapper.get('.composer-more-btn').attributes('aria-expanded')).toBe('true')
+    } else if (kind === 'comment') store.addPendingChatComment(CHAT_ID, { selection: 'quoted', comment: 'Follow up' })
+    else store.addPendingFiles(CHAT_ID, [{ ref: `drop_${'a'.repeat(32)}`, name: 'brief.pdf' }])
+    await nextTick()
+    expect(wrapper.find('.keep-listening').exists()).toBe(false)
+    expect(wrapper.get('.pause-hint').text()).toBe('Enter or Space to send')
+    expect(send).not.toHaveBeenCalled()
+    await wrapper.get('[aria-label="End voice mode"]').trigger('click')
+    wrapper.unmount()
+  })
   it.each(['chat', 'project'])('stops detached dictation when deleting the source %s', async kind => {
     vi.stubGlobal('ciaoBackgroundVoice', true)
     vi.stubGlobal('ciaoVoiceSourceFocus', true)
@@ -469,6 +513,9 @@ describe('ChatPanel voice composer', () => {
   })
 
   it('keeps staged attachments across voice and sends them with the spoken text', async () => {
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    vi.stubGlobal('ciaoVoiceAutoSend', true)
+    localStorage.setItem('ciao.voice.autoSend', 'true')
     const { wrapper, store } = await mountPanel()
     store.addPendingFiles(CHAT_ID, [{ ref: `drop_${'a'.repeat(32)}`, name: 'brief.pdf' }])
     store.addPendingImageRefs(CHAT_ID, ['shot.png'])
@@ -484,6 +531,7 @@ describe('ChatPanel voice composer', () => {
 
     expect(wrapper.find('.voice-dock').exists()).toBe(true)
     expect(wrapper.get('.voice-dock .pending-attachments').text()).toContain('brief.pdf')
+    expect(postMessage.mock.calls.find(([m]) => m.id === id)?.[0]).not.toHaveProperty('autoSend')
     expect(wrapper.find('.voice-dock .composer-model').exists()).toBe(true)
     expect(wrapper.find('.voice-dock button.composer-attach-btn').exists()).toBe(true)
 
