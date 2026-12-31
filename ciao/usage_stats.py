@@ -46,12 +46,13 @@ DEFAULT_RANGE = 30
 DAILY_DAYS = 364
 AVG_DAYS = 30
 TOP_PROJECTS = 8
-# The Today rows Home shows; each carries its average over the AVG_DAYS before today.
+# Today metrics shared by Home and Usage, averaged over AVG_DAYS before today.
 _TODAY_KEYS = (
     "chats_opened",
     "messages_sent",
     "chats_archived",
     "projects_worked_on",
+    "tokens",
     "tasks_completed",
 )
 

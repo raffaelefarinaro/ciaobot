@@ -8,7 +8,7 @@ const UNREAD = new Set(['code', 'pre', 'kbd'])
 /** Names, units and samples that read the same in every language. */
 const SAME_EVERYWHERE = new Set([
   'Agree', // the English button on huggingface.co
-  'Apple', 'Arena', 'Artificial Analysis', 'Ciaobot', 'Ciaobot for Mac', 'Ciaobot for Mac:', 'Fluid Speech Pro',
+  'Android', 'Apple', 'Arena', 'Artificial Analysis', 'Ciaobot', 'Ciaobot for Mac', 'Ciaobot for Mac:', 'Fluid Speech Pro',
   'FluidVoice · CC BY 4.0', 'GitHub', 'OAuth', 'Windows / Linux',
   '+ Enter', 'Enter', 'ID', 'UTC', 'Europe/Rome', 'Europe/Zurich', '652 MB', 'worktree',
   'Image', // matches the "[Image N]" reference in the message

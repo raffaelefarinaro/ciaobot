@@ -198,7 +198,8 @@ async function home(page: Page, session: string) {
   const entries = gallery.locator('article')
   for (const sample of samples) {
     const entry = entries.filter({ hasText: sample.title })
-    await expect(entry.locator('time')).toHaveText(/^Last updated \d{2}:\d{2}$/)
+    await expect(entry.locator('time')).toHaveText(/^\d{2}:\d{2}$/)
+    await expect(entry.locator('time')).toHaveAttribute('aria-label', /^Last updated \d{2}:\d{2}$/)
     await expect(entry.locator('time')).toBeVisible()
     await expect(entry.locator('.open')).toHaveAttribute('href', `/artifacts/${sample.id}`)
   }

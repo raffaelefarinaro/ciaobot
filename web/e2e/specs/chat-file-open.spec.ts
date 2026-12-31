@@ -326,9 +326,12 @@ test('Home loads chat and file code only when the user needs it', async ({ page 
   // Unified search keeps the dialog and registry lazy. Node 26.15.1 measured
   // 323,387 on d90293da3 and 323,559 with the launcher and voice hooks.
   // Add only the 172-byte difference (Linux CI measured 324,257 on 17327a3e9).
+  // Node 22.23.4: 324,121 on 49cb67b8d, 324,693 with compact pins,
+  // Today tokens and the visible Home health check. The reading and its
+  // formatters load only on an alert. Add just the measured 572 bytes.
   // Shared chat signals and link recognition: 323,559 on e0ac372e4 and
   // 323,867 with inline mentions (Node 26.15.1). Add only those 308 bytes.
-  checkBundleBudget('Home', compressedHomeBytes, 318_274)
+  checkBundleBudget('Home', compressedHomeBytes, 318_846)
   await page.screenshot({ path: testInfo.outputPath('home.png'), fullPage: true })
 
   await page.getByRole('button', { name: /^Notifications,/ }).first().click()

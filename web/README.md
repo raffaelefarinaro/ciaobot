@@ -484,7 +484,9 @@ web/
 
 The iOS and Android apps declare `ciaobotNative.platform` before bootstrap.
 `isNativeMobileClient()` enables selection haptics, hides Home’s browser setup
-card and lets Home open `switchServer()`. `NativeServerChip` reads the saved
+card and lets Home open `switchServer()`. Android publishes server status on
+every page, but only Home renders the switcher. Legacy iOS clients also
+use server metadata for their compact tile. `NativeServerChip` reads the saved
 name from `serverLabel()` when `__ciaobotServer` is absent and refreshes on
 `ciaobot-native-server`. `ChatLayout` advertises `data-native-home-switcher`
 so Android can hide its fallback control. Keep `data-ios-home-switcher` for
@@ -643,9 +645,11 @@ Home’s **Pinned** shows a compact list using the library’s workspace index a
 
 The sidebar chat menu and narrow chat header share `ChatHomePinItem`. It targets the row or pane’s chat in the selected workspace. `useHomePinOrderStore` synchronizes those actions with Home’s mixed pin order. Pinning appends the chat after saved artifacts that have no local position yet. The store uses Home’s mounted artifact index when available; a direct chat reads the index on pin and rechecks the workspace and chat before writing. Unpinning removes only the chat’s typed ID. Neither action navigates or changes the draft.
 
-When the pane is 940px or less, the single Home sidebar moves below the chats in one column and At a glance starts collapsed behind its chevron, like the phone sidebar; expanding it shows the review rows, Workspace care, Memory and Today. Pinned stays visible, and pinned chats stay out of ordinary recents. On phones (767px and less) hide the separate Pinned section and show pinned chats in ordinary recents instead. Each pin’s ⋯ menu offers available moves and **Remove from Home** alongside drag ordering. Crossing the stacking breakpoint closes the menu and returns focus to the same trigger when visible. The Add picker stays open across the resize. Reordering keeps focus on the moved pin. Removal focuses the next pin, the previous one at the end, or **Add** when empty.
+When the pane is 940px or less, the single Home sidebar moves below the chats in one column and At a glance starts collapsed behind its chevron, like the phone sidebar; expanding it shows the review rows, Workspace care, Memory and Today. Pinned stays visible, and pinned chats stay out of ordinary recents. At pane widths of 700px or less hide the separate Pinned section and show pinned chats in ordinary recents instead. Each pin’s ⋯ menu offers available moves and **Remove from Home** alongside drag ordering. Crossing the stacking breakpoint closes the menu and returns focus to the same trigger when visible. The Add picker stays open across the resize. Reordering keeps focus on the moved pin. Removal focuses the next pin, the previous one at the end, or **Add** when empty.
 
-With no visible pins, show **＋ Pin something** while loading and when empty. Announce loading to screen readers and keep errors and retries visible. A single hairline above At a glance separates it from Pinned, even with the Add dialog between them in the DOM. Hide that line with Pinned on phones.
+With no visible pins, show **＋ Pin something** while loading and when empty. Announce loading to screen readers and keep errors and retries visible. With pins, show **＋** and expose Add by name. Keep the whole title width available by aligning ⋯ with the metadata. Reveal it on hover, keyboard focus and open menus; keep it visible on touch.
+
+`HomeResourceAlert` reads the existing Server health snapshot every 30 seconds while Home is visible. Show the highest reported utilization among active CPU, memory and disk alerts above At a glance, even when collapsed. Hide failed or unsupported readings. The warning links to Settings → Server. It does not change notification preferences.
 
 Home reuses each workspace’s in-memory artifact index for one minute (including empty lists) and Today counts for two minutes. On return, stale results stay visible during refresh. Artifact edits update and invalidate the index. Today counts expire at local midnight.
 
