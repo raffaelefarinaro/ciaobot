@@ -29,6 +29,19 @@ from ciao.opencode_cli import OPENCODE_V2_REQUIRED, cached_opencode_version
 from tests.acp_helpers import read_calls, write_scenario
 
 
+def test_read_calls_waits_for_complete_records(tmp_path: Path) -> None:
+    path = tmp_path / "calls.jsonl"
+    path.write_bytes(b'{"method":"first"}\n{"method":"sec')
+    assert read_calls(path) == [{"method": "first"}]
+    with path.open("ab") as handle:
+        handle.write(b'ond"}\n')
+    assert read_calls(path) == [{"method": "first"}, {"method": "second"}]
+    with path.open("ab") as handle:
+        handle.write(b'{"broken":\n')
+    with pytest.raises(json.JSONDecodeError):
+        read_calls(path)
+
+
 class _Client(acp.Client):
     async def session_update(self, session_id: str, update: Any, **kwargs: Any) -> None:
         return None
