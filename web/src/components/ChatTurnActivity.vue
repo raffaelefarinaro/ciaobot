@@ -172,7 +172,7 @@ import {
   type TraceOutput,
 } from '../lib/chatActivity'
 import type { ChatMessage } from '../lib/types'
-import { formatDuration } from '../lib/time'
+import { formatDuration } from '../lib/elapsedTime'
 
 const props = defineProps<{
   chatId?: string

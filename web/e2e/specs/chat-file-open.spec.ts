@@ -257,6 +257,7 @@ test('Home loads chat and file code only when the user needs it', async ({ page 
   expect(optionalRequests).toEqual([])
   expect([...homeAssets].filter(path => /\/(TaskSidebarList|TaskBoardView|taskBoard)-/.test(path))).toEqual([])
   expect([...homeAssets].some(path => path.includes('/voiceModels-'))).toBe(false)
+  expect([...homeAssets].some(path => path.includes('/elapsedTime-'))).toBe(false)
   expect([...homeAssets].some(path => path.includes('/webhooks-'))).toBe(false)
   const compressedHomeBytes = compressedBytes(homeAssets)
   // 290,000 bytes (~283 KiB) since 2026-12-14. It was 285,000 earlier that

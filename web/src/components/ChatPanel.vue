@@ -1752,7 +1752,8 @@ import { useArtifactIndexes } from '../composables/useArtifactIndex'
 import { handleCodeCopyClick, writeClipboard } from '../lib/codeCopy'
 import { handleOpenLocalFileClick } from '../lib/openWorkspaceFile'
 import { errorQuickAction, isProviderAuthError } from '../lib/errorAttribution'
-import { formatTime, formatDuration } from '../lib/time'
+import { formatTime } from '../lib/time'
+import { formatDuration } from '../lib/elapsedTime'
 import ActivityGlyph from './ActivityGlyph.vue'
 import {
   activityLines,
