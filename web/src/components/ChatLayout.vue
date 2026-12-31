@@ -775,7 +775,8 @@ async function handleNewChatShortcut() {
   await chooseNewChat()
 }
 
-const macNavigation = isDesktopClient() ? new AbortController() : null
+const navigation = new AbortController()
+const { signal } = navigation
 
 async function handleWidgetNewChat(request: Event) {
   if (!isDesktopClient() || !store.bootstrapped) return
@@ -1028,7 +1029,7 @@ function onResize() {
     sidebarCollapsed.value = true
   }
 }
-window.addEventListener('resize', onResize)
+window.addEventListener('resize', onResize, { signal })
 
 function startLatestStatusSync() {
   if (latestStatusSyncTimer) return
@@ -1949,16 +1950,17 @@ onMounted(() => {
       chatMainObserver.observe(chatMainEl.value)
     }
   }
-  window.addEventListener('touchstart', onTouchStart, { passive: true })
-  window.addEventListener('touchend', onTouchEnd, { passive: true })
-  window.addEventListener('touchcancel', onTouchEnd, { passive: true })
+  const touch = { passive: true, signal }
+  window.addEventListener('touchstart', onTouchStart, touch)
+  window.addEventListener('touchend', onTouchEnd, touch)
+  window.addEventListener('touchcancel', onTouchEnd, touch)
   // Arrow keys and Esc are not browser-reserved, so they bind in the PWA too.
-  window.addEventListener('keydown', onUnreservedKeydown)
-  window.addEventListener('keydown', onQuickKeydown)
-  window.addEventListener('keydown', onShortcutKeydown)
-  window.addEventListener('ciaobot-widget-new-chat', handleWidgetNewChat)
-  if (macNavigation) void import('../lib/macAppSettings')
-    .then(m => m.bindMacSettingsNavigation(router, macNavigation.signal))
+  window.addEventListener('keydown', onUnreservedKeydown, { signal })
+  window.addEventListener('keydown', onQuickKeydown, { signal })
+  window.addEventListener('keydown', onShortcutKeydown, { signal })
+  window.addEventListener('ciaobot-widget-new-chat', handleWidgetNewChat, { signal })
+  if (isDesktopClient()) void import('../lib/macAppSettings')
+    .then(m => m.bindMacSettingsNavigation(router, signal))
     .catch(() => { /* The native menu stays available if the chunk cannot load. */ })
 })
 
@@ -1967,15 +1969,7 @@ onBeforeUnmount(() => {
   chatMainObserver?.disconnect()
   stopLatestStatusSync()
   notificationInbox.dispose()
-  window.removeEventListener('resize', onResize)
-  window.removeEventListener('touchstart', onTouchStart)
-  window.removeEventListener('touchend', onTouchEnd)
-  window.removeEventListener('touchcancel', onTouchEnd)
-  window.removeEventListener('keydown', onUnreservedKeydown)
-  window.removeEventListener('keydown', onQuickKeydown)
-  window.removeEventListener('keydown', onShortcutKeydown)
-  window.removeEventListener('ciaobot-widget-new-chat', handleWidgetNewChat)
-  macNavigation?.abort()
+  navigation.abort()
   window.removeEventListener('mousemove', handleSidebarDrag)
   window.removeEventListener('mouseup', stopSidebarDrag)
   window.removeEventListener('mousemove', handleSplitDrag)
