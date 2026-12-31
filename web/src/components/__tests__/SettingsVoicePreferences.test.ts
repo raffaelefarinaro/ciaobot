@@ -18,6 +18,36 @@ it('stays hidden where the native voice bridge is absent', () => {
   expect(wrapper.find('#voice-settings').exists()).toBe(false)
 })
 
+it.each([{}, { platform: 'android' }, { platform: 'android', phonon: false }, { platform: 'ios', phonon: true }])(
+  'omits the Android model picker for %o', native => {
+    vi.stubGlobal('ciaobotNative', native)
+    const wrapper = mount(SettingsVoicePreferences)
+    expect(wrapper.find('#voice-output').exists()).toBe(false)
+    expect(wrapper.get('#voice-language option[value="auto"]').text()).toBe('Auto (device language)')
+  },
+)
+
+it('defaults to Toby and detects reply language with either Android output', async () => {
+  vi.stubGlobal('ciaobotNative', { platform: 'android', phonon: true })
+  vi.stubGlobal('ciaoManualVoice', true)
+  const wrapper = mount(SettingsVoicePreferences)
+  expect(wrapper.find('[aria-label="Listen after replies"]').exists()).toBe(false)
+  expect(wrapper.get('#voice-language option:checked').text()).toBe('Auto (detect reply language)')
+  expect(wrapper.get('label[for="voice-output"]').text()).toBe('Model')
+  const picker = wrapper.get<HTMLSelectElement>('#voice-output')
+  expect(Array.from(picker.element.options, option => option.text)).toEqual(['Phonon 31M · Toby (English)', 'Android'])
+  expect(picker.element.value).toBe('phonon')
+  await picker.setValue('android')
+  expect(localStorage.getItem('ciao.voice.output')).toBe('android')
+  wrapper.unmount()
+  const remounted = mount(SettingsVoicePreferences)
+  const restored = remounted.get<HTMLSelectElement>('#voice-output')
+  expect(restored.element.value).toBe('android')
+  expect(remounted.get('#voice-language option:checked').text()).toBe('Auto (detect reply language)')
+  await restored.setValue('phonon')
+  expect(localStorage.getItem('ciao.voice.output')).toBe('phonon')
+})
+
 it('keeps persistent voice preferences in Settings and saves each choice', async () => {
   vi.stubGlobal('ciaoVoiceTurns', true)
   const wrapper = mount(SettingsVoicePreferences)
