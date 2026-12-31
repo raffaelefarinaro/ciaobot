@@ -686,33 +686,45 @@ async def test_an_empty_follow_up_result_is_skipped(tmp_path: Path) -> None:
     assert calls == []
 
 
-async def test_a_late_shell_settle_does_not_reopen_a_finished_chat(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("update", ["shell_settle", "config_option_update"])
+async def test_quiet_update_does_not_reopen_a_finished_chat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, update: str,
 ) -> None:
-    from ciao.models import ToolUseEvent
+    from ciao.models import ModelChangedEvent, ToolUseEvent
 
     pcm = _make_manager(tmp_path)
-    project, chat = _drain_chat(pcm, "late-shell-settle")
+    project, chat = _drain_chat(pcm, "late-metadata")
     drained = asyncio.Event()
     published: list[dict] = []
 
-    class _ShellSettleThenIdle:
+    class _UpdateThenIdle:
         background_work_outstanding = False
 
         async def drain_events(self):
             yield _result_event("The scheduled run finished.")
-            # The ACP shell poll can deliver this after the result. It is a
-            # quiet update: no ResultEvent follows it, and the reader stays open.
-            yield ToolUseEvent(type="tool_result", tool_use_id="finished-shell", polled_shell_settle=True)
+            # ACP sends no ResultEvent for these updates and keeps the reader open.
+            if update == "config_option_update":
+                yield ModelChangedEvent(type="model_changed", model="next-model")
+            else:
+                yield ToolUseEvent(type="tool_result", tool_use_id="finished-shell", polled_shell_settle=True)
             drained.set()
             await asyncio.Event().wait()
 
     monkeypatch.setattr(pcm._events, "publish", published.append)
-    pcm._providers[chat.chat_id] = _ShellSettleThenIdle()  # type: ignore[assignment]
+    pcm._providers[chat.chat_id] = _UpdateThenIdle()  # type: ignore[assignment]
 
     task = asyncio.create_task(pcm._drain_between_turns(chat.chat_id, project.project_id))
     try:
-        await asyncio.wait_for(drained.wait(), timeout=2)
+        with pcm._broker.watch_activity(chat.chat_id) as activity:
+            await asyncio.wait_for(drained.wait(), timeout=2)
+            finished = activity.get_nowait()
+            assert finished.done and not finished.activity_only
+            if update == "config_option_update":
+                batch = activity.get_nowait()
+                assert batch.activity_only and batch.done
+                frames = [frame async for frame in batch.subscribe()]
+                assert frames[0]["type"] == "model_changed"
+                assert frames[0]["model"] == "next-model"
         assert chat.last_response == "The scheduled run finished."
         assert chat.chat_id not in pcm.active_stream_chat_ids()
         assert [

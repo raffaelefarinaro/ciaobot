@@ -2980,19 +2980,19 @@ class ChatStreaming:
                     agent_root=self._host._agent_root_for_chat(chat_id),
                 )
                 if stream is None and (
-                    isinstance(event, ChildRoundEvent)
+                    isinstance(event, (ChildRoundEvent, ModelChangedEvent))
                     or payload.get("parent_tool_use_id")
                     or payload.get("workflow_tool_use_id")
                     or payload.get("subagent_status")
                 ):
-                    # Child progress updates the prior turn's cards. Keep the
-                    # notice and the stream start for the parent's actual wake.
+                    # Child progress and model changes update connected clients
+                    # without starting a turn. ACP sends no result for config alone.
                     if activity is None:
                         activity = ChatStream(background=True, chat_id=chat_id, activity_only=True)
                         activity.admitted_turn = drain_turn
                         activity.start_execution(drain_turn)
                     activity.publish(payload, execution=owned_execution(activity))
-                    if isinstance(event, ToolUseEvent) and (
+                    if isinstance(event, ModelChangedEvent) or isinstance(event, ToolUseEvent) and (
                         event.workflow_batch_end or (event.subagent_status and not event.workflow_tool_use_id)
                     ):
                         flush_activity()
