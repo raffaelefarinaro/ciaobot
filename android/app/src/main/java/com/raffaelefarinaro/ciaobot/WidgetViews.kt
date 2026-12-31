@@ -109,8 +109,9 @@ internal class WidgetViews(
         return card
     }
 
-    fun usage(rows: List<UsageRow>, color: String?, workspace: String): RemoteViews {
-        val card = card(tr("Usage"), color, "/stats")
+    fun usage(rows: List<UsageRow>, color: String?, workspace: String, chosen: Boolean = false): RemoteViews {
+        // The Usage page shows the app's own workspace, so a chosen one opens Home, as on iOS.
+        val card = card(tr("Usage"), color, if (chosen) "/" else "/stats")
         val body = bodyHeight(footer = false)
         val tall = large && body >= sp(22f) + 5 * (sp(21f) + 16)
         val padding = if (tall) 8f else 3f

@@ -90,8 +90,10 @@ class WidgetSettingsActivity : ComponentActivity() {
     }
 
     companion object {
+        // Without CLEAR_TASK, Android brings back settings left open for another widget: only the extra differs.
         fun intent(context: Context, id: Int): PendingIntent = PendingIntent.getActivity(context, id,
-            Intent(context, WidgetSettingsActivity::class.java).putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id),
+            Intent(context, WidgetSettingsActivity::class.java).putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     }
 }

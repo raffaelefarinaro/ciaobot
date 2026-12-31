@@ -120,7 +120,7 @@ internal object Widgets {
                 val rows = if (workspace == null) null else
                     attempt(stopped) { parseUsage(JSONObject(get(scopedPath("/api/stats?range=today", name))), name) }
                 render(context, origin, usageWidget, { it.workspace == choice }) {
-                    if (rows == null) problem(tr("Usage"), tr("Usage unavailable"), "") else usage(rows, color, name)
+                    if (rows == null) problem(tr("Usage"), tr("Usage unavailable"), "") else usage(rows, color, name, chosen = choice != null)
                 }
             }
         }
