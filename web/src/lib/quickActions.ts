@@ -1,6 +1,7 @@
 import { watch, type Ref } from 'vue'
 import type { Router } from 'vue-router'
 import type ChatPanel from '../components/ChatPanel.vue'
+import type HomeSurface from '../components/HomeSurface.vue'
 import type { useProjectStore } from '../stores/projects'
 import type { useTaskSignalsStore } from '../stores/taskSignals'
 import type { useChatActions } from '../composables/useChatActions'
@@ -9,8 +10,7 @@ import { FONT_SCALE_STEP, type useFontScale } from '../composables/useFontScale'
 import { t } from '../i18n'
 import { displayBinding, effectiveBinding, isAppleProfile, type ShortcutId, type ShortcutProfile } from './keyboardShortcuts'
 import { modeLabel } from './permissionModes'
-import { scheduleTitle } from './scheduleList'
-import type { ChatInfo, Schedule } from './types'
+import type { ChatInfo } from './types'
 
 type Command = {
   id: string
@@ -36,7 +36,7 @@ interface Context {
   store: ReturnType<typeof useProjectStore>
   signals: ReturnType<typeof useTaskSignalsStore>
   chatActions: ReturnType<typeof useChatActions>
-  schedules: Ref<Schedule[]>
+  homeRef: Ref<InstanceType<typeof HomeSurface> | null>
   keyboard: ReturnType<typeof useKeyboardSettings>
   shortcutProfile: ShortcutProfile
   fontScale: ReturnType<typeof useFontScale>
@@ -65,7 +65,7 @@ interface Context {
 }
 
 export function buildQuickActions({
-  store, signals, chatActions, schedules, keyboard, shortcutProfile, fontScale, router,
+  store, signals, chatActions, homeRef, keyboard, shortcutProfile, fontScale, router,
   quickStep, actionChat, actionPanel, terminalOpen, activePinKey, besideInTile, splitFits,
   closeBeside, openBeside, projectIdParam, projectViewRef, projectSidebarRef,
   chooseNewChat, handleNewChatShortcut, viewMode, showNewSchedule, sidebarCollapsed,
@@ -84,6 +84,10 @@ export function buildQuickActions({
   }
   const chat = actionChat.value
   const panel = actionPanel.value
+  function addVoice(composer: NonNullable<typeof panel | typeof homeRef.value>, group: string) {
+    if (composer.voiceActions?.voice) add('voiceMode', 'Start voice mode', group, () => composer.voiceActions?.voice?.())
+    if (composer.voiceActions?.dictate) add('dictate', 'Dictate', group, () => composer.voiceActions?.dictate(), undefined, 'dictation microphone')
+  }
   // Closing detaches, as the pane's own ×: the shell keeps running on the engine.
   const closeTerminal = async () => (await import('../stores/terminal')).useTerminalStore().hide()
   if (terminalOpen.value && !(panel && chat)) add('terminal', 'Close terminal', 'View', closeTerminal, undefined, 'shell')
@@ -92,6 +96,10 @@ export function buildQuickActions({
     else add('terminal', 'Open terminal', 'This chat', () => panel.openTerminal(), undefined, 'shell')
     add('files', 'Browse files', 'This chat', () => panel.openWorkspaceFolder())
     add('details', 'Chat details', 'This chat', () => panel.showDetails())
+    if (!chat.archived) {
+      if (panel.forkLatest) add('forkChat', 'Fork', 'This chat', () => panel.forkLatest?.(), undefined, 'fork chat conversation branch')
+      addVoice(panel, 'This chat')
+    }
     const next = store.recentChats.find(c => c.chat_id !== activePinKey.value)
     if (besideInTile.value) add('splitChat', 'Close side by side', 'This chat', closeBeside, 'splitChat')
     else if (splitFits.value && next) add('splitChat', 'Open side by side', 'This chat', () => openBeside(next.chat_id), 'splitChat')
@@ -127,6 +135,7 @@ export function buildQuickActions({
     if (projectViewRef.value?.canComplete) add('complete', 'Complete project', 'This project', () => projectViewRef.value?.doComplete())
   }
   add('newChat', 'New chat', 'Create', handleNewChatShortcut, 'newChat')
+  add('newTask', 'New task', 'Create', () => router.push({ name: 'tasks', query: { compose: '1' } }))
   more('newProject', 'New project', 'Create', {
     text: true, submit: async name => projectSidebarRef.value?.createNamedProject(name),
   })
@@ -134,6 +143,7 @@ export function buildQuickActions({
     await router.push('/schedules')
     if (viewMode.value === 'schedules') showNewSchedule.value = true
   }, undefined, 'schedule')
+  if (homeRef.value) addVoice(homeRef.value, 'Home')
   add('toggleSidebar', 'Show or hide sidebar', 'View', () => { sidebarCollapsed.value = !sidebarCollapsed.value }, 'toggleSidebar')
   add('fontIncrease', 'Increase font size', 'View', () => fontScale.adjust(FONT_SCALE_STEP), 'fontIncrease')
   add('fontDecrease', 'Decrease font size', 'View', () => fontScale.adjust(-FONT_SCALE_STEP), 'fontDecrease')
@@ -156,10 +166,6 @@ export function buildQuickActions({
       rows.push({ id: 'task:' + task.id, label: task.title, group: t('Tasks'), queryOnly: true,
         run: () => router.push({ name: 'task-detail', params: { taskId: task.id } }) })
     }
-  }
-  for (const schedule of schedules.value) {
-    rows.push({ id: 'automation:' + schedule.schedule_id, label: scheduleTitle(schedule),
-      group: t('Automations'), queryOnly: true, run: () => router.push('/schedules/' + encodeURIComponent(schedule.schedule_id)) })
   }
   return rows
 }

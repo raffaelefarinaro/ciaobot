@@ -174,6 +174,37 @@ afterEach(() => {
 })
 
 describe('ChatPanel voice composer', () => {
+  it('offers a fork only at a completed reply in the active chat', async () => {
+    const { wrapper, store } = await mountPanel()
+    const fork = vi.spyOn(store, 'forkChat').mockResolvedValue(store.chats[0]!)
+    expect(wrapper.vm.forkLatest).toBeUndefined()
+    store.messages[CHAT_ID] = [
+      { role: 'user', content: 'Question', timestamp: '1' },
+      { role: 'assistant', content: 'Answer', timestamp: '2' },
+    ]
+    await nextTick()
+    await wrapper.vm.forkLatest!()
+    expect(fork).toHaveBeenCalledWith(CHAT_ID, store.messages[CHAT_ID], 0)
+    await wrapper.setProps({ inactive: true })
+    expect(wrapper.vm.forkLatest).toBeUndefined()
+    expect(wrapper.vm.voiceActions).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('starts only dictation over a draft and never sends it from quick actions', async () => {
+    const { wrapper, store } = await mountPanel()
+    openSocket(store)
+    expect(wrapper.vm.voiceActions?.voice).toBeTypeOf('function')
+    await wrapper.get('textarea.chat-input').setValue('Draft')
+    expect(wrapper.vm.voiceActions?.voice).toBeUndefined()
+    wrapper.vm.voiceActions!.dictate()
+    await nextTick()
+    expect(postMessage).toHaveBeenCalledWith(expect.objectContaining({ op: 'listen', continuous: true }))
+    expect(wrapper.vm.voiceActions).toBeUndefined()
+    expect(send).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
   it.each(['chat', 'project'])('stops detached dictation when deleting the source %s', async kind => {
     vi.stubGlobal('ciaoBackgroundVoice', true)
     vi.stubGlobal('ciaoVoiceSourceFocus', true)

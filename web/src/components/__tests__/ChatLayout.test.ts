@@ -867,6 +867,8 @@ describe('ChatLayout', () => {
 
     const input = document.createElement('input')
     document.body.append(input)
+    const signals = useTaskSignalsStore()
+    const reload = vi.spyOn(signals, 'reload').mockResolvedValue()
     const toggle = () => input.dispatchEvent(new KeyboardEvent('keydown', {
       key: 'k', code: 'KeyK', ctrlKey: true, cancelable: true, bubbles: true,
     }))
@@ -883,7 +885,7 @@ describe('ChatLayout', () => {
       // Go to mirrors the sidebar's pages, in the sidebar's order (ProjectSidebar.test pins the same list).
       const pages = dialog.props('rows').map((row: { id: string }) => row.id).filter((id: string) => id.startsWith('/'))
       expect(pages).toEqual(['/', '/schedules', '/memory', '/tasks', '/artifacts', '/stats', '/settings'])
-      const signals = useTaskSignalsStore()
+      expect(reload).toHaveBeenCalledWith(store.activeWorkspace)
       signals.loadedWorkspace = 'another-workspace'
       signals.tasks = [{ id: 'invoice', title: 'Pay invoice' }] as typeof signals.tasks
       taskStore.schedules = [
@@ -893,11 +895,14 @@ describe('ChatLayout', () => {
       await nextTick()
       const ids = () => dialog.props('rows').map((row: { id: string }) => row.id)
       expect(ids()).not.toContain('task:invoice')
-      expect(ids()).toContain('automation:weekly')
+      expect(ids()).not.toContain('automation:weekly')
       expect(ids()).not.toContain('automation:private')
       signals.loadedWorkspace = store.activeWorkspace
       await nextTick()
       expect(ids()).toContain('task:invoice')
+      expect(ids()).toContain('newTask')
+      expect(ids()).not.toContain('voiceMode')
+      expect(ids()).not.toContain('dictate')
       const create = vi.spyOn(store, 'createProject').mockResolvedValue(store.projects[0]!)
       dialog.vm.$emit('run', 'newProject')
       await flushPromises()
@@ -916,6 +921,13 @@ describe('ChatLayout', () => {
       await flushPromises()
       expect(toggle()).toBe(false)
       await flushPromises()
+      expect(dialog.props('open')).toBe(false)
+      expect(toggle()).toBe(false)
+      await flushPromises()
+      const push = vi.spyOn(router, 'push').mockResolvedValue()
+      dialog.vm.$emit('run', 'newTask')
+      await flushPromises()
+      expect(push).toHaveBeenCalledWith({ name: 'tasks', query: { compose: '1' } })
       expect(dialog.props('open')).toBe(false)
     } finally {
       input.remove()
