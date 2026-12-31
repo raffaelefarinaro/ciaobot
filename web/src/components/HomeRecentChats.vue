@@ -96,7 +96,7 @@
                   @click="showAll[entry.key] = !showAll[entry.key]">
                   {{ showAll[entry.key] ? t('Show less') : t('Show all ({n})').replace('{n}', String(entry.chats.length)) }}
                 </button>
-                <ListSearch v-if="entry.key === searchTier && isActiveLane(lane)" class="home-list-search" scope="chats" labelled />
+                <ListSearch v-if="entry.key === searchTier && isActiveLane(lane)" class="home-list-search" scope="all" labelled />
               </div>
               <HomeStalledChats v-if="entry.key === 'needsYou' && isActiveLane(lane) && entry.chats.some(chat => store.chatStalled(chat.chat_id))" :chats="entry.chats" />
               <div v-for="chat in hasTierLimit(lane, entry.key) && !showAll[entry.key]
@@ -952,6 +952,9 @@ defineExpose({ onArrow })
   cursor: pointer;
 }
 .recent-toggle:hover, button.home-list-search:hover { color: var(--accent); }
+@media (min-width: 768px) {
+  .home-tier-label .home-list-search { display: none; }
+}
 .home-tier-label span::first-letter { text-transform: uppercase; }
 
 /* The label also carries the top rule of the row list. */

@@ -3,7 +3,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { flushPromises, mount } from '@vue/test-utils'
-import { nextTick } from 'vue'
+import { nextTick, reactive } from 'vue'
+import { routeLocationKey, routerKey } from 'vue-router'
 import UsageView from '../UsageView.vue'
 import { useProjectStore } from '../../stores/projects'
 import { api } from '../../lib/api'
@@ -28,8 +29,13 @@ function deferred<T>() {
   return { promise, resolve, reject }
 }
 
-function mountView() {
-  return mount(UsageView, { global: { stubs: { PaneHeader: true } } })
+function mountView(range?: string) {
+  const route = reactive({ query: { range } })
+  const router = { replace: ({ query }: typeof route) => { route.query = query } }
+  return mount(UsageView, { global: {
+    stubs: { PaneHeader: true },
+    provide: { [routeLocationKey as symbol]: route, [routerKey as symbol]: router },
+  } })
 }
 
 beforeEach(() => {
@@ -39,6 +45,22 @@ beforeEach(() => {
 })
 
 describe('UsageView', () => {
+  it('opens the Home link on Today with exact values, task completions and 30-day averages', async () => {
+    get.mockResolvedValue({ ...SAMPLE, today: { avg_tokens_30d: 842300.4, avg_tasks_completed_30d: 0 } })
+    const wrapper = mountView('today')
+    await flushPromises()
+    expect(get).toHaveBeenCalledWith('/api/stats?workspace=personal&range=today')
+    expect(wrapper.findAll('.usage-kpi-value')[6].text()).toBe('71,500,000')
+    expect(wrapper.findAll('.usage-kpi-average').map(el => el.text())).toEqual([
+      '30-day average: 0', '30-day average: 842,300.4',
+    ])
+    expect(wrapper.text()).toContain('Tasks completed')
+    expect(wrapper.text()).toContain('vs yesterday')
+    await wrapper.findAll('.usage-range-btn')[1].trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.usage-kpi-average').exists()).toBe(false)
+  })
+
   it('shows the separate count of user-confirmed memory notes when known', async () => {
     get.mockResolvedValue({ ...SAMPLE, managed_notes: { user: 3 } })
     const wrapper = mountView()

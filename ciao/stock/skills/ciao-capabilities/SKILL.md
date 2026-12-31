@@ -1,6 +1,6 @@
 ---
 name: ciao-capabilities
-description: Use for questions about Ciaobot's features, tours and onboarding, or troubleshooting when Ciaobot itself is failing. Covers memory, Topics, shared brains, the vault, schedules, webhooks, workspaces, projects, chats, tasks, files, artifacts, widgets, terminal, skills, MCP, models, providers, handover, settings, interface language, Mac shortcuts, Android pairing and sharing, dictation, voice mode, speech models, updates and conversation imports. For Ciaobot failures or explicit Ciaobot bug reports, read `references/support.md`; errors in the user's own project do not trigger Ciaobot support. Not for performing actions such as creating artifacts, scheduling or adding tasks. Trigger on "what can you do", "what can ciaobot do", "how do artifacts work?", "help me get started", "give me a tour", "where are my agents", "is the subagent still running", "can ciaobot / can you / can I ...", "how does ... work in ciaobot", or reports that Ciaobot stopped responding, crashed, or is broken, even without its name.
+description: Use for Ciaobot feature questions, tours, onboarding and troubleshooting. Covers memory, Topics, shared brains, the vault, schedules, webhooks, workspaces, projects, chats, search and quick actions, tasks, files, artifacts, widgets, terminal, skills, MCP, models, providers, handover, settings, interface language, Mac shortcuts, Android pairing and sharing, dictation, voice mode, speech models, updates and conversation imports. For Ciaobot failures or explicit Ciaobot bug reports, read `references/support.md`; errors in the user's own project do not trigger Ciaobot support. Not for performing actions such as creating artifacts, scheduling or adding tasks. Trigger on "what can you do", "what can ciaobot do", "how do artifacts work?", "help me get started", "give me a tour", "where are my agents", "is the subagent still running", "can ciaobot / can you / can I ...", "how does ... work in ciaobot", or reports that Ciaobot stopped responding, crashed, or is broken, even without its name.
 ---
 
 # Ciaobot Capabilities
@@ -48,7 +48,7 @@ Each area has a reference file next to this one. Open only the file the question
 
 | Area | What it covers | Read |
 |---|---|---|
-| Workspaces, projects, chats | Answering questions from Needs you, suggested replies, archive suggestions, Home swipes, Undo, search across chats, artifacts and automations, hierarchy, permission mode and file access, archiving a workspace, usage statistics and the Usage page, projects, linked repos, code mode, forks, subagents, long scripts (a subagent, or a background shell: the chat is told when it finishes), plan mode, turn resilience | `references/workspaces-and-chats.md` |
+| Workspaces, projects, chats | Answering questions from Needs you, suggested replies, archive suggestions, Home swipes, Undo, search across chats, artifacts, automations and actions, hierarchy, permission mode and file access, archiving a workspace, usage statistics and the Usage page, projects, linked repos, code mode, forks, subagents, long scripts (a subagent, or a background shell: the chat is told when it finishes), plan mode, turn resilience | `references/workspaces-and-chats.md` |
 | Memory and the vault | captured activity and proposals, the Unsure list, Memory Map (Topics, Graph, List), importing past conversations (the `import-conversations` skill), memory backup | `references/memory.md` |
 | Shared brains | linking a folder, project scope, setup, finding and citing team notes, authorized edits and Git publishing | `references/shared-brains.md` |
 | Automations | schedules, interval runs, project vs chat targets, catch-up, webhook triggers | `references/automations.md` |
@@ -56,7 +56,7 @@ Each area has a reference file next to this one. Open only the file the question
 | Skills, models | skills, subagents, slash commands, skill proposals, providers, handover and Continue, permission modes, message queue | `references/models-and-extensions.md` |
 | Task board | the Tasks page, Delegate to agent, Approve Done | `references/tasks.md` |
 | Terminal | where commands run, mobile keys, Paste and Insert, session recovery, Close vs End or Remove, grants, socket protocol, suggested commands and agent limits | `references/terminal.md` |
-| App and system | Settings, Android pairing and sharing, widgets, floating voice controls, speech model transfers, interface language, MCP, installation, updates, devices, Face ID, Touch ID, app lock, forgotten password, Linux, local API | `references/install-and-settings.md` |
+| App and system | Settings, Android pairing and sharing, widgets, Fluid Speech Pro dictation, Phonon Read Aloud, floating voice controls, speech model transfers, interface language, MCP, installation, updates, devices, Face ID, Touch ID, app lock, forgotten password, Linux, local API | `references/install-and-settings.md` |
 
 ## Short demos
 
@@ -96,4 +96,4 @@ Close with: they can ask "what can Ciaobot do?" (or about any specific feature) 
 
 - Workspace customization surface (env vars, workspaces registry, tool deny-lists, model routing): `CIAO_CUSTOMIZATION.md` in the workspace root.
 - Automation, webhook and chat workflows are in the relevant references above. Discover the attached ciaobot MCP tools for their arguments; use the signed-in app where a managed action is unavailable. Vault read conventions are inline system-prompt policy.
-- Canonical docs in the Ciaobot GitHub repo (`raffaelefarinaro/ciaobot`, also present in source checkouts): `README.md`, `docs/ARCHITECTURE.md`, and `PWA_API.md` (routes, auth, agent recipes).
+- Repo `raffaelefarinaro/ciaobot`: `README.md`, `docs/ARCHITECTURE.md`, `PWA_API.md` (routes, auth, agent recipes).

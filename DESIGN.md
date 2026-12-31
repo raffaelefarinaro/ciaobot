@@ -247,7 +247,9 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
 ## Layout
 
 - In the iOS and Android apps, centre the connected server’s name and chevron
-  in the Home header. Open the native server picker from that button. Keep
+  in the Home header. Open the native server picker from that button. On
+  Android, keep the switcher on Home only, even when other pages receive
+  server status updates. Keep
   browser installation and Web Push reminders off Home in both apps.
 
 - During **Listen**, highlight a continuous passage in the rendered answer. Keep short sentences together and advance through a table one cell at a time, including headers. Playback must leave formatting and layout intact.
@@ -260,9 +262,9 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
 
 - In a sent message, separate the last chat or document comment from the
   user's new text with one thin rule. Omit it when comments stand alone.
-- Quick actions comes first in the sidebar and collapsed rail. Match the Home row size. Show the configured shortcut on the left inside the expanded search input and in the rail tooltip. Open the same dialog on mobile. Put focused chat or project commands first, then creation, view and navigation. Keep the dialog top fixed while results change. While the terminal is open, Close terminal replaces Open terminal; it detaches like the pane's ×. Preserve the invoking focus on dismissal. The Projects heading keeps New project (+) and Completed projects.
-- In Chats, start a query with `>` to filter commands only. A bare `>` lists all available commands. Skip chat search in this mode. Treat the prefix literally in second-step inputs.
-- An ellipsis opens a second step in Quick actions. A text step (Rename, New project) has no submit button: Enter saves, and the field asks phone keyboards for a Done key. Backspace from an empty field returns to the previous query. Rank recent commands among matches only. Store only command IDs locally. Keep tasks and automations scoped to the active workspace.
+- **Search** comes first in the sidebar and collapsed rail. Match the Home row size. Show the configured shortcut on the right inside the expanded search input and in the rail tooltip. Open the same dialog on mobile. Put focused chat or project commands first, then creation, view and navigation. Keep the dialog top fixed while results change. While the terminal is open, Close terminal replaces Open terminal; it detaches like the pane's ×. Preserve the invoking focus on dismissal. The Projects heading keeps New project (+) and Completed projects.
+- In **All**, start a query with `>` to select **Actions**. A bare `>` lists all available commands. Skip chat search in this mode. Treat the prefix literally in second-step inputs.
+- An ellipsis opens a second step in Search. A text step (Rename, New project) has no submit button: Enter saves, and the field asks phone keyboards for a Done key. Backspace from an empty field returns to the previous query. Rank recent commands among matches only. Store only command IDs locally. Keep tasks and automations scoped to the active workspace.
 
 - Show assistant images only in the file viewer. Use the image description
   or filename as a compact link in chat, even after the viewer closes.
@@ -278,7 +280,11 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
   hairline. With no visible pins, show a single **＋ Pin something** action
   during loading and when empty. While the card is docked beside the chats,
   neither section has a collapse control. Pinned always uses a compact list,
-  with **Add** as its only header action. When the pane is 940px or less and the card
+  with a **+** button labelled **Add** as its only header action. Match the
+  Pinned heading to Today. Give titles two full-width lines, then a clock
+  and timestamp or a written status. Show ⋯ beside the timestamp on hover,
+  keyboard focus or while open; keep it visible on touch. Leave 10px above
+  Workspace care after the divider. When the pane is 940px or less and the card
   stacks below the chats in one column, keep a collapse chevron on **At a
   glance** that starts collapsed by default, like the phone sidebar. On phones
   hide Pinned and show pinned chats in ordinary recents instead. On Home chat
@@ -294,13 +300,15 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
   rounded hover fill, keyboard focus and stable time column. Keep archived
   artifacts separate, and show the last change summary with any failed refresh
   warning. Project pages open the library with their project filter selected.
-- Home pairs the search icon with **Search** on the first populated heading. Working and Recent chats each show three by default. **Show all (N)** counts the whole group, including visible chats, and expands only that group. Keep both touch targets full height; omit the Search label when space is tight.
+- Only on phones, Home pairs the search icon with **Search** on the first populated heading. Working and Recent chats each show three by default. **Show all (N)** counts the whole group, including visible chats, and expands only that group. Keep both touch targets full height; omit the Search label when space is tight.
 - When activity brings a chat to the top of its group on Home or in the sidebar, move it into place over 320ms and shift its neighbors over 260ms. Fade a 13% accent tint by 650ms. Enter from 10px below when previously hidden. Skip motion for reduced motion, changes of view, archiving and updates in place.
-- Quick actions and its shortcut open the scope selector on **Chats**, as does
-  Search on Home. Search in **Artifacts** or **Automations** opens the same
-  dialog with that list selected. Keep the query when switching scopes.
-  Show commands only in Chats. Search the active workspace; opening an
-  automation shows its details without running it.
+- Sidebar Search, its shortcut and phone Home open **Search** with **All**
+  selected and the placeholder **Search or run an action**. Show recent chats,
+  quick actions and recent artifacts before typing. Order the filters **All**,
+  **Chats**, **Artifacts**, **Automations**, **Actions**. Search in Artifacts
+  or Automations starts with that list selected. Keep the query when switching
+  filters. Search the active workspace; opening an automation shows its details
+  without running it.
 - Swipe right to toggle read status, Home pin or schedule pause. Swipe left
   to archive a chat or artifact, or delete a removable automation. Leave edge
   navigation and vertical scrolling alone. Provide the same actions without
@@ -427,7 +435,9 @@ With Spoken replies enabled in voice mode, automatically read the main assistant
 - Draw audio levels upward from the outer top edge of the composer, leaving the text and attachment rows clear. Reserve the space through silent phases.
 - Keep one primary composer action. A staged chat or file comment counts as written text and shows Send instead of Start voice mode. With files alone, keep voice available as a secondary action beside Send.
 - On supported Macs, Settings → Voice lists local voices by language. Distinguish the included Apache 2.0 English voice from optional non-commercial downloads. Keep installation, terminal sign-in and model access instructions beside the selected model; never ask for a token in the web UI.
-- Speech is transcribed on device. In **Settings → Voice**, **Voice settings** holds **Spoken replies**, **Listen after replies**, **Language** (defaults to **Auto (device language)** and remembers the choice on this device) and **Speech rate**. Keep output selection independent.
+- On Android clients advertising Phonon, **Voice settings → Model** selects **Phonon 31M · Toby (English)** by default or **Android** for the offline system voice. Both support **Auto (detect reply language)** on device. Older clients keep **Auto (device language)** and the system voice hint without a picker.
+- On supported Android devices, **Dictation → Model** defaults to Android. Choosing Fluid Speech Pro requests a one-time 801 MB download. Show progress, cancellation, retry and removal in the same picker as iOS. Keep this choice independent of playback.
+- Speech is transcribed on device. In **Settings → Voice**, **Voice settings** holds **Spoken replies**, **Listen after replies** when supported, **Language** (defaults to **Auto** and remembers the choice on this device) and **Speech rate**. Keep output selection independent.
 - In **Settings → Voice**, use aligned **Model** dropdowns for **Dictation** and **Text-to-speech**. Mark the active dictation option. Apple Dictation is built in. Show Fluid Speech Pro’s 25 languages and installation status or download size (652 MB). Selecting a missing model requests native confirmation. Show progress below the dropdown and switch only after verification. Keep the percentage readable with reduced motion. Switching to Apple keeps Fluid installed. Show Cancel, Retry and Remove in place. A voice model copied to iPhone or iPad fills a matching card in its own row, with Cancel below. **Remove** for a dictation or voice model is a red bin with its label, on the right of the model's details (`ModelRemoveButton.vue`). The native app confirms removal. Tell older Mac clients when they need a local update.
 - When Fluid Speech Pro is selected on iOS, name the iPhone or iPad as the
   device that transcribes offline. Show Mac transfer guidance during setup.
@@ -513,7 +523,8 @@ With Spoken replies enabled in voice mode, automatically read the main assistant
 - The live Working line names the step the main agent is taking now. Once its update has ended, it says what the turn waits on, from live evidence only: the newest step of the subagent whose events are the latest (**Subagent · Reading a.py**, its description instead of *Subagent* when the turn has several), a background agent or shell the engine tracks, or that subagent without a nameable step; otherwise just **Waiting…**. It never repeats a step that has finished. The trace stays one collapsed line; opening it shows that subagent's card as running and open, with its newest steps last and the earlier ones counted above them.
 - A running turn the engine reports as silent never looks like work: its line reads **Not responding** with the alert glyph and no step, and a card below holds the decision, **Stop and continue** or **Stop**. Nothing stops by itself. When a step is still open the card says the chat *may* be stuck. While the disk is full, continuing is disabled and the card says why. On Home these chats sit under **Needs you** with the time they went silent; two or more share one **Stop and continue all**, which leaves out chats with an open step.
 - The agent's latest text stays readable under the collapsed Working line, drawn as the open trace's newest text step (the trace's gutter rule, message glyph and text style, never as reply prose, so it does not read as an answer), from its first streamed word until the next text replaces it or the turn ends. The Working line keeps naming the current step meanwhile. Keep Working visible until the reply can replace it in the same render or the turn ends without a reply. Draw the reply once and follow it to the bottom even when it is taller than the viewport. A reader who scrolled up stays put. Interim text folds into the finished trace. An open trace shows the text as its newest step, never twice. Text taller than ten lines is clipped with **Show more**; expanding keeps the reader's scroll position. A new text replaces the old one in place with only an opacity fade (none under reduced motion) and is announced politely once, when it is finished.
-- On Home, **Today** keeps all five labels visible and shows a small skeleton in each count’s place while the workspace’s usage loads. Show `0` for zero and a dash only for unavailable counts. Align averages and counts in separate columns. A neutral arrow compares today with the displayed 30-day average; omit it if either value is missing.
+- Above **At a glance**, keep the highest active CPU, memory or disk warning visible even when collapsed. Link the reading to Server health. Omit unavailable readings and remove the row on recovery.
+- On Home, **Today** keeps all five labels visible and shows a small skeleton in each count’s place while the workspace’s usage loads. End with **Tokens used**. Show `0` for zero and a dash only for unavailable counts. Align smaller averages and counts in separate columns. A neutral arrow compares today with the displayed 30-day average; omit it if either value is missing. Explain the period on hover and to screen readers. **Usage** opens Today with exact counts, including completed tasks.
 - First-load skeletons mirror the loaded layout and preserve its dimensions. Announce the load once; keep decorative shapes quiet, avoid a second loading message, and keep existing data visible on refresh. Opening a chat is not a refresh: a cached transcript that may be out of date (its turn ended while the chat was closed) stays behind the skeleton until the fresh history lands, while an unchanged one paints at once. The first history response always replaces the skeleton, even when the last turn has no reply yet; a late reply appends. See [loading placeholders](web/README.md#loading-placeholders).
 - A disabled button looks unavailable, not just inert: `--fg3` text, no fill, `not-allowed` cursor, and no hover or press feedback (`.btn-primary:disabled`, the chat error card's actions). Say why next to it when the reason is not obvious.
 - Prefer visible, named controls. Every drag, swipe or hover action has a keyboard/touch path. Scope gesture capture to the surface that owns it. On Apple, a default shortcut never takes a key that types or edits text in a text field; a shortcut the user recorded may, and Settings says so. A shortcut has one owner; chat choices can claim workspace digits only while showing them on their own controls.

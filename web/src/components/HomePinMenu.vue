@@ -50,7 +50,11 @@ function onPinMenuOpen(event: Event) {
 
 <style scoped>
 button { min-height: var(--touch); min-width: var(--touch); white-space: normal; }
-.dots { align-self: center; }
+.dots { position: absolute; inset-inline-end: 0; bottom: 0; color: var(--fg2); }
+@media (hover: hover) and (pointer: fine) and (not (any-pointer: coarse)) {
+  .dots { width: 36px; height: 32px; min-width: 36px; min-height: 32px; }
+  article:not(:hover, :focus-within) .dots:not([data-state="open"]) { opacity: 0; }
+}
 .dots:hover { color: var(--accent); }
 .pin-menu { max-height: var(--reka-popper-available-height); overflow-wrap: anywhere; }
 .pin-menu a { display: flex; align-items: center; min-height: var(--touch); padding-inline: var(--space-4); color: var(--fg); text-decoration: none; }

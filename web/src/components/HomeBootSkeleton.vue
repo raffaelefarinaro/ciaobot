@@ -32,7 +32,7 @@ import { t } from '@/i18n'
 }
 .boot-tile { height: 8rem; }
 .boot-row { display: grid; gap: var(--space-2); padding-block: var(--space-3); }
-.boot-rail { display: flex; flex-direction: column; gap: 12px; padding: var(--space-4); border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--bg2); }
+.boot-rail { display: flex; flex-direction: column; gap: 4px; padding: 4px 16px 6px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--bg2); }
 .boot-pins { display: flex; align-items: center; min-height: var(--touch); }
 .boot-pins span { width: min(8rem, 100%); }
 .boot-glance { height: 16rem; }
@@ -43,7 +43,7 @@ import { t } from '@/i18n'
 @container chat-pane (max-width: 940px) {
   .boot-glance { height: 2.75rem; }
 }
-@media (max-width: 767px) {
+@container chat-pane (max-width: 700px) {
   .boot-pins { display: none; }
 }
 </style>

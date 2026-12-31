@@ -117,6 +117,8 @@ export const RangeFocus: Story = {
     const today = canvas.getByRole('button', { name: 'Today' })
     await userEvent.click(today)
     await waitFor(() => expect(canvas.getAllByText('Messages sent, today.')).toHaveLength(2))
+    await waitFor(() => expect(canvas.getByText('30-day average: 842,300.4')).toBeTruthy())
+    expect(canvas.getByText('71,500,000')).toBeTruthy()
     expect(document.activeElement).toBe(today)
     expect(today.getAttribute('aria-pressed')).toBe('true')
     expect(canvas.getByText(/Violations: 0\./)).toBeTruthy()

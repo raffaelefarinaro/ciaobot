@@ -437,10 +437,11 @@ describe('HomeIntake voice controls', () => {
     wrapper.unmount()
   })
 
-  it('Start voice mode on Home opens a new chat armed for voice mode', async () => {
+  it.each(['button', 'command'])('Start voice mode on Home opens a new chat armed for voice mode (%s)', async source => {
     native()
     const { wrapper, bar, newChatInProject, sendMessage } = await setup()
-    await bar().get('[aria-label="Start voice mode"]').trigger('click')
+    if (source === 'command') wrapper.vm.voiceActions!.voice!()
+    else await bar().get('[aria-label="Start voice mode"]').trigger('click')
     await flushPromises()
     expect(newChatInProject).toHaveBeenCalledWith('general')
     expect(sendMessage).not.toHaveBeenCalled()

@@ -424,17 +424,19 @@ export function snapshotFrame(activeStreams) {
 }
 
 export function usageStats(range) {
-  const days = [7, 30, 90, 365].includes(range) ? range : 30
+  const days = ['today', 'yesterday'].includes(range) ? 1 : [7, 30, 90, 365].includes(Number(range)) ? Number(range) : 30
   const now = new Date()
   const daily = []
   for (let i = 363; i >= 0; i--) {
     const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - i))
     daily.push({ date: d.toISOString().slice(0, 10), count: (i * 37) % 23 })
   }
+  const counts = { chats_opened: 14, messages_sent: 212, chats_archived: 5, projects_worked_on: 4, tasks_completed: 3, tokens: 1234600 }
   return {
     range_days: days, generated_at: now.toISOString(),
-    today: { chats_opened: 14, messages_sent: 212, chats_archived: 5, projects_worked_on: 4, tasks_completed: 3, avg_chats_opened_30d: 10.4, avg_messages_sent_30d: 151, avg_chats_archived_30d: 3.8, avg_projects_worked_on_30d: 2.6, avg_tasks_completed_30d: 1.4 },
-    totals: { chats_opened: 248, messages_sent: 4517, chats_archived: 171, tasks_completed: 37, projects_worked_on: 16, automation_runs: 180, tokens: 71500000 },
+    today: { ...counts, avg_chats_opened_30d: 10.4, avg_messages_sent_30d: 151, avg_chats_archived_30d: 3.8, avg_projects_worked_on_30d: 2.6, avg_tasks_completed_30d: 1.4, avg_tokens_30d: 842300 },
+    totals: range === 'today' ? { ...counts, automation_runs: 6 }
+      : { chats_opened: 248, messages_sent: 4517, chats_archived: 171, tasks_completed: 37, projects_worked_on: 16, automation_runs: 180, tokens: 71500000 },
     previous: { chats_opened: 210, messages_sent: 3702, chats_archived: 157, tasks_completed: 31, projects_worked_on: 13, automation_runs: 173, tokens: null },
     daily_messages: daily,
     projects: [

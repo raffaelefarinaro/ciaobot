@@ -5,14 +5,10 @@
       <DialogContent class="chat-search" @open-auto-focus="focusSearch" @close-auto-focus="preventDialogRestore">
         <div class="chat-search-header">
           <button v-if="step" type="button" class="btn-icon" :aria-label="t('Back')" :disabled="step.busy" @click="emit('back')"><AppIcon class="chat-search-back" name="arrow" /></button>
-          <DialogTitle class="chat-search-title">{{ step?.label ?? labels[scope].title }}</DialogTitle>
-          <button type="button" class="btn-icon chat-search-close" :aria-label="t('Close')" @click="close"><AppIcon name="close" :size="18" /></button>
+          <DialogTitle class="chat-search-title" :class="{ 'sr-only': !step }">{{ step?.label ?? labels[scope].title }}</DialogTitle>
         </div>
-        <DialogDescription :class="scope === 'chats' ? 'sr-only' : 'chat-search-help'">{{ (scope === 'chats' ? t('Search saved conversations in {workspace}.') : t('Search in {workspace}.')).replace('{workspace}', () => workspace) }}</DialogDescription>
-        <div v-if="!step" class="search-scopes">
-          <button v-for="(label, key) in labels" :key="key" class="btn-chip" :class="{ active: key === scope }"
-            type="button" :aria-pressed="key === scope" :disabled="askBusy" @click="scope = key; input?.focus()">{{ label.name }}</button>
-        </div>
+        <DialogDescription class="sr-only">{{ t('Search in {workspace}.').replace('{workspace}', () => workspace) }}</DialogDescription>
+        <div class="chat-search-header">
         <label class="sr-only" for="chat-search-input">{{ fieldLabel }}</label>
         <div class="chat-search-field">
           <svg class="chat-search-glyph" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 5 5" /></svg>
@@ -25,12 +21,19 @@
           />
           <button v-if="query" type="button" class="btn-icon chat-search-clear" :aria-label="t('Clear search')" :disabled="askBusy || step?.busy" @click="clearSearch"><AppIcon name="close" /></button>
         </div>
+        <button type="button" class="btn-icon chat-search-close" :aria-label="t('Close')" @click="close"><AppIcon name="close" :size="18" /></button>
+        </div>
+        <div v-if="!step" class="search-scopes">
+          <button v-for="(label, key) in labels" :key="key" class="btn-chip" :class="{ active: key === effectiveScope }"
+            type="button" :aria-pressed="key === effectiveScope" :disabled="askBusy" @click="switchScope(key)">{{ label.name }}</button>
+        </div>
         <div class="chat-search-body">
+        <p v-if="!step && !commandsOnly && !canSearch && !optionCount" class="chat-search-status" role="status">{{ t('Type at least 2 characters to search.') }}</p>
         <p v-if="step?.error" class="chat-search-status" role="alert">{{ step.error }}</p>
         <p v-if="!step?.text && (step || commandsOnly) && !optionCount" class="chat-search-status" role="status">{{ t('No matches') }}</p>
-        <p v-if="askError && scope === 'chats'" class="chat-search-status" role="alert">{{ askError }}</p>
+        <p v-if="askError && includesChats" class="chat-search-status" role="alert">{{ askError }}</p>
         <div v-if="optionCount" id="chat-search-results" class="chat-search-results" role="listbox" :aria-label="labels[scope].title">
-          <div v-for="group in groups" :key="group.label" role="group" :aria-label="group.label">
+          <div v-for="group in groups" :key="group.start" role="group" :aria-label="group.label">
             <div class="chat-search-group" aria-hidden="true">{{ group.label }}</div>
             <div
               v-for="(row, i) in group.rows" :id="optionId(group.start + i)" :key="row.id" role="option" class="chat-search-action"
@@ -41,12 +44,12 @@
               <kbd v-if="row.shortcut" class="chat-search-chip">{{ row.shortcut }}</kbd>
             </div>
           </div>
-          <ul v-if="items.length" class="chat-search-chats" role="group" :aria-label="labels[scope].name">
-            <li v-if="scope === 'chats'" class="chat-search-group" aria-hidden="true">{{ t('Chats') }}</li>
+          <ul v-for="{ kind, rows, start } in sections" :key="kind" class="chat-search-chats" role="group" :aria-label="labels[kind].name">
+            <li v-if="scope === 'all'" class="chat-search-group" aria-hidden="true">{{ !query.trim() ? t('Recent artifacts') : labels[kind].name }}</li>
             <li
-              v-for="(item, index) in items" :id="optionId(actions.length + index)" :key="item.id" role="option" class="chat-search-result"
-              :class="{ 'chat-search-result--active': actions.length + index === activeIndex }" :aria-selected="actions.length + index === activeIndex"
-              @click="select(item.id)" @mousemove="activeIndex = actions.length + index"
+              v-for="(item, index) in rows" :id="optionId(start + index)" :key="item.id" role="option" class="chat-search-result"
+              :class="{ 'chat-search-result--active': start + index === activeIndex }" :aria-selected="start + index === activeIndex"
+              @click="select(item.id, kind)" @mousemove="activeIndex = start + index"
             >
               <span class="chat-search-result-title"><template v-for="(part, i) in highlight(item.title)" :key="i"><mark v-if="part.match" class="chat-search-mark">{{ part.text }}</mark><template v-else>{{ part.text }}</template></template></span>
               <span v-if="item.project_title || item.archived" class="chat-search-meta">
@@ -57,9 +60,9 @@
             </li>
           </ul>
         </div>
-        <p v-if="status" class="chat-search-status" role="status" aria-live="polite"><strong v-if="actions.length">{{ t('Chats') }} · </strong>{{ t(status).replace('{n}', String(items.length)) }}</p>
+        <p v-if="status" class="chat-search-status" role="status" aria-live="polite">{{ t(status).replace('{n}', String(optionCount)) }}</p>
         <button v-if="retryAction" type="button" class="chat-search-more chat-search-retry" @click="retry">{{ t('Try again') }}</button>
-        <button v-if="scope === 'chats' && shownQuery && !optionCount && !loading && !retryAction" class="chat-search-more chat-search-ask" type="button" :disabled="askBusy" @click="ask">{{ askBusy ? t('Opening draft…') : t('Ask Ciaobot to look') }}</button>
+        <button v-if="includesChats && shownQuery && !optionCount && !loading && !retryAction" class="chat-search-more chat-search-ask" type="button" :disabled="askBusy" @click="ask">{{ askBusy ? t('Opening draft…') : t('Ask Ciaobot to look') }}</button>
         <p v-if="skippedLarge" class="chat-search-help">{{ t('Some large transcripts were skipped. A title match may still appear.') }}</p>
         </div>
       </DialogContent>
@@ -79,12 +82,13 @@ import type { SearchScope } from '../lib/listSearch'
 import { loadListResults, type SearchItem } from '../lib/listSearchResults'
 type ChatMatch = Omit<SearchItem, 'id'> & { chat_id: string }
 type SearchPage = { items: ChatMatch[]; next_cursor: string | null; skipped_large_transcripts: boolean }
-type ActionRow = { id: string; label: string; group: string; shortcut?: string; keywords?: string; queryOnly?: boolean }
+type ActionRow = { id: string; label: string; group: string; shortcut?: string; keywords?: string; queryOnly?: boolean; chatId?: string }
 type ActionStep = { label: string; text?: boolean; initial?: string; error?: string; busy?: boolean }
 const props = defineProps<{
   initialQuery?: string
   step?: ActionStep
   rows?: ActionRow[]
+  recentChats?: { chat_id: string; title: string }[]
   open: boolean
   workspace: string
   initialScope?: SearchScope
@@ -102,15 +106,19 @@ const emit = defineEmits<{
   navigate: [path: string]
   ask: [query: string, workspace: string]
 }>()
-const scope = ref<SearchScope>(props.initialScope ?? 'chats')
+const scope = ref<SearchScope>(props.initialScope ?? 'all')
 const labels = computed(() => ({
-  chats: { name: t('Chats'), title: t('Quick actions'), placeholder: t('Search chats or run an action') },
+  all: { name: t('All'), title: t('Search'), placeholder: t('Search or run an action') },
+  chats: { name: t('Chats'), title: t('Search chats'), placeholder: t('Search chats') },
   artifacts: { name: t('Artifacts'), title: t('Search artifacts'), placeholder: t('Title, project or summary') },
   automations: { name: t('Automations'), title: t('Search automations'), placeholder: t('Title, project or prompt') },
+  actions: { name: t('Actions'), title: t('Actions'), placeholder: t('Search actions') },
 }))
-let source: Promise<SearchItem[]> | undefined
+type ListKind = 'artifacts' | 'automations'
+type Kind = 'chats' | ListKind
+const sources = new Map<ListKind, Promise<SearchItem[]>>()
 const input = ref<HTMLInputElement | null>(null)
-const fieldLabel = computed(() => props.step?.label ?? labels.value[scope.value].placeholder)
+const fieldLabel = computed(() => props.step?.label ?? labels.value[effectiveScope.value].placeholder)
 const query = ref(props.step?.initial ?? props.initialQuery ?? '')
 let rootQuery = ''
 const RECENT_KEY = 'ciao:quick-actions'
@@ -125,28 +133,46 @@ function recentIds(): string[] {
 const recent = ref(recentIds())
 function choose(row: ActionRow) {
   if (props.step?.busy) return
+  if (row.chatId) return select(row.chatId, 'chats')
   if (!props.step && !row.queryOnly) {
     recent.value = [row.id, ...recent.value.filter(id => id !== row.id)].slice(0, RECENT_LIMIT)
     try { localStorage.setItem(RECENT_KEY, JSON.stringify(recent.value)) } catch { /* Session only. */ }
   }
   emit('run', row.id)
 }
-const items = ref<SearchItem[]>([])
-const commandsOnly = computed(() => scope.value === 'chats' && !props.step && query.value.trimStart().startsWith('>'))
+const results = ref<Record<Kind, SearchItem[]>>({ chats: [], artifacts: [], automations: [] })
+const prefixed = computed(() => !props.step && query.value.trimStart().startsWith('>'))
+const effectiveScope = computed(() => scope.value === 'all' && prefixed.value ? 'actions' : scope.value)
+const commandsOnly = computed(() => effectiveScope.value === 'actions')
+const includesChats = computed(() => ['all', 'chats'].includes(effectiveScope.value))
+function switchScope(key: SearchScope) {
+  if (key === 'all' && commandsOnly.value && prefixed.value) query.value = query.value.trimStart().slice(1).trimStart()
+  scope.value = key
+  input.value?.focus()
+}
 const canSearch = computed(() => !props.step && !commandsOnly.value && query.value.trim().length >= 2)
 const actions = computed(() => {
-  if (scope.value !== 'chats' || props.step?.text) return []
+  if ((scope.value !== 'all' && !commandsOnly.value) || props.step?.text) return []
   const text = query.value.trim()
-  const term = (commandsOnly.value ? text.slice(1).trimStart() : text).toLocaleLowerCase()
+  const term = (commandsOnly.value && prefixed.value ? text.slice(1).trimStart() : text).toLocaleLowerCase()
   const matches = (props.rows ?? []).filter(row => {
     if (commandsOnly.value && row.queryOnly) return false
     return term
       ? [row.label, row.keywords].some(value => value?.toLocaleLowerCase().includes(term))
       : !row.queryOnly
   })
-  if (props.step || !term) return matches
+  if (props.step || (!term && commandsOnly.value)) return matches
+  if (!term) {
+    const chats = (props.recentChats ?? []).filter(chat => !props.isArchiving?.(chat.chat_id)).slice(0, 3)
+    return [
+      ...chats.map(chat => ({ id: `chat:${chat.chat_id}`, chatId: chat.chat_id, label: chat.title, group: t('Recent chats') })),
+      ...matches.slice(0, 3).map(row => ({ ...row, group: t('Quick actions') })),
+    ]
+  }
   const ranked = recent.value.flatMap(id => matches.filter(row => !row.queryOnly && row.id === id))
-  return [...ranked.map(row => ({ ...row, group: t('Recent actions') })), ...matches.filter(row => !ranked.includes(row))]
+  const ordered = [...ranked.map(row => ({ ...row, group: t('Recent actions') })), ...matches.filter(row => !ranked.includes(row))]
+  const exact = (row: ActionRow) => Number(row.label.toLocaleLowerCase() === term)
+  return ordered.sort((a, b) => exact(b) - exact(a))
 })
 const groups = computed(() => {
   const result: { label: string; start: number; rows: ActionRow[] }[] = []
@@ -157,7 +183,16 @@ const groups = computed(() => {
   })
   return result
 })
-const optionCount = computed(() => actions.value.length + items.value.length)
+const sections = computed(() => {
+  let start = actions.value.length
+  return (['chats', 'artifacts', 'automations'] as const).flatMap(kind => {
+    const rows = results.value[kind]
+    const section = { kind, rows, start }
+    start += rows.length
+    return rows.length ? [section] : []
+  })
+})
+const optionCount = computed(() => sections.value.reduce((n, section) => n + section.rows.length, actions.value.length))
 const skippedLarge = ref(false)
 const loading = ref(false)
 const status = ref('')
@@ -165,14 +200,14 @@ const activeIndex = ref(-1)
 const shownQuery = ref('')
 let generation = 0
 let timer: ReturnType<typeof setTimeout> | undefined
-const retryAction = ref<{ cursor: string | null } | null>(null)
+const retryAction = ref<{ cursor: string | null; kinds: Kind[] } | null>(null)
 let invokingElement: HTMLElement | null = null
 
 function reset() {
-  source = undefined
+  sources.clear()
   generation += 1
   clearTimeout(timer)
-  items.value = []
+  results.value = { chats: [], artifacts: [], automations: [] }
   skippedLarge.value = false
   loading.value = false
   retryAction.value = null
@@ -218,29 +253,36 @@ function clearSearch() {
 function ask() {
   emit('ask', shownQuery.value, props.workspace)
 }
-async function run(cursor: string | null = null) {
+function listSource(kind: ListKind) {
+  let source = sources.get(kind)
+  if (!source) {
+    source = loadListResults(kind, props.workspace)
+    sources.set(kind, source)
+    source.catch(() => { if (sources.get(kind) === source) sources.delete(kind) })
+  }
+  return source
+}
+async function run(retry = retryAction.value) {
   const q = query.value.trim()
   if (!canSearch.value || loading.value) return
   const workspace = props.workspace
   const token = ++generation
-  if (!cursor) {
-    items.value = []
-    shownQuery.value = ''
-    skippedLarge.value = false
-  }
+  let cursor = retry?.cursor ?? null
+  const kinds: Kind[] = retry?.kinds ?? (scope.value === 'all' ? ['chats', 'artifacts', 'automations']
+    : scope.value === 'actions' ? [] : [scope.value])
+  if (!retry) results.value = { chats: [], artifacts: [], automations: [] }
   retryAction.value = null
   loading.value = true
   status.value = 'Searching…'
   const seenCursors = new Set<string>()
-  try {
-    if (scope.value !== 'chats') {
-      source ??= loadListResults(scope.value, workspace)
-      const rows = await source
+  const outcomes = await Promise.allSettled(kinds.map(async kind => {
+    if (kind !== 'chats') {
+      const rows = await listSource(kind)
       if (token !== generation || !props.open) return
       const term = q.toLowerCase()
-      items.value = rows.filter(row => [row.title, row.project_title, row.snippet].some(text => text?.toLowerCase().includes(term)))
+      results.value[kind] = rows.filter(row => [row.title, row.project_title, row.snippet].some(text => text?.toLowerCase().includes(term)))
+        .sort((a, b) => Number(b.title.toLowerCase().includes(term)) - Number(a.title.toLowerCase().includes(term)))
       shownQuery.value = q
-      status.value = !items.value.length ? 'No matches.' : items.value.length === 1 ? '1 result' : '{n} results'
       return
     }
     do {
@@ -249,29 +291,25 @@ async function run(cursor: string | null = null) {
       if (token !== generation || !props.open) return
       if (result.next_cursor && seenCursors.has(result.next_cursor)) throw new Error('Search cursor repeated')
       for (const { chat_id, ...row } of result.items) {
-        if (!props.isArchiving?.(chat_id)) items.value.push({ ...row, id: chat_id })
+        if (!props.isArchiving?.(chat_id)) results.value.chats.push({ ...row, id: chat_id })
       }
       shownQuery.value = q
       skippedLarge.value ||= result.skipped_large_transcripts
       cursor = result.next_cursor
     } while (cursor)
-    if (items.value.length) {
-      status.value = items.value.length === 1 ? '1 result' : '{n} results'
-    } else if (actions.value.length) {
-      status.value = ''
-    } else {
-      status.value = skippedLarge.value
+  }))
+  if (token !== generation || !props.open) return
+  loading.value = false
+  const failed = kinds.filter((_, i) => outcomes[i]?.status === 'rejected')
+  if (failed.length) {
+    retryAction.value = { cursor, kinds: failed }
+    status.value = cursor || optionCount.value ? 'Search could not finish. Try again.' : 'Search failed. Try again.'
+  } else if (optionCount.value) {
+    status.value = optionCount.value === 1 ? '1 result' : '{n} results'
+  } else {
+    status.value = !includesChats.value ? 'No matches.' : skippedLarge.value
         ? 'No literal matches in the chats searched. Ask Ciaobot to look for related conversations using your workspace’s model.'
         : 'No literal matches. Ask Ciaobot to look for related conversations using your workspace’s model.'
-    }
-  } catch {
-    if (token === generation) {
-      source = undefined
-      retryAction.value = { cursor }
-      status.value = cursor ? 'Search could not finish. Try again.' : 'Search failed. Try again.'
-    }
-  } finally {
-    if (token === generation) loading.value = false
   }
 }
 function submit() {
@@ -282,20 +320,22 @@ function submit() {
   }
   const action = actions.value[activeIndex.value]
   if (action) { choose(action); return }
-  const chosen = items.value[activeIndex.value - actions.value.length]
-  if (chosen) { select(chosen.id); return }
+  for (const section of sections.value) {
+    const chosen = section.rows[activeIndex.value - section.start]
+    if (chosen) return select(chosen.id, section.kind)
+  }
   clearTimeout(timer)
   if (retryAction.value) retry()
   else void run()
 }
 function retry() {
-  if (retryAction.value) void run(retryAction.value.cursor)
+  if (retryAction.value) void run()
 }
-function select(id: string) {
-  if (scope.value === 'chats' && props.isArchiving?.(id)) return
+function select(id: string, kind: Kind) {
+  if (kind === 'chats' && props.isArchiving?.(id)) return
   reset()
-  if (scope.value === 'chats') emit('select', id)
-  else emit('navigate', `/${scope.value === 'artifacts' ? 'artifacts' : 'schedules'}/${encodeURIComponent(id)}`)
+  if (kind === 'chats') emit('select', id)
+  else emit('navigate', `/${kind === 'artifacts' ? 'artifacts' : 'schedules'}/${encodeURIComponent(id)}`)
 }
 watch(() => props.step?.label, (label, previous) => {
   if (!props.open) return
@@ -306,23 +346,26 @@ watch(() => props.step?.label, (label, previous) => {
     if (props.step?.text) input.value?.select()
   })
 })
-// A late task list must not move the highlight from a selected chat to a task.
-watch(actions, (rows, old) => {
-  if (!props.open || !rows.length) return
+// Preserve the selected entity when a slower source inserts rows above it.
+watch(() => [
+  ...actions.value.map(row => `local:${row.id}`),
+  ...sections.value.flatMap(({ kind, rows }) => rows.map(row => `${kind}:${row.id}`)),
+], (rows, old) => {
+  if (!props.open) return
   const index = activeIndex.value
-  if (index < 0 && !old.length) activeIndex.value = 0
-  else if (index >= old.length && items.value.length) activeIndex.value += rows.length - old.length
-  else if (old[index]) activeIndex.value = Math.max(0, rows.findIndex(row => row.id === old[index]?.id))
-  if (shownQuery.value && !items.value.length && !retryAction.value) status.value = ''
+  if (index < 0 && !old.length && actions.value.length) activeIndex.value = 0
+  else if (old[index] && rows.includes(old[index])) activeIndex.value = rows.indexOf(old[index])
+  else if (index >= rows.length) activeIndex.value = -1
+  if (shownQuery.value && rows.length && !loading.value && !retryAction.value) status.value = rows.length === 1 ? '1 result' : '{n} results'
 }, { flush: 'post' })
 watch(query, value => { if (!props.step) emit('query', value) })
 watch(() => [props.open, props.workspace, query.value, scope.value, props.step?.label] as const, ([open], previous) => {
   generation += 1
   clearTimeout(timer)
   if (!open) return
-  if (!previous || previous[1] !== props.workspace || previous[3] !== scope.value) source = undefined
+  if (!previous || previous[1] !== props.workspace) sources.clear()
   if (previous) {
-    items.value = []
+    results.value = { chats: [], artifacts: [], automations: [] }
     shownQuery.value = ''
     skippedLarge.value = false
     loading.value = false
@@ -331,6 +374,12 @@ watch(() => [props.open, props.workspace, query.value, scope.value, props.step?.
   }
   activeIndex.value = actions.value.length ? 0 : -1
   if (canSearch.value) timer = setTimeout(() => void run(), 250)
+  else if (!props.step && scope.value === 'all' && !query.value.trim()) {
+    const token = generation
+    void listSource('artifacts').then(rows => {
+      if (token === generation) results.value.artifacts = rows.filter(row => !row.archived).slice(0, 3)
+    }, () => { /* Recent suggestions are optional. A typed search retries. */ })
+  }
 }, { immediate: true })
 onBeforeUnmount(() => {
   generation += 1
@@ -338,7 +387,7 @@ onBeforeUnmount(() => {
 })
 watch(() => props.open, (open) => {
   if (open) {
-    scope.value = props.initialScope ?? 'chats'
+    scope.value = props.initialScope ?? 'all'
     if (props.initialQuery) query.value = props.initialQuery
     const active = document.activeElement
     invokingElement = active instanceof HTMLElement && active !== document.body ? active : null
@@ -357,8 +406,10 @@ watch(() => props.open, (open) => {
 </script>
 
 <style scoped>
-.search-scopes { display: flex; gap: var(--space-2); flex-wrap: wrap; margin-top: var(--space-3); }
-.search-scopes .btn-chip { min-height: var(--touch); padding-inline: var(--space-2); }
+.search-scopes { display: flex; flex: none; flex-wrap: wrap; margin-top: var(--space-2); border-bottom: 1px solid var(--border); }
+.search-scopes .btn-chip { min-height: var(--touch); min-width: var(--touch); padding-inline: var(--space-3); border: 0; border-radius: 0; background: transparent; color: var(--fg2); }
+.search-scopes .btn-chip.active { color: var(--accent); box-shadow: inset 0 -2px var(--accent); }
+.search-scopes .btn-chip:hover { background: var(--bg2); }
 .chat-search-backdrop { position: fixed; inset: 0; z-index: 1000; background: rgb(0 0 0 / 55%); }
 .chat-search { display: flex; flex-direction: column; position: fixed; z-index: 1001; inset: 10svh auto auto 50%; transform: translateX(-50%); width: min(560px, calc(100vw - 32px)); max-height: min(80vh, 720px); overflow: hidden; padding: var(--space-5); background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius); color: var(--fg); }
 .chat-search-back { transform: rotate(180deg); }
@@ -368,7 +419,7 @@ watch(() => props.open, (open) => {
 .chat-search-close:hover, .chat-search-clear:hover { color: var(--fg); }
 .chat-search-help { margin: var(--space-1) 0 0; color: var(--fg2); font-size: var(--text-base); }
 .chat-search-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
-.chat-search-field { position: relative; margin-top: var(--space-4); }
+.chat-search-field { position: relative; flex: 1; min-width: 0; }
 .chat-search-glyph { position: absolute; top: 50%; left: var(--space-3); transform: translateY(-50%); color: var(--fg3); pointer-events: none; }
 .chat-search-input { box-sizing: border-box; width: 100%; min-height: 44px; padding: var(--space-2) var(--space-3) var(--space-2) calc(var(--space-3) + 18px + var(--space-2)); color: var(--fg); background: var(--bg2); border: 1px solid var(--border-strong); border-radius: var(--radius); font: inherit; }
 .chat-search-input:not(:placeholder-shown) { padding-inline-end: calc(var(--touch) + 1px); }
@@ -376,7 +427,7 @@ watch(() => props.open, (open) => {
 .chat-search-clear { position: absolute; inset: calc(50% - var(--touch) / 2) 1px auto auto; }
 .chat-search-input::placeholder { color: var(--fg3); }
 .chat-search-status { margin: var(--space-4) 0 var(--space-2); color: var(--fg2); font-size: var(--text-base); }
-.chat-search-results { list-style: none; margin: var(--space-2) 0 var(--space-3); padding: 0; border-top: 1px solid var(--border); }
+.chat-search-results { list-style: none; margin: 0 0 var(--space-3); padding: 0; }
 .chat-search-chats { list-style: none; margin: 0; padding: 0; }
 .chat-search-group { padding: var(--space-3) var(--space-3) var(--space-1); font-size: var(--text-sm); color: var(--fg2); font-weight: 600; }
 .chat-search-action { display: flex; justify-content: space-between; align-items: center; min-height: var(--touch); gap: var(--space-2); padding: var(--space-1) var(--space-3); overflow-wrap: anywhere; cursor: pointer; border-radius: var(--radius); }
@@ -392,7 +443,9 @@ watch(() => props.open, (open) => {
 .chat-search-ask { margin: var(--space-2) var(--space-2) 0 0; }
 .chat-search :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 @media (max-width: 600px) {
+  .search-scopes .btn-chip { padding-inline: var(--space-1); font-size: var(--text-sm); flex: auto; }
   .chat-search {
+    height: min(72svh, 640px);
     top: calc(var(--app-h, 100dvh) / 2);
     transform: translate(-50%, -50%);
     max-height: calc(var(--app-h, 100dvh) - 2 * max(var(--space-4), var(--safe-top), var(--safe-bottom)));
