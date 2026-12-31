@@ -814,6 +814,8 @@ async function startWork(options: { workspace?: string; projectId?: string; reme
     const items = submitted.staged.slice()
     const text = submitted.prompt
     const message = trimPrompt(text)
+    // A draft may have arrived while the project picker was open.
+    if (options.voice && (message || items.length)) return
     if (quick.value) {
       // The user sent a nonempty draft above. A HEIC fallback while waiting
       // can replace the only token with a file attachment.
@@ -921,6 +923,7 @@ function focus(): void {
 }
 
 defineExpose({
+  voiceActions: computed(() => voiceControls.value?.voiceActions),
   focus,
   discardFailedSend,
   escapeTaken: computed(() => slash.visible.value || showModelPicker.value || starting.value),

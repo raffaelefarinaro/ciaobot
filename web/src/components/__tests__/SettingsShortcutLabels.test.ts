@@ -167,7 +167,7 @@ it('records a replacement for Quick actions', async () => {
   const wrapper = mount(SettingsKeyboardShortcuts)
   try {
     await flushPromises()
-    const row = wrapper.findAll('.shortcut-setting-row').find(row => row.text().includes('Quick actions'))!
+    const row = wrapper.findAll('.shortcut-setting-row').find(row => row.text().includes('Search'))!
     await row.get('button').trigger('click')
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'q', code: 'KeyQ', altKey: true, cancelable: true }))
     await flushPromises()

@@ -44,7 +44,7 @@ export const DEFAULT_SHORTCUTS: Record<ShortcutId, string> = {
 }
 
 export const SHORTCUT_LABELS: Record<ShortcutId, string> = {
-  quickActions: 'Quick actions',
+  quickActions: 'Search',
   newChat: 'New chat',
   archiveChat: 'Archive chat',
   toggleSidebar: 'Show or hide the sidebar',
