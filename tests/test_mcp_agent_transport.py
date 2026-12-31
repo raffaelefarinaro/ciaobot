@@ -488,7 +488,7 @@ async def test_sdk_self_archive_is_bound_to_the_successful_turn(tmp_path, monkey
             second_entered.set()
             await finish_second.wait()
         reply = "Done"
-        if case == "success" or prompt == "New request":
+        if case in {"success", "background_during_render", "metadata_failure", "stop_during_render"} or prompt == "New request":
             reply = "Archive queued."
         elif case == "collision_success":
             reply = "Deployment succeeded. Archive queued."
@@ -649,9 +649,14 @@ async def test_sdk_self_archive_is_bound_to_the_successful_turn(tmp_path, monkey
             finish_render.set()
         await wait_until(lambda: action["status"] in {"completed", "failed"})
         results = [e["snippet"] for e in events if e["type"] == "chat_result_ready"]
-        if case == "success":
+        if case in {"success", "stop_during_render"}:
             assert results == []
             assert pushes == []
+        elif case in {"background_during_render", "metadata_failure"}:
+            # The silenced receipt promised an archive that did not happen.
+            assert results == pushes == [
+                "This chat was not archived. Its state changed or the archive failed."
+            ]
         elif case == "collision_success":
             assert results == pushes == ["Deployment succeeded. Archive queued."]
         elif case == "send_during_render":

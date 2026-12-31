@@ -2908,8 +2908,24 @@ class CiaoControlPlane:
                 cancelled=cancelled, on_finish=detach,
             )
 
+        async def commit_archive() -> dict[str, Any]:
+            try:
+                return await self._commit_managed_archive(chat, project, commit_guard)
+            except Exception:
+                # The "Archive queued" reply was not announced, so nothing else
+                # tells the person the chat stayed open. A Stop is their own act.
+                if (
+                    stream.archive_receipt_silenced and not chat.archived
+                    and self.pcm.get_chat(target_id) is chat
+                    and self.pcm._stop_count(target_id) == stop_count
+                ):
+                    self.pcm._publish_notice(
+                        target_id, chat, "This chat was not archived. Its state changed or the archive failed.",
+                    )
+                raise
+
         receipt = self._defer_until_chat_idle(
-            principal, "chat_archive", lambda: self._commit_managed_archive(chat, project, commit_guard),
+            principal, "chat_archive", commit_archive,
             waiting=lambda: self.pcm._broker.get(target_id) is stream,
         )
         stream.archive_requested_by = execution

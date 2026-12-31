@@ -151,11 +151,15 @@ def _silent_update(
         execution is not None and stream.archive_requested_by == execution
         and answer.strip().casefold().rstrip(".!") == "archive queued"
     )
-    return (
+    silent = (
         (event.silent or archive_receipt) and not event.is_error and not event.stopped and not event.warning
         and not asks_the_person(answer)
         and chat is not None and not chat.needs_person()
     )
+    if silent and archive_receipt:
+        # The archive can still be refused; its failure then has to be announced.
+        stream.archive_receipt_silenced = True
+    return silent
 
 
 def _final_answer_text(
