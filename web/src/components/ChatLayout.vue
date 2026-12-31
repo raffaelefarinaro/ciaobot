@@ -113,9 +113,9 @@
           />
         </template>
         <template v-else>
-          <!-- A split change replaces the main pane; its rise belongs to the old instance. -->
+          <!-- A shared pin can change while someone reads. Keep the same chat mounted. -->
           <template v-if="store.activeChat">
-            <ChatPanel ref="chatPanelRef" :key="`${fileInTile}:${store.activeChat.chat_id}`" :chat-id="store.activeChat.chat_id" :file-pinned="fileInTile" :inactive="besideInTile && focusedPane === 'beside'" @close="closeChat" :rise-for-instance="risingMain?.instance ?? null" @pane-mounted="onMainPaneMounted" @pane-unmounted="onMainPaneUnmounted" :style="pullStyle" @pull="onItemPull" @pull-end="onItemPullEnd" @open-sidebar="sidebarCollapsed = false">
+            <ChatPanel ref="chatPanelRef" :key="store.activeChat.chat_id" :chat-id="store.activeChat.chat_id" :file-pinned="fileInTile" :inactive="besideInTile && focusedPane === 'beside'" @close="closeChat" :rise-for-instance="risingMain?.instance ?? null" @pane-mounted="onMainPaneMounted" @pane-unmounted="onMainPaneUnmounted" :style="pullStyle" @pull="onItemPull" @pull-end="onItemPullEnd" @open-sidebar="sidebarCollapsed = false">
               <template v-if="!fileInTile" #below-header>
                 <!-- Narrow shared pin: a compact native opener for the chat's
                      server-owned pin, not a forced split pane and never an

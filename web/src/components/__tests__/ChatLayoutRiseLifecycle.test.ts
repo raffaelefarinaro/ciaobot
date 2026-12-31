@@ -321,7 +321,7 @@ describe('chat rise lifecycle (#3086)', () => {
     wrapper.unmount()
   })
 
-  it('a same-id main replacement in the render that swaps the branch never inherits a running rise', async () => {
+  it('a pin keeps the running rise on the original pane, a replacement never inherits it', async () => {
     warmChunk()
     const { router, store, wrapper } = await mountRise()
     // The pin is reactive, so the layout's pinned-file computed follows it.
@@ -333,16 +333,17 @@ describe('chat rise lifecycle (#3086)', () => {
     expect(risingCount(wrapper)).toBe(1)
     const original = panes[panes.length - 1]
 
-    // Pinning a file on the same chat swaps the main branch in one render, while the rise runs.
     pinnedPath.value = 'notes/plan.md'
     await flushPromises()
 
     expect(wrapper.find('.chat-split').exists()).toBe(true)
-    const replacement = panes[panes.length - 1]
-    expect(replacement.identity.instance).not.toBe(original.identity.instance)
+    expect(panes[panes.length - 1]).toBe(original)
+    expect(risingCount(wrapper)).toBe(1)
+
+    // A new instance for the same selection must still end the old rise.
+    original.onPaneMounted({ ...original.identity, instance: Symbol('replacement') })
+    await flushPromises()
     expect(wrapper.find('.chat-panel.chat-rise').exists()).toBe(false)
-    // Every render of the replacement, including its first, computed and received no arrival class.
-    expect(everRose(replacement.identity.instance)).toBe(false)
     wrapper.unmount()
   })
 

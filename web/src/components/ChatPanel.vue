@@ -2537,11 +2537,12 @@ const railRepoEl = ref<HTMLElement | null>(null)
 const isWidePane = ref(false)
 // Chat details steps aside while a file is pinned: the tile is the window on
 // the right then, and two docked windows would leave the chat a sliver. It
-// comes back when the file is unpinned, because ChatLayout mounts a separate
-// ChatPanel for each layout, so the prop never changes on a live instance.
-// The info tab still opens it on demand. A user's close carries to the next chat
-// (each chat mounts its own panel): it stays closed until opened again.
-const railOpen = ref(!props.filePinned && !chatDetailsClosed())
+// comes back on unpin unless the user closed it. The info tab can still
+// open it on demand while the file is pinned.
+const railOpen = ref(false)
+watch(() => props.filePinned, pinned => {
+  railOpen.value = !pinned && !chatDetailsClosed()
+}, { immediate: true })
 const railShown = computed(() => isWidePane.value && railOpen.value)
 const drawerShown = computed(() => !isWidePane.value && inspectorOpen.value)
 const needsArtifactIndex = computed(() => railShown.value || drawerShown.value || view.activeMessages.some(m =>
