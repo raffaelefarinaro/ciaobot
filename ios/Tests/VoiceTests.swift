@@ -8,6 +8,12 @@ final class VoiceTests: XCTestCase {
     private final class ReadingPage: WKWebView {
         var route = URL(string: "https://mac.local/chat")
         override var url: URL? { route }
+
+        func pushState(_ path: String) {
+            willChangeValue(forKey: #keyPath(WKWebView.url))
+            route = URL(string: "https://mac.local\(path)")
+            didChangeValue(forKey: #keyPath(WKWebView.url))
+        }
     }
 
     @MainActor
@@ -627,6 +633,92 @@ final class VoiceTests: XCTestCase {
         XCTAssertTrue(UIApplication.shared.isIdleTimerDisabled)
         send(["op": "conversation", "active": false])
         XCTAssertFalse(UIApplication.shared.isIdleTimerDisabled)
+    }
+
+    @MainActor
+    func testHomeVoiceCannotSkipIntermediateChatBeforeDeferredURLObserversRun() async {
+        for messageFirst in [true, false] {
+            let bridge = VoiceBridge(server: Server(origin: ServerOrigin("https://mac.local")!))
+            defer { bridge.stop() }
+            let page = ReadingPage()
+            page.pushState("/")
+            var routes: [String] = []
+            let observed = expectation(description: "Both URL changes delivered")
+            observed.expectedFulfillmentCount = 2
+            let observation = WebViewPool.observeURL(of: page, voice: bridge) { _, route in
+                routes.append(route?.path ?? "")
+                observed.fulfill()
+            }
+            defer { observation.invalidate() }
+            bridge.recordActivation(homeVoice: true)
+            page.pushState("/chat/a")
+            page.pushState("/chat/b")
+            XCTAssertTrue(routes.isEmpty)
+            func request() {
+                bridge.handle(["op": "conversation", "active": true], from: page, foreground: true)
+                bridge.handle(["op": "listen", "id": "home", "manual": true], from: page, foreground: true)
+                XCTAssertFalse(bridge.isRequestActive, "Chat B inherited Home tap; messageFirst=\(messageFirst)")
+            }
+            if messageFirst { request() }
+            await fulfillment(of: [observed], timeout: 2)
+            XCTAssertEqual(routes.sorted(), ["/chat/a", "/chat/b"])
+            if !messageFirst { request() }
+        }
+    }
+
+    @MainActor
+    func testHomeTapSurvivesOnlyDirectNavigationEvenWhenLatestURLIsFirstChat() {
+        for paths in [["/chat/a"], ["/chat/a", "/chat/b", "/chat/a"], ["/settings", "/chat/a"]] {
+            let bridge = VoiceBridge(server: Server(origin: ServerOrigin("https://mac.local")!))
+            defer { bridge.stop() }
+            let page = ReadingPage()
+            page.pushState("/")
+            let observation = WebViewPool.observeURL(of: page, voice: bridge) { _, _ in }
+            defer { observation.invalidate() }
+            bridge.recordActivation(homeVoice: true)
+            for path in paths { page.pushState(path) }
+            bridge.handle(["op": "conversation", "active": true], from: page, foreground: true)
+            bridge.handle(["op": "listen", "id": "home", "manual": true], from: page, foreground: true)
+            XCTAssertEqual(bridge.isRequestActive, paths.count == 1, "\(paths)")
+        }
+    }
+
+    @MainActor
+    func testHomeVoiceTapStartsManualTurnAfterChatNavigation() {
+        for observerFirst in [true, false] {
+            let bridge = VoiceBridge(server: Server(origin: ServerOrigin("https://mac.local")!))
+            defer { bridge.stop() }
+            let page = ReadingPage()
+            page.route = URL(string: "https://mac.local/")
+            bridge.locationChanged(to: page.url)
+            bridge.recordActivation(homeVoice: true)
+            page.route = URL(string: "https://mac.local/chat/iphone")
+            if observerFirst { bridge.locationChanged(to: page.url) }
+            bridge.handle(["op": "conversation", "active": true], from: page, foreground: true)
+            bridge.handle(["op": "listen", "id": "home", "manual": true], from: page, foreground: true)
+            bridge.locationChanged(to: page.url)
+            XCTAssertTrue(bridge.isRequestActive)
+        }
+    }
+
+    @MainActor
+    func testHomeVoiceTransferRequiresFreshVoiceTapAndOnePairedChat() {
+        for scenario in ["ordinary", "expired", "dictation", "otherOrigin", "secondChat", "reload", "background"] {
+            let bridge = VoiceBridge(server: Server(origin: ServerOrigin("https://mac.local")!))
+            defer { bridge.stop() }
+            let page = ReadingPage()
+            bridge.recordActivation(now: Date().addingTimeInterval(scenario == "expired" ? -2 : 0),
+                                    homeVoice: scenario != "ordinary")
+            if scenario == "reload" { bridge.stop() }
+            if scenario == "background" { bridge.background() }
+            if scenario == "secondChat" { bridge.locationChanged(to: URL(string: "https://mac.local/chat/first")) }
+            page.route = URL(string: scenario == "otherOrigin" ? "https://other.local/chat/b" : "https://mac.local/chat/b")
+            bridge.locationChanged(to: page.url)
+            bridge.handle(["op": "conversation", "active": true], from: page, foreground: true)
+            bridge.handle(["op": "listen", "id": "home", scenario == "dictation" ? "continuous" : "manual": true],
+                          from: page, foreground: true)
+            XCTAssertFalse(bridge.isRequestActive, scenario)
+        }
     }
 
     @MainActor

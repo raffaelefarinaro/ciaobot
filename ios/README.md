@@ -61,7 +61,9 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
 - **Trusted activation.** Microphone capture requires a genuine gesture in
   the paired main frame (observed in an isolated WebKit content world) or an
   authenticated foreground Voice or Dictate AppIntent. A URL never grants
-  microphone access. The intent grants one matching `listen` on the newly
+  microphone access. Home's trusted **Start voice mode** tap can cross one
+  same-document transition to a paired chat for a manual turn. Navigation
+  does not extend the tap's one-second lifetime. The intent grants one matching `listen` on the newly
   created chat for one second, after the visible composer is ready. Voice starts
   a manual voice conversation (`manual: true`); Dictate starts standalone
   dictation (`continuous: true`). Interruption during microphone preparation

@@ -23,6 +23,7 @@ function incomplete(text: string) {
 }
 type Phase = 'listening' | 'dictating' | 'thinking' | 'speaking' | 'paused' | 'error'
 export type VoiceState = {
+  handoffPending?: boolean
   dictationOnly?: boolean
   archived?: boolean
   active: boolean
@@ -1280,7 +1281,7 @@ export function createVoice(
   // A chat created by Home's or /quick's Start voice mode opens in voice mode.
   function claimArmed() {
     if (voiceSource.value && voiceSource.value.chatId !== key) return
-    if (!sessions.has(key) && takeArmedVoice(key)) sessions.set(key, newSession())
+    if (!sessions.has(key) && !state.handoffPending && takeArmedVoice(key)) sessions.set(key, newSession())
     return sessions.get(key)
   }
   // Archive can unmount the panel before post-render watchers run. Unlike
@@ -1290,8 +1291,9 @@ export function createVoice(
     sessions.delete(key)
     leave()
   }, { flush: 'sync' })
+  const readyArm = () => state.handoffPending ? 0 : armedVoice.value
   // Pane deactivation must still trigger cleanup while the document is hidden.
-  watch([() => state.active, visible, () => state.blocked, () => state.loading, () => state.hasDraft, () => state.streaming, () => state.queued, latest, armedVoice], () => {
+  watch([() => state.active, visible, () => state.blocked, () => state.loading, () => state.hasDraft, () => state.streaming, () => state.queued, latest, readyArm], () => {
     if (keepStandalone()) return
     // A same-chat history refresh can temporarily remove the final message.
     // Don't retire a sent turn or its playback while the store refills.
