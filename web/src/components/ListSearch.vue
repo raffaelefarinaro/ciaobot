@@ -13,9 +13,9 @@ import { useEventBus } from '@vueuse/core'
 import { t } from '../i18n'
 import { openListSearch, type SearchScope } from '../lib/listSearch'
 
-const props = defineProps<{ scope: SearchScope; labelled?: boolean }>()
+const props = defineProps<{ scope: Extract<SearchScope, 'all' | 'artifacts' | 'automations'>; labelled?: boolean }>()
 const search = useEventBus(openListSearch)
 const label = computed(() => ({
-  chats: t('Search'), artifacts: t('Search artifacts'), automations: t('Search automations'),
+  all: t('Search'), artifacts: t('Search artifacts'), automations: t('Search automations'),
 })[props.scope])
 </script>

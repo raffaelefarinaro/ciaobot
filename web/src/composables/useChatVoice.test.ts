@@ -44,6 +44,7 @@ afterEach(() => {
   voiceSource.value?.stop()
   for (const close of mountedPanes) close()
   vi.useRealTimers()
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
   vi.clearAllMocks()
   localStorage.clear()
@@ -54,6 +55,194 @@ function key(key: string, options: KeyboardEventInit = {}) {
   document.activeElement!.dispatchEvent(event)
   return event.defaultPrevented
 }
+
+function automaticPane(recording = true) {
+  vi.useFakeTimers()
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+  vi.stubGlobal('ciaoVoiceAutoSend', true)
+  vi.stubGlobal('ciaoVoiceTurns', true)
+  localStorage.setItem('ciao.voice.autoSend', 'true')
+  const p = pane('automatic')
+  p.voice.start()
+  expect(last()).toMatchObject({ op: 'listen', manual: true, autoSend: true })
+  if (recording) event('recording')
+  return p
+}
+
+test('detector failure during preparation leaves a usable manual recording', () => {
+  const { voice } = automaticPane(false)
+  event('preparing')
+  event('endpointFailed')
+  expect(voice.autoListening).toBe(false)
+  event('recording')
+  event('endpoint')
+  vi.advanceTimersByTime(1280)
+  event('endpointConfirmed')
+  expect(last().op).toBe('listen')
+  voice.submit()
+  event('final', 'Manual')
+  expect(send).toHaveBeenCalledExactlyOnceWith('Manual')
+})
+
+test.each(['off', 'unsupported'])('automatic voice fails closed when %s', reason => {
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+  if (reason === 'off') vi.stubGlobal('ciaoVoiceAutoSend', true)
+  else localStorage.setItem('ciao.voice.autoSend', 'true')
+  const { voice } = pane(reason)
+  voice.start()
+  expect(last()).not.toHaveProperty('autoSend')
+  event('recording')
+  event('endpoint')
+  expect(voice.sendPending).toBe(false)
+})
+
+test('automatic voice waits for a matching endpoint, grace and requested final, even without partials', () => {
+  const { voice } = automaticPane()
+  const id = last().id
+  event('final', 'early')
+  event('endpoint', '', 'stale')
+  expect(voice.sendPending).toBe(false)
+  event('endpoint')
+  expect(voice.sendPending).toBe(true)
+  vi.advanceTimersByTime(899)
+  expect(last().op).toBe('listen')
+  event('continued')
+  vi.advanceTimersByTime(900)
+  event('endpointConfirmed')
+  expect(last().op).toBe('listen')
+  event('endpoint')
+  vi.advanceTimersByTime(1280)
+  expect(last().op).toBe('listen')
+  event('endpointConfirmed', '', 'stale')
+  expect(last().op).toBe('listen')
+  event('endpointConfirmed')
+  expect(last()).toEqual({ op: 'finish', id })
+  expect(send).not.toHaveBeenCalled()
+  event('final', 'Done.')
+  event('final', 'duplicate', id)
+  expect(send).toHaveBeenCalledExactlyOnceWith('Done.')
+})
+
+test.each(['missing', 'early', 'failed', 'keep listening', 'Escape', 'continued at 899ms', 'continued at 1279ms'])(
+  'never finishes from the grace timer alone: %s', reason => {
+    const { voice } = automaticPane()
+    event('endpoint')
+    vi.advanceTimersByTime(reason === 'continued at 1279ms' ? 1279 : 899)
+    if (reason === 'early') event('endpointConfirmed')
+    if (reason === 'failed') event('endpointFailed')
+    if (reason === 'keep listening') voice.keepListening()
+    if (reason === 'Escape') expect(key('Escape')).toBe(true)
+    if (reason.startsWith('continued')) event('continued')
+    vi.advanceTimersByTime(reason === 'missing' ? 2101 : 381)
+    event('endpointConfirmed')
+    expect(voice.sendPending).toBe(false)
+    expect(last().op).toBe('listen')
+    if (['missing', 'early', 'failed'].includes(reason)) expect(voice.autoListening).toBe(false)
+    voice.submit()
+    expect(last().op).toBe('finish')
+  })
+
+test.each(['First and.', 'Vorrei perché', 'Weiter oder', 'Şimdi çünkü', 'Well…', '...'])(
+  'incomplete speech stays private at endpoint and returns as a draft on a revised final: %s', text => {
+    const { voice } = automaticPane()
+    event('hypothesis', text)
+    event('endpoint')
+    expect(voice.sendPending).toBe(false)
+    event('continued')
+    event('hypothesis', 'Complete.')
+    event('endpoint')
+    vi.advanceTimersByTime(900)
+    event('endpointConfirmed')
+    event('final', text)
+    expect(send).not.toHaveBeenCalled()
+    expect(draft).toHaveBeenCalledWith(text, 'recover')
+  })
+
+test.each(['mute', 'stop', 'edit', 'typing', 'hidden', 'draft', 'blur', 'stream', 'unmount'])(
+  'cancels the grace period on %s', reason => {
+    const { voice, state, close } = automaticPane()
+    const id = last().id
+    event('endpoint')
+    if (reason === 'mute') voice.mute()
+    if (reason === 'stop') voice.end()
+    if (reason === 'edit') document.dispatchEvent(new Event('input'))
+    if (reason === 'typing') key('a')
+    if (reason === 'blur') window.dispatchEvent(new Event('blur'))
+    if (reason === 'draft') state.hasDraft = true
+    if (reason === 'stream') state.streaming = true
+    if (reason === 'unmount') close()
+    if (reason === 'hidden') {
+      const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+      document.dispatchEvent(new Event('visibilitychange'))
+      hidden.mockRestore()
+      document.dispatchEvent(new Event('visibilitychange'))
+    }
+    expect(voice.sendPending).toBe(false)
+    vi.advanceTimersByTime(1000)
+    event('endpointConfirmed', '', id)
+    event('final', 'late', id)
+    expect(post.mock.calls.some(([m]) => m.op === 'finish')).toBe(false)
+    expect(send).not.toHaveBeenCalled()
+  })
+
+test.each(['blur', 'no focus', 'focused', 'follow off'])('checks focus before the next listen: %s', async reason => {
+  const { voice, state } = automaticPane()
+  voice.submit()
+  event('final', 'First')
+  state.streaming = true
+  await nextTick()
+  state.streaming = false
+  state.reply = { key: 'new', text: 'Answer.' }
+  await nextTick()
+  if (reason === 'blur') window.dispatchEvent(new Event('blur'))
+  if (reason === 'no focus') vi.mocked(document.hasFocus).mockReturnValue(false)
+  if (reason === 'follow off') voice.follow = false
+  event('end')
+  if (reason === 'follow off') expect(voice.phase).toBe('paused')
+  else {
+    expect(last().op).toBe('listen')
+    expect(last().autoSend).toBe(reason === 'focused' ? true : undefined)
+  }
+})
+
+test('automatic capture never sends an empty final or a final after editing', () => {
+  const { voice } = automaticPane()
+  event('endpoint')
+  vi.advanceTimersByTime(900)
+  event('endpointConfirmed')
+  event('final', '  ')
+  expect(voice.phase).toBe('error')
+  voice.submit()
+  event('recording')
+  event('endpoint')
+  vi.advanceTimersByTime(900)
+  event('endpointConfirmed')
+  document.dispatchEvent(new Event('beforeinput'))
+  event('final', 'Edited')
+  expect(send).not.toHaveBeenCalled()
+  expect(draft).toHaveBeenCalledWith('Edited', 'recover')
+})
+
+test('manual Send wins during grace; follow-ups and standalone dictation never request endpoints', async () => {
+  const { voice, state } = automaticPane()
+  event('endpoint')
+  voice.submit()
+  event('final', 'and')
+  expect(send).toHaveBeenCalledExactlyOnceWith('and')
+  state.streaming = true
+  await nextTick()
+  voice.hold(true)
+  expect(last()).toMatchObject({ op: 'listen', manual: true })
+  expect(last()).not.toHaveProperty('autoSend')
+  event('recording')
+  event('endpoint')
+  vi.advanceTimersByTime(1000)
+  expect(last().op).toBe('listen')
+  voice.end()
+  voice.start(true)
+  expect(last()).toMatchObject({ op: 'listen', continuous: true })
+  expect(last()).not.toHaveProperty('autoSend')
+})
 
 test('Mac waits through silence and queues repeated confirmed takes while work continues', async () => {
   vi.stubGlobal('ciaoManualVoice', true)

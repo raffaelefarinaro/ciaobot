@@ -1,5 +1,9 @@
 <template>
   <Teleport v-if="textTarget" :to="textTarget">
+    <button class="btn-icon voice-end" type="button"
+      :aria-label="t('End voice mode')" :title="t('End voice mode')" @click="emit('end')">
+      <AppIcon name="close" :size="21" />
+    </button>
     <ChatVoiceText
       :mac="mac"
       embedded
@@ -20,7 +24,6 @@
       @hold="emit('hold', $event)"
       @follow-up="emit('followUp')"
       @mute="emit('mute')"
-      @end="emit('end')"
       @submit="emit('submit')"
       @interrupt="emit('interrupt')"
     />
@@ -29,6 +32,8 @@
 
 <script setup lang="ts">
 import type { MacVoiceControls } from '../composables/useChatVoice'
+import { t } from '../i18n'
+import AppIcon from './AppIcon.vue'
 import ChatVoiceControls from './ChatVoiceControls.vue'
 import ChatVoiceText from './ChatVoiceText.vue'
 
@@ -51,3 +56,15 @@ const emit = defineEmits<{
   interrupt: []
 }>()
 </script>
+
+<style scoped>
+.voice-end {
+  flex: none;
+  width: var(--touch);
+  height: var(--touch);
+  border-radius: 50%;
+  background: var(--bg3);
+  color: var(--fg);
+}
+.voice-end:hover { background: var(--border-strong); }
+</style>

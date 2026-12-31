@@ -1,6 +1,6 @@
 ---
 name: ciao-capabilities
-description: Use for questions about Ciaobot's features, tours and onboarding, or troubleshooting when Ciaobot itself is failing. Covers memory, Topics, shared brains, the vault, schedules, webhooks, workspaces, projects, chats, tasks, files, artifacts, widgets, terminal, skills, MCP, models, providers, handover, settings, interface language, Mac shortcuts, Android pairing and sharing, dictation, voice mode, speech models, updates and conversation imports. For Ciaobot failures or explicit Ciaobot bug reports, read `references/support.md`; errors in the user's own project do not trigger Ciaobot support. Not for performing actions such as creating artifacts, scheduling or adding tasks. Trigger on "what can you do", "what can ciaobot do", "how do artifacts work?", "help me get started", "give me a tour", "where are my agents", "is the subagent still running", "can ciaobot / can you / can I ...", "how does ... work in ciaobot", or reports that Ciaobot stopped responding, crashed, or is broken, even without its name.
+description: Use for Ciaobot feature questions, tours, onboarding and troubleshooting. Covers memory, Topics, shared brains, the vault, schedules, webhooks, workspaces, projects, chats, search and quick actions, tasks, files, artifacts, widgets, terminal, skills, MCP, models, providers, handover, settings, interface language, Mac shortcuts, Android pairing and sharing, dictation, voice mode, speech models, updates and conversation imports. For Ciaobot failures or explicit Ciaobot bug reports, read `references/support.md`; errors in the user's own project do not trigger Ciaobot support. Not for performing actions such as creating artifacts, scheduling or adding tasks. Trigger on "what can you do", "what can ciaobot do", "how do artifacts work?", "help me get started", "give me a tour", "where are my agents", "is the subagent still running", "can ciaobot / can you / can I ...", "how does ... work in ciaobot", or reports that Ciaobot stopped responding, crashed, or is broken, even without its name.
 ---
 
 # Ciaobot Capabilities
@@ -48,7 +48,7 @@ Each area has a reference file next to this one. Open only the file the question
 
 | Area | What it covers | Read |
 |---|---|---|
-| Workspaces, projects, chats | Answering questions from Needs you, suggested replies, archive suggestions, Home swipes, Undo, search across chats, artifacts and automations, hierarchy, permission mode and file access, archiving a workspace, usage statistics and the Usage page, projects, linked repos, code mode, forks, subagents, long scripts (a subagent, or a background shell: the chat is told when it finishes), plan mode, turn resilience | `references/workspaces-and-chats.md` |
+| Workspaces, projects, chats | Answering questions from Needs you, suggested replies, archive suggestions, Home swipes, Undo, search across chats, artifacts, automations and actions, hierarchy, permission mode and file access, archiving a workspace, usage statistics and the Usage page, projects, linked repos, code mode, forks, subagents, long scripts (a subagent, or a background shell: the chat is told when it finishes), plan mode, turn resilience | `references/workspaces-and-chats.md` |
 | Memory and the vault | captured activity and proposals, the Unsure list, Memory Map (Topics, Graph, List), importing past conversations (the `import-conversations` skill), memory backup | `references/memory.md` |
 | Shared brains | linking a folder, project scope, setup, finding and citing team notes, authorized edits and Git publishing | `references/shared-brains.md` |
 | Automations | schedules, interval runs, project vs chat targets, catch-up, webhook triggers | `references/automations.md` |
@@ -64,7 +64,7 @@ Link to [What’s new](https://www.raffaelefarinaro.com/ciaobot/releases.html) w
 
 - `#shortcut`: Option–Command–K toggles New Chat from any Mac app (Settings → Keyboard shortcuts → New chat from anywhere).
 - `#dictation`: Use the microphone to dictate a message, stop, then send. Spelling edits can be saved privately on send.
-- `#voice`: Empty composer → Start voice mode. Speak, then Send (Enter or Space on Mac). The microphone reopens after the answer. While it works, hold the microphone button (Space on Mac) to add something; release to send. In Settings → Voice, Voice settings holds Spoken replies, Listen after replies, Language and Speech rate.
+- `#voice`: Empty composer → Start voice mode. Speak, then Send (Enter or Space on Mac). Keep listening cancels automatic sending. For follow-ups, hold the mic or Mac Space bar and release to send. See [Settings → Voice](references/install-and-settings.md).
 - `#widgets`: Tasks, Chats, Usage and Quick Actions on Mac desktop or iPhone Home Screen.
 - `#recent-chats`: Tap a chat title for recent chats in that workspace.
 - `#second-brain`: Review a decision and recall it later. `#shared-brains`: Link a team folder. `#conversation-import`: Review past chats.

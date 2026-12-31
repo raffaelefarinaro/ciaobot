@@ -111,6 +111,10 @@ final class WebViewPool: NSObject {
         let voice = VoiceBridge(server: server)
         voices[server.id] = voice
         controller.add(voice, name: "ciaoVoice")
+        if VoiceEndpointAssets.available {
+            controller.addUserScript(WKUserScript(source: "window.ciaoVoiceAutoSend = true",
+                                                  injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        }
         controller.addUserScript(WKUserScript(source: "window.ciaoVoicePhrases = true; window.ciaoVoicePause = true; window.ciaoManualVoice = true; window.ciaoVoiceTurns = true; window.ciaoBackgroundPlayback = true; window.ciaoIOSPlaybackControls = true",
                                               injectionTime: .atDocumentStart, forMainFrameOnly: true))
         let intentWorld = WKContentWorld.world(name: VoiceBridge.intentWorldName)

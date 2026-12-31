@@ -22,6 +22,7 @@ extension AVAudioInputNode: RecordingInput {
 
 @MainActor
 protocol VoiceRecording {
+    var endpoint: VoiceEndpoint? { get set }
     /// Called on the main actor just before opening a delayed input tap.
     var mayStart: (() -> Bool)? { get set }
     func rearm(after end: Double?)
@@ -86,6 +87,7 @@ final class RecognitionInput: @unchecked Sendable {
 /// also invalidates permission replies: a system prompt can outlive the page.
 @MainActor
 final class AppleRecording: VoiceRecording {
+    var endpoint: VoiceEndpoint?
     var mayStart: (() -> Bool)?
     private let result: NativeVoice.RecognitionCallback
     private var work: Task<Void, Never>?
@@ -170,7 +172,7 @@ final class AppleRecording: VoiceRecording {
             return
         }
         do {
-            try Self.installTap(input, append: { [audio] in audio.append($0) }, result: result)
+            try Self.installTap(input, endpoint: endpoint, append: { [audio] in audio.append($0) }, result: result)
             self.engine = engine
             rearm(after: nil)
             try engine.start()
@@ -201,11 +203,13 @@ final class AppleRecording: VoiceRecording {
 
     // The audio thread must not inherit main-actor isolation.
     nonisolated static func installTap(_ input: RecordingInput,
+                                       endpoint: VoiceEndpoint? = nil,
                                        append: @escaping @Sendable (AVAudioPCMBuffer) -> Void,
                                        result: @escaping NativeVoice.RecognitionCallback) throws {
         try input.install(format: nil) { captured in
             guard captured.frameLength > 0 else { return }
             append(captured)
+            endpoint?.append(captured)
             let level = VoiceMeter.level(captured)
             let seconds = Double(captured.frameLength) / captured.format.sampleRate
             DispatchQueue.main.async { result(.level(level, seconds)) }
