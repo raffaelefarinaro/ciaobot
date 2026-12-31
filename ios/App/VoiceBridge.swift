@@ -64,7 +64,9 @@ enum PhononPlayback {
 /// authorize a manual follow-up; playback alone never grants capture.
 struct VoiceActivation {
     private var gestureAt: Date?
-    private var quickAction: (url: URL, continuous: Bool)?
+    private(set) var homeVoiceAt: Date?
+    private var quickAction: (url: URL, continuous: Bool, fromHome: Bool)?
+    var pendingHomeVoice: Bool { homeVoiceAt != nil || quickAction?.fromHome == true }
     private enum Preparation { case none, ordinary, widget }
     private var preparation = Preparation.none
     private var manualCapture = false
@@ -73,21 +75,23 @@ struct VoiceActivation {
     private static let manualTurnInterval: TimeInterval = 1800
     private static let gestureInterval: TimeInterval = 1
 
-    mutating func record(now: Date = Date()) {
+    mutating func record(now: Date = Date(), homeVoice: Bool = false) {
         quickAction = nil
-        gestureAt = now
+        homeVoiceAt = homeVoice ? now : nil
+        gestureAt = homeVoice ? nil : now
     }
 
-    mutating func record(_ action: QuickAction, at url: URL, now: Date = Date()) {
+    mutating func record(_ action: QuickAction, at url: URL, now: Date = Date(), fromHome: Bool = false) {
         clear()
         guard action != .chat else { return }
-        quickAction = (url, action == .dictate)
+        quickAction = (url, action == .dictate, fromHome)
         gestureAt = now
     }
 
     mutating func consume(at url: URL? = nil, continuous: Bool = false,
                           manual: Bool = false, now: Date = Date()) -> Bool {
         let intent = quickAction
+        homeVoiceAt = nil
         let gesture = gestureAt.map { (0...Self.gestureInterval).contains(now.timeIntervalSince($0)) } ?? false
         gestureAt = nil
         quickAction = nil
@@ -107,7 +111,7 @@ struct VoiceActivation {
 
     @discardableResult
     mutating func interruptPreparation() -> Bool {
-        guard quickAction != nil || preparation == .widget else { return false }
+        guard homeVoiceAt != nil || quickAction != nil || preparation == .widget else { return false }
         clear()
         return true
     }
@@ -136,6 +140,7 @@ struct VoiceActivation {
     }
 
     mutating func clear() {
+        homeVoiceAt = nil
         quickAction = nil
         gestureAt = nil
         preparation = .none
@@ -542,7 +547,10 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
     static let intentScript = """
     (() => {
       const send = value => window.webkit.messageHandlers.ciaoVoiceIntent.postMessage(value);
-      addEventListener('click', e => { if (e.isTrusted) send('activate'); }, true);
+      addEventListener('click', e => {
+        if (e.isTrusted) send(location.pathname === '/' && e.target.closest?.('button.voice-start')
+          ? 'homeVoice' : 'activate');
+      }, true);
       // Hold to talk: this button records from the press, not the click.
       addEventListener('pointerdown', e => {
         if (e.isTrusted && e.button === 0 && e.target.closest?.('button[data-voice-hold]')) send('activate');
@@ -676,7 +684,9 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
                 resumeVoice()
                 return
             }
-            if foreground, message.body as? String == "activate" { activation.record() }
+            if foreground, message.body as? String == "homeVoice", page.url?.path == "/" {
+                recordActivation(homeVoice: true)
+            } else if foreground, message.body as? String == "activate" { activation.record() }
             else { activation.clear() }
             return
         }
@@ -684,8 +694,8 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
         handle(body, from: page, foreground: foreground)
     }
 
-    func recordActivation(now: Date = Date()) {
-        activation.record(now: now)
+    func recordActivation(now: Date = Date(), homeVoice: Bool = false) {
+        activation.record(now: now, homeVoice: homeVoice)
     }
 
     func interruptQuickAction() {
@@ -706,6 +716,8 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
         if op == "conversation" {
             guard let active = body["active"] as? Bool, !active || foreground else { return }
             if active {
+                // A page message can beat the deferred WebKit URL observer.
+                if activation.pendingHomeVoice { locationChanged(to: page.url) }
                 if playbackEvents.reading != nil, speaker != nil { complete("stopped") }
                 backgrounded = false
             }
@@ -834,8 +846,18 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
     }
 
     func locationChanged(to url: URL?) {
-        guard location != url else { return }
         // Provisional navigation and server changes independently call stop().
+        // Bind only the trusted Home voice tap to the first paired chat,
+        // retaining its original deadline and the one-shot manual restriction.
+        if let tap = activation.homeVoiceAt {
+            guard let url, server.origin.matches(url), WebViewPool.chatID(in: url) != nil
+            else { activation.clear(); return }
+            stop()
+            location = url
+            activation.record(.voice, at: url, now: tap, fromHome: true)
+            return
+        }
+        guard location != url else { return }
         guard playbackEvents.reading != nil, !conversation, let url, server.origin.matches(url),
               view?.url == url else { stop(); return }
         activation.clear()

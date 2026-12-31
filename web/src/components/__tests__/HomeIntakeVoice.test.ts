@@ -3,12 +3,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { flushPromises, mount } from '@vue/test-utils'
-import { nextTick } from 'vue'
+import { h, nextTick } from 'vue'
+import { api } from '../../lib/api'
 import HomeIntake from '../HomeIntake.vue'
 import { applyKeyboardSettings } from '../../composables/useKeyboardSettings'
 import { useProjectStore } from '../../stores/projects'
 import type { ChatInfo } from '../../lib/types'
 import { takeArmedVoice } from '../../lib/voiceHandoff'
+
+vi.mock('../../router', async () => {
+  const { createRouter, createWebHistory } = await import('vue-router')
+  return { router: createRouter({ history: createWebHistory(), routes: [
+    { path: '/', component: {} }, { path: '/chat/:chatId', component: {} },
+  ] }) }
+})
 
 vi.mock('../../lib/newChat', async () => ({
   homeNewChatProjectId: (await import('vue')).ref(''),
@@ -435,6 +443,66 @@ describe('HomeIntake voice controls', () => {
     expect(sendMessage.mock.calls[0][1]).toBe(how === 'edit' ? 'FirstName again' : 'FirstName first')
     expect(sendMessage.mock.calls[0][4]).toBeUndefined()
     wrapper.unmount()
+  })
+
+  it.each([
+    ['ios', 'recording'], ['ios', 'expired'],
+    ['android', 'recording'], ['android', 'denied'],
+    ['mac', 'recording'], ['mac', 'denied'],
+  ])('starts %s voice on the new chat URL and handles the native reply (%s)', async (platform, outcome) => {
+    localStorage.clear()
+    const chatId = `${platform}-${outcome}`
+    native()
+    vi.stubGlobal('ciaobotNative', { platform })
+    if (platform !== 'android') vi.stubGlobal('ciaoVoiceTurns', true)
+    if (platform === 'ios') vi.stubGlobal('ciaoIOSPlaybackControls', true)
+    if (platform === 'mac') vi.stubGlobal('ciaoBackgroundVoice', true)
+    vi.stubGlobal('WebSocket', class { close() {} })
+    const { router } = await import('../../router')
+    const { default: ChatPanel } = await import('../ChatPanel.vue')
+    await router.push('/')
+    const pinia = createPinia()
+    const store = useProjectStore(pinia)
+    store.projects = [{ project_id: 'general', name: 'General', workspace: 'personal', order: 0 }] as never
+    store.activeWorkspace = 'personal'
+    store.bootstrapped = true
+    vi.spyOn(api, 'post').mockResolvedValue({ chat_id: chatId, project_id: 'general', title: 'New chat', archived: false })
+    vi.spyOn(api, 'get').mockRejectedValue(new Error('offline'))
+    const paths: string[] = []
+    let reply: (() => void) | undefined
+    postMessage.mockImplementation(({ op, id }) => {
+      if (op !== 'listen') return
+      const path = location.pathname
+      paths.push(path)
+      // Only the iOS bridge scopes its replies to the requesting URL.
+      reply = () => {
+        if (platform !== 'ios' || location.pathname === path) voiceEvent(outcome === 'recording'
+          ? { id, type: 'recording' } : outcome === 'expired'
+            ? { id, type: 'error', reason: 'activation' }
+            : { id, type: 'error', text: 'Microphone denied.' })
+      }
+    })
+    const wrapper = mount({
+      render: () => store.activeChat
+        ? h(ChatPanel, { chatId: store.activeChat.chat_id }) : h(HomeIntake, { variant: 'home' }),
+    }, { attachTo: document.body, global: { plugins: [pinia, router] } })
+    try {
+      await vi.dynamicImportSettled()
+      await wrapper.get('button.voice-start[aria-label="Start voice mode"]').trigger('click')
+      await vi.dynamicImportSettled()
+      await vi.waitFor(() => expect(location.pathname).toBe(`/chat/${chatId}`))
+      expect(wrapper.text()).toContain('Preparing dictation')
+      reply?.()
+      await nextTick()
+      expect(wrapper.text()).not.toContain('Preparing dictation')
+      if (outcome === 'recording') expect(wrapper.text()).toContain('Listening…')
+      else if (outcome === 'expired') expect(wrapper.find('[aria-label="Resume"]').exists()).toBe(true)
+      else expect(wrapper.text()).toContain('Microphone denied.')
+      expect(paths).toEqual([`/chat/${chatId}`])
+    } finally {
+      wrapper.unmount()
+      localStorage.clear()
+    }
   })
 
   it.each(['button', 'command'])('Start voice mode on Home opens a new chat armed for voice mode (%s)', async source => {

@@ -275,7 +275,8 @@
                 <!-- Sent images stay chips, as they were in the composer: a
                      thumbnail plus the "Image N" the prompt refers to. Click
                      opens the full image in the viewer. -->
-                <div v-if="item.msg.images?.length" class="message-images">
+                <div v-if="item.msg.images?.length || userAttachments(item.msg.content).length"
+                     class="message-attachments" role="group" :aria-label="t('Attached files')">
                   <button
                     v-for="(img, ii) in item.msg.images"
                     :key="img"
@@ -288,13 +289,13 @@
                     <img :src="img.startsWith('data:') ? img : `/api/images/${img}`" alt="" aria-hidden="true" class="message-image" />
                     <span class="message-image-label">Image {{ ii + 1 }}</span>
                   </button>
-                </div>
-                <ul v-if="userAttachments(item.msg.content).length" class="message-files" :aria-label="t('Attached files')">
-                  <li v-for="(f, fi) in userAttachments(item.msg.content)" :key="fi" class="message-file" :title="f.path || f.name">
+                  <span v-for="(f, fi) in userAttachments(item.msg.content)" :key="fi" class="message-file" :title="f.path || f.name">
                     <AppIcon class="message-file-icon" name="doc" :size="14" />
-                    <span class="message-file-name">{{ f.name }}</span>
-                  </li>
-                </ul>
+                    <span class="message-file-name">
+                      <span v-for="(part, index) in f.name.split(/(?=\.[a-z0-9]{1,10}$)/i)" :key="index">{{ part }}</span>
+                    </span>
+                  </span>
+                </div>
                 <div class="message-body" v-chat-mentions v-html="renderUserMessage(userText(item.msg.content))"></div>
               </div>
               <!-- An automation's tick, not something the reader typed.
@@ -5094,7 +5095,11 @@ const voiceModeBlocked = computed(() =>
 const composerActionBlocked = computed(() => reviewImages.value || voiceModeBlocked.value || uploadsInFlight.value)
 let voiceAttachmentFailed = false
 const voiceOptionsOpen = ref(false)
+const router = useRouter()
 const voiceState = {
+  // A warm panel can mount before router.push commits. Start capture only
+  // after the destination chat owns the URL, regardless of the native host.
+  get handoffPending() { return router?.currentRoute?.value.params.chatId !== props.chatId },
   get archived() { return !!chat.value?.archived },
   get active() { return !props.inactive && !!chat.value },
   // Staged attachments ride on the spoken message; only typed text is an
@@ -5157,7 +5162,6 @@ watch(voiceDockOpen, open => {
 // Below the width where the full composer bar still fits on one row, the bar
 // becomes the primary action plus one options button. Measured from the real
 // controls, so it only collapses when there is no space.
-const router = useRouter()
 const composerOptionsBtn = ref<HTMLButtonElement | null>(null)
 const compactTypingBar = ref(false)
 const compactComposerBar = computed(() => voiceDockOpen.value || compactTypingBar.value)
@@ -7907,37 +7911,41 @@ onMounted(() => {
   font-weight: 500;
 }
 
-.message-images { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
-.message-image-link {
+.message-attachments { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
+.message-image-link, .message-file {
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
   min-height: 32px;
   padding: 0 10px 0 3px;
   border: 1px solid color-mix(in srgb, var(--accent2) 45%, var(--border));
-  border-radius: 8px;
+  border-radius: var(--radius-pill);
   background: color-mix(in srgb, var(--accent2) 12%, transparent);
   color: var(--fg);
   font: inherit;
   font-size: var(--text-xs);
   line-height: 1.35;
-  cursor: zoom-in;
 }
+.message-image-link { cursor: zoom-in; }
 .message-image-link:hover .message-image-label { color: var(--accent2); }
 .message-image-link:focus-visible { outline: 2px solid var(--accent2); outline-offset: 1px; }
 .message-image-label { white-space: nowrap; }
-@media (pointer: coarse) { .message-image-link { min-height: var(--touch); } }
-.message-files { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 6px; padding: 0; list-style: none; }
-.message-file { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; min-height: 28px; padding: 0 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg2); color: var(--fg); font-size: var(--text-xs); }
-.message-file-icon { flex: none; color: var(--accent2); }
-.message-file-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 240px; }
+@media (pointer: coarse) { .message-image-link, .message-file { min-height: var(--touch); } }
+.message-file-icon { flex: none; color: var(--accent2); box-sizing: content-box; padding: 5px; }
+.message-file-name { display: flex; min-width: 0; max-width: 240px; white-space: nowrap; }
+.message-file-name > :first-child { overflow: hidden; text-overflow: ellipsis; }
+.message-file-icon, .message-image {
+  border-radius: 50%;
+  background: var(--bg);
+}
 .message-image {
   flex: none;
   width: 24px;
   height: 24px;
   object-fit: cover;
-  border-radius: 5px;
-  background: var(--bg);
 }
 
 /* The chip whose edit popover is open. */
