@@ -88,7 +88,11 @@ test.describe('Home first message starting state', () => {
     await expect(transcript.locator('.trace-block.live .live-preview-text')).toHaveText('Thinking…')
     await expect(page.locator('.chat-panel .send-btn.is-stop')).toBeVisible()
     await expect(page.locator('.chat-panel .voice-start')).toHaveCount(0)
-    await expect(page.locator('.title-rail-seg--working')).not.toHaveCount(0)
+    // This is the only working chat. The title counts activity in other chats.
+    const current = page.locator('.chat-title-row .title-rail-item[aria-current="page"]')
+    await expect(current).toBeVisible()
+    await expect(current.getByText('1', { exact: true })).toHaveCount(0)
+    await expect(page.locator('.chat-title-row .title-rail-track')).toHaveCount(0)
     await page.screenshot({ path: info.outputPath('home-first-message-starting-mobile.png') })
 
     // Once the socket opens the same Working row and Stop stay in place.

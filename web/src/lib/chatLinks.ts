@@ -53,7 +53,7 @@ export function isChatId(value: string): boolean {
   return CHAT_ID_RE.test(value || '')
 }
 
-type Reference = { index: number; id: string; title: string }
+type Reference = { index: number; end: number; id: string; title?: string }
 
 /**
  * The references in one run of text.
@@ -66,7 +66,7 @@ type Reference = { index: number; id: string; title: string }
  * of the text, whitespace or an opening bracket, so `?to=@chat/chat-0123abcd`
  * stays part of the address.
  */
-function findReferences(text: string, known: ReadonlyMap<string, string>): Reference[] {
+function findReferences(text: string, known: ReadonlyMap<string, string>, mentions: boolean, code: boolean): Reference[] {
   const re = new RegExp(CHAT_ID_SOURCE, 'g')
   const found: Reference[] = []
   let match: RegExpExecArray | null
@@ -78,13 +78,20 @@ function findReferences(text: string, known: ReadonlyMap<string, string>): Refer
     const after = end < text.length ? text[end] : ''
     // The app's own mention (`@chat/<id>`) is the canonical way a message
     // names a conversation, so its slash is the one path separator that does
-    // not disqualify the id; the `@chat/` prefix itself stays plain text.
-    if (before && TOKEN_CHAR.test(before) && !isAppMention(text, start)) continue
+    // not disqualify the id. Only the user transcript consumes the prefix.
+    const mention = isAppMention(text, start)
+    if (before && TOKEN_CHAR.test(before) && !mention) continue
     if (after && TOKEN_CHAR.test(after)) continue
     if (isInsideUrl(text, start)) continue
+    if (mentions && mention) {
+      if (!code && !/^[\p{L}\p{M}\p{N}]|^\.[\w]/u.test(text.slice(end, end + 2))) {
+        found.push({ index: start - '@chat/'.length, end, id })
+      }
+      continue
+    }
     const title = known.get(id)
     if (title === undefined) continue
-    found.push({ index: start, id, title })
+    found.push({ index: start, end, id, title })
   }
   return found
 }
@@ -137,9 +144,9 @@ function buildLink(doc: Document, id: string, title: string): HTMLAnchorElement 
 }
 
 /** Replace the references in one text node. Returns true when it changed. */
-function linkifyText(node: Text, known: ReadonlyMap<string, string>): boolean {
+function linkifyText(node: Text, known: ReadonlyMap<string, string>, mentions: boolean): boolean {
   const text = node.nodeValue || ''
-  const references = findReferences(text, known)
+  const references = findReferences(text, known, mentions, mentions && !!node.parentElement?.closest('code'))
   if (!references.length) return false
   const doc = node.ownerDocument
   const fragment = doc.createDocumentFragment()
@@ -148,8 +155,16 @@ function linkifyText(node: Text, known: ReadonlyMap<string, string>): boolean {
     if (ref.index > last) {
       fragment.appendChild(doc.createTextNode(text.slice(last, ref.index)))
     }
-    fragment.appendChild(buildLink(doc, ref.id, ref.title))
-    last = ref.index + ref.id.length
+    if (ref.title === undefined) {
+      // Stable across title and signal changes. Vue owns only this slot.
+      const slot = doc.createElement('span')
+      slot.className = 'chat-mention-slot'
+      slot.dataset.chatId = ref.id
+      fragment.appendChild(slot)
+    } else {
+      fragment.appendChild(buildLink(doc, ref.id, ref.title))
+    }
+    last = ref.end
   }
   if (last < text.length) {
     fragment.appendChild(doc.createTextNode(text.slice(last)))
@@ -160,17 +175,17 @@ function linkifyText(node: Text, known: ReadonlyMap<string, string>): boolean {
 }
 
 /** Walk the children of a node, skipping the content of excluded elements. */
-function linkifyChildren(parent: Node, known: ReadonlyMap<string, string>): boolean {
+function linkifyChildren(parent: Node, known: ReadonlyMap<string, string>, mentions: boolean): boolean {
   let changed = false
   for (const child of Array.from(parent.childNodes)) {
     if (child.nodeType === TEXT_NODE) {
-      if (linkifyText(child as Text, known)) changed = true
+      if (linkifyText(child as Text, known, mentions)) changed = true
       continue
     }
     if (child.nodeType !== ELEMENT_NODE) continue
     const element = child as Element
     if (SKIP_TAGS.has(element.tagName)) continue
-    if (linkifyChildren(element, known)) changed = true
+    if (linkifyChildren(element, known, mentions)) changed = true
   }
   return changed
 }
@@ -178,18 +193,17 @@ function linkifyChildren(parent: Node, known: ReadonlyMap<string, string>): bool
 /**
  * Turn the known chat ids in a fragment of HTML into links.
  *
- * Only the ids in `known` — the reader's own chat list — are linked, and
- * only when they stand alone in the text. Everything else is left exactly
- * as it was: existing anchors, their attributes, and the content of a code
- * block are never rewritten.
+ * Only stand-alone IDs in `known` become links here. The user transcript
+ * opts into slots for explicit mentions, which resolve independently.
+ * Preserve existing anchors, their attributes and code blocks.
  */
-export function linkifyChatIds(html: string, known: ReadonlyMap<string, string>): string {
-  if (!html || known.size === 0) return html
+export function linkifyChatIds(html: string, known: ReadonlyMap<string, string>, mentions = false): string {
+  if (!html || (known.size === 0 && !mentions)) return html
   // Most messages name no chat at all, and the DOM round trip below is not
   // free; a plain substring test keeps those out of it.
   if (!html.includes('chat-')) return html
   const template = document.createElement('template')
   template.innerHTML = html
-  if (!linkifyChildren(template.content, known)) return html
+  if (!linkifyChildren(template.content, known, mentions)) return html
   return template.innerHTML
 }

@@ -2,6 +2,11 @@
 
 ## Chats, projects, and workspaces
 
+- **Switch chats:** The numbers beside the project name show activity in other open chats in this workspace. Tap the title or a count to see the list. **All** puts up to three chats you recently opened on this browser first, then groups the rest by status. Choose **To read**, **Working** or **Earlier** to see all matching chats, including recent ones. You can still swipe across the title or use its left and right arrow keys.
+
+- **Mentions in messages.** Type `@` in a chat to pick a chat, project, task, file or agent. A sent chat mention shows its current title. The pixel grid means working, the eye means unread and the archive box means archived. An idle, read chat shows its title alone. Select the title or symbol to open the chat. Opening an archived chat keeps it archived. Use Back to return.
+- **Other references.** A task mention shows its board lane and opens task details. Project and file mentions open their destinations. Select a recognized skill, slash command or agent mention to read its description. This leaves the draft alone and runs nothing. Code examples and existing links keep their original behavior.
+
 - **Home chat previews:** Recent chats shows the beginning of the agent’s final message when the provider identifies it separately from progress updates. Silent updates leave the previous preview in place.
 
 - **Mobile composer:** Send and Queue dismiss the on-screen keyboard once the app accepts the message. If the connection is down, the draft stays focused. If you use a keyboard and the focused queue row disappears, focus returns to a toolbar button without opening the on-screen keyboard.

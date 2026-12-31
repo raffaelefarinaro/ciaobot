@@ -48,7 +48,7 @@ Each area has a reference file next to this one. Open only the file the question
 
 | Area | What it covers | Read |
 |---|---|---|
-| Workspaces, projects, chats | Answering questions from Needs you, suggested replies, archive suggestions, Home swipes, Undo, search across chats, artifacts, automations and actions, hierarchy, permission mode and file access, archiving a workspace, usage statistics and the Usage page, projects, linked repos, code mode, forks, subagents, long scripts (a subagent, or a background shell: the chat is told when it finishes), plan mode, turn resilience | `references/workspaces-and-chats.md` |
+| Workspaces, projects, chats | Mentions, chat status icons, task links, skill and command descriptions, answering questions from Needs you, suggested replies, archive suggestions, Home swipes, Undo, search across chats, artifacts, automations and actions, hierarchy, permission mode and file access, archiving a workspace, usage statistics and the Usage page, projects, linked repos, code mode, forks, subagents, long scripts (a subagent, or a background shell: the chat is told when it finishes), plan mode, turn resilience | `references/workspaces-and-chats.md` |
 | Memory and the vault | captured activity and proposals, the Unsure list, Memory Map (Topics, Graph, List), importing past conversations (the `import-conversations` skill), memory backup | `references/memory.md` |
 | Shared brains | linking a folder, project scope, setup, finding and citing team notes, authorized edits and Git publishing | `references/shared-brains.md` |
 | Automations | schedules, interval runs, project vs chat targets, catch-up, webhook triggers | `references/automations.md` |
@@ -66,7 +66,7 @@ Link to [What’s new](https://www.raffaelefarinaro.com/ciaobot/releases.html) w
 - `#dictation`: Use the microphone to dictate a message, stop, then send. Spelling edits can be saved privately on send.
 - `#voice`: Empty composer → Start voice mode. Speak, then Send (Enter or Space on Mac). Keep listening cancels automatic sending. For follow-ups, hold the mic or Mac Space bar and release to send. See [Settings → Voice](references/install-and-settings.md).
 - `#widgets`: Tasks, Chats, Usage and Quick Actions on Mac desktop, or iPhone and Android Home Screens.
-- `#recent-chats`: Tap a chat title for recent chats in that workspace.
+- `#recent-chats`: Tap a chat title to switch chats. For activity counts and filters, see [Workspaces and chats](references/workspaces-and-chats.md).
 - `#second-brain`: Review a decision and recall it later. `#shared-brains`: Link a team folder. `#conversation-import`: Review past chats.
 
 ## Companion tools

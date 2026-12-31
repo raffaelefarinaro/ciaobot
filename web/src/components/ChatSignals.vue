@@ -59,6 +59,13 @@
       :aria-label="recoveryTitle"
     ><AppIcon name="warning" :size="14" /></span>
     <span
+      v-else-if="primarySignal === 'failed'"
+      class="chat-signal chat-signal--failed"
+      role="img"
+      :title="t('Failed')"
+      :aria-label="t('Failed')"
+    ><ActivityGlyph kind="alert" /></span>
+    <span
       v-if="scheduleSummary"
       class="chat-signal chat-signal--schedule"
       :class="{ stopped: !scheduleSummary.running }"
@@ -76,10 +83,7 @@
       :title="t('Unread chat')"
       :aria-label="t('Unread chat')"
     >
-      <svg width="14" height="9" viewBox="0 0 16 10" aria-hidden="true">
-        <path d="M1 5C4 .8 12 .8 15 5C12 9.2 4 9.2 1 5Z" fill="none" stroke="currentColor" stroke-width="1.6" />
-        <circle cx="8" cy="5" r="2.2" fill="currentColor" />
-      </svg>
+      <ActivityGlyph kind="unread" />
     </span>
   </span>
 </template>
@@ -90,6 +94,7 @@ import { computed } from 'vue'
 import { useProjectStore } from '../stores/projects'
 import { useTaskStore } from '../stores/tasks'
 import type { WorkspaceAccent } from '../lib/workspaceColors'
+import type { ChatInfo } from '../lib/types'
 import { runningShellsLabel } from '../lib/runningShellsLabel'
 import { hasAutomaticRetry } from '../lib/homeLanes'
 import ActivityGlyph from './ActivityGlyph.vue'
@@ -100,6 +105,7 @@ const props = withDefaults(defineProps<{
   chatId: string
   density?: 'card' | 'row'
   hue?: WorkspaceAccent
+  mentionChat?: ChatInfo
 }>(), {
   density: 'row',
 })
@@ -115,7 +121,8 @@ const workingTitle = computed(() => {
   if (!n) return t('Reply pending')
   return n === 1 ? t('1 subagent running') : t('{n} subagents running').replace('{n}', String(n))
 })
-const chat = computed(() => store.chats.find(c => c.chat_id === props.chatId))
+const stored = computed(() => store.chats.find(c => c.chat_id === props.chatId))
+const chat = computed(() => stored.value ?? props.mentionChat)
 const retryPending = computed(() => Boolean(chat.value && hasAutomaticRetry(chat.value)))
 const manualRetry = computed(() => chat.value?.retry?.status === 'pending' && chat.value.retry.manual_only)
 const recoveryTitle = computed(() => manualRetry.value ? t('Draft waiting for retry') : t('Run failed, needs attention'))
@@ -139,7 +146,7 @@ const memoryAttention = computed(() => store.memoryPassNeedsAttention(props.chat
 // so the numeric counts remain reserved for project/workspace rollups.
 // Shells rank under working and over retry: a chat whose shells still run is
 // alive, and its retry (if any) waits behind them anyway.
-const primarySignal = computed<'needs' | 'memory' | 'stalled' | 'working' | 'shells' | 'retry' | 'recovery' | null>(() => {
+const primarySignal = computed(() => {
   if (needsInput.value) return 'needs'
   if (memoryAttention.value) return 'memory'
   if (store.chatStalled(props.chatId)) return 'stalled'
@@ -147,6 +154,9 @@ const primarySignal = computed<'needs' | 'memory' | 'stalled' | 'working' | 'she
   if (shells.value > 0) return 'shells'
   if (retryPending.value) return 'retry'
   if (chat.value && store.chatNeedsManualRetry(chat.value)) return 'recovery'
+  // The exact lookup can arrive before the active list. In that gap the
+  // store's recovery predicate cannot see the failed run.
+  if (!stored.value && props.mentionChat?.last_error) return 'failed'
   return null
 })
 
@@ -164,6 +174,25 @@ const scheduleTitle = computed(() => {
   }
   return running ? t('An automation running in this chat') : t('An automation attached to this chat (paused)')
 })
+
+// A mention has one focus target. Describe exactly the marks shown in the row.
+const description = computed(() => {
+  const labels: string[] = []
+  switch (primarySignal.value) {
+    case 'needs': labels.push(t('Needs your answer')); break
+    case 'memory': labels.push(t('Memory pass needs you')); break
+    case 'stalled': labels.push(t('Not responding')); break
+    case 'working': labels.push(workingTitle.value); break
+    case 'shells': labels.push(shellsTitle.value); break
+    case 'retry': labels.push(retryTitle.value); break
+    case 'recovery': labels.push(recoveryTitle.value); break
+    case 'failed': labels.push(t('Failed')); break
+  }
+  if (scheduleTitle.value) labels.push(scheduleTitle.value)
+  if (unread.value && primarySignal.value !== 'needs') labels.push(t('Unread chat'))
+  return labels.join(' · ')
+})
+defineExpose({ description })
 </script>
 
 <style scoped>

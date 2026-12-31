@@ -740,12 +740,15 @@ describe('TitleRail recently opened', () => {
     const wrapper = mount(TitleRail, {
       attachTo: document.body,
       props: { items: [item('a'), item('b')], currentId: 'a', groupLabel: 'Chats in this workspace' },
-      slots: { recent: () => rows.map(name => h('button', { type: 'button', class: 'recent-row' }, name)) },
+      slots: { recent: () => [
+        h('button', { type: 'button', role: 'tab', 'aria-selected': 'true' }, 'All'),
+        ...rows.map(name => h('button', { type: 'button', class: 'recent-chat-row' }, name)),
+      ] },
     })
     mounted.push(wrapper)
     return wrapper
   }
-  const rows = () => Array.from(document.querySelectorAll<HTMLButtonElement>('.recent-row'))
+  const rows = () => Array.from(document.querySelectorAll<HTMLButtonElement>('.recent-chat-row'))
   async function settle() { await flushPromises(); await nextTick() }
   function press(key: string, init: KeyboardEventInit = {}): KeyboardEvent {
     const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init })

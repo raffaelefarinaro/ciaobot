@@ -408,6 +408,9 @@ export function linkifyHtml(html: string, knownPaths: string[] = [], fileMention
     }
     if (nextTag > i) {
       out += linkifySpan(html.slice(i, nextTag), rules, false)
+      // Let the anchor and button guards inspect this opening tag too.
+      i = nextTag
+      continue
     }
     // Copy the tag itself verbatim (both opening and closing tags).
     const tagEnd = html.indexOf('>', nextTag)
