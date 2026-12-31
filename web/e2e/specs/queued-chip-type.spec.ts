@@ -131,6 +131,7 @@ test('Send now targets one message and Send all now targets the whole queue', as
   })
   await boot(page, `/chat/${CHAT_ID}`, COMPOSER)
   await page.locator(COMPOSER).fill('Keep this draft')
+  await page.locator('.queued-toggle').tap()
   await page.getByRole('button', { name: 'Send now', exact: true }).last().tap()
   await expect(page.getByText('Queued messages not sent', { exact: true })).toBeVisible()
   await expect(page.locator('.queued-chip')).toHaveCount(2)
@@ -151,6 +152,7 @@ for (const mode of ['automatic', 'manual', 'reduce'] as const) {
     const text = 'Take the early train'
     const queue = ['one', 'two'].map(id => ({ id, text: mode === 'manual' && id === 'one' ? 'Wait here' : text, waiting: true }))
     await send('ciao.queue_state', { queue })
+    await page.locator('.queued-toggle').click()
     await expect(page.locator('.queued-chip')).toHaveCount(2)
     await page.locator(COMPOSER).fill('Keep my draft')
     const lifts = await page.locator('.chat-panel').evaluateHandle(panel => {
@@ -280,6 +282,18 @@ for (const width of [320, 1280]) {
         chat_id: CHAT_ID, frames: [{ type: 'CUSTOM', name: 'ciao.queue_state', value: { queue: entries } }],
       } })
       const rows = page.locator('.queued-chip')
+      await expect(rows.locator('.queued-text')).toHaveText(['First'])
+      const toggle = page.getByRole('button', { name: '2 queued', expanded: false })
+      await expect(toggle).toBeVisible()
+      await expect(page.locator('.dock-strip')).toHaveCount(0)
+      const body = (await rows.locator('.queued-body').boundingBox())!
+      const actions = (await rows.locator('.queued-actions').boundingBox())!
+      expect(actions.y).toBeLessThan(body.y + body.height)
+      expect(actions.height).toBeGreaterThanOrEqual(TOUCH_FLOOR)
+      await page.screenshot({ path: testInfo.outputPath('two-queued.png') })
+      await toggle.press('Enter')
+      await expect(page.getByRole('button', { name: '2 queued', expanded: true })).toBeFocused()
+      await page.screenshot({ path: testInfo.outputPath('two-expanded.png') })
       const trigger = rows.first().getByRole('button', { name: 'More queued message actions' })
       await trigger.press('ArrowDown')
       const items = page.getByRole('menuitem')

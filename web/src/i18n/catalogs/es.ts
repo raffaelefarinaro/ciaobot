@@ -3830,7 +3830,6 @@ export default {
   "{n} open questions": "{n} preguntas abiertas",
   "{n} open tasks stay on the board.": "{n} tareas abiertas seguirán en el tablero.",
   "{n} proposals": "{n} propuestas",
-  "{n} more queued": "{n} más en cola",
   "{n} queued": "{n} en cola",
   "{n} waiting for you": "{n} esperándote",
   "{n} results": "{n} resultados",

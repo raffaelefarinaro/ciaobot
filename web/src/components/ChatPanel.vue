@@ -1035,9 +1035,22 @@
 
     <!-- Queued messages (sent while a response was already streaming). -->
     <div v-if="view.currentQueued.length && (!dockPrimary || dockExpanded)" class="queued-messages">
-      <div v-if="!view.isStreaming && waitingIds.length >= 2 && !view.currentQueued.some(q => q.settling)" class="queued-head">
-        <span class="queued-count">{{ t('{n} queued').replace('{n}', String(view.currentQueued.length)) }}</span>
+      <div v-if="queueFolds && (!dockPrimary || canSendAll)" class="queued-head">
         <button
+          v-if="!dockPrimary"
+          type="button"
+          class="queued-toggle"
+          :aria-expanded="dockExpanded"
+          @click="dockExpanded = !dockExpanded"
+        >
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M6 3.5 10.5 8 6 12.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+          <span aria-live="polite">{{ queueCountLabel }}<template v-if="hiddenHeldCount"> · {{ t('{n} waiting for you').replace('{n}', String(hiddenHeldCount)) }}</template></span>
+        </button>
+        <span v-else class="queued-count">{{ queueCountLabel }}</span>
+        <button
+          v-if="canSendAll"
           type="button"
           class="queued-send-all"
           :title="t('Request to send these together now')"
@@ -2183,9 +2196,8 @@ function openWorkspaceFolder(): void {
 
 const queueEditNotice = ref('')
 
-// A short queue shows every row. From this length on, only the next message
-// stays out and the dock strip counts the rest, so the transcript stays visible.
-const QUEUE_FOLD_AT = 3
+// Keep the next message visible and use the total to reveal the rest.
+const QUEUE_FOLD_AT = 2
 const dockExpanded = ref(false)
 const queueFolds = computed(() => view.currentQueued.length >= QUEUE_FOLD_AT)
 const visibleQueued = computed(() =>
@@ -2194,9 +2206,13 @@ const visibleQueued = computed(() =>
 
 // Entries that "Send all now" combines, in list order.
 const waitingIds = computed(() => view.currentQueued.map(q => q.id))
+const canSendAll = computed(() => !view.isStreaming && !view.currentQueued.some(q => q.settling))
+const queueCountLabel = computed(() => t('{n} queued').replace('{n}', String(view.currentQueued.length)))
+const hiddenHeldCount = computed(() => view.isStreaming && !dockExpanded.value
+  ? view.currentQueued.filter((q, i) => i > 0 && q.held).length : 0)
 
 // When the chip that holds focus leaves the visible rows (it was sent, removed
-// or moved behind the dock strip), focus would fall to <body>. Hand it to the composer instead.
+// or hidden by collapsing the queue), focus would fall to <body>. Hand it to the composer instead.
 watch(
   () => visibleQueued.value.map(q => q.id),
   (ids) => {
@@ -2330,9 +2346,9 @@ interface DockItem {
 // Anything to collapse, or anything already expanded that needs a way back.
 const dockStripVisible = computed(() =>
   dockDeferred.value.length > 0
-  || (dockExpanded.value && (pendingApprovals.value.length > 1
+  || (dockExpanded.value && !!dockPrimary.value && (pendingApprovals.value.length > 1
     || activeQuestions.value.length > 0
-    || view.currentQueued.length >= (dockPrimary.value ? 1 : QUEUE_FOLD_AT))),
+    || view.currentQueued.length > 0)),
 )
 
 const dockDeferred = computed<DockItem[]>(() => {
@@ -2345,14 +2361,7 @@ const dockDeferred = computed<DockItem[]>(() => {
     items.push({ key: 'question', label: t('a question waiting'), blocking: true })
   }
   if (!dockExpanded.value && dockPrimary.value && view.currentQueued.length) {
-    const n = view.currentQueued.length
-    items.push({ key: 'queued', label: t('{n} queued').replace('{n}', String(n)) })
-  } else if (!dockExpanded.value && queueFolds.value) {
-    const more = view.currentQueued.length - 1
-    items.push({ key: 'queued', label: t('{n} more queued').replace('{n}', `${more}`) })
-    // Held messages wait for the person's next message: say so while folded.
-    const held = view.currentQueued.filter((q, i) => i && q.held).length
-    if (view.isStreaming && held) items.push({ key: 'held', label: t('{n} waiting for you').replace('{n}', `${held}`) })
+    items.push({ key: 'queued', label: queueCountLabel.value })
   }
   return items
 })
@@ -3200,7 +3209,9 @@ const questionCardVisible = computed(() =>
   activeQuestions.value.length > 0 && (dockPrimary.value === 'question' || dockExpanded.value),
 )
 // Once nothing is left to fold, the next pile-up starts folded again.
-watch(dockStripVisible, (visible) => { if (!visible) dockExpanded.value = false })
+watch(() => dockPrimary.value ? dockStripVisible.value : queueFolds.value, (visible) => {
+  if (!visible) dockExpanded.value = false
+})
 
 type QuestionAnswer = { selected: Set<string>; other: string }
 const questionAnswers = ref<Record<number, QuestionAnswer>>({})
@@ -8199,6 +8210,7 @@ onMounted(() => {
 }
 .queued-messages {
   padding: 6px 0;
+  gap: 0;
   flex-shrink: 0;
 }
 /* Capped so an expanded queue scrolls by itself instead of pushing the
@@ -8213,18 +8225,32 @@ onMounted(() => {
 .queued-list > .queued-chip { flex-shrink: 0; }
 .queued-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 0 2px 0 12px;
+  column-gap: 8px;
 }
+.queued-toggle,
 .queued-count {
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
   font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: var(--fg3);
+  color: var(--fg2);
+  padding: 4px 8px;
 }
+.queued-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: var(--touch);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  text-align: start;
+  cursor: pointer;
+}
+.queued-toggle svg { flex-shrink: 0; }
+.queued-toggle[aria-expanded="true"] svg { transform: rotate(90deg); }
+.queued-send-all { margin-left: auto; }
 .queued-chip {
   display: flex;
   flex-wrap: wrap;
@@ -8272,7 +8298,8 @@ onMounted(() => {
 }
 /* Unsent drafts share the base chip styles; only the actual queue pairs
    a message and its state with a compact action group. */
-.queued-messages .queued-body { flex: 1 1 9em; }
+.queued-messages .queued-chip { column-gap: 6px; padding: 2px 2px 2px 10px; }
+.queued-messages .queued-body { flex: 1 1 7em; padding: 2px 0; }
 .queued-state { font-size: var(--text-sm); color: var(--fg2); }
 .queued-actions { display: flex; align-items: center; margin-left: auto; }
 .queued-send-all,
@@ -8287,8 +8314,10 @@ onMounted(() => {
   font-weight: 600;
   cursor: pointer;
 }
+.queued-toggle:hover,
 .queued-send-all:hover,
 .queued-send-now:hover { background: var(--bg2); }
+.queued-toggle:focus-visible,
 .queued-send-all:focus-visible,
 .queued-send-now:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .queue-notice {

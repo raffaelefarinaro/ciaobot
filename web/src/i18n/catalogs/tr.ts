@@ -3830,7 +3830,6 @@ export default {
   "{n} open questions": "{n} açık soru",
   "{n} open tasks stay on the board.": "{n} açık görev panoda kalır.",
   "{n} proposals": "{n} öneri",
-  "{n} more queued": "{n} mesaj daha sırada",
   "{n} queued": "{n} sırada",
   "{n} waiting for you": "{n} mesaj sizi bekliyor",
   "{n} results": "{n} sonuç",
