@@ -527,11 +527,10 @@ function tierEntries(lane: HomeLane): Array<{ key: HomeTierKey; label: string; c
   return entries
 }
 
-// The sub-line's status phrase. The tier was derived from the store's
-// needs-input / working / unread signals, so it restates that fact in words.
+// The Working heading already explains ordinary agent activity.
 function tierPhrase(tier: HomeTierKey): string {
   if (tier === 'needsYou') return t('waiting for you')
-  if (tier === 'working') return t('agent is working')
+  if (tier === 'working') return ''
   if (tier === 'unread') return t('new reply')
   return t('no new activity')
 }
@@ -556,7 +555,7 @@ function statusPhrase(tier: HomeTierKey, chat: ChatInfo): string {
   if (tier === 'working' && hasAutomaticRetry(chat)) {
     const at = formatTime(chat.retry?.next_at || '')
     const retry = at ? t('retry scheduled for {time}').replace('{time}', at) : t('retry scheduled')
-    return `${workingPhrase(chat)} · ${retry}`
+    return [workingPhrase(chat), retry].filter(Boolean).join(' · ')
   }
   const task = taskSignals.taskForChat(chat)
   // A chat from an earlier attempt does not speak for the newer one.

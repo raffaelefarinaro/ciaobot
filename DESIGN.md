@@ -479,6 +479,7 @@ With Spoken replies enabled in voice mode, automatically read the main assistant
 - When the phone keyboard leaves too little room for both cards and the composer, scroll the chat column to keep the focused draft and its footer in view rather than squeezing the composer.
 - A requested input is a plain-text Needs you form with labelled native choices and text fields. Submit answer supplies information, not consent to another action; Dismiss does not continue the chat. Keep the composer draft intact and make retryable conflicts visible.
 - On Home, a chat waiting for an answer has one target: the chat row. Keep question previews read-only. Show fields, choices and submission controls only inside the open chat. Separate the required marker from the field label.
+- In Home’s **Working** group, omit “agent is working” from rows. Keep specific activity and retry times.
 - Home chat headings keep the same spacing above the divider whether or not they contain Search or Show all.
 - While a Home draft owns an attachment upload, keep its temporary chat out of recents, project lists and empty-chat cleanup. Show the chat when the draft is handed over.
 - Keep a chat in Working while the agent or its subagents are still working. Progress updates do not count as unread or trigger reply notifications. Independent background shells can run for hours, so they do not hold up a finished reply. Questions, approvals and actionable problems still get attention.
