@@ -48,7 +48,7 @@ class WidgetViewsTest {
     )
     private val sizes = mapOf(
         "small" to SizeF(170f, 170f), "medium" to SizeF(364f, 170f), "large" to SizeF(364f, 382f),
-        "short" to SizeF(364f, 110f), "narrow" to SizeF(170f, 382f), "minimum" to SizeF(110f, 110f)
+        "short" to SizeF(364f, 110f), "one-row" to SizeF(364f, 140f), "narrow" to SizeF(170f, 382f), "minimum" to SizeF(110f, 110f)
     )
 
     private fun draw(context: Context, name: String, size: SizeF, view: WidgetViews.() -> RemoteViews) =

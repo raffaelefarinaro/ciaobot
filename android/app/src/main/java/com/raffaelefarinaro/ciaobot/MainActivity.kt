@@ -96,6 +96,8 @@ class MainActivity : ComponentActivity() {
             Servers.select(this, origin)
             known = Servers.origins(this)
             if (origin != current || route != null) {
+                // A pending quick action belongs to the server it was tapped for.
+                quick = null
                 current = origin
                 path = route
                 revision++

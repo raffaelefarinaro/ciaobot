@@ -196,7 +196,7 @@ class UpdateWorker(context: Context, params: WorkerParameters) : Worker(context,
                 val feed = JSONObject(get("/api/menubar-chats?limit=50&widget=1"))
                 val chats = parseChats(feed)
                 deliver(origin, chats)
-                if (active == origin && active == Servers.active(app)) Widgets.update(app, origin, feed, chats, ::get)
+                if (active == origin && active == Servers.active(app)) Widgets.update(app, origin, feed, chats, { isStopped }, ::get)
             } catch (_: SignedOut) {
                 clear(origin)
                 if (origin == Servers.active(app)) Widgets.signedOut(app, origin)
@@ -209,6 +209,7 @@ class UpdateWorker(context: Context, params: WorkerParameters) : Worker(context,
     }
 
     private fun clear(origin: String) {
+        Widgets.forget(app, origin)
         Handler(Looper.getMainLooper()).post { Updates.waiting.remove(origin) }
         for (key in seen.getStringSet(origin, emptySet()).orEmpty()) notifications.cancel("$origin/${key.substringBefore('/')}", 1)
         seen.edit().remove(origin).apply()

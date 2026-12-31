@@ -69,7 +69,8 @@ internal object Widgets {
         render(context, origin, quickActions) { quickActions() }
     }
 
-    fun update(context: Context, origin: String, feed: JSONObject, chats: List<ChatRow>, get: (String) -> String) {
+    fun update(context: Context, origin: String, feed: JSONObject, chats: List<ChatRow>,
+               stopped: () -> Boolean, get: (String) -> String) {
         render(context, origin, quickActions) { quickActions() }
         val now = Instant.now()
         if (ids(context, ChatsWidget::class.java).isEmpty()) forget(context)
@@ -81,33 +82,40 @@ internal object Widgets {
         val tasks = ids(context, TasksWidget::class.java).isNotEmpty()
         val usage = ids(context, UsageWidget::class.java).isNotEmpty()
         if (!tasks && !usage) return
-        val choice = attempt { JSONObject(get("/api/workspaces")).getJSONArray("workspaces").getJSONObject(0) }
+        val choice = attempt(stopped) { JSONObject(get("/api/workspaces")).getJSONArray("workspaces").getJSONObject(0) }
         val name = choice?.optString("name").orEmpty()
         val color = choice?.optString("color")
         if (tasks) {
-            val board = attempt {
+            val board = attempt(stopped) {
                 parseTasks(JSONObject(get(scopedPath("/api/tasks", name))), JSONArray(get("/api/projects")), name)
             }
             if (board == null) problem(context, origin, TasksWidget::class.java, "Tasks", "Task board unavailable", "")
             else render(context, origin, TasksWidget::class.java) { tasks(board, color, name) }
         }
         if (usage) {
-            val rows = attempt { parseUsage(JSONObject(get(scopedPath("/api/stats?range=today", name))), name) }
+            val rows = attempt(stopped) { parseUsage(JSONObject(get(scopedPath("/api/stats?range=today", name))), name) }
             if (rows == null) problem(context, origin, UsageWidget::class.java, "Usage", "Usage unavailable", "")
             else render(context, origin, UsageWidget::class.java) { usage(rows, color, name) }
         }
     }
 
-    private fun <T> attempt(read: () -> T): T? = try {
+    /** A stopped worker has a replacement coming, so it must not draw its cancelled read as a failure. */
+    private fun <T> attempt(stopped: () -> Boolean, read: () -> T): T? = try {
         read()
     } catch (e: SignedOut) {
         throw e
-    } catch (_: Exception) {
+    } catch (e: Exception) {
+        if (stopped()) throw e
         null
     }
 
     private fun cache(context: Context) = context.getSharedPreferences("widget-chats", Context.MODE_PRIVATE)
     private fun forget(context: Context) = cache(context).edit().clear().apply()
+
+    /** Drops the saved chats of a server that was removed or signed out, even while another is active. */
+    fun forget(context: Context, origin: String) {
+        if (cache(context).getString("origin", null) == origin) forget(context)
+    }
 
     private fun chats(context: Context, origin: String, rows: List<ChatRow>, feed: JSONObject, updated: Instant, live: Boolean) =
         render(context, origin, ChatsWidget::class.java) {

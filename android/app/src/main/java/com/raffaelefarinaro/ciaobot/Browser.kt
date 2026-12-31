@@ -84,6 +84,12 @@ internal fun Browser(activity: ComponentActivity, origin: String, destination: S
     Downloads(view, origin, !covered && !failed)
     LaunchedEffect(quick) {
         if (quick == null) return@LaunchedEffect
+        // An earlier failed load would otherwise block the tap even after the server is back.
+        if (failed) {
+            loading = true
+            failed = false
+            view.loadUrl(destination)
+        }
         openQuickAction(view, origin, quick) {
             !hidden && !failed && !loading && activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
         }

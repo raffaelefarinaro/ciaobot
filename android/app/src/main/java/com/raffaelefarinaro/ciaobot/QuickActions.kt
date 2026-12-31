@@ -3,6 +3,7 @@ package com.raffaelefarinaro.ciaobot
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.SystemClock
 import android.view.inputmethod.InputMethodManager
 import android.webkit.WebView
@@ -45,7 +46,12 @@ internal fun quickLaunch(intent: Intent): QuickLaunch? = intent.getStringExtra(Q
  * Navigating elsewhere meanwhile cancels the launch.
  */
 internal suspend fun openQuickAction(view: WebView, origin: String, launch: QuickLaunch, canAct: () -> Boolean) {
-    withTimeoutOrNull(launch.remaining) {
+    // The app has no recording below Android 12 (`Voice.kt`). Say so before creating an empty chat.
+    if (launch.action != "chat" && Build.VERSION.SDK_INT < 31) {
+        Toast.makeText(view.context, "Voice and dictation require Android 12 or newer.", Toast.LENGTH_LONG).show()
+        return
+    }
+    val finished = withTimeoutOrNull(launch.remaining) {
         val cookie = Servers.cookie(origin) ?: return@withTimeoutOrNull
         val here = "location.origin === ${JSONObject.quote(origin)} && !document.hidden"
         while (!canAct() || !view.check("$here && typeof window.__ciaobotOpenQuickChat === 'function'")) delay(100)
@@ -83,6 +89,9 @@ internal suspend fun openQuickAction(view: WebView, origin: String, launch: Quic
             }
             delay(100)
         }
+    }
+    if (finished == null && canAct()) {
+        Toast.makeText(view.context, "Ciaobot took too long to respond. Try again.", Toast.LENGTH_LONG).show()
     }
 }
 

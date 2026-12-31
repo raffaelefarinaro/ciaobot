@@ -88,12 +88,15 @@ internal class WidgetViews(
             card.add(focus(top.title, medium(top.lane), icon(top), markName(top), top.project, color, progress))
             return card
         }
-        val fits = fitting(board.cards, bodyHeight(footer = true), sp(ROW), heading, dp(GAP)) { it.lane }.coerceAtLeast(1)
+        // Without room for a heading above a whole row, the row names its lane instead.
+        val headed = bodyHeight(footer = true) >= heading + sp(ROW)
+        val fits = fitting(board.cards, bodyHeight(footer = true), sp(ROW), if (headed) heading else 0f,
+            if (headed) dp(GAP) else 0f) { if (headed) it.lane else "" }
         var previous: String? = null
         for (task in board.cards.take(fits)) {
-            if (task.lane != previous) card.add(heading(task.lane, rule = false, first = previous == null))
+            if (headed && task.lane != previous) card.add(heading(task.lane, rule = false, first = previous == null))
             previous = task.lane
-            val row = row(task.title, strong = true, task.project, color, "", open(path(task.id)))
+            val row = row(task.title, strong = true, task.project, color, if (headed) "" else task.lane, open(path(task.id)))
             row.setViewVisibility(R.id.widget_glyph, View.GONE)
             row.setViewVisibility(R.id.widget_time, View.GONE)
             glyph(row, R.id.widget_state, icon(task), color, markName(task), View.GONE)
