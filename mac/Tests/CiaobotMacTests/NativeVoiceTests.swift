@@ -153,6 +153,7 @@ final class NativeVoiceTests: XCTestCase {
     }
 
     private final class Recording: VoiceRecording {
+        var endpoint: VoiceEndpoint?
         var mayStart: (() -> Bool)?
         var finishes = 0
         var rearms = 0
@@ -729,6 +730,62 @@ final class NativeVoiceTests: XCTestCase {
         XCTAssertEqual(events.last?["text"], "one two three")
         XCTAssertEqual(recording.rearms, 1)
         XCTAssertFalse(events.contains { $0["type"] == "silence" || $0["type"] == "partial" })
+    }
+
+    func testAutoSendOnlyMonitorsAnOptedInManualCaptureUntilFinishOrReplacement() {
+        var events = [[String: String]]()
+        var results = [NativeVoice.RecognitionCallback]()
+        var changes = [@MainActor @Sendable (VoiceEndpoint.Event) -> Void]()
+        var recordings = [Recording]()
+        let voice = NativeVoice(emit: { events.append($0) }, fluid: { _, result in
+            let recording = Recording()
+            recordings.append(recording)
+            results.append(result)
+            return recording
+        }, makeEndpoint: { change in
+            changes.append(change)
+            return VoiceEndpoint(onChange: change)
+        }, playback: { Playback() })
+        let listen: [String: Any] = ["op": "listen", "id": "a", "language": "auto", "manual": true, "autoSend": true]
+        for invalid in [["manual": false, "continuous": true], ["manual": 1], ["autoSend": 1],
+                        ["autoSend": "true"], ["autoSend": false]] as [[String: Any]] {
+            voice.receive(listen.merging(invalid) { _, new in new }, activated: true)
+        }
+        XCTAssertTrue(recordings.isEmpty)
+        voice.receive(listen, activated: true)
+        results[0](.recording)
+        results[0](.final("Book"))
+        results[0](.partial("a flight"))
+        XCTAssertEqual(events.last, ["id": "a", "type": "hypothesis", "text": "Book a flight"])
+        changes[0](.endpoint)
+        XCTAssertEqual(events.last, ["id": "a", "type": "endpoint"])
+        changes[0](.continued)
+        XCTAssertEqual(events.last, ["id": "a", "type": "continued"])
+        XCTAssertEqual(recordings[0].finishes, 0)
+        voice.receive(["op": "finish", "id": "a"], activated: false)
+        XCTAssertEqual(recordings[0].finishes, 1)
+        XCTAssertNil(recordings[0].endpoint)
+        changes[0](.endpointConfirmed)
+        results[0](.partial("a flight to"))
+        XCTAssertEqual(events.last?["type"], "continued")
+        results[0](.final("a flight to Rome"))
+        XCTAssertEqual(events.last?["text"], "Book a flight to Rome")
+        voice.receive(listen, activated: true)
+        results[1](.recording)
+        changes[0](.endpoint)
+        XCTAssertEqual(events.last?["type"], "recording")
+        voice.receive(["op": "speak", "id": "b", "language": "auto", "text": "Hello"], activated: false)
+        XCTAssertNil(recordings[1].endpoint)
+        changes[1](.endpoint)
+        XCTAssertEqual(events.last?["type"], "ready")
+        var manual = listen
+        manual["autoSend"] = nil
+        voice.receive(manual, activated: true)
+        results[2](.recording)
+        results[2](.partial("private"))
+        XCTAssertEqual(events.last?["type"], "recording")
+        XCTAssertEqual(changes.count, 2)
+        voice.reset()
     }
 
     func testFinalOnlyIncludesCurrentTurnAndSurvivesFinish() {

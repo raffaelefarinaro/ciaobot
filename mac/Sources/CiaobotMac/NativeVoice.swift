@@ -10,6 +10,7 @@ final class NativeVoice {
     typealias RecognitionCallback = @MainActor (Recognition) -> Void
     typealias Listen = @MainActor (String, @escaping RecognitionCallback) -> VoiceRecording
     typealias FluidListen = @MainActor (String, @escaping RecognitionCallback) -> VoiceRecording?
+    typealias MakeEndpoint = @MainActor (@escaping @MainActor @Sendable (VoiceEndpoint.Event) -> Void) -> VoiceEndpoint?
 
     static var busyText: String { tr("Ciaobot is using the microphone in another window.") }
     static var notReadyText: String { tr("Dictation stopped before the microphone was ready. Please try again.") }
@@ -19,6 +20,7 @@ final class NativeVoice {
     var admit: @MainActor (_ activated: Bool) -> Bool = { _ in true }
     private let listen: Listen
     private let fluid: FluidListen
+    private let makeEndpoint: MakeEndpoint
     private var recording: VoiceRecording?
     private var dictationLanguage: String?
     private var backgroundReading = false
@@ -41,11 +43,13 @@ final class NativeVoice {
     init(emit: @escaping ([String: String]) -> Void,
          listen: @escaping Listen = { AppleRecording(language: $0, result: $1) },
          fluid: @escaping FluidListen = { PendingDictation.make(language: $0, result: $1) },
+         makeEndpoint: @escaping MakeEndpoint = { VoiceEndpointAssets.available ? VoiceEndpoint(onChange: $0) : nil },
          playback: @escaping @MainActor () -> VoicePlayback = { ApplePlayback() }) {
         FluidSpeech.prewarm()
         self.emit = emit
         self.listen = listen
         self.fluid = fluid
+        self.makeEndpoint = makeEndpoint
         makePlayback = playback
     }
 
@@ -55,6 +59,7 @@ final class NativeVoice {
         transcript = VoiceTranscript()
         completedText = ""
         currentText = ""
+        stopEndpoint()
         recording?.cancel()
         recording = nil
         dictationLanguage = nil
@@ -140,9 +145,10 @@ final class NativeVoice {
                 return
             }
             if op == "listen" {
-                guard Set(payload.keys).isSubset(of: ["op", "id", "language", "continuous", "manual"]),
+                guard Set(payload.keys).isSubset(of: ["op", "id", "language", "continuous", "manual", "autoSend"]),
                       let manual = Self.boolean(payload["manual"] ?? false),
                       let dictation = Self.boolean(payload["continuous"] ?? false),
+                      payload["autoSend"] == nil || (manual && Self.boolean(payload["autoSend"]) == true),
                       manual != dictation else { return }
                 guard activated else {
                     emit(["id": id, "type": "error", "reason": "activation",
@@ -154,7 +160,7 @@ final class NativeVoice {
                 self.id = id
                 dictationLanguage = dictation ? language : nil
                 manualConversation = manual
-                startRecording(language, id: id, mayStart: mayStart)
+                startRecording(language, id: id, autoSend: payload["autoSend"] != nil, mayStart: mayStart)
             } else {
                 let output = payload["output"] as? String ?? "phonon"
                 guard ["apple", "phonon"].contains(output),
@@ -183,7 +189,12 @@ final class NativeVoice {
         }
     }
 
-    private func startRecording(_ language: String, id: String, mayStart: (() -> Bool)? = nil) {
+    private func stopEndpoint() {
+        recording?.endpoint?.cancel()
+        recording?.endpoint = nil
+    }
+
+    private func startRecording(_ language: String, id: String, autoSend: Bool = false, mayStart: (() -> Bool)? = nil) {
         let callback: RecognitionCallback = { [weak self, generation] result in
             guard let self, self.generation == generation else { return }
             self.receive(result)
@@ -192,6 +203,14 @@ final class NativeVoice {
         recording = fluid(language, callback)
         if recording == nil { recording = listen(language, callback) }
         recording?.mayStart = mayStart
+        if autoSend {
+            recording?.endpoint = makeEndpoint { [weak self, generation] event in
+                guard let self, self.generation == generation, !self.preparing || event == .endpointFailed,
+                      self.recording?.endpoint != nil else { return }
+                if event == .endpointFailed { self.stopEndpoint() }
+                self.emit(["id": id, "type": event.rawValue])
+            }
+        }
         preparing = true
         emit(["id": id, "type": "preparing"])
     }
@@ -237,6 +256,7 @@ final class NativeVoice {
             return
         }
         finishing = true
+        stopEndpoint()
         recording.finish()
     }
 
@@ -251,7 +271,8 @@ final class NativeVoice {
             guard !finishing else { return }
             emit(["id": id, "type": "level", "mic": String(level)])
         case .partial(let raw, let phrase):
-            _ = accumulate(raw, phrase)
+            let text = accumulate(raw, phrase)
+            if recording?.endpoint != nil { emit(["id": id, "type": "hypothesis", "text": text]) }
         case .final(let raw, let phrase):
             let text = accumulate(raw, phrase)
             // Apple ended its task, not our turn. A new task's timestamps
@@ -270,6 +291,7 @@ final class NativeVoice {
                     return
                 }
                 recording.rearm(after: phrase?.end)
+                if recording.endpoint != nil { emit(["id": id, "type": "hypothesis", "text": text]) }
                 return
             }
             // Capture mode belongs to the accepted request, not the last

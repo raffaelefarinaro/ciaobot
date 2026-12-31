@@ -11,6 +11,14 @@
       <span class="routine-name">{{ t('Listen after replies') }}</span>
       <SettingsSwitch :aria-label="t('Listen after replies')" :checked="follow" @toggle="follow = !follow" />
     </div>
+    <div v-if="supportsAuto" class="setting-row setting-row--inline setting-row--toggle">
+      <div class="setting-row-main">
+        <p class="routine-name">{{ t('Send automatically (experimental)') }}</p>
+        <p id="auto-send-hint" class="hint hint--compact">{{ t('In voice mode, a pause can send your message. Keep talking or choose Keep listening to cancel.') }}</p>
+      </div>
+      <SettingsSwitch :aria-label="t('Send automatically (experimental)')" aria-describedby="auto-send-hint"
+        :checked="autoSend" @toggle="autoSend = !autoSend" />
+    </div>
     <div class="setting-row setting-row--inline">
       <label class="routine-name" for="voice-language">{{ t('Language') }}</label>
       <div class="settings-control">
@@ -40,6 +48,9 @@ import { hasVoiceModels } from '../../lib/voiceModels'
 const bridge = (globalThis as { webkit?: { messageHandlers?: { ciaoVoice?: unknown } } }).webkit?.messageHandlers?.ciaoVoice
 const available = !!bridge
 const turns = !!(globalThis as { ciaoVoiceTurns?: boolean }).ciaoVoiceTurns
+const capabilities = globalThis as { ciaoManualVoice?: boolean; ciaoVoiceAutoSend?: boolean }
+const supportsAuto = capabilities.ciaoManualVoice === true && capabilities.ciaoVoiceAutoSend === true
+const autoSend = useStorage('ciao.voice.autoSend', false, undefined, { writeDefaults: false })
 const library = hasVoiceModels()
 const sound = useStorage('ciao.voice.sound', true)
 const follow = useStorage('ciao.voice.follow', true)

@@ -9,6 +9,7 @@ import WebKit
 @MainActor
 final class QuickPanelVoiceTests: XCTestCase {
     private final class Recording: VoiceRecording {
+        var endpoint: VoiceEndpoint?
         var mayStart: (() -> Bool)?
         var cancelled = false
         func rearm(after end: Double?) {}
@@ -104,6 +105,7 @@ final class QuickPanelVoiceTests: XCTestCase {
     // MARK: - Two bridges
 
     private final class FakeRecording: VoiceRecording {
+        var endpoint: VoiceEndpoint?
         var mayStart: (() -> Bool)?
         var cancelled = false
         func rearm(after end: Double?) {}
