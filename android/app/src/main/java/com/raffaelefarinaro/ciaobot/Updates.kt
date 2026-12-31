@@ -181,7 +181,7 @@ class UpdateWorker(context: Context, params: WorkerParameters) : Worker(context,
         val origins = Servers.origins(app).filter(::validOrigin).toSet()
         val active = Servers.active(app)?.takeIf { it in origins }
         for (old in seen.all.keys - origins) clear(old)
-        if (active == null) Widgets.noServer(app)
+        Widgets.noServer(app)
         for (origin in origins.sortedBy { it != active }) {
             if (isStopped) break
             val cookie = Servers.cookie(origin)
@@ -205,13 +205,13 @@ class UpdateWorker(context: Context, params: WorkerParameters) : Worker(context,
                 val feed = JSONObject(get("/api/menubar-chats?limit=50&widget=1"))
                 val chats = parseChats(feed)
                 deliver(origin, chats)
-                if (active == origin && active == Servers.active(app)) Widgets.update(app, origin, feed, chats, { isStopped }, ::get)
+                Widgets.update(app, origin, feed, chats, { isStopped }, ::get)
             } catch (_: SignedOut) {
                 clear(origin)
-                if (origin == Servers.active(app)) Widgets.signedOut(app, origin)
+                Widgets.signedOut(app, origin)
             } catch (_: Exception) {
                 // Never discard deduplication state because a server is offline.
-                if (!isStopped && origin == Servers.active(app)) Widgets.offline(app, origin)
+                if (!isStopped) Widgets.offline(app, origin)
             }
         }
         Result.success()

@@ -2,6 +2,8 @@
     android:initialLayout="@layout/widget_card"
     android:previewImage="@drawable/widget_preview_usage"
     android:description="@string/usage_description"
+    android:configure="com.raffaelefarinaro.ciaobot.WidgetSettingsActivity"
+    android:widgetFeatures="reconfigurable|configuration_optional"
     android:minWidth="250dp"
     android:minHeight="110dp"
     android:minResizeWidth="110dp"

@@ -61,6 +61,16 @@ internal class ShareDelivery(
         }
     }
 
+    fun workspaces(): List<String> {
+        val rows = JSONObject(request("workspaces")).getJSONArray("workspaces")
+        return (0 until rows.length()).map { rows.getJSONObject(it).getString("name") }.filter { it.isNotBlank() }
+    }
+
+    companion object {
+        fun signedIn(server: String) = ShareDelivery(server,
+            Servers.cookie(server) ?: throw ShareProblem(tr("Sign in to this server in Ciaobot first.")))
+    }
+
     fun projects(): List<ShareProject> {
         val rows = JSONArray(request("projects"))
         return buildList {

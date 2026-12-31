@@ -63,12 +63,17 @@ to all five. The widget picker and launcher shortcuts always follow the phone,
 from `res/values-*`. `tests/test_native_strings.py` checks both.
 
 Chats, Tasks, Usage and Quick Actions widgets match the iOS widgets' tiers,
-words, glyphs and workspace colours at small, medium and large sizes. They
-follow the active server; Tasks and Usage use its first workspace. Offline,
+words, glyphs and workspace colours at small, medium and large sizes. Each
+follows the active server, and Tasks and Usage its first workspace, until the
+launcher's widget settings (`WidgetSettings.kt`) choose others. A forgotten
+server asks for a new choice instead of showing another one. Offline,
 Chats keeps its last list without a Working state and shows its age. Signing
 out clears it. **New chat**, **Voice** and **Dictate** create a chat in the
 default project and open it inside the loaded page, so drafts survive. A tap
 expires after 15 seconds, and each recording still asks for confirmation.
+Quick Settings tiles (`QuickTiles.kt`) run the same actions on the active
+server. Chats and Quick Actions also declare the lock screen category, for
+devices whose lock screen hosts widgets.
 
 Share text, links or files to Ciaobot, select a project and review before
 sending. Dictation uses Android 12+ on-device recognition with confirmation
@@ -120,7 +125,9 @@ a production engine for these tests.
    foreground playback, and interruption on background or server switch.
 5. Enable notifications, open a result and check the widget destinations.
    Add all four widgets, resize them, switch light and dark, and try each
-   Quick Action with the app closed and open. Stop the server and check the
+   Quick Action with the app closed and open. Give one widget another server
+   and workspace, then forget that server. Add the three Quick Settings tiles
+   and tap one while the phone is locked with a PIN. Stop the server and check the
    offline states. Sign out, then verify no widget displays private data.
 
 `WidgetViewsTest` draws every widget at each size in light, dark and large

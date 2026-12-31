@@ -753,3 +753,6 @@
 "{label}: {value}" = "{label}: {value}";
 "{language} is ready. Tap the microphone to dictate." = "Idioma listo: {language}. Toca el micrófono para dictar.";
 "{n} additional files" = "{n} archivos más";
+"First workspace" = "Primer espacio de trabajo";
+"Loading workspaces…" = "Cargando espacios de trabajo…";
+"Couldn’t load workspaces." = "No se pudieron cargar los espacios de trabajo.";

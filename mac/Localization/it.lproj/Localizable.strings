@@ -753,3 +753,6 @@
 "{label}: {value}" = "{label}: {value}";
 "{language} is ready. Tap the microphone to dictate." = "Lingua pronta: {language}. Tocca il microfono per dettare.";
 "{n} additional files" = "Altri {n} file";
+"First workspace" = "Prima area di lavoro";
+"Loading workspaces…" = "Caricamento aree di lavoro…";
+"Couldn’t load workspaces." = "Impossibile caricare le aree di lavoro.";

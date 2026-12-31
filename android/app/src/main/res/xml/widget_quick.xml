@@ -2,6 +2,8 @@
     android:initialLayout="@layout/widget_quick_actions"
     android:previewImage="@drawable/widget_preview_quick"
     android:description="@string/quick_description"
+    android:configure="com.raffaelefarinaro.ciaobot.WidgetSettingsActivity"
+    android:widgetFeatures="reconfigurable|configuration_optional"
     android:minWidth="110dp"
     android:minHeight="110dp"
     android:minResizeWidth="130dp"
@@ -12,4 +14,5 @@
     android:targetCellHeight="2"
     android:resizeMode="horizontal|vertical"
     android:updatePeriodMillis="0"
-    android:widgetCategory="home_screen" />
+    android:widgetCategory="home_screen|keyguard"
+    android:initialKeyguardLayout="@layout/widget_quick_actions" />

@@ -25,14 +25,18 @@ internal class QuickLaunch(val action: String) {
     val remaining get() = deadline - SystemClock.elapsedRealtime()
 }
 
-internal fun quickIntent(context: Context, origin: String?, action: String): PendingIntent {
-    if (origin == null || origin !in Servers.origins(context) || action !in quickActions) return updateIntent(context, null, "/")
+internal fun quickIntent(context: Context, origin: String?, action: String): PendingIntent = PendingIntent.getActivity(
+    context, 0, quickLaunchIntent(context, origin, action), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+
+/** Without a paired server it only opens the app. */
+internal fun quickLaunchIntent(context: Context, origin: String?, action: String): Intent {
     val intent = Intent(context, MainActivity::class.java)
-        .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+    if (origin == null || origin !in Servers.origins(context) || action !in quickActions) return intent
+    return intent
         // Intent.filterEquals ignores extras. Keep each server and action distinct.
         .setAction("com.raffaelefarinaro.ciaobot.QUICK:$action:$origin")
         .putExtra("origin", origin).putExtra(QUICK, action)
-    return PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
 }
 
 /** Reopening the app from Recents redelivers its first intent. That is not a new tap. */

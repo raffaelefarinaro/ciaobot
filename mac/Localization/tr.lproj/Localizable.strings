@@ -753,3 +753,6 @@
 "{label}: {value}" = "{label}: {value}";
 "{language} is ready. Tap the microphone to dictate." = "Dil hazır: {language}. Dikte etmek için mikrofona dokun.";
 "{n} additional files" = "{n} dosya daha";
+"First workspace" = "İlk çalışma alanı";
+"Loading workspaces…" = "Çalışma alanları yükleniyor…";
+"Couldn’t load workspaces." = "Çalışma alanları yüklenemedi.";

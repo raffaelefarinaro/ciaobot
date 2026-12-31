@@ -107,11 +107,6 @@ internal class ShareReview : ViewModel() {
         }
     }
 
-    private fun delivery(server: String): ShareDelivery {
-        val cookie = Servers.cookie(server) ?: throw ShareProblem(tr("Sign in to this server in Ciaobot first."))
-        return ShareDelivery(server, cookie)
-    }
-
     fun selectServer(server: String) {
         if (sending || server !in servers) return
         lookup?.cancel()
@@ -121,7 +116,7 @@ internal class ShareReview : ViewModel() {
         destinationError = null
         lookup = viewModelScope.launch {
             try {
-                val api = delivery(server)
+                val api = ShareDelivery.signedIn(server)
                 projects = withContext(Dispatchers.IO) { api.projects() }
                 project = projects.firstOrNull { it.general } ?: projects.firstOrNull()
                 if (project == null) destinationError = tr("No projects available on this server.")
@@ -145,7 +140,7 @@ internal class ShareReview : ViewModel() {
         error = null
         viewModelScope.launch {
             try {
-                val api = delivery(key.first)
+                val api = ShareDelivery.signedIn(key.first)
                 val chat = chats[key] ?: withContext(Dispatchers.IO) { api.create(target, title) }
                 chats[key] = chat
                 withContext(Dispatchers.IO) { api.send(chat, text, uploads) }
