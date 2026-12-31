@@ -205,10 +205,12 @@ def test_build_response_shape_and_windows() -> None:
 def test_build_response_today_averages_use_the_30_days_before_today() -> None:
     buckets = {TODAY - timedelta(days=offset): _bucket(chats_opened=1, messages_sent=2)
                for offset in range(1, 31)}
-    buckets[TODAY - timedelta(days=1)] = _bucket(chats_opened=4, messages_sent=2)
-    buckets[TODAY - timedelta(days=31)] = _bucket(chats_opened=100, messages_sent=100)
-    buckets[TODAY] = _bucket(chats_opened=7)
+    buckets[TODAY - timedelta(days=1)] = _bucket(chats_opened=4, messages_sent=2, tokens=317)
+    buckets[TODAY - timedelta(days=31)] = _bucket(chats_opened=100, messages_sent=100, tokens=999)
+    buckets[TODAY] = _bucket(chats_opened=7, tokens=1234600)
     today = _build(buckets)["today"]
+    assert today["tokens"] == 1234600
+    assert today["avg_tokens_30d"] == 10.6
     assert today["chats_opened"] == 7
     assert today["avg_chats_opened_30d"] == 1.1
     assert today["avg_messages_sent_30d"] == 2.0
@@ -220,6 +222,7 @@ def test_build_response_today_averages_every_row() -> None:
     ) for offset in range(1, 31)}
     buckets[TODAY - timedelta(days=1)] = _bucket()
     today = _build(buckets)["today"]
+    assert today["tokens"] == today["avg_tokens_30d"] == 0
     assert today["avg_chats_archived_30d"] == 1.0
     assert today["avg_tasks_completed_30d"] == 2.9
     # Distinct projects per day, averaged (58/30); the month's distinct count would be 2.
