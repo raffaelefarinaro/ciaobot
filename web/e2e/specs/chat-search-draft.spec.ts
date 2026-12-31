@@ -54,7 +54,8 @@ test('an empty chat search opens an editable unsent search draft', async ({ page
   await isolate(page, `chat-search-draft-${info.workerIndex}`)
   const searchChunks: string[] = []
   page.on('request', request => {
-    if (/\/assets\/ChatSearchDialog-[^/]+\.js/.test(new URL(request.url()).pathname)) searchChunks.push(request.url())
+    const chunk = new URL(request.url()).pathname.match(/\/assets\/(ChatSearchDialog|quickActions)-[^/]+\.js$/)
+    if (chunk) searchChunks.push(chunk[1]!)
   })
   const cursors: (string | undefined)[] = []
   await page.route('**/api/chats/search', route => {
@@ -81,7 +82,7 @@ test('an empty chat search opens an editable unsent search draft', async ({ page
   await page.getByRole('searchbox', { name: 'Quick actions' }).click()
   const dialog = page.getByRole('dialog', { name: 'Quick actions' })
   await expect(dialog).toBeVisible()
-  expect(searchChunks).toHaveLength(1)
+  expect(searchChunks.sort()).toEqual(['ChatSearchDialog', 'quickActions'])
   await dialog.getByRole('combobox').fill('storybook launch')
   await expect(dialog.getByText(/^No literal matches\./)).toBeVisible()
   expect(cursors).toEqual([undefined, 'second'])

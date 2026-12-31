@@ -231,8 +231,7 @@ import { useItemPeekStore } from '../stores/itemPeek'
 import { useTaskSignalsStore } from '../stores/taskSignals'
 import { useWorkspaceSchedules } from '../composables/useWorkspaceSchedules'
 import { useChatActions } from '../composables/useChatActions'
-import { scheduleTitle } from '../lib/scheduleList'
-import { modeLabel } from '../lib/permissionModes'
+import type { Step } from '../lib/quickActions'
 import { errorMessage } from '../lib/errorMessage'
 import { useTaskStore } from '../stores/tasks'
 import { useNotificationInboxStore } from '../stores/notificationInbox'
@@ -333,7 +332,7 @@ import { useReleaseNotes } from '../composables/useReleaseNotes'
 import { FONT_SCALE_STEP, useFontScale } from '../composables/useFontScale'
 import { useKeyboardSettings } from '../composables/useKeyboardSettings'
 import { useAppearanceSettings } from '../composables/useAppearanceSettings'
-import { displayBinding, effectiveBinding, isAppleProfile, currentShortcutProfile, isMacAppProfile, matchesConfiguredShortcut, type ShortcutId } from '../lib/keyboardShortcuts'
+import { currentShortcutProfile, isMacAppProfile, matchesConfiguredShortcut, type ShortcutId } from '../lib/keyboardShortcuts'
 
 const store = useProjectStore()
 const ListenMiniPlayer = defineAsyncComponent(() => import('./ListenMiniPlayer.vue'))
@@ -1663,25 +1662,6 @@ function onUnreservedKeydown(e: KeyboardEvent) {
 
 }
 
-type Command = {
-  id: string
-  label: string
-  group: string
-  run: () => unknown
-  shortcut?: string
-  keywords?: string
-  queryOnly?: boolean
-  more?: boolean
-}
-type Step = {
-  label: string
-  initial?: string
-  text?: boolean
-  submit?: (value: string) => Promise<unknown>
-  choices?: Command[]
-  busy?: boolean
-  error?: string
-}
 const quickStep = ref<Step>()
 const actionChat = shallowRef<typeof store.activeChat>(null)
 const schedules = useWorkspaceSchedules()
@@ -1725,100 +1705,14 @@ function onQuickKeydown(event: KeyboardEvent) {
 }
 
 const commands = computed(() => {
-  const rows: Command[] = []
+  if (!quickOpen.value) return []
   if (quickStep.value) return quickStep.value.choices ?? []
-  if (!quickOpen.value) return rows
-  function add(id: string, label: string, group: string, run: () => unknown, key?: ShortcutId, keywords?: string) {
-    const binding = key && effectiveBinding(keyboard.settings.value, key, shortcutProfile)
-    const shortcut = binding && binding !== 'disabled' ? displayBinding(binding, isAppleProfile(shortcutProfile)) : undefined
-    rows.push({ id, label: t(label), group: t(group), run, shortcut, keywords })
-  }
-  function more(id: string, label: string, group: string, step: Omit<Step, 'label'>, key?: ShortcutId) {
-    add(id, label, group, () => { quickStep.value = { ...step, label: t(label) } }, key)
-    const row = rows[rows.length - 1]!
-    row.label += '…'
-    row.more = true
-  }
-  const chat = actionChat.value
-  const panel = actionPanel.value
-  // Closing detaches, as the pane's own ×: the shell keeps running on the engine.
-  const closeTerminal = async () => (await import('../stores/terminal')).useTerminalStore().hide()
-  if (terminalOpen.value && !(panel && chat)) add('terminal', 'Close terminal', 'View', closeTerminal, undefined, 'shell')
-  if (panel && chat) {
-    if (terminalOpen.value) add('terminal', 'Close terminal', 'This chat', closeTerminal, undefined, 'shell')
-    else add('terminal', 'Open terminal', 'This chat', () => panel.openTerminal(), undefined, 'shell')
-    add('files', 'Browse files', 'This chat', () => panel.openWorkspaceFolder())
-    add('details', 'Chat details', 'This chat', () => panel.showDetails())
-    const next = store.recentChats.find(c => c.chat_id !== activePinKey.value)
-    if (besideInTile.value) add('splitChat', 'Close side by side', 'This chat', closeBeside, 'splitChat')
-    else if (splitFits.value && next) add('splitChat', 'Open side by side', 'This chat', () => openBeside(next.chat_id), 'splitChat')
-    const models = panel.pickerModelSections?.filter(section => !section.disabled).flatMap(section =>
-      section.models.map(value => ({
-        id: 'model:' + section.key + ':' + value, label: section.modelLabels?.[value] ?? value,
-        group: section.label, run: () => panel.selectModel(value, section.key),
-      })))
-    if (!chat.archived && models?.length) more('modelPicker', 'Change model', 'This chat', { choices: models }, 'modelPicker')
-    if (!chat.archived && panel.permissionModes?.length) more('permission', 'Change permission mode', 'This chat', {
-      choices: panel.permissionModes.map(mode => ({
-        id: 'permission:' + mode, label: modeLabel(mode), group: t('Permission mode'),
-        run: () => panel.selectPermissionMode(mode),
-      })),
-    })
-    more('rename', 'Rename', 'This chat', { text: true, initial: chat.title, submit: value => panel.renameChat(value) })
-    const targets = chat.archived ? [] : chatActions.moveTargets(chat)
-    if (targets.length) more('move', 'Move to project', 'This chat', {
-      choices: targets.map(p => ({ id: 'move:' + p.project_id, label: p.name, group: t('Projects'),
-        run: () => chatActions.moveChat(chat.chat_id, p.project_id) })),
-    })
-    add('previousChat', 'Previous chat', 'This chat', () => panel.selectAdjacentChat(-1), 'previousChat')
-    add('nextChat', 'Next chat', 'This chat', () => panel.selectAdjacentChat(1), 'nextChat')
-    if (!chat.archived) add('archiveChat', 'Archive', 'This chat', () => panel.archiveActiveChat(), 'archiveChat')
-  }
-  const project = projectIdParam.value
-  if (project) {
-    add('newHere', 'New chat here', 'This project', () => chooseNewChat(store.activeWorkspace, project))
-    const current = store.workspaceProjects.find(p => p.project_id === project)
-    if (current && !current.is_auto) more('renameProject', 'Rename project', 'This project', {
-      text: true, initial: current.name, submit: name => store.updateProject(project, { name }),
-    })
-    if (projectViewRef.value?.canComplete) add('complete', 'Complete project', 'This project', () => projectViewRef.value?.doComplete())
-  }
-  add('newChat', 'New chat', 'Create', handleNewChatShortcut, 'newChat')
-  more('newProject', 'New project', 'Create', {
-    text: true, submit: async name => projectSidebarRef.value?.createNamedProject(name),
-  })
-  add('newAutomation', 'New automation', 'Create', async () => {
-    await router.push('/schedules')
-    if (viewMode.value === 'schedules') showNewSchedule.value = true
-  }, undefined, 'schedule')
-  add('toggleSidebar', 'Show or hide sidebar', 'View', () => { sidebarCollapsed.value = !sidebarCollapsed.value }, 'toggleSidebar')
-  add('fontIncrease', 'Increase font size', 'View', () => fontScale.adjust(FONT_SCALE_STEP), 'fontIncrease')
-  add('fontDecrease', 'Decrease font size', 'View', () => fontScale.adjust(-FONT_SCALE_STEP), 'fontDecrease')
-  // The sidebar's pages, in its order.
-  for (const [label, path] of Object.entries({ Home: '/', Automations: '/schedules', Memory: '/memory', Tasks: '/tasks', Artifacts: '/artifacts', Usage: '/stats', Settings: '/settings' })) {
-    add(path, label, 'Go to', () => router.push(path))
-  }
-  const workspaces = store.workspaceOptions.map(ws => ({
-    id: 'workspace:' + ws.name, label: ws.name, group: t('Workspaces'),
-    run: () => projectSidebarRef.value?.selectWorkspaceScope(ws.name),
-  }))
-  if (workspaces.length) more('switchWorkspace', 'Switch workspace', 'Go to', { choices: workspaces })
-  for (const p of store.workspaceProjects) {
-    rows.push({ id: 'project:' + p.project_id, label: p.name, group: t('Projects'), queryOnly: true,
-      run: () => projectSidebarRef.value?.openProject(p.project_id) })
-  }
-  rows.push(...workspaces.map(row => ({ ...row, queryOnly: true })))
-  if (signals.loadedWorkspace === store.activeWorkspace) {
-    for (const task of signals.tasks) {
-      rows.push({ id: 'task:' + task.id, label: task.title, group: t('Tasks'), queryOnly: true,
-        run: () => router.push({ name: 'task-detail', params: { taskId: task.id } }) })
-    }
-  }
-  for (const schedule of schedules.value) {
-    rows.push({ id: 'automation:' + schedule.schedule_id, label: scheduleTitle(schedule),
-      group: t('Automations'), queryOnly: true, run: () => router.push('/schedules/' + encodeURIComponent(schedule.schedule_id)) })
-  }
-  return rows
+  return projectSidebarRef.value?.quickActions?.buildQuickActions({
+    store, signals, chatActions, schedules, keyboard, shortcutProfile, fontScale, router,
+    quickStep, actionChat, actionPanel, terminalOpen, activePinKey, besideInTile, splitFits,
+    closeBeside, openBeside, projectIdParam, projectViewRef, projectSidebarRef,
+    chooseNewChat, handleNewChatShortcut, viewMode, showNewSchedule, sidebarCollapsed,
+  }) ?? []
 })
 
 async function runCommand(id: string) {
