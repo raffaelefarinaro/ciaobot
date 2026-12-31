@@ -100,13 +100,15 @@ flowchart LR
   Stop, a newer send or a change of session or workspace.
 - Operation telemetry is appended to `.runtime/mcp_tool_calls.jsonl` with
   `surface: "mcp"`; provider tool selection is appended to
-  `.runtime/agent_tool_calls.jsonl`. Neither file records arguments. A provider
+  `.runtime/agent_tool_calls.jsonl`, one row per tool call. Neither file records
+  arguments. A provider
   row carries `control_surface: "mcp"` for `mcp__ciaobot__*`, and `"cli"` when a
   shell call's command starts with `ciao ` (after whitespace, `cd <dir> &&` hops
   or `NAME=value` assignments); other rows omit the key. The archive's per-turn
   `### Tools` section lists each call's input size and error flag, not its input.
 - `mcp_tool_calls.jsonl` is size-capped like the job-run log: past ~2 MB it is
-  trimmed to the newest 2000 records. Telemetry is best-effort: a failed write
+  trimmed to the newest 2000 records. `agent_tool_calls.jsonl` is trimmed to the
+  newest 20,000 past 8 MB. Telemetry is best-effort: a failed write
   never fails the tool call.
 
 ## Permission model

@@ -8,7 +8,7 @@ from contextlib import suppress
 from collections.abc import AsyncGenerator, Coroutine
 from pathlib import Path
 from types import SimpleNamespace
-from typing import cast
+from typing import Any, cast
 
 import pytest
 
@@ -1108,6 +1108,63 @@ async def test_a_call_streamed_twice_and_its_result_are_one_tool_row() -> None:
             "error": True,
         }
     ]
+    # Telemetry too: one named row, from the event whose input names the surface.
+    assert [(e.tool_name, e.input_chars) for e in host.tool_events] == [("Bash", 30)]
+
+
+@pytest.mark.asyncio
+async def test_telemetry_names_a_call_that_settles_without_input_and_skips_nameless_ones() -> None:
+    host = _PassHost(
+        _Provider(
+            [
+                ToolUseEvent(type="tool_use", tool_name="Read", tool_use_id="t1"),
+                ToolUseEvent(type="tool_result", tool_use_id="t1"),
+                ToolUseEvent(type="tool_result", tool_use_id="t1"),
+                ToolUseEvent(type="tool_result", tool_use_id="orphan"),
+                ResultEvent(type="result", result="done", session_id="s1", effective_model="sonnet", is_error=False),
+            ]
+        )
+    )
+    streaming = ChatStreaming(cast(ChatStreamingHost, host))
+    request = AgentRequest(prompt="hello", model="opus", mode="auto")
+    _ = [
+        event
+        async for event in streaming.drive_stream(chat_id="chat-1", request=request, outcome=StreamOutcome())
+    ]
+    assert [(e.tool_name, e.tool_use_id) for e in host.tool_events] == [("Read", "t1")]
+
+
+@pytest.mark.asyncio
+async def test_telemetry_keeps_the_surface_and_name_a_call_was_seen_with() -> None:
+    def use(call: str, name: str, **facts: Any) -> ToolUseEvent:
+        return ToolUseEvent(type="tool_use", tool_name=name, tool_use_id=call, **facts)
+
+    host = _PassHost(
+        _Provider(
+            [
+                use("late", "mcp__ciaobot__artifact", control_surface="mcp"),
+                ToolUseEvent(type="tool_result", tool_use_id="late"),
+                use("renamed", "Tool"),
+                use("renamed", "mcp__ciaobot__task", telemetry_name="mcp__ciaobot__task",
+                    control_surface="mcp", input_chars=9),
+                use("shell", "cat private.txt", telemetry_name="Bash"),
+                use("shell", "cat private.txt", telemetry_name="Bash", input_chars=9),
+                use("cut", "Read"),
+                ResultEvent(type="result", result="done", session_id="s1", effective_model="sonnet", is_error=False),
+            ]
+        )
+    )
+    streaming = ChatStreaming(cast(ChatStreamingHost, host))
+    request = AgentRequest(prompt="hello", model="opus", mode="auto")
+    outcome = StreamOutcome()
+    _ = [event async for event in streaming.drive_stream(chat_id="chat-1", request=request, outcome=outcome)]
+    rows = [(e.tool_name, e.control_surface) for e in host.tool_events]
+    assert rows == [("mcp__ciaobot__artifact", "mcp"), ("mcp__ciaobot__task", "mcp"), ("Bash", "")]
+
+    # A call cut off before its input or result is written once, when the pass ends.
+    for _pass in range(2):
+        streaming.flush_tool_calls(cast(Any, None), request, outcome)
+    assert [e.tool_name for e in host.tool_events][3:] == ["Read"]
 
 
 class _RefreshHost(_DriveHost):

@@ -537,6 +537,8 @@ async def test_plane_usage_stats_is_scoped_to_the_callers_workspace(tmp_path: Pa
     home = await plane.usage_stats(_principal("home", home_chat.chat_id, home_project.project_id), range_days=7)
     assert work["ok"] is True and work["data"]["totals"]["messages_sent"] == 1
     assert home["ok"] is True and home["data"]["totals"]["messages_sent"] == 0
+    # An agent gets the days it asked for, not the heatmap's year.
+    assert [day["count"] for day in work["data"]["daily_messages"]] == [0] * 6 + [1]
     with pytest.raises(ControlPlaneError):
         await plane.usage_stats(_principal("work", work_chat.chat_id, work_project.project_id), range_days=14)
 

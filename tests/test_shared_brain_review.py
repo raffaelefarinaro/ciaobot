@@ -342,14 +342,6 @@ def test_nested_continuation_respects_entry_limit_across_restarts(registered_bra
     assert seen == expected
 
 
-def test_redacted_context_omits_sensitive_lines_and_keeps_plain_text():
-    assert review.review_context(
-        "Clarify the rollout date; now.\napi_key: sk-live-abcdef0123456789"
-    ) == "Clarify the rollout date, now. Sensitive detail omitted."
-    with pytest.raises(ValueError, match="plain text"):
-        review.review_context("fake\u202e direction")
-
-
 def test_valid_remount_invalidates_old_descriptor_revision_and_resumes(registered_brains):
     roots, openers, runtime = registered_brains
     for number in range(5):

@@ -12,7 +12,6 @@ from pydantic import StrictBool, StrictInt
 import contextlib
 import functools
 import inspect
-import json
 import logging
 import secrets
 import threading
@@ -37,6 +36,7 @@ from ciao.control_plane import (
     MAX_CREATES_PER_RUN,
     MAX_TURN_STARTS_PER_RUN,
 )
+from ciao.jsonio import append_capped_jsonl
 from ciao.memory_queue_question import QuestionChoice, QuestionId, QuestionSource
 from ciao.models import ManagedMcpAttachment
 from ciao.schedules import DEFAULT_TIMEZONE
@@ -108,6 +108,8 @@ def safe_mcp_error(code: str, retryable: bool = False) -> dict[str, Any]:
         "brain_git_conflict": "Overlapping edits need human review. Preserve both versions and discuss the conflict.",
         "brain_local_commits": "This checkout has commits that are not on the remote. Ask the person to push or reconcile them, then retry.",
         "brain_push_unconfirmed": "Push not confirmed. Check upstream before retrying; the note may already be there.",
+        "path_forbidden": "That path is outside this workspace. Use a file inside the workspace folder.",
+        "archive_suggestion_unavailable": "This chat can never receive an archive suggestion. Do not retry.",
         "managed_write_forbidden": "Use the Ciaobot app for this action; managed MCP cannot perform it.",
         "task_delete_requires_user": "Deletion requires a direct request naming one exact title, task ID or internal task link. Omit permanent for review.",
         "task_title_not_unique": "Cannot verify one exact task title. Ask the user to identify the task by its internal link.",
@@ -2206,23 +2208,6 @@ class CiaoMcpService:
             self.mcp_url, principal.token_id, token, self.registry, workspace_lifetime=lifetime,
         )
 
-    def _trim_telemetry_if_large(self) -> None:
-        """Drop the oldest records once the log passes the size cap."""
-        try:
-            if self._telemetry_path.stat().st_size < TELEMETRY_MAX_BYTES:
-                return
-        except OSError:
-            return
-        try:
-            with self._telemetry_path.open("r", encoding="utf-8", errors="replace") as handle:
-                lines = handle.readlines()
-            if len(lines) <= TELEMETRY_KEEP_LINES:
-                return
-            kept = lines[-TELEMETRY_KEEP_LINES:]
-            self._telemetry_path.write_text("".join(kept), encoding="utf-8", newline="")
-        except OSError:
-            logger.debug("Failed to trim the MCP telemetry log", exc_info=True)
-
     def _principal(self) -> AgentPrincipal:
         access = get_access_token()
         if access is None or not isinstance(access.claims, dict):
@@ -2499,9 +2484,8 @@ class CiaoMcpService:
         # runtime directory, or a value that will not serialise must not
         # turn a successful tool call into a failed one.
         try:
-            self._telemetry_path.parent.mkdir(parents=True, exist_ok=True)
-            self._trim_telemetry_if_large()
-            with self._telemetry_path.open("a", encoding="utf-8", newline="") as handle:
-                handle.write(json.dumps(record, sort_keys=True) + "\n")
+            append_capped_jsonl(
+                self._telemetry_path, record, max_bytes=TELEMETRY_MAX_BYTES, keep_lines=TELEMETRY_KEEP_LINES,
+            )
         except (OSError, TypeError, ValueError):
             logger.debug("Failed to record MCP tool telemetry", exc_info=True)

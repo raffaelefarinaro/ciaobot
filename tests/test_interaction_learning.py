@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from ciao.interaction_learning import (
-    MAX_EVENTS, WINDOW, annotate, interaction_digest, intent, recommend, record, replay, semantic_label, stage,
+    MAX_EVENTS, WINDOW, annotate, generic_label, interaction_digest, intent, recommend, record, replay, semantic_label, stage,
 )
 
 
@@ -227,3 +227,14 @@ def test_replay_uses_only_earlier_distinct_chats_and_counts_counterexamples():
     assert stats["predictions"] == 7
     assert stats["correct"] == 6
     assert stats["baseline_correct"] < stats["correct"]
+
+
+@pytest.mark.parametrize(("label", "kept"), [
+    ("reconcile-invoices", "reconcile-invoices"),
+    ("fix-mobile-sidebar-layout", "fix-mobile"),
+    ("email-alice-smith", ""), ("private-address", ""), ("raw text", ""), ("", ""), (None, ""),
+    ("draft-email-alice-smith", "draft-email"),
+    ("review-" * 30, ""),
+])
+def test_labels_are_reduced_to_generic_words(label, kept):
+    assert generic_label(label) == kept

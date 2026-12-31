@@ -24,7 +24,7 @@ def _entry(*, archive: str = "auto") -> ScheduleEntry:
     )
 
 
-def test_auto_policy_archives_when_classifier_says_no_user_needed() -> None:
+def test_auto_policy_is_the_default() -> None:
     outcome = ScheduleRunOutcome(completed=True, is_error=False)
     assert _should_auto_archive_schedule_run(_entry(), outcome, needs_user=False) is True
 
@@ -134,19 +134,6 @@ def test_failed_run_is_not_clean_so_error_log_survives() -> None:
     assert _schedule_run_clean(ScheduleRunOutcome(completed=True, retry_pending=True)) is False
     assert _schedule_run_clean(ScheduleRunOutcome(completed=True, question_requested=True)) is False
     assert _schedule_run_clean(ScheduleRunOutcome(completed=False)) is False
-
-
-# ── Interim subagent text (the 2026-08-30 daily-log failure) ─────────────
-
-
-def test_interim_subagent_text_detected() -> None:
-    """A run that ended on "Waiting on X" never synthesized its agents."""
-    f = ProjectChatManager._is_interim_subagent_text
-    assert f("Waiting on the Drive subagent, the last one.") is True
-    assert f("Phase A complete (all empty). Waiting on the Drive, Tasks, "
-             "and chat-transcript subagents.") is True
-    assert f("Nothing to do — all background agents still running.") is False
-    assert f("") is False
 
 
 def _job_rows(tmp_path: Path) -> list[dict]:

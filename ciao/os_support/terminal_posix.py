@@ -58,8 +58,6 @@ from pathlib import Path
 from typing import Any
 
 from ciao.os_support.processes import ProcessTree, isolated_probe_flags
-from ciao.os_support.terminal_child import CLAIM_FAILED as HELPER_CLAIM_FAILED
-from ciao.os_support.terminal_child import EXEC_FAILED as HELPER_EXEC_FAILED
 
 MIN_COLS, MAX_COLS = 20, 500
 MIN_ROWS, MAX_ROWS = 5, 200

@@ -65,7 +65,6 @@ export const EXTENSION_SECTIONS = [
   { id: 'commands', get label() { return t('Commands') } },
   { id: 'mcp', get label() { return t('MCP servers') } },
 ] as const
-export type ExtensionSectionId = typeof EXTENSION_SECTIONS[number]['id']
 
 // Settings scrolling and in-app Markdown navigation share these destinations.
 export const TAB_ANCHORS: Record<string, string[]> = {

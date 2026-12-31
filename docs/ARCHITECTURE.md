@@ -565,7 +565,9 @@ holds `.runtime/server.lock` for the engine process lifetime, so a normal
 server and `ciao dev` cannot run against the same registry concurrently.
 Project/chat writes use a short-lived registry lock, merge field-level local
 deltas onto the latest revision, and append mutation IDs to
-`.runtime/web_projects.audit.jsonl`. A chat's pinned file (`pinned_file_path`,
+`.runtime/web_projects.audit.jsonl`. Past 8 MB that log keeps its newest 5,000
+lines and folds the older ones into a single `audit_compacted` line with each
+record's last status, which is all orphan recovery reads. A chat's pinned file (`pinned_file_path`,
 `dismissed_pin_paths`, `pin_revision`) lives in that same registry rather than in
 browser storage, so a pin survives a browser change of device and an engine
 restart, and there is one writer instead of per-tab copies (#1118). A path is an
@@ -659,7 +661,11 @@ selection checks and any permission requirements still apply.
 interactive execution. Only its successful, unchanged completion records the
 activity timestamp on the chat. Chats with pinned files and Unsure discussions
 can receive this explicit offer but stay out of age-based review, including
-when an active Unsure finding has been unpinned.
+when an active Unsure finding has been unpinned. A chat that can never qualify
+(`archive_offer_ruled_out`: helpers, chats started by automation or another
+agent, chats with images and similar) gets no suggestion reminder in its prompt, and the call is
+refused with `archive_suggestion_unavailable`. Loop, background and agent turns
+later in a person's chat do not exclude it once a person sends the latest turn.
 The next send clears that marker and carries
 the previous offer on the stream so `chat {action:'dismiss_archive_suggestion'}`
 can record a direct refusal. An explicit “never ask again” uses `permanent:true`

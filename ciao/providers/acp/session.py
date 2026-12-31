@@ -338,6 +338,8 @@ class AcpSession:
         self._last_update_at = 0.0
         self._open_calls: set[str] = set()
         self._replaying = False
+        # Kept only to rebuild a missing journal: a long session replays hundreds of MB.
+        self._keep_replay = True
         self._replay: list[dict[str, Any]] = []
         self._text = TurnText()
         self._late_text = TurnText()
@@ -408,6 +410,7 @@ class AcpSession:
             session_meta=meta,
             managed=managed_mcp is not None,
         )
+        session._keep_replay = resume is None or not journal_file(journal_dir, spec.id, resume).exists()
         # The client forwards updates here while load replays, before ``open`` returns.
         # Cleared on every exit: after open, routing belongs to the provider's client slot,
         # and a closed session must never keep receiving updates through this fallback.
@@ -435,9 +438,8 @@ class AcpSession:
         session.config_options = options
         session._seed_values()
         path = journal_file(journal_dir, spec.id, session_id)
-        existed = path.exists()
         session._journal = SessionJournal(path)
-        if replay and not existed:
+        if replay:
             session._rebuild(replay)
         return session, replaced
 
@@ -562,7 +564,8 @@ class AcpSession:
         if isinstance(session_id, str) and self.session_id and session_id != self.session_id:
             if self._replaying and self.spec.subagent_sessions:
                 # A load replays child sessions too; ``_rebuild`` keeps those this root announced.
-                self._replay.append(dict(update))
+                if self._keep_replay:
+                    self._replay.append(dict(update))
                 return
             # A subagents-RFD child session reports its own work.
             if self._normalizer.owns_child_session(session_id) and not self._replaying and not (
@@ -576,7 +579,8 @@ class AcpSession:
                 )
             return
         if self._replaying:
-            self._replay.append(dict(update))
+            if self._keep_replay:
+                self._replay.append(dict(update))
             return
         if self._background_stopped and not self._in_setup_rpc:
             return
@@ -701,7 +705,7 @@ class AcpSession:
         if not isinstance(payload, Mapping):
             return
         if self._replaying:
-            if method == SUBAGENT_SESSION_UPDATE:
+            if method == SUBAGENT_SESSION_UPDATE and self._keep_replay:
                 self._replay.append(dict(payload))  # the replayed children's announcements and ends
             return
         # The child tracker owns this fence: a cancelled child can report

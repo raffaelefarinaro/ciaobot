@@ -791,23 +791,6 @@ class ReviewRotation:
             self._save(state, validate_sources)
 
 
-def review_context(text: str) -> str:
-    """Keep useful plain-language details without adding queue fields or known secrets."""
-    if len(text) > MAX_REVIEW_BYTES:
-        raise ValueError("Review context is too large.")
-    if any(_unsafe_text_char(c) and c not in "\t\r\n" for c in text):
-        raise ValueError("Review context must be plain text.")
-    if len(text.encode("utf-8")) > MAX_REVIEW_BYTES:
-        raise ValueError("Review context is too large.")
-    lines = text.splitlines()
-    safe = [line for line in lines if redact_text(line) == line]
-    clean = " ".join(" ".join(safe).split()).translate(str.maketrans(";[]", ",()"))
-    hidden = " Sensitive detail omitted." if len(safe) < len(lines) else ""
-    if not clean or len(clean) + len(hidden) > MAX_REVIEW_CHARS or redact_text(clean) != clean:
-        raise ValueError(f"Use 1–{MAX_REVIEW_CHARS} characters of shareable review context.")
-    return clean + hidden
-
-
 def rotation_key(workspace: str, link: SharedBrainLink) -> str:
     scope = (workspace, link.name, link.lifetime_id, link.kind, link.identity, link.path)
     # Preserve existing receipts for links with no topic rules. A narrower

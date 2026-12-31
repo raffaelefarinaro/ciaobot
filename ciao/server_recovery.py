@@ -56,7 +56,7 @@ import struct
 import tarfile
 import tempfile
 import zlib
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
@@ -266,10 +266,6 @@ def _slug(text: str, *, fallback: str) -> str:
 
 def _safe_display_path(path: Path | str) -> str:
     return "".join(ch if ch >= " " and ch != "\x7f" else "?" for ch in str(path))
-
-
-def _shell_quote(value: str) -> str:
-    return "'" + value.replace("'", "'\"'\"'") + "'"
 
 
 def _open_path_nofollow(path: Path, *, flags: int) -> int:

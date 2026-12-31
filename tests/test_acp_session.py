@@ -1462,6 +1462,32 @@ async def test_load_replay_rebuilds_missing_journal_but_not_live_queue(tmp_path:
         assert all(getattr(event, "text", None) != "from-before-the-switch" for event in events)
 
 
+@pytest.mark.asyncio
+async def test_a_load_replay_is_not_kept_when_the_journal_already_exists(tmp_path: Path) -> None:
+    """A long session replays hundreds of MB; only a missing journal needs any of it."""
+    path = journal_path(tmp_path / "runtime", "fake", "old-session")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('{"type":"user","text":"typed earlier"}\n', encoding="utf-8")
+    before = path.read_text(encoding="utf-8")
+    kept: list[int] = []
+    original = AcpSession._try_load
+
+    async def spy(self: AcpSession, *args: Any) -> Any:
+        response, replay = await original(self, *args)
+        kept.append(len(replay))
+        return response, replay
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(AcpSession, "_try_load", spy)
+        async with _started(
+            tmp_path, resume="old-session", initialize={"loadSession": True},
+            load_replay=[_text("replayed")] * 5,
+        ) as harness:
+            assert harness.session.session_id == "old-session"
+    assert kept == [0]
+    assert path.read_text(encoding="utf-8") == before
+
+
 def _user_chunk(text: str, message_id: str | None = None, **extra: Any) -> dict[str, Any]:
     update: dict[str, Any] = {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": text}}
     if message_id is not None:

@@ -523,10 +523,8 @@ def normalize_file_touch_paths(
 
         if item.get("action") == "surfaced" and base is not None:
             # Match CiaoControlPlane._safe_relative: file_surface accepts only
-            # existing files whose requested path is relative to, and resolves
-            # inside, the active workspace.
-            if raw_path.is_absolute():
-                continue
+            # existing files whose path, relative or absolute, resolves inside
+            # the active workspace.
             try:
                 if not resolved.is_relative_to(base) or not resolved.is_file():
                     continue

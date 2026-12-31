@@ -408,6 +408,12 @@ def test_scaffold_does_not_unlink_replacement_at_staging_name(
     assert (staging / replacement_name).read_text(encoding="utf-8") == "sync-owned"
 
 
+def test_scaffold_leaves_no_staging_file_behind(tmp_path: Path) -> None:
+    pcm = _make_manager(tmp_path)
+    pcm.create_project("Q4 Launch", WS, scaffold=True)
+    assert list((tmp_path / ".runtime").glob(".ciao-write-*")) == []
+
+
 def test_scaffold_publishes_open_file_when_stage_is_swapped_at_syscall(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

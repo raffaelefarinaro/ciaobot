@@ -20,7 +20,7 @@ from tests.session import signed_in
 
 def _skill_edits(vault: Path) -> dict:
     """The bounded scanner over open skill-edit proposals only."""
-    return sp._read_proposals(vault, (sp.SKILL_EDIT,))
+    return sp._read_proposals(vault, ("skill-edit",))
 
 def proposal(
     *,

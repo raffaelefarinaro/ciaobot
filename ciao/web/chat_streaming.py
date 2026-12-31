@@ -439,6 +439,10 @@ class StreamOutcome:
     quota: dict[str, str] = field(default_factory=dict)
     cost_usd: float = 0.0
     tool_events: list[dict[str, Any]] = field(default_factory=list)
+    # Tool-use ids that already have their telemetry row, and the calls still
+    # waiting for the event that carries their input or result.
+    recorded_calls: set[str] = field(default_factory=set)
+    unrecorded_calls: dict[str, ToolUseEvent] = field(default_factory=dict)
 
 
 # How long a background Stop waits for the idle drain to unwind before its
@@ -1538,12 +1542,9 @@ class ChatStreaming:
                         sent_at_iso2 = chat_meta2.record_send_time(
                             turn_index2, unattended=turn_unattended, origin=turn_origin
                         )
-                        if turn_origin:
-                            chat_meta2.user_turn_origin[str(turn_index2)] = turn_origin
-                        if turn_unattended:
-                            chat_meta2.user_turn_unattended[str(turn_index2)] = True
-                        if turn_hops:
-                            chat_meta2.user_turn_hops[str(turn_index2)] = turn_hops
+                        chat_meta2.record_turn_source(
+                            turn_index2, unattended=turn_unattended, origin=turn_origin, hops=turn_hops,
+                        )
                         stream.stage_run_budget(
                             chat_meta2.turn_reference(turn_index2), origin=turn_origin,
                             hops=turn_hops, unattended=turn_unattended,
@@ -2064,7 +2065,7 @@ class ChatStreaming:
                     if event.type == "tool_result":
                         entry["error"] = bool(event.is_error)
                     outcome.tool_events.append(entry)
-                self._host._record_agent_tool_use(chat, request, event)
+                self._record_tool_call(chat, request, outcome, event)
             outcome.events.append(event)
             # Session bookkeeping is aggregated before delivery too, so the
             # consumer that inspects the outcome on the terminal event sees the
@@ -2164,6 +2165,45 @@ class ChatStreaming:
                 if changed:
                     self._host._save()
             yield event
+
+    def _record_tool_call(
+        self, chat: ChatInfo, request: AgentRequest, outcome: StreamOutcome, event: ToolUseEvent,
+    ) -> None:
+        """Write one telemetry row per call, however many events describe it.
+
+        The row waits for the event that carries the input, which classifies the
+        control surface, or for the result. ``flush_tool_calls`` writes the rest.
+        """
+        call_id = event.tool_use_id or ""
+        if call_id in outcome.recorded_calls:
+            return
+        earlier = outcome.unrecorded_calls.get(call_id)
+        # The shown name can be an ACP title, which may quote a command or a path.
+        if event.telemetry_name:
+            event = replace(event, tool_name=event.telemetry_name)
+        if earlier is not None:
+            event = replace(
+                event,
+                tool_name=event.telemetry_name or earlier.tool_name,
+                control_surface=event.control_surface or earlier.control_surface,
+                parent_tool_use_id=event.parent_tool_use_id or earlier.parent_tool_use_id,
+            )
+        if not event.tool_name:
+            return
+        if call_id and not event.input_chars and event.type != "tool_result":
+            outcome.unrecorded_calls[call_id] = event
+            return
+        if call_id:
+            outcome.recorded_calls.add(call_id)
+            outcome.unrecorded_calls.pop(call_id, None)
+        self._host._record_agent_tool_use(chat, request, event)
+
+    def flush_tool_calls(self, chat: ChatInfo, request: AgentRequest, outcome: StreamOutcome) -> None:
+        """Record the calls a finished or interrupted pass left without input or result."""
+        while outcome.unrecorded_calls:
+            call_id, event = outcome.unrecorded_calls.popitem()
+            outcome.recorded_calls.add(call_id)
+            self._host._record_agent_tool_use(chat, request, event)
 
     def record_stopped_turn(
         self,
@@ -2652,6 +2692,7 @@ class ChatStreaming:
             journal.mark_committed()
         finally:
             journal.finish()
+            self.flush_tool_calls(chat, request, outcome)
 
         if cost_usd > 0:
             self._host._state.add_cost(cost_usd)

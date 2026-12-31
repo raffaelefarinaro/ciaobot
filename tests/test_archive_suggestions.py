@@ -14,6 +14,7 @@ from ciao.models import AgentRequest, ChatContext
 from ciao.schedules import ScheduleStore
 from ciao.task_board import TaskBoardStore
 from ciao.web import chat_service, routes_api
+from ciao.web.chat_broker import ChatStream
 from tests.test_chat_teardown_refusal import _chat, _make_manager
 
 
@@ -257,3 +258,55 @@ async def test_archive_confirmation_rechecks_after_render(tmp_path, monkeypatch,
         assert status == 409 and not chat.archived and pcm._transcripts.has_current(ctx, chat.provider)
         assert not any(e[2] in {"accepted", "manual", "age_review"} for e in chat.interactions.get("events", []))
         postprocess.assert_not_awaited()
+
+
+@pytest.mark.parametrize(("key", "value"), [
+    ("user_turn_origin", {"0": "loop"}), ("user_turn_unattended", {"0": True}), ("user_turn_hops", {"0": 1}),
+    ("user_turn_images", {"0": ["a.png"]}), ("schedule_id", "automation"),
+])
+async def test_a_chat_that_can_never_be_offered_is_told_so_once(tmp_path, key, value):
+    """The reminder asked for a call the engine then refused, on every later turn."""
+    pcm, chat = _ready(tmp_path)
+    stream = ChatStream(prompt_text="Next")
+    pcm._broker.register(chat.chat_id, stream)
+    assert "Before replying: if the user" in pcm._build_prompt_prefix(chat)
+    setattr(chat, key, value)
+    prefix = pcm._build_prompt_prefix(chat)
+    assert "Before replying: if the user" not in prefix
+    assert "Archive suggestions are unavailable in this chat" in prefix
+    assert not pcm.archive_candidate(chat, during_turn=True)
+
+
+@pytest.mark.parametrize(("key", "value"), [
+    ("user_turn_origin", "loop"), ("user_turn_origin", "background_run"),
+    ("user_turn_unattended", True), ("user_turn_hops", 1),
+])
+async def test_an_automated_turn_blocks_offers_only_until_a_person_writes_again(tmp_path, key, value):
+    pcm, chat = _ready(tmp_path)
+    chat.user_turn_count = 2
+    getattr(chat, key)["1"] = value
+    assert not pcm.archive_candidate(chat) and not pcm.archive_candidate(chat, during_turn=True)
+    assert not (await _call(pcm, chat))[1]["archive_eligible"]
+
+    chat.user_turn_count = 3
+    assert pcm.archive_candidate(chat, during_turn=True)
+    assert (await _call(pcm, chat))[1]["archive_eligible"]
+    stream = ChatStream(prompt_text="Next")
+    pcm._broker.register(chat.chat_id, stream)
+    assert "Before replying: if the user" in pcm._build_prompt_prefix(chat)
+
+    # Work still running keeps blocking, whoever wrote last.
+    pcm._providers[chat.chat_id] = SimpleNamespace(running_agents=1, running_shells=0)
+    assert not pcm.archive_candidate(chat, during_turn=True)
+
+
+async def test_a_new_turn_drops_the_sender_markers_a_reset_left_behind(tmp_path):
+    pcm, chat = _ready(tmp_path)
+    for index in (0, 1):
+        chat.record_turn_source(index, unattended=True, origin="loop", hops=2)
+    pcm.new_session(chat.chat_id)
+    for index in (0, 1):
+        chat.record_turn_source(index, unattended=False, origin="", hops=0)
+        chat.user_turn_count = index + 1
+        chat.last_activity_at = "2020-01-01T00:00:00Z"
+        assert pcm.archive_candidate(chat, during_turn=True)

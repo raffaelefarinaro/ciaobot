@@ -145,7 +145,7 @@ def _recovery_manager(tmp_path: Path, provider: str, *, audit: str, blob: bool):
         all_current_transcripts=lambda: [("chat-orphan", provider, transcript)]
     )
     manager._chats = {}
-    manager._audited_chat_status = lambda chat_id: audit
+    manager._audited_chat_statuses = lambda: {"chat-orphan": audit}
     manager._extract_context_target = lambda text: ("work", "")
     manager._resolve_project_reference = lambda workspace, ref: "project-1"
     manager._claude_session_exists = lambda session_id, agent_root=None: blob
