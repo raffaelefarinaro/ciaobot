@@ -2,21 +2,23 @@
   <section class="home-today" aria-labelledby="home-today-title">
     <div class="home-today-head">
       <h3 id="home-today-title" class="rail-title">{{ t('Today') }}</h3>
-      <router-link to="/stats" class="home-today-link">{{ t('Usage') }}</router-link>
+      <router-link to="/stats?range=today" class="home-today-link">{{ t('Usage') }}</router-link>
     </div>
     <span v-if="loading" class="sr-only" role="status">{{ t('Loading usage') }}</span>
     <dl class="rail-kvs home-today-list">
       <div v-for="row in rows" :key="row.key" class="rail-kv">
         <dt>{{ t(row.label) }}</dt>
         <dd>
-          <span v-if="row.avg !== null" class="home-today-avg">{{ t('avg') }} {{ formatAverage(row.avg) }}</span>
+          <template v-if="row.average">
+            <span class="sr-only">{{ row.average }}</span>
+            <span class="home-today-avg" aria-hidden="true" :title="row.average">{{ t('avg') }} {{ row.compactAvg }}</span>
+          </template>
           <AppIcon v-if="row.direction" name="arrow" :size="15" class="comparison" :class="row.direction" />
           <span v-if="loading" class="sk-line home-today-count" aria-hidden="true"></span>
-          <strong v-else>{{ formatCount(row.value) }}</strong>
+          <strong v-else :title="row.exact">{{ row.compact }}</strong>
         </dd>
       </div>
     </dl>
-    <p v-if="rows.some(row => row.avg !== null)" class="average-period">{{ t('Averages over the last 30 days.') }}</p>
   </section>
 </template>
 
@@ -24,7 +26,7 @@
 import { t } from '@/i18n'
 import AppIcon from './AppIcon.vue'
 import { computed, watch } from 'vue'
-import { formatAverage, formatCount } from '../lib/usageToday'
+import { averageLabel, formatCompact, formatCount } from '../lib/usageToday'
 import { useHomeTodayStatsStore } from '../stores/homeTodayStats'
 import { useProjectStore } from '../stores/projects'
 
@@ -51,25 +53,31 @@ const ROWS = [
   ['messages_sent', 'Messages sent'],
   ['chats_archived', 'Chats archived'],
   ['projects_worked_on', 'Projects worked on'],
-  ['tasks_completed', 'Tasks completed'],
+  ['tokens', 'Tokens used'],
 ] as const
 
 const rows = computed(() => {
-  const t = entry.value?.today
+  const today = entry.value?.today
   return ROWS.map(([key, label]) => {
-    const value = t?.[key] ?? null
-    const avg = t?.[`avg_${key}_30d`] ?? null
+    const value = today?.[key] ?? null
+    const avg = today?.[`avg_${key}_30d`] ?? null
+    const compact = formatCompact(value)
+    const compactAvg = formatCompact(avg)
     // Compare at display precision so identical numbers never show a rise or fall.
     const direction = value === null || avg === null ? null
-      : formatCount(value) === formatAverage(avg) ? 'level'
+      : compact === compactAvg ? 'level'
       : value > avg ? 'above' : 'below'
-    return { key, label, value, avg, direction }
+    return {
+      key, label, compact, compactAvg, direction,
+      exact: value === null ? undefined : formatCount(value),
+      average: avg === null ? null : averageLabel(avg),
+    }
   })
 })
 </script>
 
 <style scoped>
-.home-today { margin-top: var(--space-5); }
+.home-today { padding-top: var(--space-2); }
 .home-today-head {
   display: flex;
   align-items: center;
@@ -84,6 +92,7 @@ const rows = computed(() => {
   min-width: var(--touch);
   min-height: var(--touch);
   color: var(--fg2);
+  font-size: var(--text-base);
   font-weight: 500;
   text-decoration: underline;
   text-underline-offset: 3px;
@@ -91,32 +100,32 @@ const rows = computed(() => {
 .home-today-link:hover { color: var(--accent); }
 .home-today-list {
   margin: 0;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto auto;
-  column-gap: var(--space-1);
 }
-.home-today-list .rail-kv,
+.home-today-list .rail-kv {
+  display: grid;
+  /* A long token average must not squeeze every other label. */
+  grid-template-columns: minmax(0, 1fr) auto 15px minmax(2.9em, auto);
+  column-gap: 1px;
+  padding-block: var(--space-2);
+}
+.home-today-list .rail-kv:last-child { border-bottom: 0; }
+.home-today-list dt { font-size: var(--text-sm); letter-spacing: -.02em; font-weight: 400; overflow-wrap: anywhere; }
 .home-today-list dd {
   display: grid;
   grid-template-columns: subgrid;
-  grid-column: 1 / -1;
   align-items: center;
-  column-gap: inherit;
-}
-.home-today-list dt { font-weight: 400; overflow-wrap: anywhere; }
-.home-today-list dd {
   grid-column: 2 / -1;
   justify-items: end;
   font-variant-numeric: tabular-nums;
   margin: 0;
 }
-.home-today-list strong, .home-today-count { grid-column: 3; }
+.home-today-list strong, .home-today-count { grid-column: 3; min-width: 34px; font-size: var(--text-base); }
 .home-today-count { width: 3ch; }
 .above { transform: rotate(-45deg); }
 .below { transform: rotate(45deg); }
-.average-period { margin: var(--space-2) 0 0; }
-.home-today-avg, .average-period {
+.home-today-avg {
   color: var(--fg2);
   font-size: var(--text-xs);
+  overflow-wrap: anywhere;
 }
 </style>

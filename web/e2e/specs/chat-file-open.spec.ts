@@ -320,7 +320,10 @@ test('Home loads chat and file code only when the user needs it', async ({ page 
   // Node 24.22.1 measured 323,299 on e5f40b848 and 323,793 combined (+494).
   // #4295: the shared drag timeout and late-release protection bring Home
   // to 323,982 compressed bytes on Node 22. Allow 200 bytes for this change.
-  checkBundleBudget('Home', compressedHomeBytes, 317_794)
+  // Node 22.23.4: 324,121 on 49cb67b8d, 324,693 with compact pins,
+  // Today tokens and the visible Home health check. The reading and its
+  // formatters load only on an alert. Add just the measured 572 bytes.
+  checkBundleBudget('Home', compressedHomeBytes, 318_366)
   await page.screenshot({ path: testInfo.outputPath('home.png'), fullPage: true })
 
   await page.getByRole('button', { name: /^Notifications,/ }).first().click()

@@ -5,6 +5,48 @@ import { boot, horizontalOverflow, isolate, TOUCH_FLOOR } from '../support/app'
 // both the service worker and page routes intercept this fixture's requests.
 test.use({ serviceWorkers: 'block' })
 
+test('pin titles stay fixed while actions appear and server warnings survive collapse', async ({ page }, info) => {
+  await isolate(page, `home-health-${info.workerIndex}`)
+  await page.setViewportSize({ width: 1440, height: 960 })
+  await page.route('**/api/server/health', route => route.fulfill({ json: {
+    platform: 'macos', alerts: ['cpu_high'], cpu_percent: 96, memory: null, disk: null,
+    version: 'test', uptime_seconds: 600, checks: [], events: [],
+  } }))
+  await page.route('**/api/artifacts?workspace=alpha', route => route.fulfill({ json: {
+    artifacts: ['Ciaobot', 'SquadraSmart', 'Upwordo'].map((name, i) => ({
+      id: `weekly-${i}`, title: `${name} · Weekly analytics`, saved: true, updated_at: '2026-12-28T15:11:00Z',
+    })),
+  } }))
+  await boot(page, '/', '.home-pins .dots')
+  const pins = page.locator('.home-pins')
+  const action = pins.locator('.dots').first()
+  const title = pins.locator('strong').first()
+  const warning = page.locator('.home-resource-alert a')
+  await expect(warning).toContainText('Mac · CPU 96%')
+  await expect(warning).toHaveAttribute('href', '/settings/advanced')
+  await expect(pins.locator('time')).toHaveCount(3)
+  await page.evaluate(() => document.fonts.ready.then(() => true))
+  const before = await title.boundingBox()
+  if (await page.evaluate(() => matchMedia('(hover: hover) and (pointer: fine) and (not (any-pointer: coarse))').matches)) {
+    await page.mouse.move(0, 0)
+    await expect(action).toHaveCSS('opacity', '0')
+    await title.hover()
+    await expect(action).toHaveCSS('opacity', '1')
+    await page.mouse.move(0, 0)
+  } else {
+    expect((await action.boundingBox())!.height).toBeGreaterThanOrEqual(TOUCH_FLOOR)
+  }
+  await action.focus()
+  await expect(action).toHaveCSS('opacity', '1')
+  expect(await title.boundingBox()).toEqual(before)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(pins).toBeHidden()
+  await expect(page.locator('.home-today')).toBeHidden()
+  await expect(warning).toBeVisible()
+  await warning.click()
+  await expect(page.locator('#server-health-title')).toBeVisible()
+})
+
 test('keyboard entry focuses the first enabled pin action even in the mount millisecond', async ({ page }, info) => {
   await isolate(page, `pin-entry-${info.workerIndex}`)
   await page.setViewportSize({ width: 1440, height: 900 })
@@ -202,7 +244,7 @@ test('mixed pins and the Home draft share the single sidebar without folding', a
   await expect(rail.locator('article')).toHaveCount(3)
   const glance = page.getByRole('region', { name: 'At a glance' })
   const usage = glance.getByRole('link', { name: 'Usage' })
-  await expect(usage).toHaveAttribute('href', '/stats')
+  await expect(usage).toHaveAttribute('href', '/stats?range=today')
   await expect(page.locator('.home-review-item--care')).toHaveCount(1)
   await expect(glance.locator('[data-glance="queue"]')).toBeVisible()
   await expect(page.locator('.home-today')).toHaveCount(1)

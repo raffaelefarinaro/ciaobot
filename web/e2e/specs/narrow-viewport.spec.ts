@@ -217,6 +217,11 @@ test.describe('narrow viewport', () => {
     expect(strip).not.toBeNull()
     expect(card).not.toBeNull()
     expect(strip!.width).toBeLessThanOrEqual(card!.width)
+
+    await page.locator('.usage-range').getByRole('button', { name: 'Today', exact: true }).click()
+    await expect(page.locator('.usage-kpi-value').last()).toHaveText('1,234,600')
+    await expect(page.locator('.usage-kpi-average').last()).toHaveText('30-day average: 842,300')
+    expect((await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
   })
 
   // On a phone every brand-row control is a 44px touch box; the bell used to

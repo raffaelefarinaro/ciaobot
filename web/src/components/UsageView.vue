@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { t } from '../i18n'
 import PaneHeader from './PaneHeader.vue'
 import UsageBreakdown from './UsageBreakdown.vue'
@@ -13,12 +14,15 @@ import {
   formatDelta,
 } from '../lib/usageStats'
 import { STATS_RANGES, periodLabel, rangeLabel } from '../lib/usageRanges'
+import { averageLabel } from '../lib/usageToday'
 import type { StatsRange, UsageCounts, UsageStats } from '../lib/usageStats'
 
 const emit = defineEmits<{ 'open-sidebar': [] }>()
 
 const projects = useProjectStore()
-const range = ref<StatsRange>(30)
+const route = useRoute()
+const router = useRouter()
+const range = computed(() => STATS_RANGES.find(r => String(r) === route.query.range) ?? 30)
 const stats = ref<UsageStats | null>(null)
 const loading = ref(false)
 const error = ref<string | null>(null)
@@ -45,13 +49,11 @@ async function load() {
 
 function selectRange(r: StatsRange) {
   if (r === range.value) return
-  range.value = r
-  stats.value = null
-  void load()
+  void router.replace({ query: { ...route.query, range: r === 30 ? undefined : String(r) } })
 }
 
 onMounted(() => { void load() })
-watch(() => projects.activeWorkspace, () => { stats.value = null; void load() })
+watch([() => projects.activeWorkspace, range], () => { stats.value = null; void load() })
 
 // Until the first answer the page draws its shape instead of a grid of dashes.
 // After that a new range or workspace keeps the grid and shows dashes until its
@@ -72,10 +74,13 @@ const kpis = computed(() => KPIS.map(k => {
   const current = stats.value?.totals[k.key] ?? null
   const previous = stats.value?.previous[k.key] ?? null
   const delta = formatDelta(current, previous)
+  const average = range.value === 'today' && k.key !== 'automation_runs'
+    ? stats.value?.today[`avg_${k.key}_30d`] : null
   return {
     key: k.key,
     label: t(k.label),
-    value: k.compact ? formatCompact(current) : formatCount(current),
+    value: k.compact && range.value !== 'today' ? formatCompact(current) : formatCount(current),
+    average: average == null ? '' : averageLabel(average),
     delta: delta ? t('{delta} vs {period}').replace('{delta}', delta).replace('{period}', periodLabel(range.value)) : '',
   }
 }))
@@ -104,10 +109,11 @@ const kpis = computed(() => KPIS.map(k => {
         <SkeletonLoader v-if="firstLoad" :label="t('Loading usage')" variant="custom">
           <section class="usage-totals">
             <div class="usage-kpis">
-              <div v-for="n in 7" :key="n" class="usage-kpi">
+              <div v-for="kpi in KPIS" :key="kpi.key" class="usage-kpi">
                 <span class="sk-line usage-sk-value"></span>
                 <span class="sk-line sk-line--sub usage-sk-label"></span>
                 <span class="sk-line sk-line--sub usage-sk-delta"></span>
+                <span v-if="range === 'today' && kpi.key !== 'automation_runs'" class="sk-line sk-line--sub usage-sk-delta"></span>
               </div>
             </div>
           </section>
@@ -145,6 +151,7 @@ const kpis = computed(() => KPIS.map(k => {
               <dt class="usage-kpi-label">{{ kpi.label }}</dt>
               <dd class="usage-kpi-value">{{ kpi.value }}</dd>
               <dd v-if="kpi.delta" class="usage-kpi-delta">{{ kpi.delta }}</dd>
+              <dd v-if="kpi.average" class="usage-kpi-average">{{ kpi.average }}</dd>
             </div>
           </dl>
         </section>
@@ -171,6 +178,8 @@ const kpis = computed(() => KPIS.map(k => {
 .usage-kpi { display: flex; flex-direction: column; gap: 2px; min-width: 0; margin: 0 -1px -1px 0; padding: 14px 16px; border-right: 1px solid var(--border); border-bottom: 1px solid var(--border); }
 .usage-kpi-value { order: -1; margin: 0; color: var(--fg); font-size: calc(24px * var(--font-scale)); font-weight: 650; line-height: 1.15; font-variant-numeric: tabular-nums; }
 .usage-kpi-label { color: var(--fg2); font-size: var(--text-sm); }
+.usage-kpi-value, .usage-kpi-average { overflow-wrap: anywhere; }
+.usage-kpi-average { margin: 0; color: var(--fg2); font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
 .usage-kpi-delta { margin: 0; color: var(--fg3); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
 /* The first-load shape copies UsageBreakdown's own card box (14px 16px, 14px
    radius, --bg2) and its 820px pair breakpoint, because that component owns

@@ -13,6 +13,7 @@
       <aside class="home-rail home-sidebar docked-window" :aria-label="t('Home')">
         <HomePins v-if="projects.bootstrapped && projects.activeWorkspace"
           :key="projects.activeWorkspace" :workspace="projects.activeWorkspace" @pins="chatPins = $event" />
+        <HomeResourceAlert />
         <HomeReviewSummary :collapsible="stacked" />
       </aside>
     </div>
@@ -32,6 +33,7 @@ import HomeRecentChats from './HomeRecentChats.vue'
 import HomePins from './HomePins.vue'
 import { useProjectStore } from '../stores/projects'
 import HomeIntake from './HomeIntake.vue'
+import HomeResourceAlert from './HomeResourceAlert.vue'
 import HomeReviewSummary from './HomeReviewSummary.vue'
 import HomeSetupCard from './HomeSetupCard.vue'
 import HomeOnboardingResume from './HomeOnboardingResume.vue'
@@ -48,18 +50,19 @@ const HomeWelcomeCard = defineAsyncComponent({
 const housekeeping = useHousekeepingStore()
 const projects = useProjectStore()
 const root = ref<HTMLElement>()
-const phone = ref(typeof window !== 'undefined' && window.innerWidth > 0 && window.innerWidth <= 767)
+const phone = ref(typeof window !== 'undefined' && window.innerWidth > 0 && window.innerWidth <= 700)
 // The sidebar stacks below the chats at the same pane width as the CSS
 // container query; its At a glance section then folds like the phone sidebar.
 const stacked = ref(typeof window !== 'undefined' && window.innerWidth > 0 && window.innerWidth <= 940)
 const chatPins = ref<string[]>([])
 watch(() => projects.activeWorkspace, () => { chatPins.value = [] }, { flush: 'sync' })
-let phoneMedia: MediaQueryList | undefined
 let paneObserver: ResizeObserver | undefined
-function onPhoneMedia(event: MediaQueryListEvent) { phone.value = event.matches }
-function measurePane(width: number) { if (width > 0) stacked.value = width <= 940 }
+function measurePane(width: number) {
+  if (width <= 0) return
+  phone.value = width <= 700
+  stacked.value = width <= 940
+}
 onBeforeUnmount(() => {
-  phoneMedia?.removeEventListener('change', onPhoneMedia)
   paneObserver?.disconnect()
 })
 const route = useRoute()
@@ -70,11 +73,6 @@ const needsStrip = computed<boolean>(shown => shown || route.query.notice !== un
   || housekeeping.actions.length > 0 || housekeeping.healthErrors.length > 0)
 const { status: welcome, ensureStatus } = useWelcome()
 onMounted(() => {
-  if (typeof window.matchMedia === 'function') {
-    phoneMedia = window.matchMedia('(max-width: 767px)')
-    phone.value = phoneMedia.matches
-    phoneMedia.addEventListener('change', onPhoneMedia)
-  }
   const pane = (root.value?.closest('.chat-body') as HTMLElement | null) ?? root.value
   if (pane) {
     measurePane(pane.getBoundingClientRect().width)
@@ -170,7 +168,7 @@ defineExpose({
   align-self: start;
   display: flex;
   flex-direction: column;
-  padding: 16px;
+  padding: 4px 16px 6px;
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   background: var(--bg2);
@@ -185,10 +183,10 @@ defineExpose({
 
 /* HomePins also renders its Add dialog between the two sections. */
 .home-rail > :deep(.home-pins ~ .home-review-summary) {
-  margin-top: 12px;
-  padding-top: 12px;
+  margin-top: 4px;
   border-top: 1px solid var(--border);
 }
+.home-rail :deep(.home-review-item--care) { padding-block: 10px; }
 
 /* Keyed to the pane, not the viewport: with the resizable sidebar open, a
    1280px window can leave the pane under 940px, and a viewport query kept
@@ -207,8 +205,6 @@ defineExpose({
   .home-workbench {
     padding-top: var(--space-3);
   }
-}
-@media (max-width: 767px) {
   .home-rail > :deep(.home-pins) { display: none; }
   .home-rail > :deep(.home-pins ~ .home-review-summary) {
     margin-top: 0;

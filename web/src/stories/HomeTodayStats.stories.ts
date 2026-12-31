@@ -72,7 +72,12 @@ const playSettled: Story['play'] = async ({ canvas }) => {
 export const Default: Story = {
   parameters: { fixture: { routes: statsRoutes('default') } },
   render: () => renderState('default'),
-  play: playSettled,
+  play: async context => {
+    await playSettled(context)
+    expect(context.canvas.getByText('Tokens used')).toBeTruthy()
+    expect(context.canvas.getByTitle('30-day average: 842,300')).toBeTruthy()
+    expect(context.canvas.getByText('1.2M')).toBeTruthy()
+  },
 }
 export const Loading: Story = {
   parameters: { fixture: { routes: statsRoutes('loading') } },

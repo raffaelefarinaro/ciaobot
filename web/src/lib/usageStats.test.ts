@@ -21,7 +21,7 @@ import {
   topProjects,
   weekdayIndex,
 } from './usageStats'
-import { formatAverage } from './usageToday'
+import { normalizeToday } from './usageToday'
 import { STATS_RANGES, periodLabel, periodText, rangeLabel } from './usageRanges'
 import type { UsageDay, UsageModel, UsageProject } from './usageStats'
 
@@ -95,16 +95,14 @@ describe('fetchUsageStats', () => {
   })
 })
 
-describe('formatters', () => {
-  it('formatAverage keeps a decimal below 10', () => {
-    expect(formatAverage(null)).toBe('—')
-    expect(formatAverage(0.4)).toBe('0.4')
-    expect(formatAverage(2)).toBe('2')
-    expect(formatAverage(9.94)).toBe('9.9')
-    expect(formatAverage(10.4)).toBe('10')
-    expect(formatAverage(1234.6)).toBe('1,235')
-  })
+it('keeps zero tokens and decimal averages, rejecting missing or invalid reports', () => {
+  expect(normalizeToday({ today: { tokens: 0, avg_tokens_30d: 10.4 } }))
+    .toMatchObject({ tokens: 0, avg_tokens_30d: 10.4 })
+  expect(normalizeToday({ today: { tokens: '0', avg_tokens_30d: Infinity } }))
+    .toMatchObject({ tokens: null, avg_tokens_30d: null })
+})
 
+describe('formatters', () => {
   it('formatCount', () => {
     expect(formatCount(null)).toBe('—')
     expect(formatCount(0)).toBe('0')
@@ -114,6 +112,9 @@ describe('formatters', () => {
 
   it('formatCompact', () => {
     expect(formatCompact(null)).toBe('—')
+    expect(formatCompact(0.4)).toBe('0.4')
+    expect(formatCompact(10.4)).toBe('10.4')
+    expect(formatCompact(842300)).toBe('842.3K')
     expect(formatCompact(999)).toBe('999')
     expect(formatCompact(1000)).toBe('1K')
     expect(formatCompact(71500000)).toBe('71.5M')
