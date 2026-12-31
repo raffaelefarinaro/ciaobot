@@ -251,6 +251,8 @@ class AssistantTextDelta(StreamEvent):
     # ``None`` preserves the legacy inference path for providers/models that
     # do not expose a phase.
     phase: MessagePhase | None = None
+    # Streaming chunks from the same ACP assistant message share this id.
+    message_id: str | None = None
 
 
 @dataclass(slots=True)

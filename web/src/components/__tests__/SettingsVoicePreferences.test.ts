@@ -51,6 +51,7 @@ it('defaults to Toby and detects reply language with either Android output', asy
 it('keeps persistent voice preferences in Settings and saves each choice', async () => {
   vi.stubGlobal('ciaoVoiceTurns', true)
   const wrapper = mount(SettingsVoicePreferences)
+  expect(wrapper.text()).not.toContain('Send automatically')
   expect(wrapper.get('#voice-settings-title').text()).toBe('Voice settings')
   const sound = wrapper.get<HTMLButtonElement>('[aria-label="Spoken replies"]')
   expect(sound.attributes('aria-checked')).toBe('true')
@@ -66,6 +67,18 @@ it('keeps persistent voice preferences in Settings and saves each choice', async
   const rate = wrapper.get<HTMLSelectElement>('#voice-rate')
   await rate.setValue('1.25')
   expect(localStorage.getItem('ciao.voice.rate')).toBe('1.25')
+})
+
+it('offers automatic sending only on capable voice bridges and persists explicit opt-in', async () => {
+  vi.stubGlobal('ciaoManualVoice', true)
+  vi.stubGlobal('ciaoVoiceAutoSend', true)
+  const wrapper = mount(SettingsVoicePreferences)
+  const toggle = wrapper.get('[aria-label="Send automatically (experimental)"]')
+  expect(toggle.attributes('aria-checked')).toBe('false')
+  await toggle.trigger('click')
+  expect(localStorage.getItem('ciao.voice.autoSend')).toBe('true')
+  wrapper.unmount()
+  expect(mount(SettingsVoicePreferences).get('[aria-describedby="auto-send-hint"]').attributes('aria-checked')).toBe('true')
 })
 
 it('hides Listen after replies when the app cannot reopen the microphone, and restores saved values', () => {

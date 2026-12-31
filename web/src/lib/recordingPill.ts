@@ -1,12 +1,12 @@
 import { watch } from 'vue'
 import './recordingPill.css'
 
-/** Draw the live microphone bars and elapsed minutes and seconds inside `el`,
- *  the pill dictation and voice mode share. Returns the cleanup. */
-export function attachRecordingPill(el: HTMLElement, recording: { since: number; levels: number[] }) {
+/** Voice mode supplies its own full-width signal; dictation includes bars here. */
+export function attachRecordingPill(el: HTMLElement, recording: { since: number; levels?: number[] }) {
   el.classList.add('recording-pill')
-  const bars = Array.from({ length: 5 }, () => el.appendChild(document.createElement('i')))
-  const stopLevels = watch(() => recording.levels.slice(-bars.length), samples => {
+  const { levels } = recording
+  const bars = Array.from({ length: levels ? 5 : 0 }, () => el.appendChild(document.createElement('i')))
+  const stopLevels = levels && watch(() => levels.slice(-bars.length), samples => {
     bars.forEach((bar, i) => {
       bar.style.height = `${3 + 11 * (samples[i] ?? 0)}px`
     })
@@ -19,7 +19,7 @@ export function attachRecordingPill(el: HTMLElement, recording: { since: number;
   const clock = window.setInterval(tick, 1000)
   return () => {
     window.clearInterval(clock)
-    stopLevels()
+    stopLevels?.()
     bars.forEach(bar => bar.remove())
   }
 }

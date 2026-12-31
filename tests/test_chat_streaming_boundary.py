@@ -598,6 +598,28 @@ _FINAL = "Final **answer** in `file.md`."
 _WHOLE_TURN = f"{_INTERIM}\n\n{_FINAL}"
 
 
+@pytest.mark.asyncio
+async def test_home_preview_uses_last_acp_message(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    from ciao.providers.acp.normalize import TurnText, UpdateNormalizer, result_event
+
+    normalizer = UpdateNormalizer(SimpleNamespace(model_config_id="model"), "s")
+    turn = TurnText()
+    events = []
+    for mid, chunk in [("1", _INTERIM), ("2", "Final "), ("2", "**answer** in `file.md`.")]:
+        for event in normalizer.feed({
+            "sessionUpdate": "agent_message_chunk", "messageId": mid,
+            "content": {"type": "text", "text": chunk},
+        }):
+            events.extend(turn.feed(event))
+    events.append(result_event("end_turn", text=turn, session_id="s", model="m", usage={}))
+    host = _DriveHost(events, tmp_path)
+    await _drive_with(host, ChatStream(prompt_text="practice"))
+    assert host.chat.last_snippet == "Final answer in file.md."
+    assert host.chat.last_response == _WHOLE_TURN
+
+
 async def _drive_with(host: _DriveHost, stream: ChatStream) -> None:
     host._broker.register("chat-1", stream)
     await ChatStreaming(cast(ChatStreamingHost, host)).drive(

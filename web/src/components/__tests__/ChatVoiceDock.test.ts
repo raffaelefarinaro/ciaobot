@@ -2,6 +2,7 @@
 import { mount } from '@vue/test-utils'
 import { afterEach, expect, it, vi } from 'vitest'
 import ChatVoiceControls from '../ChatVoiceControls.vue'
+import ChatVoiceDock from '../ChatVoiceDock.vue'
 import ChatVoiceText from '../ChatVoiceText.vue'
 
 afterEach(() => vi.unstubAllGlobals())
@@ -23,15 +24,27 @@ it('draws only the agent voice while it speaks and only the microphone while lis
   text.unmount()
 })
 
-it('uses the text box for status and hint, and keeps only session controls in the toolbar', async () => {
+it('keeps the exit before the signal and the primary actions after it', async () => {
+  const textTarget = document.createElement('div')
+  const actionsTarget = document.createElement('div')
+  const dock = mount(ChatVoiceDock, { props: { ...textBase, mac, textTarget, actionsTarget } })
+  const close = textTarget.querySelector<HTMLButtonElement>('[aria-label="End voice mode"]')!
+  expect(close.nextElementSibling?.classList.contains('voice-text')).toBe(true)
+  expect(actionsTarget.querySelector('[aria-label="Send"]')).not.toBeNull()
+  close.click()
+  expect(dock.emitted('end')).toEqual([[]])
+  dock.unmount()
+})
+
+it('keeps the status and hint accessible while the signal fills the field', async () => {
   const text = mount(ChatVoiceText, { props: { ...textBase, mac } })
   expect(text.get('.chat-input').text()).toContain('Listening…')
   expect(text.get('.chat-input').text()).toContain('Enter or Space to send')
   expect(text.find('.caption').exists()).toBe(false)
   const controls = mount(ChatVoiceControls, { props: { ...controlBase, embedded: true } })
   expect(controls.find('[aria-label="Voice settings"]').exists()).toBe(false)
-  expect(controls.find('[aria-label="End voice mode"]').exists()).toBe(true)
-  expect(controls.find('[aria-label="Mute"]').exists()).toBe(true)
+  expect(text.get('[role="status"]').classes()).toContain('sr-only')
+  expect(controls.find('[aria-label="Mute"]').exists()).toBe(false)
   const send = controls.get('button[aria-label="Send"]')
   await send.trigger('click')
   expect(controls.emitted('submit')).toEqual([[]])
@@ -44,8 +57,6 @@ it('uses the text box for status and hint, and keeps only session controls in th
   await controls.setProps({ phase: 'speaking', caption: 'Checking now' })
   await controls.get('[aria-label="Interrupt"]').trigger('click')
   expect(controls.emitted('interrupt')).toHaveLength(1)
-  await controls.get('[aria-label="End voice mode"]').trigger('click')
-  expect(controls.emitted('end')).toEqual([[]])
   controls.unmount()
   text.unmount()
 });
@@ -91,7 +102,7 @@ it('offers Skip while preparing speech', () => {
   expect(text.text()).toContain('Preparing Phonon')
   expect(text.find('.waves').exists()).toBe(false)
   const controls = mount(ChatVoiceControls, { props: { ...controlBase, phase: 'speaking', caption: 'Preparing Phonon · Toby…' } })
-  expect(controls.get('[aria-label="Interrupt"]').text()).toBe('Skip')
+  expect(controls.get('[aria-label="Interrupt"]').attributes('title')).toBe('Skip narration')
   expect(controls.find('[aria-label="Mute"]').exists()).toBe(false)
   controls.unmount()
   text.unmount()

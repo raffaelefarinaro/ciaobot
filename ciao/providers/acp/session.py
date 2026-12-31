@@ -1187,8 +1187,8 @@ class AcpSession:
     def streamed_answer(self) -> str:
         """The top-level answer text that finished streaming in the current prompt turn.
 
-        ``TurnText.final_text`` is the segment after the last top-level tool call;
-        when no tool ran it is None and the whole reply is the answer. An empty
+        ``TurnText.final_text`` starts at the last top-level tool call or message
+        boundary. Without either, the whole reply is the answer. An empty
         string means only commentary or tool progress arrived, never a final answer.
         """
         final = self._text.final_text

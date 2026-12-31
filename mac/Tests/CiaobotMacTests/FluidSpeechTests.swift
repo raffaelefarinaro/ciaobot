@@ -4,6 +4,7 @@ import XCTest
 
 final class FluidSpeechTests: XCTestCase {
     private final class Recorder: VoiceRecording {
+        var endpoint: VoiceEndpoint?
         var mayStart: (() -> Bool)?
         var rearmed: Double?
         var finished = false
@@ -28,7 +29,11 @@ final class FluidSpeechTests: XCTestCase {
             }, result: { _ in XCTFail("Unexpected early final") })
             var current = true
             pending.mayStart = { current }
+            let endpoint = VoiceEndpoint(onChange: { _ in })
+            pending.endpoint = endpoint
             await fulfillment(of: [started], timeout: 2)
+            XCTAssertTrue(recorder.endpoint === endpoint)
+            endpoint.cancel()
             current = false
             XCTAssertEqual(recorder.mayStart?(), false)
             pending.rearm(after: 1.5)

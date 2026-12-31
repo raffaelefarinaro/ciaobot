@@ -48,7 +48,9 @@ def write_scenario(tmp_path: Path, **scenario: Any) -> tuple[AgentSpec, Path]:
 
 
 def read_calls(path: Path) -> list[dict[str, Any]]:
-    """Every call the fake agent logged, in order; empty when none arrived."""
+    """Read complete calls in order, even while the agent is appending a line."""
     if not path.exists():
         return []
-    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    # The agent terminates each record with LF. A poll can see a partial write.
+    complete, _, _ = path.read_bytes().rpartition(b"\n")
+    return [json.loads(line) for line in complete.split(b"\n") if line.strip()]

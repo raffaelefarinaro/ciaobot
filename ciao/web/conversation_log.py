@@ -124,6 +124,14 @@ def _submit(fn: Callable, *args: Any, reserved: bool = False) -> Future:
     return future
 
 
+class _BacklogLimit(OSError):
+    """The pending batches were discarded at the memory limit."""
+
+
+class _UnsafeFile(OSError):
+    """The descriptor failed the private file checks."""
+
+
 def _mutation(path: Path, fn: Callable, *args: Any) -> None:
     try:
         fn(*args)
@@ -131,7 +139,19 @@ def _mutation(path: Path, fn: Callable, *args: Any) -> None:
         # An unsaved batch is retried by the next access; anything else is lost.
         if not (isinstance(exc, OSError) and _unsaved.get(path)):
             _failed.add(path)
-        logger.error("Could not persist conversation events (%s)", type(exc).__name__)
+        # Never log exception text, filenames or event payloads.
+        reason = "os_error" if isinstance(exc, OSError) else "unexpected"
+        if isinstance(exc, _BacklogLimit):
+            reason = "backlog_limit"
+        elif isinstance(exc, _UnsafeFile):
+            reason = "unsafe_file"
+        code = exc.errno if isinstance(exc, OSError) else None
+        logger.error(
+            "Could not persist conversation events (%s) reason=%s errno=%s history=%s",
+            "OSError" if isinstance(exc, OSError) else "Exception",
+            reason, code if type(code) is int else "none",
+            "incomplete" if path in _failed else "retry_pending",
+        )
 
 
 def history_key(pcm: Any, chat: Any) -> str:
@@ -571,7 +591,7 @@ def _access(pcm: Any, chat: Any, path: Path, events: list[dict] | None = None,
             backlog = _unsaved.setdefault(path, [])
             if sum(map(len, backlog)) + len(batch) > _MAX_UNSAVED_EVENTS:
                 del _unsaved[path]
-                raise OSError("Too many unsaved conversation events")
+                raise _BacklogLimit("Too many unsaved conversation events")
             backlog.append(batch)
         elif batch:
             # Already incomplete: keep the later events, but never claim the history is whole.
@@ -591,7 +611,7 @@ def _access(pcm: Any, chat: Any, path: Path, events: list[dict] | None = None,
             with os.fdopen(fd, "r+b") as handle:
                 info = os.fstat(fd)
                 if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not is_private_descriptor_strict(fd):
-                    raise OSError("Unsafe conversation file")
+                    raise _UnsafeFile("Unsafe conversation file")
                 try:
                     while backlog:
                         _repair_tail(handle)

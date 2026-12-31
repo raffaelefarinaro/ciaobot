@@ -11,7 +11,16 @@ import { isIosClient } from '../lib/pwaPlatform'
 import { MAX_PLAIN_TEXT, plainText } from '../lib/searchText'
 
 export type VoiceOutput = 'phonon' | 'apple' | 'android'
-export type MacVoiceControls = Pick<ReturnType<typeof useChatVoice>, 'turns' | 'holding' | 'preparing' | 'finishing' | 'idle'> & { recordingSince?: number }
+export type MacVoiceControls = Pick<ReturnType<typeof useChatVoice>, 'turns' | 'holding' | 'preparing' | 'finishing' | 'idle'> &
+  Partial<Pick<ReturnType<typeof useChatVoice>, 'recordingSince' | 'autoListening' | 'sendPending' | 'keepListening'>>
+
+const AUTO_SEND_GRACE_MS = 900
+const CONFIRM_TIMEOUT_MS = 3000
+function incomplete(text: string) {
+  const words = text.normalize().toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu)
+  return !words || /(?:[,;:…–—-]|\.{2,})\s*$/.test(text) ||
+    /^(and|or|but|because|if|so|then|to|the|a|uh|um|e|ed|o|ma|perché|perche|se|quindi|che|per|und|oder|aber|weil|wenn|dass|denn|ve|veya|ama|fakat|çünkü|eğer|yani|ki|ya|ancak)$/.test(words.at(-1)!)
+}
 type Phase = 'listening' | 'dictating' | 'thinking' | 'speaking' | 'paused' | 'error'
 export type VoiceState = {
   dictationOnly?: boolean
@@ -19,6 +28,7 @@ export type VoiceState = {
   active: boolean
   blocked: boolean
   hasDraft: boolean
+  requiresManualSend?: boolean
   streaming: boolean
   queued?: boolean
   liveText?: string
@@ -143,6 +153,8 @@ export function createVoice(
   const supportsManual = !!bridge && (window as Window & { ciaoManualVoice?: boolean }).ciaoManualVoice === true
   // Apps that can reopen the microphone after an answer and start on a press.
   const supportsTurns = supportsManual && (window as Window & { ciaoVoiceTurns?: boolean }).ciaoVoiceTurns === true
+  const supportsAuto = supportsManual && (window as Window & { ciaoVoiceAutoSend?: boolean }).ciaoVoiceAutoSend === true
+  const autoSend = supportsAuto && useStorage('ciao.voice.autoSend', false)
   function newSession(): Session {
     return { heard: latest(), muted: false, waiting: false }
   }
@@ -161,6 +173,7 @@ export function createVoice(
     readingPaused: false, toggleReading, dictationPaused: false,
     get inlineRecording(): boolean { return this.inline && !this.preparing && !this.dictationPaused },
     followUp: false, updateTranscript, resumeDictation, dictateFollowUp,
+    autoListening: false, sendPending: false, keepListening,
     inline: false, inlineFinal: false, preparing: false, recordingSince: undefined as number | undefined, setComposing,
     selectionEnd: 0, speechCaret: 0, typedRanges: [] as LiveDictation['typedRanges'],
     levels: { mic: [] as number[], output: [] as number[] },
@@ -215,7 +228,7 @@ export function createVoice(
   }
   let edited = false
   const hasTranscript = () => voice.open && voice.phase === 'dictating'
-  let finishAction: 'draft' | 'send' | undefined
+  let finishAction: 'draft' | 'send' | 'auto' | undefined
   let overlayStop = false
   let exitPrompt: typeof pendingConfirm.value = null
   let finishExit: ((saved: boolean) => void) | undefined
@@ -294,7 +307,70 @@ export function createVoice(
   const ready = (dictation = false) => active() && !state.blocked && !state.loading && (dictation || !state.hasDraft)
   const latest = () => state.reply?.key ?? ''
 
+  let grace: ReturnType<typeof setTimeout> | undefined
+  let endpointAt = 0
+  let hypothesis: string | undefined
+  let dismissed = false
+  function clearGrace() {
+    clearTimeout(grace)
+    grace = undefined
+    voice.sendPending = false
+  }
+  function keepListening() {
+    clearGrace()
+    dismissed = true
+  }
+  function disableAuto() {
+    clearGrace()
+    voice.autoListening = false
+    hypothesis = undefined
+    dismissed = false
+  }
+  let blurred = false
+  function onBlur() {
+    blurred = true
+    disableAuto()
+  }
+  function onFocus() { blurred = false }
+  function autoAllowed() {
+    return !!autoSend && autoSend.value && ready() && !state.requiresManualSend && !state.streaming && !state.queued &&
+      !voice.followUp && !voice.holding && !voice.muted && !pendingConfirm.value
+  }
+  function eligible() {
+    return autoAllowed() && !blurred && !document.hidden && document.hasFocus()
+  }
+  if (autoSend) watch(autoAllowed, allowed => {
+    if (!allowed) disableAuto()
+  }, { flush: 'sync' })
+  function autoEvent(type: string, text?: string) {
+    if (!voice.autoListening) return
+    if (type === 'endpointFailed' || !eligible() || (type === 'continued' && finishAction === 'auto')) return disableAuto()
+    if (finishAction || voice.preparing) return
+    if (type === 'continued') {
+      clearGrace()
+      dismissed = false
+      hypothesis = undefined
+    } else if (type === 'hypothesis' || type === 'partial') {
+      hypothesis = text ?? ''
+      if (incomplete(hypothesis)) clearGrace()
+    } else if (type === 'endpoint' && !dismissed && !voice.sendPending) {
+      if (text) hypothesis = text
+      if (hypothesis !== undefined && incomplete(hypothesis)) return
+      attended()
+      voice.sendPending = true
+      endpointAt = performance.now()
+      // A stalled or busy web view cannot vouch for continued silence. Only
+      // the detector still receiving audio can authorize the finish.
+      grace = setTimeout(disableAuto, CONFIRM_TIMEOUT_MS)
+    } else if (type === 'endpointConfirmed' && voice.sendPending) {
+      const elapsed = performance.now() - endpointAt
+      if (elapsed < AUTO_SEND_GRACE_MS || elapsed >= CONFIRM_TIMEOUT_MS) return disableAuto()
+      finishCapture('auto')
+    }
+  }
+
   function cancel() {
+    disableAuto()
     readGeneration++
     backgroundReading = false
     voice.readingPaused = false
@@ -442,11 +518,12 @@ export function createVoice(
     capture = true
     current = requestID()
     if (session) voice.preparing = true
+    voice.autoListening = !!session && !dictation && eligible()
     bridge.postMessage({ op: 'listen', id: current,
       // A manual turn uses the dictation model, so it needs the same language choice.
       language: dictationLanguage(voice.language, locale.value),
       ...(!session ? { continuous: true, ...(macBackground ? { background: true } : {}) }
-        : { manual: true }) })
+        : { manual: true, ...(voice.autoListening ? { autoSend: true } : {}) }) })
   }
   function nextChunk() {
     voice.progress = ''
@@ -684,7 +761,7 @@ export function createVoice(
     unattended = undefined
     loud = []
   }
-  /** Open the next turn without a press. It still records until Send. */
+  /** Open the next turn without a press. */
   function listenAgain() {
     listen()
     if (!current || !capture) return
@@ -920,7 +997,8 @@ export function createVoice(
       return
     }
     if (!capture || (!ready(!session) && !backgroundFinal && !standalone) || voice.muted) return
-    if (session && (type !== 'final' || finishAction !== 'send')) return
+    if (session && type !== 'final') return autoEvent(type, text)
+    if (session && finishAction !== 'send' && finishAction !== 'auto') return
     if (type !== 'final') return
     if (inline && (!finishAction || composing)) {
       // A recognizer may end early. Keep the first final private until Stop
@@ -954,6 +1032,11 @@ export function createVoice(
       }
     }
     if (!words) { fail(t('No speech detected. Try again.')); return }
+    if (finishAction === 'auto' && (!voice.autoListening || !eligible() || incomplete(words))) {
+      end()
+      draft(words, 'recover')
+      return
+    }
     if (!session) {
       const action = exitPrompt ? 'recover' : finishAction === 'send' ? 'send' : undefined
       const hints = !exitPrompt && edited ? inline?.corrections : undefined
@@ -963,6 +1046,7 @@ export function createVoice(
       else draft(words)
       return
     }
+    disableAuto()
     sendVoice(words)
   }
   function sendVoice(words: string) {
@@ -1017,13 +1101,14 @@ export function createVoice(
   function sendDictation() {
     if (voice.open && voice.phase === 'dictating') finishCapture('send')
   }
-  function finishCapture(action: 'draft' | 'send') {
+  function finishCapture(action: 'draft' | 'send' | 'auto') {
     if (voice.preparing || (inline && action === 'send' && (overlayStop || finishExit || exitPrompt || !active()))) return
     if (inline && !composing && finishAction === 'draft' && action === 'send') {
       finishAction = 'send'
       return
     }
     if (!current || !capture || finishAction) return
+    clearGrace()
     finishAction = action
     voice.finishing = !!session
     voice.recordingSince = undefined
@@ -1053,6 +1138,7 @@ export function createVoice(
   }
   function startHold() {
     if (!supportsTurns || !capture || !current) return
+    disableAuto()
     heldSince = performance.now()
     voice.holding = true
   }
@@ -1113,6 +1199,7 @@ export function createVoice(
     if (detail) receive(detail)
   }
   function visibility() {
+    if (document.hidden) disableAuto()
     if (document.hidden && standaloneMac() && finishAction === 'send') finishAction = 'draft'
     // WebKit revokes capture when the native window is fully covered.
     // Returning to the window isn't itself a trusted microphone gesture.
@@ -1136,11 +1223,24 @@ export function createVoice(
     visible.value = !document.hidden
   }
   function pageHide() {
+    disableAuto()
     if (!standaloneMac() && !standaloneIos()) return
     if (inline) saveDictation()
     else leave()
   }
+  // Claim Escape before the layout closes the chat. Menus and dialogs own
+  // their own Escape, and Enter/Space still mean immediate Send.
+  function cancelPending(e: KeyboardEvent) {
+    if (!voice.sendPending || e.key !== 'Escape' || e.defaultPrevented || e.isComposing ||
+        e.ctrlKey || e.altKey || e.metaKey || e.shiftKey || !active() ||
+        !manualKeyTarget(e) || document.querySelector('[aria-modal="true"], dialog[open], [role="menu"]')) return
+    e.preventDefault()
+    e.stopPropagation()
+    keepListening()
+  }
   function shortcut(e: KeyboardEvent) {
+    if (voice.autoListening && (e.isComposing || (e.key?.length === 1 && e.key !== ' ') ||
+        e.key === 'Backspace' || e.key === 'Delete')) disableAuto()
     // A held Space repeats. It must not scroll the page.
     if (e.repeat && e.key === ' ' && voice.holding) { e.preventDefault(); return }
     if (!active() || !bridge || e.defaultPrevented || e.repeat || e.isComposing) return
@@ -1228,7 +1328,14 @@ export function createVoice(
   })
   onMounted(() => {
     window.addEventListener('ciao-voice', onEvent)
-    if (macBackground || iosPlayer) window.addEventListener('pagehide', pageHide)
+    if (macBackground || iosPlayer || supportsAuto) window.addEventListener('pagehide', pageHide)
+    if (supportsAuto) {
+      window.addEventListener('keydown', cancelPending, true)
+      window.addEventListener('blur', onBlur)
+      window.addEventListener('focus', onFocus)
+      document.addEventListener('beforeinput', disableAuto, true)
+      document.addEventListener('input', disableAuto, true)
+    }
     document.addEventListener('visibilitychange', visibility)
     if (!state.dictationOnly) {
       window.addEventListener('keydown', shortcut)
@@ -1246,6 +1353,11 @@ export function createVoice(
     openVoices.delete(owner)
     window.removeEventListener('ciao-voice', onEvent)
     window.removeEventListener('pagehide', pageHide)
+    window.removeEventListener('keydown', cancelPending, true)
+    window.removeEventListener('blur', onBlur)
+    window.removeEventListener('focus', onFocus)
+    document.removeEventListener('beforeinput', disableAuto, true)
+    document.removeEventListener('input', disableAuto, true)
     document.removeEventListener('visibilitychange', visibility)
     window.removeEventListener('keydown', shortcut)
     window.removeEventListener('keyup', released)

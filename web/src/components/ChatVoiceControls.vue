@@ -1,13 +1,9 @@
 <template>
   <div class="controls" :class="{ 'controls--embedded': embedded }">
-    <button v-if="embedded" class="btn-icon end" type="button"
-      :aria-label="t('End voice mode')" :title="t('End voice mode')" @click="emit('end')">
-      <AppIcon name="close" :size="20" />
-    </button>
     <!-- Before the microphone, so that one never moves under the finger. -->
     <button v-if="phase === 'speaking'" class="btn-icon" type="button"
       :aria-label="t('Interrupt')" :title="t('Skip narration')" @click="emit('interrupt')">
-      {{ t('Skip') }}
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2.5" fill="currentColor" stroke="none" /></svg>
     </button>
     <button v-if="pressing || ((phase === 'thinking' || phase === 'speaking') && !muted)" class="btn-icon" type="button"
       :class="{ 'voice-hold': holds, 'voice-send': pressing, 'voice-talk': embedded && !pressing }" :data-voice-hold="holds ? '' : undefined"
@@ -19,10 +15,9 @@
         <path v-else d="M2 2l20 20M9 9v3a3 3 0 0 0 5 2M15 10V5a3 3 0 0 0-6 0M5 11v1a7 7 0 0 0 12 5M12 19v3" />
       </svg>
     </button>
-    <button v-if="!pressing && ((!muted && phase === 'listening') || micPaused)" class="btn-icon" type="button" :aria-label="muteLabel" :title="muteLabel" @click="emit('mute')">
+    <button v-if="!pressing && micPaused" class="btn-icon" type="button" :aria-label="t('Unmute')" :title="t('Unmute')" @click="emit('mute')">
       <svg viewBox="0 0 24 24" aria-hidden="true">
-        <path v-if="muted" d="M2 2l20 20M9 9v3a3 3 0 0 0 5 2M15 10V5a3 3 0 0 0-6 0M5 11v1a7 7 0 0 0 12 5M12 19v3" />
-        <path v-else d="M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0ZM5 11v1a7 7 0 0 0 14 0v-1M12 19v3" />
+        <path d="M2 2l20 20M9 9v3a3 3 0 0 0 5 2M15 10V5a3 3 0 0 0-6 0M5 11v1a7 7 0 0 0 12 5M12 19v3" />
       </svg>
     </button>
     <button v-if="!pressing && phase !== 'speaking' && phase !== 'thinking' && phase !== 'dictating' && !micPaused" type="button" class="btn-icon"
@@ -32,9 +27,9 @@
       <svg v-if="speakNext" viewBox="0 0 24 24" aria-hidden="true">
         <path d="M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0ZM5 11v1a7 7 0 0 0 14 0v-1M12 19v3" />
       </svg>
-      <span v-else-if="phase === 'paused'">{{ t('Resume') }}</span>
+      <svg v-else-if="phase === 'paused'" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4 20 12 7 20Z" fill="currentColor" /></svg>
       <AppIcon v-else-if="phase === 'error'" name="refresh" :size="18" />
-      <svg v-else viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 14-7-4 14-3-6zM12 13l7-8" /></svg>
+      <svg v-else viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V4M5 11l7-7 7 7" /></svg>
     </button>
   </div>
 </template>
@@ -57,7 +52,6 @@ const emit = defineEmits<{
   hold: [boolean | null]
   followUp: []
   mute: []
-  end: []
   submit: []
   interrupt: []
 }>()
@@ -91,7 +85,6 @@ function tapFollowUp() {
 onBeforeUnmount(() => release(false))
 
 const micPaused = computed(() => props.muted && (props.phase === 'listening' || props.phase === 'paused'))
-const muteLabel = computed(() => props.muted ? t('Unmute') : t('Mute'))
 // On iOS each manual turn starts with a tap, so the next one is a microphone, not Resume.
 const speakNext = computed(() => isIosClient() && props.phase === 'paused' && !!props.mac?.idle && !props.muted)
 const submitLabel = computed(() => {
@@ -103,13 +96,14 @@ const submitLabel = computed(() => {
 </script>
 
 <style scoped>
-.controls { display: flex; gap: 2px; justify-content: flex-end; align-items: center; min-width: 0; }
+.controls { display: flex; gap: 6px; justify-content: flex-end; align-items: center; flex: none; }
 .controls--embedded { flex-wrap: nowrap; }
 .controls button { flex: none; min-width: var(--touch); min-height: var(--touch); white-space: nowrap; }
-.controls .btn-icon { color: var(--fg2); font-size: var(--text-base); padding-inline: 6px; }
-.controls .end { color: var(--fg); }
-.controls .btn-icon, .controls .btn-icon:hover { background: transparent; }
-.controls .btn-icon:not(.voice-send):not(.voice-talk):hover { background: var(--bg3); color: var(--fg); }
+.controls .btn-icon {
+  color: var(--fg); background: var(--bg3); border-radius: 50%;
+  width: var(--touch); height: var(--touch); padding: 0;
+}
+.controls .btn-icon:not(.voice-send):not(.voice-talk):hover { background: var(--border-strong); }
 .controls .btn-icon.voice-send {
   width: var(--touch); height: var(--touch); padding: 0;
   background: var(--accent); color: var(--on-accent); border-radius: 50%;
@@ -119,10 +113,10 @@ const submitLabel = computed(() => {
   color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent);
 }
 .controls .voice-hold { touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
-.controls .voice-send:hover { background: var(--accent-strong); }
-.controls .voice-send svg { stroke-linejoin: round; }
+.controls .btn-icon.voice-send:hover { background: var(--accent-strong); }
 .controls button svg:not(.app-icon) {
-  width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: square;
+  width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round;
 }
+.controls .voice-send svg:not(.app-icon) { width: 24px; height: 24px; stroke-width: 2.5; }
 .controls button:disabled { opacity: .5; cursor: default; }
 </style>
