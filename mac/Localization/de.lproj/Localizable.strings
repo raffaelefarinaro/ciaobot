@@ -711,6 +711,7 @@
 "No text or files to share." = "Kein Text und keine Dateien zum Teilen.";
 "Notification settings" = "Benachrichtigungseinstellungen";
 "On-device dictation requires Android 12 and a local speech recognizer." = "Das Diktat auf dem Gerät erfordert Android 12 und eine lokale Spracherkennung.";
+"On-device speech recognition unavailable." = "Spracherkennung auf dem Gerät nicht verfügbar.";
 "Open" = "Öffnen";
 "Open chat" = "Chat öffnen";
 "Open in browser?" = "Im Browser öffnen?";

@@ -126,7 +126,7 @@ internal class WidgetViews(
         for (row in rows.take(count.coerceAtLeast(1))) {
             card.add(usageRow(row.label, number.format(row.today), row.average?.let(number::format) ?: "—",
                 if (tall) 15f else 13f, if (tall) 18f else 16f, padding).also {
-                val room = size.width - dp(14f) * 2 - dp(8f) - wordWidth(number.format(row.today), 16f)
+                val room = size.width - dp(16f) * 2 - dp(8f) - wordWidth(number.format(row.today), 16f)
                 it.setInt(R.id.widget_label, "setMaxLines", if (tallEnough && wordWidth(row.label, 13f) <= room) 2 else 1)
             })
         }
@@ -148,7 +148,7 @@ internal class WidgetViews(
         val rowHeight = (size.height - dp(24f) - sp(22f)) / 3
         for ((id, label) in listOf(R.id.widget_chat_label to tr("New chat"), R.id.widget_voice_label to tr("Voice"),
             R.id.widget_dictate_label to tr("Dictate"))) {
-            val wraps = rowHeight >= sp(32f) && wordWidth(label, 16f) <= size.width - dp(68f)
+            val wraps = rowHeight >= sp(32f) && wordWidth(label, 16f) <= size.width - dp(70f)
             views.setInt(id, "setMaxLines", if (wraps) 2 else 1)
             views.setTextViewText(id, label)
         }

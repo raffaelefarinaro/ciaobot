@@ -711,6 +711,7 @@
 "No text or files to share." = "Paylaşılacak metin veya dosya yok.";
 "Notification settings" = "Bildirim ayarları";
 "On-device dictation requires Android 12 and a local speech recognizer." = "Cihazda dikte için Android 12 ve yerel bir konuşma tanıyıcı gerekir.";
+"On-device speech recognition unavailable." = "Cihazda konuşma tanıma kullanılamıyor.";
 "Open" = "Aç";
 "Open chat" = "Sohbeti aç";
 "Open in browser?" = "Tarayıcıda açılsın mı?";

@@ -374,7 +374,7 @@ class Voice(private val activity: ComponentActivity, private val view: WebView, 
             })
             service.startListening(listenIntent(request.locale))
         } catch (_: RuntimeException) {
-            complete("error", "On-device speech recognition unavailable.")
+            complete("error", tr("On-device speech recognition unavailable."))
         }
     }
 
@@ -493,7 +493,8 @@ class Voice(private val activity: ComponentActivity, private val view: WebView, 
     }
 
     private fun speakToby(request: Request) {
-        request.emit("loading", tr("Preparing Phonon…"))
+        // Stays English: the page matches these words to show its preparing state.
+        request.emit("loading", "Preparing Phonon…")
         val player = toby ?: TobyPlayer(activity.applicationContext).also { toby = it }
         player.speak(requireNotNull(request.text), request.rate) { event ->
             main.post {
