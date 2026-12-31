@@ -106,6 +106,14 @@ final class AppAssetsTests: XCTestCase {
 
         let resources = contents.appendingPathComponent("Resources")
         let notices = resources.appendingPathComponent("ThirdPartyLicenses")
+        XCTAssertEqual(try sha256(of: notices.appendingPathComponent("VoiceEndpoint-Licenses.txt")),
+                       try sha256(of: packageRoot.appendingPathComponent("scripts/VoiceEndpoint-Licenses.txt")))
+        for model in [VoiceEndpointAssets.silero, VoiceEndpointAssets.smartTurn] {
+            let directory = resources.appendingPathComponent("VoiceEndpoint/\(model.lastPathComponent)")
+            for file in ["coremldata.bin", "model.mil", "weights/weight.bin"] {
+                XCTAssertTrue(FileManager.default.isReadableFile(atPath: directory.appendingPathComponent(file).path))
+            }
+        }
         #if arch(arm64)
         XCTAssertEqual(try sha256(of: notices.appendingPathComponent("RustNotices.txt")),
                        try sha256(of: packageRoot.appendingPathComponent("Phonon/RustNotices.txt")))

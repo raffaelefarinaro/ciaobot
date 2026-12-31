@@ -1251,7 +1251,6 @@
               <button class="comment-chip-remove" @click="store.removePendingComment(c.id)" :title="t('Remove')">&times;</button>
             </span>
           </div>
-          <div ref="voiceTextTarget" class="voice-text-target"></div>
           <textarea
             v-if="!voiceDockOpen"
             ref="inputEl"
@@ -1280,7 +1279,8 @@
             role="group"
             :aria-label="t('Message composer')"
           >
-            <DropdownMenuRoot v-if="compactComposerBar" :modal="false">
+            <div ref="voiceTextTarget" class="voice-text-target"></div>
+            <DropdownMenuRoot v-if="compactComposerBar" :modal="false" @update:open="voiceOptionsOpen = voiceDockOpen && $event">
               <ComposerOptionsMenu
                 :model-detail="modelMenuDetail"
                 :attach-in-place="dropHostKind === 'native'"
@@ -1301,6 +1301,8 @@
                 @dictate="handleComposerDictate"
                 @start-voice="voice.start()"
                 :in-voice="voiceDockOpen"
+                :can-mute="voiceDockOpen && voice.phase === 'listening' && !voice.muted && !voice.holding"
+                @mute="voice.mute"
               />
               <DropdownMenuTrigger as-child>
                 <button
@@ -1310,7 +1312,10 @@
                   :aria-label="t('Composer options')"
                   :title="t('Composer options')"
                 >
-                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <svg v-if="voiceDockOpen" width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                    <circle v-for="x in [5,12,19]" :key="x" :cx="x" cy="12" r="1.8" />
+                  </svg>
+                  <svg v-else width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <circle cx="12" cy="12" r="3" />
                     <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
                   </svg>
@@ -5028,12 +5033,14 @@ const voiceModeBlocked = computed(() =>
 )
 const composerActionBlocked = computed(() => reviewImages.value || voiceModeBlocked.value || uploadsInFlight.value)
 let voiceAttachmentFailed = false
+const voiceOptionsOpen = ref(false)
 const voiceState = {
   get archived() { return !!chat.value?.archived },
   get active() { return !props.inactive && !!chat.value },
   // Staged attachments ride on the spoken message; only typed text is an
   // unsent draft that keeps voice mode from opening or sending over it.
   get hasDraft() { return !!inputText.value.trim() },
+  get requiresManualSend() { return voiceOptionsOpen.value || hasComposerContent.value || uploadsInFlight.value || reviewImages.value },
   get blocked() { return voiceModeBlocked.value },
   get loading() { return view.messageHistoryLoading },
   get streaming() { return view.isStreaming },
@@ -5080,14 +5087,20 @@ const voice = composerDictation.connect({
 watch(() => props.chatId, composerDictation.clearCorrections, { flush: 'sync' })
 const showVoiceButtons = computed(() => voice.available && !voiceState.blocked)
 const voiceDockOpen = computed(() => voice.open && !voice.inline)
-watch(voiceDockOpen, open => { if (!open) voiceAttachmentFailed = false }, { flush: 'sync' })
+watch(voiceDockOpen, open => {
+  if (!open) {
+    voiceAttachmentFailed = false
+    voiceOptionsOpen.value = false
+  }
+}, { flush: 'sync' })
 
 // Below the width where the full composer bar still fits on one row, the bar
 // becomes the primary action plus one options button. Measured from the real
 // controls, so it only collapses when there is no space.
 const router = useRouter()
 const composerOptionsBtn = ref<HTMLButtonElement | null>(null)
-const compactComposerBar = ref(false)
+const compactTypingBar = ref(false)
+const compactComposerBar = computed(() => voiceDockOpen.value || compactTypingBar.value)
 const chatLoops = computed(() => (chat.value?.archived
   ? []
   : loopsForChat(taskStore.schedules, chat.value?.chat_id || '')))
@@ -5176,9 +5189,8 @@ function fullComposerBarFits(bar: HTMLElement): boolean {
 
 function syncComposerBarFit() {
   const bar = composerBarEl.value
-  if (!bar || showModelPicker.value) return
-  const next = !fullComposerBarFits(bar)
-  if (compactComposerBar.value !== next) compactComposerBar.value = next
+  if (!bar || showModelPicker.value || voiceDockOpen.value) return
+  compactTypingBar.value = !fullComposerBarFits(bar)
 }
 
 let composerBarObserver: ResizeObserver | null = null
@@ -5190,7 +5202,6 @@ onMounted(() => {
     composerBarWidth = bar.clientWidth
     if (typeof ResizeObserver !== 'undefined') {
       composerBarObserver = new ResizeObserver(entries => {
-        if (voiceDockOpen.value) { syncComposerBarFit(); return }
         const width = entries.find(entry => entry.target === bar)?.contentRect.width ?? bar.clientWidth
         if (Math.abs(width - composerBarWidth) < 0.5) return
         composerBarWidth = width
@@ -7953,9 +7964,28 @@ onMounted(() => {
      reserve ~34px for the home indicator, which iOS already reserves. */
   padding: 4px 0 16px;
 }
-/* Voice mode is the normal chat composer: a text-sized status field above the
-   same toolbar, with the model, attach and other controls in their usual place. */
-.composer-surface.voice-dock { position: relative; }
+/* The same surface contracts around the voice controls. Keep the bottom
+   edge anchored so the primary action stays within reach. */
+.composer-surface.voice-dock {
+  position: relative;
+  border-radius: calc(var(--touch) / 2 + 8px);
+}
+.composer-surface.voice-dock .input-actions.composer-bar--voice.composer-bar--compact {
+  --bar-button: var(--touch);
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  min-height: var(--touch);
+  flex-wrap: nowrap;
+}
+.voice-dock .input-actions.composer-bar--voice .composer-more-btn { margin: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  .composer-surface { transition-property: border-radius, border-color, box-shadow; }
+  .composer-surface.voice-dock { animation: voice-enter 220ms cubic-bezier(.16,1,.3,1); }
+  @keyframes voice-enter {
+    from { padding-top: 65px; border-radius: var(--radius-composer); }
+  }
+}
 .voice-text-target,
 .voice-actions-target { display: contents; }
 /* Extra actions (recording, background work, attachments with secondary

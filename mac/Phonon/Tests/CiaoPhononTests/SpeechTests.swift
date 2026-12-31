@@ -1,3 +1,4 @@
+import AVFoundation
 import XCTest
 @testable import CiaoPhonon
 
@@ -104,12 +105,16 @@ final class SpeechTests: XCTestCase {
         XCTAssertEqual(received, 1)
 
         var frames = 0
+        var previousLength: AVAudioFrameCount?
         var peak: Float = 0
         let start = ContinuousClock.now
         try await PhononSpeech.render("Your coffee is ready. See you tomorrow.") { buffer in
             if frames == 0 { print("First warm frame:", start.duration(to: .now)) }
             XCTAssertEqual(buffer.format.sampleRate, 24000)
-            XCTAssertEqual(buffer.frameLength, 1920)
+            // Only the last decoder buffer may end early after tail trimming.
+            if let previousLength { XCTAssertEqual(previousLength, 1920) }
+            XCTAssertTrue((1...1920).contains(buffer.frameLength))
+            previousLength = buffer.frameLength
             frames += Int(buffer.frameLength)
             for sample in UnsafeBufferPointer(start: buffer.floatChannelData![0], count: Int(buffer.frameLength)) {
                 peak = max(peak, abs(sample))

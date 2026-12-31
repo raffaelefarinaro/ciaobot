@@ -25,6 +25,8 @@ targets:
       - path: ../mac/Phonon/Sources/CiaoPhonon
       - path: ../mac/Sources/CiaobotMac/ForegroundPageReceipt.swift
       - path: ../mac/Sources/CiaobotMac/VoiceTranscript.swift
+      - path: ../mac/Sources/CiaobotMac/VoiceEndpoint.swift
+      - path: ../mac/Sources/CiaobotMac/VoiceEndpointAssets.swift
       - path: ../mac/Sources/CiaobotMac/LiveSpeechAnalyzer.swift
       - path: ../mac/Sources/CiaobotMac/FluidSpeech.swift
       - path: ../mac/Sources/CiaobotMac/FluidInput.swift
@@ -59,6 +61,10 @@ targets:
           sh "$SRCROOT/../mac/scripts/embed-swift-licenses.sh" \
             "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/ThirdPartyLicenses" \
             "${BUILD_DIR%/Build/*}/SourcePackages/checkouts" ios
+      - name: Embed voice turn detection models
+        basedOnDependencyAnalysis: false
+        script: |
+          sh "$SRCROOT/../mac/scripts/voice-endpoint.sh" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH"
       - name: Build and provision Toby Q8
         basedOnDependencyAnalysis: false
         script: |

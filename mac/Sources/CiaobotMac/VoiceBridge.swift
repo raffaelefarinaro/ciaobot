@@ -126,6 +126,10 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler, VoiceSessionOwner {
         self.makeVoice = makeVoice ?? { NativeVoice(emit: $0) }
         super.init()
         controller.add(self, name: "ciaoVoice")
+        if VoiceEndpointAssets.available {
+            controller.addUserScript(WKUserScript(source: "window.ciaoVoiceAutoSend = true",
+                                                  injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        }
         controller.addUserScript(WKUserScript(source: "window.ciaoVoicePhrases = true; window.ciaoManualVoice = true; window.ciaoVoiceTurns = true; window.ciaoVoicePause = true; window.ciaoBackgroundVoice = true; window.ciaoVoiceSourceFocus = true",
                                               injectionTime: .atDocumentStart, forMainFrameOnly: true))
         // Page scripts cannot manufacture activation by posting to the intent

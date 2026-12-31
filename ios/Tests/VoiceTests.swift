@@ -465,6 +465,9 @@ final class VoiceTests: XCTestCase {
 
     @MainActor
     func testFluidResourcesAndSimulatorFallback() async throws {
+        XCTAssertTrue(VoiceEndpointAssets.available)
+        XCTAssertNotNil(Bundle.main.url(forResource: "VoiceEndpoint-Licenses", withExtension: "txt",
+                                        subdirectory: "ThirdPartyLicenses"))
         XCTAssertNotNil(FluidSpeechAssets.manifest)
         XCTAssertNotNil(Bundle.main.url(forResource: "FluidSpeechPro-Attribution", withExtension: "txt"))
         XCTAssertNotNil(Bundle.main.url(forResource: "LICENSE", withExtension: nil,
@@ -537,6 +540,12 @@ final class VoiceTests: XCTestCase {
         let manual: [String: Any] = ["op": "listen", "id": "turn", "language": "it-IT", "manual": true]
         XCTAssertEqual(VoiceBridge.listenLanguage(manual), "it-IT")
         XCTAssertTrue(VoiceBridge.manual(manual))
+        XCTAssertEqual(VoiceBridge.listenLanguage(manual.merging(["autoSend": true]) { _, new in new }), "it-IT")
+        XCTAssertNil(VoiceBridge.listenLanguage(continuous.merging(["autoSend": true]) { _, new in new }))
+        XCTAssertNil(VoiceBridge.listenLanguage(["manual": 1, "autoSend": true]))
+        for invalid: Any in [false, 1, "true", NSNull()] as [Any] {
+            XCTAssertNil(VoiceBridge.listenLanguage(manual.merging(["autoSend": invalid]) { _, new in new }))
+        }
         XCTAssertFalse(VoiceBridge.manual(continuous))
         XCTAssertEqual(VoiceBridge.listenLanguage(manual.merging(["continuous": false]) { _, new in new }), "it-IT")
         XCTAssertEqual(VoiceBridge.listenLanguage(["op": "listen", "id": "turn", "manual": true]), "auto")

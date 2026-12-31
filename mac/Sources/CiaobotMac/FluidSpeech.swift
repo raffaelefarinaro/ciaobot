@@ -131,6 +131,7 @@ enum FluidSpeech {
 /// and cancellation while waiting, before requesting either permission.
 @MainActor
 final class PendingDictation: VoiceRecording {
+    var endpoint: VoiceEndpoint?
     var mayStart: (() -> Bool)?
     private var recording: VoiceRecording?
     private var work: Task<Void, Never>?
@@ -158,6 +159,7 @@ final class PendingDictation: VoiceRecording {
             let decode = try? await prepare()
             guard !Task.isCancelled, let self else { return }
             self.recording = start(decode)
+            self.recording?.endpoint = self.endpoint
             self.recording?.mayStart = self.mayStart
             self.mayStart = nil
         }
@@ -179,6 +181,7 @@ final class PendingDictation: VoiceRecording {
 
 @MainActor
 final class FluidRecording: VoiceRecording {
+    var endpoint: VoiceEndpoint?
     var mayStart: (() -> Bool)?
     private let decode: FluidSpeech.Decoder
     private let result: NativeVoice.RecognitionCallback
@@ -215,7 +218,8 @@ final class FluidRecording: VoiceRecording {
                 return
             }
             do {
-                try AppleRecording.installTap(input, append: { [audio = self.audio] in audio.append($0) }, result: result)
+                try AppleRecording.installTap(input, endpoint: self.endpoint,
+                                              append: { [audio = self.audio] in audio.append($0) }, result: result)
                 self.engine = engine
                 try engine.start()
                 result(.recording)
