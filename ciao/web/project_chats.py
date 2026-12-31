@@ -101,6 +101,10 @@ def _write_file_exclusive_at(
         return False
     finally:
         if temp_fd >= 0:
+            # Remove only our own staging file: another process may have taken the name.
+            with suppress(OSError):
+                if os.path.samestat(os.stat(temp_name, dir_fd=staging_fd, follow_symlinks=False), os.fstat(temp_fd)):
+                    os.unlink(temp_name, dir_fd=staging_fd)
             os.close(temp_fd)
         os.close(staging_fd)
 

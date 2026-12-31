@@ -85,6 +85,10 @@ _MANAGED_MCP_DISCOVERY_POLL_S = 0.05
 _MANAGED_MCP_DISCOVERY_ERROR = "Managed MCP discovery failed."
 # Successful probes only: a failed refresh keeps the last good rows and is retried.
 _catalog_cache: dict[tuple[str, str], tuple[float, list[dict[str, Any]]]] = {}
+# When an agent was refused for its version. Asking again starts the same outdated
+# binary, so only a forced refresh or an invalidation retries before this ages out.
+_CATALOG_REFUSED_TTL_S = 600.0
+_catalog_refused: dict[tuple[str, str], float] = {}
 _catalog_probes: dict[
     tuple[str, str], tuple[int, asyncio.Task[list[dict[str, Any]] | None]]
 ] = {}
@@ -128,6 +132,8 @@ def invalidate_acp_catalog(agent_id: str) -> None:
     _catalog_epochs[agent_id] = acp_catalog_epoch(agent_id) + 1
     for key in [key for key in _catalog_cache if key[0] == agent_id]:
         _catalog_cache.pop(key, None)
+    for key in [key for key in _catalog_refused if key[0] == agent_id]:
+        _catalog_refused.pop(key, None)
 
 
 async def refresh_cached_catalogs(config: object) -> None:
@@ -1708,6 +1714,9 @@ class AcpProvider(BaseProvider):
                         cached = _catalog_cache.get(key)
                         if not force and cached is not None and time.monotonic() - cached[0] < _CATALOG_TTL_S:
                             return [dict(row) for row in cached[1]]
+                        refused = _catalog_refused.get(key)
+                        if not force and refused is not None and time.monotonic() - refused < _CATALOG_REFUSED_TTL_S:
+                            return [dict(row) for row in cached[1]] if cached is not None else []
                         task = asyncio.create_task(cls._refresh_catalog(key, epoch))
                         _catalog_probes[key] = (epoch, task)
                         probe_epoch = epoch
@@ -1744,9 +1753,12 @@ class AcpProvider(BaseProvider):
             except Exception as exc:  # noqa: BLE001 — a failed probe serves the last good rows
                 # The adapter's error text stays out of the log, as in the turn path.
                 logger.warning("%s model catalog probe failed (%s).", cls.spec.id, type(exc).__name__)
+                if isinstance(exc, AgentVersionError) and epoch == acp_catalog_epoch(cls.spec.id):
+                    _catalog_refused[key] = time.monotonic()
                 return None
             if epoch != acp_catalog_epoch(cls.spec.id):
                 return None
+            _catalog_refused.pop(key, None)
             _catalog_cache[key] = (time.monotonic(), rows)
             return rows
         finally:

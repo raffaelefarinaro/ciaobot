@@ -123,6 +123,37 @@ async def test_catalog_cached_until_force(monkeypatch, tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_an_outdated_agent_is_not_restarted_for_every_catalog_read(monkeypatch, tmp_path: Path) -> None:
+    from ciao.providers.acp.connection import AgentVersionError
+
+    _install(monkeypatch, tmp_path, config_options=_OPTIONS)
+    workspace = _workspace(tmp_path)
+    probe = AsyncMock(side_effect=AgentVersionError("too old"))
+    monkeypatch.setattr(FakeCatalogProvider, "_probe_catalog", probe)
+    provider_module.invalidate_acp_catalog("fake")
+
+    for _ in range(3):
+        assert await FakeCatalogProvider.model_catalog(workspace) == []
+    assert probe.await_count == 1
+
+    # The person asking again, or an update that invalidates the catalog, retries at once.
+    await FakeCatalogProvider.model_catalog(workspace, force=True)
+    provider_module.invalidate_acp_catalog("fake")
+    probe.side_effect = None
+    probe.return_value = _ROWS
+    assert await FakeCatalogProvider.model_catalog(workspace) == _ROWS
+    assert probe.await_count == 3
+
+    # Any other failure may clear by itself, so it is still retried on the next read.
+    provider_module.invalidate_acp_catalog("fake")
+    probe.side_effect = RuntimeError("boom")
+    for _ in range(2):
+        await FakeCatalogProvider.model_catalog(workspace)
+    assert probe.await_count == 5
+    provider_module.invalidate_acp_catalog("fake")
+
+
+@pytest.mark.asyncio
 async def test_failed_force_refresh_serves_the_last_good_catalog(
     monkeypatch, tmp_path: Path
 ) -> None:
