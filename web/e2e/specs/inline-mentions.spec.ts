@@ -85,6 +85,19 @@ for (const phone of [false, true]) {
       await expect(input).toHaveValue(`Review @task/${task} `)
     })
 
+    test('archive glyph opens the read-only chat at enlarged text size', async ({ page }) => {
+      await page.setViewportSize({ width: phone ? 360 : 640, height: 740 })
+      await page.evaluate(() => document.documentElement.style.setProperty('--font-scale', '1.5'))
+      const bubble = page.locator('.message-wrap.user')
+      const link = bubble.getByRole('link', { name: /Earlier design.*archived/i })
+      await expect(link.locator('svg')).toBeVisible()
+      await expect.poll(() => bubble.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+      await link.click()
+      await expect(page).toHaveURL(`/chat/${archived}`)
+      await expect(page.locator('.archived-notice')).toBeVisible()
+      expect((await fixtureWrites(page)).some(write => write.path.endsWith('/archive'))).toBe(false)
+    })
+
     test('live status keeps focus and chat navigation survives Back', async ({ page }, info) => {
       const bubble = page.locator('.message-wrap.user')
       const link = bubble.getByRole('link', { name: /Navigation fix/i })
@@ -125,6 +138,14 @@ for (const phone of [false, true]) {
       await expect(literal.locator(controls)).toHaveCount(0)
       await expect(reply.getByRole('link', { name: 'the guide' })).toHaveAttribute('href', 'https://example.org/impeccable')
       await expect.poll(async () => (await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
+      if (phone) {
+        for (const target of await user.locator('button.inline-mention').all()) {
+          const box = await target.boundingBox()
+          expect(box?.height).toBeGreaterThanOrEqual(44)
+          expect(box?.width).toBeGreaterThanOrEqual(44)
+        }
+        await user.evaluate(el => el.scrollIntoView({ block: 'start' }))
+      }
       await page.screenshot({ path: info.outputPath(`${mode}-mentions.png`) })
       await page.locator(COMPOSER).fill(draft)
       for (const [trigger, description] of [

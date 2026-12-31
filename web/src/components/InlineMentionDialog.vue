@@ -72,7 +72,7 @@ button.inline-mention {
   overflow-wrap: anywhere;
   cursor: pointer;
 }
-button.inline-mention:hover { background: color-mix(in srgb, var(--accent) 20%, transparent); }
+button.inline-mention:hover { background-color: color-mix(in srgb, var(--accent) 20%, transparent); }
 button.inline-mention[data-inline-mention^="/"] { font-family: var(--font-mono, monospace); font-size: .92em; }
 button.inline-mention > .app-icon {
   display: inline-block;
@@ -82,6 +82,12 @@ button.inline-mention > .app-icon {
 button.inline-mention > small { margin-inline-start: .4em; font-size: .85em; color: var(--fg); font-weight: 400; }
 button.inline-mention:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 @media (pointer: coarse) {
-  button.inline-mention { min-height: var(--touch, 44px); min-width: var(--touch, 44px); }
+  button.inline-mention {
+    min-height: var(--touch, 44px);
+    min-width: var(--touch, 44px);
+    border-block: 6px solid transparent;
+    background-clip: padding-box;
+    border-radius: 5px / 11px;
+  }
 }
 </style>

@@ -237,7 +237,10 @@ test('a direct chat stays below the cost of also loading Home', async ({ page },
   // chosen theme at once; the theme editor stays lazy with Settings. With the
   // folding queue as well, Node 26.15.1 measures 454,758, and CI has run about
   // 1,200 higher, so the budget moves from 453,000 to 457,000.
-  checkBundleBudget('direct chat', chatBytes, 457_000)
+  // Inline mentions (Node 26.15.1): 460,114 on e0ac372e4 and 465,746
+  // with scoped resolution, live signals and detail dialogs. Carry forward
+  // the existing overage and account for the measured 5,632-byte delta.
+  checkBundleBudget('direct chat', chatBytes, 462_632)
 })
 
 test('Home loads chat and file code only when the user needs it', async ({ page }, testInfo) => {
@@ -323,7 +326,9 @@ test('Home loads chat and file code only when the user needs it', async ({ page 
   // Unified search keeps the dialog and registry lazy. Node 26.15.1 measured
   // 323,387 on d90293da3 and 323,559 with the launcher and voice hooks.
   // Add only the 172-byte difference (Linux CI measured 324,257 on 17327a3e9).
-  checkBundleBudget('Home', compressedHomeBytes, 317_966)
+  // Shared chat signals and link recognition: 323,559 on e0ac372e4 and
+  // 323,867 with inline mentions (Node 26.15.1). Add only those 308 bytes.
+  checkBundleBudget('Home', compressedHomeBytes, 318_274)
   await page.screenshot({ path: testInfo.outputPath('home.png'), fullPage: true })
 
   await page.getByRole('button', { name: /^Notifications,/ }).first().click()
