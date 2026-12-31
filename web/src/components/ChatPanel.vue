@@ -1667,7 +1667,7 @@ import { useResizeObserver } from '@vueuse/core'
 import { plainText } from '../lib/searchText'
 import { useProjectStore } from '../stores/projects'
 import { errorMessage } from '../lib/errorMessage'
-import { nativeHaptic } from '../lib/pwaPlatform'
+import { isIosClient, nativeHaptic } from '../lib/pwaPlatform'
 import { isLandingLandmarkFocus } from '../lib/landingFocus'
 import { isApplePlatform } from '../lib/platform'
 import { useKeyboardSettings } from '../composables/useKeyboardSettings'
@@ -5094,7 +5094,11 @@ const voiceModeBlocked = computed(() =>
 const composerActionBlocked = computed(() => reviewImages.value || voiceModeBlocked.value || uploadsInFlight.value)
 let voiceAttachmentFailed = false
 const voiceOptionsOpen = ref(false)
+const router = useRouter()
 const voiceState = {
+  // A warm panel can mount before router.push commits. iOS cancels capture
+  // and drops replies addressed to the previous URL when that URL changes.
+  get handoffPending() { return isIosClient() && router?.currentRoute?.value.params.chatId !== props.chatId },
   get archived() { return !!chat.value?.archived },
   get active() { return !props.inactive && !!chat.value },
   // Staged attachments ride on the spoken message; only typed text is an
@@ -5157,7 +5161,6 @@ watch(voiceDockOpen, open => {
 // Below the width where the full composer bar still fits on one row, the bar
 // becomes the primary action plus one options button. Measured from the real
 // controls, so it only collapses when there is no space.
-const router = useRouter()
 const composerOptionsBtn = ref<HTMLButtonElement | null>(null)
 const compactTypingBar = ref(false)
 const compactComposerBar = computed(() => voiceDockOpen.value || compactTypingBar.value)

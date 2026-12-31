@@ -161,21 +161,34 @@ final class WebViewPool: NSObject {
         let store = configuration.websiteDataStore.httpCookieStore
         delegate.onFinish = { [weak observer] in observer?.read(from: store) }
 
-        urlObservations[server.id] = view.observe(\.url, options: [.new]) { view, change in
-            // Preserve intermediate pushState changes even if the page immediately goes back.
-            let route = change.newValue ?? nil
-            Task { @MainActor in
-                delegate.downloads?.locationChanged(to: route)
-                delegate.biometrics?.locationChanged(to: route)
-                voice.locationChanged(to: view.url)
-                guard AppModel.shared.selectedID == server.id || AppModel.shared.selected?.id == server.id else { return }
-                AppModel.shared.visiblePageChanged(server: server.id, page: view)
-            }
+        urlObservations[server.id] = Self.observeURL(of: view, voice: voice) { view, route in
+            delegate.downloads?.locationChanged(to: route)
+            delegate.biometrics?.locationChanged(to: route)
+            guard AppModel.shared.selectedID == server.id || AppModel.shared.selected?.id == server.id else { return }
+            AppModel.shared.visiblePageChanged(server: server.id, page: view)
         }
         AppModel.shared.pageChanged(.loading, for: server.id)
         view.load(URLRequest(url: server.origin.url))
         views[server.id] = view
         return view
+    }
+
+    static func observeURL(of view: WKWebView, voice: VoiceBridge,
+                           changed: @escaping @MainActor (WKWebView, URL?) -> Void) -> NSKeyValueObservation {
+        view.observe(\.url, options: [.new]) { view, change in
+            let route = change.newValue ?? nil
+            // WKWebView delivers URL KVO on the main thread. A second pushState
+            // can replace view.url before the task runs, or before a listen
+            // message arrives. Bind/revoke a Home tap on each actual transition.
+            MainActor.assumeIsolated {
+                if voice.activation.pendingHomeVoice { voice.locationChanged(to: route) }
+            }
+            Task { @MainActor in
+                // Older queued callbacks must not bind or clear a newer tap.
+                if !voice.activation.pendingHomeVoice { voice.locationChanged(to: view.url) }
+                changed(view, route)
+            }
+        }
     }
 
     func reloadFromOrigin(_ serverID: UUID) {
