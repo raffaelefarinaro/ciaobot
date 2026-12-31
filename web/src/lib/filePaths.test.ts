@@ -68,6 +68,15 @@ describe('linkifyText', () => {
 })
 
 describe('linkifyHtml', () => {
+  it('preserves explicit links and buttons after prose while linking surrounding paths', () => {
+    const link = '<a href="https://example.org">@vault/Other.md</a>'
+    const button = '<button type="button">vault/Preview.md</button>'
+    const html = linkifyHtml(`<p>Read docs/before.md then ${link} or ${button} and docs/after.md</p>`)
+    expect(html).toContain(`then ${link} or ${button} and`)
+    expect(html).toContain('data-file-path="docs/before.md"')
+    expect(html).toContain('data-file-path="docs/after.md"')
+  })
+
   it('linkifies paths inside markdown code spans', () => {
     const html = linkifyHtml('<p>Moved to <code>memory-vault/work/foo/slide.pptx</code></p>')
     expect(html).toContain('class="file-link"')

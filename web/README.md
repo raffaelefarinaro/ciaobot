@@ -1464,6 +1464,7 @@ establish:
 
 | Spec | What only a real browser can decide |
 | --- | --- |
+| `inline-mentions.spec.ts` | Live chat signals, Back focus, narrow transcript layout, task details and description dialogs without draft changes. |
 | `interface-language.spec.ts` | Browser language detection, keyboard selection, persistence across reload, and the selector’s size and fit on a narrow touch screen. |
 | `workspace-shortcuts.spec.ts` | Where a typed character actually lands: the browser’s bare `1`–`9` shortcuts follow visible sidebar order and leave focused text fields alone. The Mac app uses Command for workspace switching and the model picker. On Apple, the default shortcuts leave word and line editing keys to the composer. Also walks Tab through primary navigation to catch click-only controls. |
 | `chat-title-rail.spec.ts` | Chat switcher focus and navigation, title alignment with neighbours off-screen, the 61px header, arrow and drag switching, pull-down dismissal and horizontal overflow. |

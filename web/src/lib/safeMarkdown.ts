@@ -643,13 +643,13 @@ export function renderUserMarkdown(
   text: string,
   knownPaths: string[] = [],
   knownChats: ReadonlyMap<string, string> = NO_KNOWN_CHATS,
-  opts: RenderOptions = {},
+  opts: RenderOptions & { chatMentions?: boolean } = {},
 ): string {
   openLocalFiles = !!opts.openLocal
   try {
     const lifted = liftCommentReferences(text)
     const html = lifted.restore(userMarkdownParser.parse(lifted.text) as string)
-    const linked = linkifyChatIds(html, knownChats)
+    const linked = linkifyChatIds(html, knownChats, opts.chatMentions)
     return neutralizeDeadAnchors(
       linkifyHtml(sanitizeHtml(withExternalLinkAttrs(linked)), knownPaths),
     )

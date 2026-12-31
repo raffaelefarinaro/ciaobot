@@ -1,13 +1,19 @@
 // @vitest-environment jsdom
 
-import { describe, expect, it } from 'vitest'
+import { createPinia, setActivePinia } from 'pinia'
+import { describe, expect, it, vi } from 'vitest'
 import { nextTick, ref } from 'vue'
+import { api } from '../lib/api'
+import { useTaskSignalsStore } from '../stores/taskSignals'
+import { useMentionTasks } from './useMentionTasks'
 import {
   buildMentionItems,
   filterMentionItems,
   findMentionTrigger,
   useMentionPicker,
 } from './useMentionPicker'
+
+vi.mock('../lib/api', () => ({ api: { get: vi.fn() } }))
 
 function makeTextarea(value: string, cursor = value.length): HTMLTextAreaElement {
   const textarea = document.createElement('textarea')
@@ -70,6 +76,63 @@ describe('useMentionPicker', () => {
       expect.objectContaining({ kind: 'project', label: 'Ciaobot', insertText: 'project/project-1' }),
     ])
     expect(filterMentionItems(items, 'ciaobot').map(item => item.kind)).toEqual(['chat', 'project'])
+  })
+
+  it('finds a task by title, lane or token and inserts only its stable id', async () => {
+    const id = 'a'.repeat(32)
+    const task = { id, title: 'Check mobile layout', lane: 'In review' }
+    const draft = ref('Track @mobile please')
+    const input = ref(makeTextarea(draft.value, 'Track @mobile'.length))
+    const picker = useMentionPicker({
+      draft, input, files: [], agents: [],
+      tasks: [task, task, { ...task, id: '' }, { ...task, id: 'b'.repeat(32), title: ' ' }],
+    })
+    picker.refresh()
+    const items = picker.filteredItems.value
+    expect(items).toEqual([{
+      kind: 'task', label: task.title, insertText: `task/${id}`, description: 'Task · In review',
+    }])
+    expect(filterMentionItems(items, 'REVIEW')).toEqual(items)
+    expect(filterMentionItems(items, 'task/aaa')).toEqual(items)
+    expect(picker.handleKeydown(new KeyboardEvent('keydown', { key: 'Enter' }))).toBe(true)
+    await nextTick()
+    expect(draft.value).toBe(`Track @task/${id} please`)
+    expect(input.value.selectionStart).toBe(`Track @task/${id}`.length)
+    expect(picker.showPicker.value).toBe(false)
+  })
+
+  it('offers only fresh readable tasks shared by the chat and active workspace', async () => {
+    setActivePinia(createPinia())
+    const signals = useTaskSignalsStore()
+    const chat = ref<string>()
+    const active = ref('personal')
+    const tasks = useMentionTasks(() => chat.value, () => active.value)
+    const draft = ref('@task/')
+    const picker = useMentionPicker({ draft, input: ref(makeTextarea(draft.value)), files: [], agents: [], tasks })
+    picker.refresh()
+    const id = 'b'.repeat(32)
+    const get = vi.mocked(api.get)
+    get.mockResolvedValueOnce({ tasks: [
+      { id, title: 'Personal', status: 'backlog' },
+      { id: 'broken/path', title: 'Invalid reference' },
+      { id: 'c'.repeat(32), code: 'invalid', title: 'Unreadable' },
+    ] })
+    await signals.reload('personal')
+    expect(picker.showPicker.value).toBe(false)
+    chat.value = 'personal'
+    expect(tasks.value).toEqual([{ id, title: 'Personal', lane: 'To do' }])
+    expect(picker.showPicker.value).toBe(true)
+    active.value = 'work'
+    expect(picker.showPicker.value).toBe(false)
+    chat.value = 'work'
+    expect(tasks.value).toEqual([])
+    get.mockResolvedValueOnce({ tasks: [{ id, title: 'Work', status: 'done' }] })
+    await signals.reload('work')
+    expect(tasks.value).toEqual([{ id, title: 'Work', lane: 'Done' }])
+    get.mockRejectedValueOnce(new Error('Access denied'))
+    await signals.reload('work')
+    expect(signals.tasks).toHaveLength(1)
+    expect(picker.showPicker.value).toBe(false)
   })
 
   it('inserts plain mention text and restores the caret after the token', async () => {
