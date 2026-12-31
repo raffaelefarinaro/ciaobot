@@ -445,7 +445,9 @@ def _rpc_code(exc: BaseException) -> int | None:
 
 
 _OPENCODE_LOG_TAIL_BYTES = 64 * 1024
-_OPENCODE_LOCK_WINDOW_S = 5
+_OPENCODE_DISPATCH_LOCK_WINDOW_S = 5
+# Session draining can fail several seconds before ACP finishes closing the turn.
+_OPENCODE_DRAIN_LOCK_WINDOW_S = 15
 
 
 def _opencode_session_locked(session_id: str, started: float, failed: float) -> bool:
@@ -488,7 +490,9 @@ def _opencode_session_locked(session_id: str, started: float, failed: float) -> 
             stamp = datetime.fromisoformat(match[1].decode()).timestamp()
         except ValueError:
             continue
-        if max(started - 0.001, failed - _OPENCODE_LOCK_WINDOW_S) <= stamp <= failed:
+        window = (_OPENCODE_DISPATCH_LOCK_WINDOW_S if match[2] == b"request failed"
+                  else _OPENCODE_DRAIN_LOCK_WINDOW_S)
+        if max(started - 0.001, failed - window) <= stamp <= failed:
             return True
     return False
 

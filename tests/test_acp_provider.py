@@ -1831,9 +1831,21 @@ def test_opencode_lock_evidence_bounds(monkeypatch: pytest.MonkeyPatch, tmp_path
     )
     log.write_text(line)
     assert _opencode_session_locked("ses_test", t - 10, t + 5)
-    assert not _opencode_session_locked("ses_test", t - 10, t + 5.01)
+    # OpenCode 2.7.0 reported the ACP error 9.084s after the drain failed.
+    assert _opencode_session_locked("ses_test", t - 400, t + 9.084)
+    assert not _opencode_session_locked("ses_other", t - 400, t + 9.084)
+    assert _opencode_session_locked("ses_test", t - 10, t + 15)
+    assert not _opencode_session_locked("ses_test", t - 10, t + 15.01)
     assert not _opencode_session_locked("ses_test", t + 1, t + 2)
     assert not _opencode_session_locked("ses_test", t - 10, t - 1)
+
+    log.write_text(
+        f'timestamp={stamp} level=ERROR run=abcd message="request failed" '
+        'cause="effect/sql/SqlError: SQLiteError: database is locked" '
+        'role=server route="POST /api/session/ses_test/prompt"\n'
+    )
+    assert _opencode_session_locked("ses_test", t - 10, t + 5)
+    assert not _opencode_session_locked("ses_test", t - 10, t + 5.01)
 
     log.write_text(line + "x" * 65536)
     assert not _opencode_session_locked("ses_test", t - 1, t + 1)
