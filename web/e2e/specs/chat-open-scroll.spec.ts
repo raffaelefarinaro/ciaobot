@@ -661,6 +661,35 @@ test('a phone reconnect lands on the answer below a prompt older than the latest
   await page.screenshot({ path: info.outputPath('phone-reply-order.png') })
 })
 
+test('keeps the reader’s place when a shared file pin changes', async ({ page }, info) => {
+  await isolate(page, `reader-pin-${info.testId}`)
+  await page.setViewportSize({ width: 1600, height: 900 })
+  const chat_id = 'alpha-chat-1'
+  const path = 'notes/plan.md'
+  const changePin = (path: string, revision: number) => page.request.post('/__fixture__/inbox', { data: {
+    events: [{ type: 'chat_pin_changed', chat_id, path, revision, dismissed_paths: [] }],
+  } })
+  const rows = Array.from({ length: 40 }, (_, i) => ({
+    role: i % 2 ? 'assistant' : 'user', content: `Transcript row ${i}`, turn_index: Math.floor(i / 2),
+  }))
+  await page.route(`**/api/chats/${chat_id}/messages*`, route => route.fulfill({ json: snapshot(rows) }))
+  await boot(page, `/chat/${chat_id}`, COMPOSER)
+  const side = page.locator('.chat-split-side')
+  await changePin(path, 1)
+  await expect(side).toBeVisible()
+  const transcript = page.locator('.chat-panel .messages')
+  await expect(transcript.getByText('Transcript row 39')).toBeInViewport()
+  await scrollUp(page, transcript, 350)
+  const position = () => transcript.evaluate(el => el.scrollTop)
+  const before = await position()
+  await changePin('', 2)
+  await expect(side).toBeHidden()
+  await expect.poll(position).toBe(before)
+  await changePin(path, 3)
+  await expect(side).toBeVisible()
+  await expect.poll(position).toBe(before)
+})
+
 test('keeps the reader’s place while a lost connection recovers', async ({ page }, testInfo) => {
   await isolate(page, `reader-reconnect-${testInfo.workerIndex}`)
   const transcript = page.locator('.chat-panel .messages')
