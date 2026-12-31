@@ -2,6 +2,8 @@
 
 ## Chats, projects, and workspaces
 
+- **Home chat previews:** Recent chats shows the beginning of the agent’s final message when the provider identifies it separately from progress updates. Silent updates leave the previous preview in place.
+
 - **Mobile composer:** tapping Send or Queue leaves the toolbar unselected. If you use a keyboard and the focused queue row disappears, focus returns to a toolbar button without opening the on-screen keyboard.
 
 - Hierarchy: **workspace → project → chat**. A workspace is a life area (personal, work, a client); each workspace holds projects; each project holds chats plus durable context (files, notes, decisions) that Ciaobot injects into every chat inside it — the agent doesn't rediscover what you're working on each time.
