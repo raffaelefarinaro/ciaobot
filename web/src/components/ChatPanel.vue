@@ -42,6 +42,7 @@
                 ref="titleRailRef"
                 class="title-rail"
                 :items="headerItems"
+                :activity="activityBadges"
                 :group-label="t('Chats in this workspace')"
                 :current-id="chat.chat_id"
                 :busy="titleRail.switching.value"
@@ -57,6 +58,7 @@
                     <div>{{ project?.name }}</div>
                   </div>
                   <RecentChatList
+                    :rows="switcherRows"
                     :chat-id="chat.chat_id"
                     :workspace="project?.workspace ?? ''"
                     :heading-id="headingId"
@@ -1706,6 +1708,7 @@ import QueuedMessageMenu from './QueuedMessageMenu.vue'
 import ChatHeaderMoreMenu from './ChatHeaderMoreMenu.vue'
 import { errorToast } from './errorToast'
 import RecentChatList from './RecentChatList.vue'
+import { chatActivityRows } from '../lib/chatSwitcher'
 import ComposerAttachButton from './ComposerAttachButton.vue'
 import ComposerAttachmentChip from './ComposerAttachmentChip.vue'
 import ComposerDropOverlay from './ComposerDropOverlay.vue'
@@ -2384,6 +2387,12 @@ onMounted(() => {
 })
 
 const project = computed(() => view.project)
+const switcherRows = computed(() => chatActivityRows(store, project.value?.workspace ?? '', chat.value.chat_id))
+const activityBadges = computed(() => [
+  { kind: 'alert' as const, label: t('Needs you'), count: switcherRows.value.needs.length },
+  { kind: 'unread' as const, label: t('To read'), count: switcherRows.value.unread.length },
+  { kind: 'working' as const, label: t('Working'), count: switcherRows.value.working.length },
+].filter(badge => badge.count > 0))
 const { vChatMentions } = useChatMentions(() => project.value?.workspace)
 watch([
   () => chat.value?.chat_id,
@@ -9048,8 +9057,8 @@ onMounted(() => {
     .chat-more { display: inline-flex; }
     .chat-panel .work-inspector-trigger--header,
     .chat-panel .chat-archive-btn,
-    .chat-title-row :deep(.title-rail-project) { display: none; }
-    .chat-title-row :deep(.title-rail-title) {
+    .chat-title-row :deep(.title-rail-item:not(.title-rail-item--activity) .title-rail-project) { display: none; }
+    .chat-title-row :deep(.title-rail-item:not(.title-rail-item--activity) .title-rail-title) {
       display: -webkit-box;
       -webkit-box-orient: vertical;
       -webkit-line-clamp: 2;

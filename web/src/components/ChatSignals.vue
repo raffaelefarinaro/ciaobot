@@ -83,10 +83,7 @@
       :title="t('Unread chat')"
       :aria-label="t('Unread chat')"
     >
-      <svg width="14" height="9" viewBox="0 0 16 10" aria-hidden="true">
-        <path d="M1 5C4 .8 12 .8 15 5C12 9.2 4 9.2 1 5Z" fill="none" stroke="currentColor" stroke-width="1.6" />
-        <circle cx="8" cy="5" r="2.2" fill="currentColor" />
-      </svg>
+      <ActivityGlyph kind="unread" />
     </span>
   </span>
 </template>

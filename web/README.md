@@ -854,10 +854,14 @@ adds the chat to the permanent local dismissal set.
 
 Desktop `chat-pane` widths under 386px keep Close and show a two-line title
 beside the same ⋯ menu phones use for Chat details and Archive. Open the title
-to read the full name and project above recent chats. On phones the menu starts
-with Recently opened, without repeating the current chat and project.
+to read the full name and project above the chat switcher. On phones the menu
+starts with the filters, without repeating the current chat and project.
+Chat headers trade the segmented track for live counts beside the project.
+The switcher excludes the current chat. All puts the three most recently
+opened chats first, then groups remaining chats by status. Filters cover the
+whole eligible workspace list, including those first three.
 
-Option/Alt+R (Command+R in the Mac app) opens Recently opened on the focused
+Option/Alt+R (Command+R in the Mac app) opens the switcher on the focused
 chat's title, also from the composer except with the Option default on Apple. The recents popover is the only open
 layer the shortcut dispatcher reaches past (`data-recent-chats`), and only for
 that chord. Browsers keep Command/Ctrl+R as reload.
@@ -1283,7 +1287,7 @@ heading bars and project indentation as the loaded sidebar.
   chat — no Pinia, no mount.
   **Needs-you actions are engine-owned and transient** (`ChatInfo.actions`, `chat_actions_changed`, the snapshot's `chat_actions`, kept in `stores/projects.ts`'s `chatActions` under the same read-start watermark and clock as the chat reads; `startChatAction`/`dismissChatAction`/`continueChatAction`; a 409 adopts the engine's list). ChatPanel renders every action in the bounded keyed `NeedsYouStack.vue`, and any held action counts as attention along with failed turns, questions, permission and task blockers. When a card appears or changes state the stack scrolls itself (never the page, never the focus) to that card's `data-needs-you-primary` element, else its `.needs-you-btn--primary`; the device code carries the marker. `NeedsYouCard.vue` owns Not now and Continue, a per-kind body in `components/needs-you/` owns the primary control, and `lib/chatActions.ts` owns the copy (`actionCopy` returns null for a kind with no UI yet, and such actions are not shown).
 
-  **Running background shells are engine-owned too** (`chat_shells` and the snapshot's sparse, complete `running_shells` map, kept in `stores/projects.ts`'s `runningShells`, read with `chatRunningShells`). It is the one per-chat source: `ChatSignals.vue` draws the run glyph from it, a collapsed project in the sidebar adds the run glyph when one of its chats runs shells, Home's Working tier uses `chatIsRunning` (streaming, shells or tracked subagents), and the lazy chat composer's `composerRunningWork` drops shell rows when it is 0. Attention (`chatFailed`, needs-you, notification counts) and the title rails still read `chatIsWorking`, which is streaming only.
+  **Running background shells are engine-owned too** (`chat_shells` and the snapshot's sparse, complete `running_shells` map, kept in `stores/projects.ts`'s `runningShells`, read with `chatRunningShells`). It is the one per-chat source: `ChatSignals.vue` draws the run glyph from it, a collapsed project in the sidebar adds the run glyph when one of its chats runs shells, Home and the chat switcher use `chatIsRunning` (streaming, shells or tracked subagents), and the lazy chat composer's `composerRunningWork` drops shell rows when it is 0. A reply can be unread while a shell runs. The switcher includes it in both filters and shows it once in All. Attention (`chatFailed`, needs-you, notification counts) still reads `chatIsWorking`, which is streaming only.
 
   **Silent turns are engine-owned** (`chat_stalled` and the snapshot's sparse, complete `stalled` map, kept in `stalledTurns`, read with `chatStalled`, which also requires a live stream). They count as needs-you and not as working in project rollups. `lib/continueStalledChat.ts` (loaded with the cards) posts the stop, then the prompt, so it also works for chats that are not open.
 
@@ -1463,7 +1467,7 @@ establish:
 | `inline-mentions.spec.ts` | Live chat signals, Back focus, narrow transcript layout, task details and description dialogs without draft changes. |
 | `interface-language.spec.ts` | Browser language detection, keyboard selection, persistence across reload, and the selector’s size and fit on a narrow touch screen. |
 | `workspace-shortcuts.spec.ts` | Where a typed character actually lands: the browser’s bare `1`–`9` shortcuts follow visible sidebar order and leave focused text fields alone. The Mac app uses Command for workspace switching and the model picker. On Apple, the default shortcuts leave word and line editing keys to the composer. Also walks Tab through primary navigation to catch click-only controls. |
-| `chat-title-rail.spec.ts` | That the header's rail centres the title with the neighbours off-screen and the state track on the header's bottom edge, snaps and settles to a neighbour, slides and switches on the arrow key, keeps the 61px header and close on the title block's centre, and that the body never scrolls sideways.; and that dragging the title down closes the chat to Home, a short pull springs back, and a mouse drag sideways switches |
+| `chat-title-rail.spec.ts` | Chat switcher focus and navigation, title alignment with neighbours off-screen, the 61px header, arrow and drag switching, pull-down dismissal and horizontal overflow. |
 | `chat-motion.spec.ts` | That a chat opened from Home rises into place, archiving opens the next chat in the rail order rather than Home, and the phone drawer slides out on close with its rows still in it.; Chat details stays closed in the next chat once closed; and a pinned file slides in after the chat |
 | `shared-brain-settings.spec.ts` | Shared brains on Settings › Shared brains: folder navigation has 44px touch targets, desktop supports keyboard focus and zoom, the review shows the derived name and Git update consent, mixed Folder and Git rows keep their kinds after reload and saves, local folder availability stays distinct from cloud sync status and setup status, a creation review separates shared text from the private audience, a refused path shows the engine's words inline, and Remove asks first and runs from the keyboard. |
 | `settings-rail.spec.ts` | Settings navigation, reflow and deep links, plus the separate Schedule detail layout. |
