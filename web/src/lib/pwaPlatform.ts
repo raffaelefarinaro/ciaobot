@@ -105,8 +105,7 @@ export function biometricBridge(): BiometricBridge | undefined {
 
 /** Shared mobile bridge features. Voice and notifications have separate probes. */
 export function isNativeMobileClient(): boolean {
-  const native = (globalThis as { ciaobotNative?: { platform?: unknown } }).ciaobotNative
-  return native?.platform === 'ios' || native?.platform === 'android'
+  return isIosClient() || !!androidNavigation()
 }
 
 /** send: a message left. success: something you asked for happened (confirm,
@@ -213,4 +212,16 @@ export function setDesktopClientForStory(on: boolean): void {
   const g = globalThis as { __CIAOBOT_DESKTOP__?: unknown }
   if (on) g.__CIAOBOT_DESKTOP__ = true
   else delete g.__CIAOBOT_DESKTOP__
+}
+
+export function androidNavigation() {
+  const native = (globalThis as {
+    ciaobotNative?: { platform?: string; setDrawerOpen?: (open: boolean, close?: () => void) => void }
+  }).ciaobotNative
+  return native?.platform === 'android' ? native : undefined
+}
+
+/** Keep the physical edge for Android Back. List actions must yield the same strip. */
+export function navigationEnd() {
+  return androidNavigation() ? 88 : 24
 }

@@ -60,6 +60,49 @@ function swipe(target: Element, x = 10, end = 100, dy = 0, cancel = false) {
   }))
 }
 
+it('leaves Android Back the edge and closes the drawer before navigating', async () => {
+  const setDrawerOpen = vi.fn()
+  vi.stubGlobal('ciaobotNative', { platform: 'android', setDrawerOpen })
+  const { wrapper, router } = await setup('/settings')
+  try {
+    swipe(wrapper.element)
+    swipe(wrapper.element, 110, 220)
+    await flushPromises()
+    expect(wrapper.classes()).not.toContain('sidebar-open')
+    swipe(wrapper.element, 48, 150)
+    await flushPromises()
+    expect(wrapper.classes()).toContain('sidebar-open')
+    expect(setDrawerOpen).toHaveBeenLastCalledWith(true, expect.any(Function))
+    setDrawerOpen.mock.lastCall![1]()
+    await flushPromises()
+    expect(wrapper.classes()).not.toContain('sidebar-open')
+    expect(setDrawerOpen).toHaveBeenLastCalledWith(false)
+    expect(router.currentRoute.value.fullPath).toBe('/settings')
+  } finally { wrapper.unmount() }
+})
+
+it('releases Android Back when a drawer becomes a desktop sidebar or unmounts', async () => {
+  const setDrawerOpen = vi.fn()
+  vi.stubGlobal('ciaobotNative', { platform: 'android', setDrawerOpen })
+  const { wrapper } = await setup('/settings')
+  try {
+    swipe(wrapper.element, 52, 170)
+    await flushPromises()
+    expect(setDrawerOpen).toHaveBeenLastCalledWith(true, expect.any(Function))
+    vi.stubGlobal('innerWidth', 960)
+    window.dispatchEvent(new Event('resize'))
+    await flushPromises()
+    expect(setDrawerOpen).toHaveBeenLastCalledWith(false)
+    vi.stubGlobal('innerWidth', 390)
+    window.dispatchEvent(new Event('resize'))
+    await flushPromises()
+    swipe(wrapper.element, 52, 170)
+    await flushPromises()
+    expect(setDrawerOpen).toHaveBeenLastCalledWith(true, expect.any(Function))
+  } finally { wrapper.unmount() }
+  expect(setDrawerOpen).toHaveBeenLastCalledWith(false)
+})
+
 it('returns from Subagents to the same scrolled index, then opens and closes the drawer', async () => {
   const { wrapper, router, showArrow } = await setup('/settings')
   try {

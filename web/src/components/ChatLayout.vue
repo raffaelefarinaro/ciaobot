@@ -223,7 +223,7 @@ import { terminalPanelWanted } from '../lib/terminalPanel'
 import { readBesideChat, writeBesideChat } from '../lib/chatSplit'
 import { isRecentChat, rememberOpenedChat } from '../lib/recentChats'
 import { homeNewChatProjectId, openNewChatPicker, pendingNewChat } from '../lib/newChat'
-import { isDesktopClient } from '../lib/pwaPlatform'
+import { androidNavigation, isDesktopClient, navigationEnd } from '../lib/pwaPlatform'
 import { isFolderPin, useFileViewerStore } from '../stores/fileViewer'
 import { api } from '../lib/api'
 import { artifactUrl, managedArtifactId, type Artifact } from '../lib/artifacts'
@@ -1872,9 +1872,16 @@ function closeProject() {
 
 // Edge-swipe follows the visible page Back button, otherwise opens the drawer.
 // Swipe-left closes an open sidebar. Only track gestures starting from the
-// left edge (or from inside the open sidebar), so normal horizontal scrolling
+// navigation strip (or from inside the open sidebar), so normal horizontal scrolling
 // inside messages / code blocks stays untouched.
-const EDGE_WIDTH = 24 // px from left where a right swipe can begin
+const android = androidNavigation()
+const setDrawerOpen = android?.setDrawerOpen
+// Vue also runs the cleanup on unmount, returning Back to Android.
+if (setDrawerOpen) watch(() => isMobile.value && !sidebarCollapsed.value, (open, _, cleanup) => {
+  if (!open) return
+  setDrawerOpen(true, () => { sidebarCollapsed.value = true })
+  cleanup(() => setDrawerOpen(false))
+})
 const RIGHT_THRESHOLD = 60
 const CLOSE_THRESHOLD = 60 // px of leftward travel to count as "close"
 const VERTICAL_TOLERANCE = 0.8 // |dy| must be < this * |dx| to count as horizontal
@@ -1906,7 +1913,7 @@ function onTouchStart(e: TouchEvent) {
   const { clientX: x, clientY: y } = e.touches[0]
   // The backdrop has its own click-to-close.
   if (sidebarCollapsed.value) {
-    if (x > EDGE_WIDTH) return
+    if ((android && x < 32) || x > navigationEnd()) return
   } else if (!(e.target instanceof Element) || !e.target.closest('.sidebar')) return
   if (swipeBlocked(e)) return
   // A nested board or chip strip can consume a horizontal swipe itself.

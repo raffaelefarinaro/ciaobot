@@ -25,6 +25,20 @@ function fixture(extra: { longPressMenu?: boolean } = {}) {
 }
 
 describe('SwipeRow', () => {
+  it('reserves the Android menu swipe without firing the row action', async () => {
+    vi.stubGlobal('ciaobotNative', { platform: 'android' })
+    const { wrapper, drag } = fixture()
+    try {
+      await drag(48, 160)
+      expect(wrapper.emitted('right')).toBeUndefined()
+      await drag(110, 230)
+      expect(wrapper.emitted('right')).toHaveLength(1)
+    } finally {
+      wrapper.unmount()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('commits only on release, swallows a trailing click and still accepts keyboard activation', async () => {
     const { wrapper, row, drag, open } = fixture()
     await drag(60, 160)
@@ -71,8 +85,8 @@ describe('SwipeRow', () => {
     wrapper.unmount()
   })
 
-  it('opens the same menu on a long press when the trigger is hidden and swallows the trailing click', async () => {
-    vi.stubGlobal('ciaobotNative', { platform: 'ios' })
+  it.each([['ios', 100], ['android', 48]] as const)('opens the hidden menu on %s long press and swallows the trailing click', async (platform, clientX) => {
+    vi.stubGlobal('ciaobotNative', { platform })
     try {
       const { wrapper, row, open } = fixture({ longPressMenu: true })
       await vi.dynamicImportSettled()
@@ -81,7 +95,7 @@ describe('SwipeRow', () => {
       expect(wrapper.get('button.item-menu-trigger').attributes('aria-label')).toBe('More actions for Daily')
 
       vi.useFakeTimers()
-      await row.trigger('touchstart', { touches: [{ clientX: 100, clientY: 80 }] })
+      await row.trigger('touchstart', { touches: [{ clientX, clientY: 80 }] })
       await vi.advanceTimersByTimeAsync(499)
       expect(document.querySelector('[role="menuitem"]')).toBeNull()
       await vi.advanceTimersByTimeAsync(1)
@@ -89,7 +103,7 @@ describe('SwipeRow', () => {
       expect(Array.from(document.querySelectorAll('[role="menuitem"]'), item => item.textContent))
         .toEqual(['Pause', 'Delete'])
 
-      const touch = { clientX: 100, clientY: 80 }
+      const touch = { clientX, clientY: 80 }
       await row.trigger('touchend', { touches: [], changedTouches: [touch] })
       await row.trigger('click', { detail: 1 })
       expect(open).not.toHaveBeenCalled()

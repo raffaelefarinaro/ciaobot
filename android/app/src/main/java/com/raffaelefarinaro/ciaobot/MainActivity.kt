@@ -24,6 +24,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -138,14 +139,14 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun CiaoTheme(content: @Composable () -> Unit) {
-    val ink = Color(0xff1a1a2e)
-    val paper = Color(0xffe8e8f0)
-    val colors = if (isSystemInDarkTheme()) darkColorScheme(
-        primary = Color(0xfffb923c), onPrimary = ink, background = ink, surface = ink,
-        onSurface = paper, onSurfaceVariant = Color(0xffb4b4c4), error = Color(0xffff7f75)
-    ) else lightColorScheme(
-        primary = Color(0xffc2410c), onPrimary = Color.White, background = Color(0xfff4f4fa),
-        surface = Color.White, onSurface = ink, onSurfaceVariant = Color(0xff5f607d)
+    val background = colorResource(R.color.ciao_background)
+    val text = colorResource(R.color.ciao_text)
+    val base = if (isSystemInDarkTheme()) darkColorScheme(
+        onPrimary = background, surface = background, error = Color(0xffff7f75)
+    ) else lightColorScheme(onPrimary = Color.White, surface = Color.White)
+    val colors = base.copy(
+        primary = colorResource(R.color.ciao_primary), background = background,
+        onBackground = text, onSurface = text, onSurfaceVariant = colorResource(R.color.ciao_secondary_text)
     )
     MaterialTheme(colorScheme = colors, content = content)
 }
