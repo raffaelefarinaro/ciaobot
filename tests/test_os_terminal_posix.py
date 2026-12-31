@@ -20,7 +20,7 @@ from typing import Any
 
 import pytest
 
-from ciao.os_support import terminal_posix
+from ciao.os_support import terminal_child, terminal_posix
 
 CHILD_HELPER = Path(__file__).resolve().parents[1] / "ciao" / "os_support" / "terminal_child.py"
 
@@ -913,7 +913,7 @@ def test_helper_writes_no_traceback_when_the_terminal_cannot_be_claimed() -> Non
         capture_output=True,
         timeout=30,
     )
-    assert result.returncode == terminal_posix.HELPER_CLAIM_FAILED
+    assert result.returncode == terminal_child.CLAIM_FAILED
     assert result.stderr == b""
     assert b"Traceback" not in result.stderr
 
@@ -933,6 +933,6 @@ def test_helper_writes_no_traceback_when_the_program_cannot_be_run() -> None:
     finally:
         os.close(master)
         os.close(slave)
-    assert result.returncode == terminal_posix.HELPER_EXEC_FAILED
+    assert result.returncode == terminal_child.EXEC_FAILED
     assert result.stderr == b""
     assert b"Traceback" not in result.stderr

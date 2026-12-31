@@ -6,6 +6,7 @@
 "1 more file" = "1 weitere Datei";
 "1 more item" = "1 weiteres Objekt";
 "1 needs you" = "1 für dich";
+"30-day avg." = "Ø 30 Tage";
 "A Ciaobot 1.10 update is not finished" = "Ein Update von Ciaobot 1.10 ist nicht abgeschlossen";
 "Action" = "Aktion";
 "Activity unavailable" = "Aktivität nicht verfügbar";
@@ -27,6 +28,8 @@
 "Another copy of the app changed the saved sign-in list. Restart Ciaobot to reload it before forgetting." = "Eine andere Kopie der App hat die Liste gespeicherter Anmeldungen geändert. Starte Ciaobot neu, um sie vor dem Entfernen neu zu laden.";
 "Answer" = "Beantworten";
 "Any active chats will be interrupted." = "Aktive Chats werden unterbrochen.";
+"App lock" = "App-Sperre";
+"App security" = "App-Sicherheit";
 "Approve the Q1 planning note" = "Planungsnotiz für Q1 freigeben";
 "Approve the launch checklist" = "Launch-Checkliste freigeben";
 "Ask Ciaobot ${message}" = "Ciaobot fragen: ${message}";
@@ -34,6 +37,7 @@
 "Ask macOS for permission and show a banner when a chat finishes." = "macOS um Erlaubnis bitten und ein Banner anzeigen, wenn ein Chat fertig ist.";
 "Asking Ciaobot for your projects…" = "Projekte werden bei Ciaobot abgefragt…";
 "Backing up and upgrading Ciaobot…" = "Ciaobot wird gesichert und aktualisiert…";
+"Biometric sign-in" = "Biometrische Anmeldung";
 "Book the Lisbon flights" = "Flüge nach Lissabon buchen";
 "CC BY-NC 4.0 · Noncommercial use only" = "CC BY-NC 4.0 · Nur für nicht kommerzielle Nutzung";
 "Camera viewfinder. Point it at the QR code in Ciaobot Settings." = "Kamerasucher. Richte ihn auf den QR-Code in den Ciaobot-Einstellungen.";
@@ -49,6 +53,8 @@
 "Chat status unavailable" = "Chatstatus nicht verfügbar";
 "Chat" = "Chat";
 "Chats and schedules on this Mac stop until you start it again." = "Chats und Zeitpläne auf diesem Mac werden angehalten, bis du Ciaobot wieder startest.";
+"Chats archived" = "Chats archiviert";
+"Chats opened" = "Chats geöffnet";
 "Chats or background work are still running and will be interrupted." = "Chats oder Hintergrundaufgaben laufen noch und werden unterbrochen.";
 "Chats show here when it's back." = "Chats erscheinen hier, sobald er wieder da ist.";
 "Chats that need you, are working, or have new results." = "Chats, die auf dich warten, arbeiten oder neue Ergebnisse haben.";
@@ -71,6 +77,7 @@
 "Ciaobot Quick Action" = "Ciaobot-Schnellaktion";
 "Ciaobot Server" = "Ciaobot-Server";
 "Ciaobot Tasks" = "Ciaobot-Aufgaben";
+"Ciaobot Usage" = "Ciaobot-Nutzung";
 "Ciaobot can't read this kind of item." = "Ciaobot kann diese Art von Objekt nicht lesen.";
 "Ciaobot can’t upgrade this installation yet" = "Ciaobot kann diese Installation noch nicht aktualisieren";
 "Ciaobot could not be moved in just now" = "Ciaobot konnte gerade nicht übernommen werden";
@@ -139,7 +146,6 @@
 "Could not disable Start at Sign In." = "„Bei Anmeldung starten“ konnte nicht deaktiviert werden.";
 "Could not download file" = "Datei konnte nicht geladen werden";
 "Could not enable Start at Sign In." = "„Bei Anmeldung starten“ konnte nicht aktiviert werden.";
-"Could not extract microphone audio for voice monitoring." = "Das Mikrofonsignal konnte nicht für die Sprachüberwachung abgegriffen werden.";
 "Could not load the server’s interface. Check that the server is still running and try again." = "Die Oberfläche des Servers konnte nicht geladen werden. Prüfe, ob der Server noch läuft, und versuche es erneut.";
 "Could not open the chat" = "Der Chat konnte nicht geöffnet werden";
 "Could not process microphone audio. Check the input device and try again." = "Der Mikrofonton konnte nicht verarbeitet werden. Prüfe das Eingabegerät und versuche es erneut.";
@@ -162,10 +168,13 @@
 "Daily Turkish practice" = "Tägliche Türkischübung";
 "Dictate an editable draft without sending it." = "Diktiere einen bearbeitbaren Entwurf, ohne ihn zu senden.";
 "Dictate" = "Diktieren";
+"Dictating" = "Diktat läuft";
 "Dictation exceeded the 30-minute audio limit. Please record a shorter message." = "Das Diktat hat das Audiolimit von 30 Minuten überschritten. Nimm eine kürzere Nachricht auf.";
 "Dictation requires the Ciaobot app bundle." = "Das Diktat erfordert das vollständige Ciaobot-Programmpaket.";
 "Dictation stopped before the microphone was ready. Please try again." = "Das Diktat endete, bevor das Mikrofon bereit war. Versuche es erneut.";
 "Dictation timed out." = "Zeitüberschreitung beim Diktat.";
+"Disable" = "Deaktivieren";
+"Disable app lock" = "App-Sperre deaktivieren";
 "Dismiss" = "Ausblenden";
 "Docs" = "Dokumente";
 "Done" = "Fertig";
@@ -184,6 +193,7 @@
 "Drag Ciaobot into the Open at Login list." = "Ziehe Ciaobot in die Liste „Bei der Anmeldung öffnen“.";
 "Each server keeps its own sign-in. Forgetting a server signs this phone out of it." = "Jeder Server hat seine eigene Anmeldung. Wenn du einen Server vergisst, wird dieses iPhone dort abgemeldet.";
 "Edit" = "Bearbeiten";
+"Enable app lock" = "App-Sperre aktivieren";
 "Enter Address" = "Adresse eingeben";
 "Enter an address like {https} or {http}." = "Gib eine Adresse wie {https} oder {http} ein.";
 "Enter only an origin, such as https://example.com:8443. Do not include a path, query, fragment, or credentials. HTTP is allowed only for localhost, 127.0.0.1, or ::1; other hosts require HTTPS." = "Gib nur einen Ursprung ein, zum Beispiel https://example.com:8443, ohne Pfad, Abfrage, Fragment oder Zugangsdaten. HTTP ist nur für localhost, 127.0.0.1 oder ::1 erlaubt. Andere Hosts erfordern HTTPS.";
@@ -206,6 +216,7 @@
 "Hide the Dock icon while the main window is closed, but keep the Ciaobot menu-bar tray item. Opening the window restores the Dock icon until the window closes." = "Blendet das Dock-Symbol aus, solange das Hauptfenster geschlossen ist. Ciaobot bleibt in der Menüleiste. Beim Öffnen des Fensters erscheint das Dock-Symbol wieder, bis du es schließt.";
 "How to upgrade to 1.10.0" = "So aktualisierst du auf 1.10.0";
 "Image" = "Bild";
+"Immediately" = "Sofort";
 "In progress" = "In Bearbeitung";
 "In review" = "In Prüfung";
 "Inbox" = "Posteingang";
@@ -226,12 +237,14 @@
 "Link" = "Link";
 "Loading activity…" = "Aktivität wird geladen…";
 "Loading chats…" = "Chats werden geladen…";
+"Lock after" = "Sperren nach";
 "Make sure Tailscale is on and the computer is awake." = "Prüfe, ob Tailscale aktiv und der Computer wach ist.";
 "Make sure this phone is on the same network as the computer." = "Prüfe, ob dieses iPhone im selben Netzwerk wie der Computer ist.";
 "Manage Servers" = "Server verwalten";
 "Manage server order" = "Serverreihenfolge verwalten";
 "Manage servers" = "Server verwalten";
 "Message" = "Nachricht";
+"Messages sent" = "Nachrichten gesendet";
 "Mobile app" = "Mobile App";
 "Move Ciaobot into the app now?" = "Ciaobot jetzt in die App übernehmen?";
 "Move Now" = "Jetzt übernehmen";
@@ -302,7 +315,7 @@
 "Open Quick Action" = "Schnellaktion öffnen";
 "Open Settings" = "Einstellungen öffnen";
 "Open a blank chat ready to type." = "Öffne einen leeren Chat und schreib los.";
-"Open a blank chat, talk hands-free or dictate a draft." = "Öffne einen leeren Chat, sprich freihändig oder diktiere einen Entwurf.";
+"Open a blank chat, start a voice conversation or dictate a draft." = "Öffne einen leeren Chat, starte ein Sprachgespräch oder diktiere einen Entwurf.";
 "Open app" = "App öffnen";
 "Open iOS notification settings?" = "iOS-Mitteilungseinstellungen öffnen?";
 "Open in {workspace}" = "In {workspace} öffnen";
@@ -312,6 +325,8 @@
 "Or enter the address" = "Oder Adresse eingeben";
 "Other servers" = "Andere Server";
 "Paste Address" = "Adresse einsetzen";
+"Pause" = "Pausieren";
+"Paused" = "Pausiert";
 "Persistent sign-in applies only to HTTPS addresses on macOS 14 or later." = "Die dauerhafte Anmeldung ist nur für HTTPS-Adressen unter macOS 14 oder neuer verfügbar.";
 "Persistent sign-in is HTTPS-only. This address uses an in-memory store that is discarded when the app quits." = "Die dauerhafte Anmeldung funktioniert nur mit HTTPS. Diese Adresse verwendet einen Speicher, der beim Beenden der App verworfen wird.";
 "Persistent sign-in needs macOS 14 or later, so the session was not saved. It stays in memory for this launch." = "Die dauerhafte Anmeldung erfordert macOS 14 oder neuer, daher wurde die Sitzung nicht gespeichert. Sie bleibt bis zum Beenden der App im Arbeitsspeicher.";
@@ -328,11 +343,13 @@
 "Prevent idle sleep while Ciaobot runs, even on battery. The display can still turn off." = "Verhindert den Ruhezustand bei Inaktivität, solange Ciaobot läuft, auch im Batteriebetrieb. Der Bildschirm kann sich weiterhin ausschalten.";
 "Project {name}" = "Projekt {name}";
 "Project" = "Projekt";
+"Projects worked on" = "Bearbeitete Projekte";
 "Quick Action" = "Schnellaktion";
 "Quick Actions" = "Schnellaktionen";
 "Quit Ciaobot" = "Ciaobot beenden";
 "Quit Ciaobot?" = "Ciaobot beenden?";
 "Quit" = "Beenden";
+"Reading aloud" = "Vorlesen";
 "Release" = "Release";
 "Remove Fluid Speech Pro?" = "Fluid Speech Pro entfernen?";
 "Remove the items Ciaobot could not read to send the rest." = "Entferne die Objekte, die Ciaobot nicht lesen konnte, um den Rest zu senden.";
@@ -347,6 +364,7 @@
 "Reply" = "Antworten";
 "Reports" = "Berichte";
 "Restoring your previous setup…" = "Vorherige Konfiguration wird wiederhergestellt…";
+"Resume" = "Fortsetzen";
 "Retries removing the saved sign-in after the session view closes." = "Versucht erneut, die gespeicherte Anmeldung zu entfernen, nachdem die Sitzungsansicht geschlossen ist.";
 "Retry Forget saved sign-in" = "Gespeicherte Anmeldung erneut entfernen";
 "Return to the connection screen without contacting or restarting the server. Sign-in consent is asked again for the new host." = "Zurück zum Verbindungsbildschirm, ohne den Server zu kontaktieren oder neu zu starten. Für den neuen Server wirst du erneut gefragt, ob du angemeldet bleiben möchtest.";
@@ -387,6 +405,7 @@
 "Sign in to see activity" = "Melde dich an, um die Aktivität zu sehen";
 "Sign in to see chats" = "Melde dich an, um Chats zu sehen";
 "Sign in to see tasks" = "Melde dich an, um Aufgaben zu sehen";
+"Sign in to see usage" = "Anmelden, um die Nutzung zu sehen";
 "Sign in to this server in the Ciaobot app first." = "Melde dich zuerst in der Ciaobot-App bei diesem Server an.";
 "Sign in to {server} in Ciaobot." = "Melde dich in Ciaobot bei {server} an.";
 "Sign in to {server} in the Ciaobot app first." = "Melde dich zuerst in der Ciaobot-App bei {server} an.";
@@ -394,8 +413,8 @@
 "Signed out. Open Ciaobot and sign in to this server again." = "Abgemeldet. Öffne Ciaobot und melde dich erneut bei diesem Server an.";
 "Signed-in sessions are kept only for https addresses." = "Anmeldungen bleiben nur bei https-Adressen erhalten.";
 "Start Ciaobot on This Mac" = "Ciaobot auf diesem Mac starten";
-"Start a chat, talk hands-free or dictate a draft." = "Starte einen Chat, sprich freihändig oder diktiere einen Entwurf.";
-"Start a hands-free conversation with Ciaobot." = "Starte ein freihändiges Gespräch mit Ciaobot.";
+"Start a chat, talk to Ciaobot or dictate a draft." = "Starte einen Chat, sprich mit Ciaobot oder diktiere einen Entwurf.";
+"Start a voice conversation with Ciaobot." = "Starte ein Sprachgespräch mit Ciaobot.";
 "Start a new Ciaobot chat with a message. The agent runs on your computer." = "Starte einen neuen Ciaobot-Chat mit einer Nachricht. Der Agent läuft auf deinem Computer.";
 "Start at Login Failed" = "Bei Anmeldung starten — Fehlgeschlagen";
 "Start at Login Unavailable" = "Bei Anmeldung starten — Nicht verfügbar";
@@ -429,6 +448,7 @@
 "Taking a while? Check that this phone is on the same network as the computer." = "Dauert es zu lange? Prüfe, ob dieses iPhone im selben Netzwerk wie der Computer ist.";
 "Task board unavailable" = "Aufgabenboard nicht verfügbar";
 "Task board, {n} in progress" = "Aufgabenboard, {n} in Bearbeitung";
+"Tasks completed" = "Aufgaben erledigt";
 "Tasks" = "Aufgaben";
 "That QR code isn't a Ciaobot address. Use the QR code in Settings → Devices." = "Dieser QR-Code ist keine Ciaobot-Adresse. Verwende den QR-Code unter Einstellungen → Geräte.";
 "That server has no projects yet." = "Dieser Server hat noch keine Projekte.";
@@ -501,6 +521,8 @@
 "This will interrupt {n} active chats." = "{n} aktive Chats werden unterbrochen.";
 "To do" = "Zu erledigen";
 "To start fresh instead, uninstall the old Ciaobot first, then use Ciaobot on This Mac." = "Wenn du neu anfangen möchtest, deinstalliere zuerst das alte Ciaobot und wähle dann „Ciaobot auf diesem Mac verwenden“.";
+"Today" = "Heute";
+"Today's activity in a workspace." = "Heutige Aktivität in einem Arbeitsbereich.";
 "Travel" = "Reisen";
 "Tries the engine again." = "Versucht es erneut mit der Engine.";
 "Try Again" = "Erneut versuchen";
@@ -512,6 +534,8 @@
 "Turn off chat notifications?" = "Chat-Benachrichtigungen deaktivieren?";
 "Turn on chat notifications?" = "Chat-Benachrichtigungen aktivieren?";
 "Unavailable workspace" = "Arbeitsbereich nicht verfügbar";
+"Unlock Ciaobot" = "Ciaobot entsperren";
+"Unlock Ciaobot with biometrics or your device passcode. The timer starts when you leave the app." = "Entsperre Ciaobot mit biometrischen Daten oder deinem Gerätecode. Die Zeit läuft, sobald du die App verlässt.";
 "Unread chat" = "Ungelesener Chat";
 "Unsupported language." = "Nicht unterstützte Sprache.";
 "Unsupported speech audio format." = "Nicht unterstütztes Audioformat für Sprache.";
@@ -526,6 +550,8 @@
 "Upgrade Ciaobot on this Mac?" = "Ciaobot auf diesem Mac aktualisieren?";
 "Upgrade Ciaobot {version}?" = "Ciaobot {version} aktualisieren?";
 "Upgrade now" = "Jetzt aktualisieren";
+"Usage unavailable" = "Nutzungsdaten nicht verfügbar";
+"Usage" = "Nutzung";
 "Use Ciaobot on This Mac to retry after resolving the issue. If it persists, contact support." = "Wähle „Ciaobot auf diesem Mac verwenden“, um es nach dem Beheben des Problems erneut zu versuchen. Wenn es bestehen bleibt, wende dich an den Support.";
 "Use Ciaobot on This Mac to try again." = "Wähle „Ciaobot auf diesem Mac verwenden“, um es erneut zu versuchen.";
 "Use Ciaobot on This Mac" = "Ciaobot auf diesem Mac verwenden";
@@ -547,7 +573,6 @@
 "What should Ciaobot do?" = "Was soll Ciaobot tun?";
 "Widget Workspace" = "Widget-Arbeitsbereich";
 "Widget server" = "Widget-Server";
-"Widget task board" = "Aufgabenboard des Widgets";
 "Work" = "Arbeit";
 "Working status connecting…" = "Arbeitsstatus wird verbunden…";
 "Working status unavailable — sign in" = "Arbeitsstatus nicht verfügbar — bitte anmelden";
@@ -630,3 +655,8 @@
 "{server} answered, but it isn't a Ciaobot server." = "{server} hat geantwortet, ist aber kein Ciaobot-Server.";
 "{server} has a certificate this phone doesn't trust." = "Dieses iPhone vertraut dem Zertifikat von {server} nicht.";
 "{server} has no project to start a chat in." = "{server} hat kein Projekt, in dem ein Chat gestartet werden kann.";
+"Sign in to {server}" = "Bei {server} anmelden";
+"Use {method} for future sign-ins?" = "Künftig mit {method} anmelden?";
+"Only on this device for {server}. Your password won’t be saved." = "Nur auf diesem Gerät für {server}. Dein Passwort wird nicht gespeichert.";
+"Couldn’t enable {method}" = "{method} konnte nicht aktiviert werden";
+"Use your password next time." = "Verwende beim nächsten Mal dein Passwort.";

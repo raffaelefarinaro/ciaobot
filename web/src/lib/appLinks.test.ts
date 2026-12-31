@@ -176,7 +176,7 @@ describe('a retired workspace File access link', () => {
 
 describe('the memory sections', () => {
   it('lists the sections that exist', () => {
-    for (const section of ['map', 'categories', 'unsure']) {
+    for (const section of ['map', 'categories', 'unsure', 'queue', 'activity', 'queue?section=managed']) {
       expect(isAppRouteHref(`/memory/${section}`)).toBe(true)
     }
   })

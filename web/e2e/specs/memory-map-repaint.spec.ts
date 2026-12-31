@@ -1,5 +1,6 @@
 import { expect, test, type Page, type TestInfo } from '@playwright/test'
 import { boot, COMPOSER, isolate } from '../support/app'
+import { answerSharedGraph } from '../support/memoryMap'
 
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
@@ -147,17 +148,9 @@ test('the settled local Memory Map repaints after returning from a note discussi
 test('the settled clustered Memory Map repaints on a window resize', async ({ page, browserName }, testInfo) => {
   await isolate(page, 'memory-map-cluster-resize')
   await page.setViewportSize({ width: 1280, height: 900 })
-  await page.route('**/api/vault/shared-brain-graph?*', route => route.fulfill({ json: {
-    workspace: 'alpha',
-    brains: [{
-      id: 'team', name: 'Team brain', status: 'available', truncated: false,
-      nodes: [{ id: 'team-guide', title: 'Team guide', type: 'reference', degree: 0 }], edges: [],
-    }],
-    connections: [{ source: 'alpha', target: 'team' }],
-    citations: [{ source: 'memory-vault/alpha/Projects/Launch.md', target: 'team-guide' }],
-    citations_truncated: false,
-  } }))
+  await answerSharedGraph(page)
   await boot(page, '/memory/map', '.mm-toolbar')
+  await page.getByRole('button', { name: 'Graph', exact: true }).click()
   await expect(page.locator('.mm-canvas-note')).toContainText('Note citation')
   await verifyResizePaint(page, testInfo, () => page.setViewportSize({ width: 1410, height: 940 }))
   if (browserName === 'chromium') {

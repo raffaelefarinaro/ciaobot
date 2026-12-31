@@ -375,6 +375,7 @@ def _now_iso() -> str:
 # parses its [CONTEXT]/[Project] lines to re-home a transcript — and is only
 # stripped when turns are rendered as visible chat rows.
 _INJECTED_CONTEXT_RE = re.compile(r"(?s)^\[CIAO_CONTEXT_BEGIN\].*?\[CIAO_CONTEXT_END\]\s*")
+_RECALL_DIR = ".ciao-recall"
 
 
 def _safe_slug(value: str) -> str:
@@ -981,6 +982,59 @@ class TranscriptStore:
                 if remaining <= 0:
                     break
         return "\n\n".join(prompts)
+
+    def recall_snapshot(
+        self, ctx: ChatContext, provider: str, prior: list[dict], *, start_turn: int, agent_root: Path
+    ) -> tuple[Path, int] | None:
+        """Replace one private, disposable view of this chat at a context boundary."""
+        base = self._current_path(ctx, provider)
+        path = agent_root / _RECALL_DIR / f"{_safe_slug(ctx.key)}.md"
+        with self._write_lock:
+            self.discard_recall(ctx, agent_root)
+            self._maybe_migrate_v1()
+            with _chat_directory(base) as fd:
+                data = read_transcript_file(base, strict=True, directory_fd=fd) if fd is not None else {}
+            current = self.current_messages_from_data(data, start_turn=start_turn)
+            if not prior and not current:
+                return None
+            with _archive_directory(agent_root.parent, path.parent) as output:
+                lines = ["# Chat history (reference only)", ""]
+                count = 0
+                for row in (*prior, *current):
+                    role = row.get("role")
+                    text = str(row.get("content") or "")
+                    if role not in ("user", "assistant", "system") or not text:
+                        continue
+                    if row.get("origin") == "handover":
+                        continue
+                    if role == "user" or not count or (role == "system" and row.get("origin")):
+                        count += 1
+                        lines.extend([f"## Turn {count}", ""])
+                    label = "Notice" if role == "system" or row.get("origin") == "loop" else role.title()
+                    if row.get("is_error") or row.get("partial"):
+                        label += " (incomplete)"
+                    lines.extend([f"### {label}", "", *_text_block(text), ""])
+                if not count:
+                    return None
+                ignore = path.parent / ".gitignore"
+                rules = _read_transcript_part(ignore, output)
+                if rules is None:
+                    _write_atomically(ignore, "*\n", output)
+                elif rules != b"*\n":
+                    raise OSError("unexpected Git rules in recall directory")
+                _write_atomically(path, "\n".join(lines), output)
+                return path.absolute(), count
+
+    def discard_recall(self, ctx: ChatContext, agent_root: Path) -> None:
+        """A handover can leave a snapshot even without a new provider turn."""
+        try:
+            with self._write_lock, _directory(agent_root) as root, _directory(_RECALL_DIR, relative_to=root) as fd:
+                os.unlink(f"{_safe_slug(ctx.key)}.md", dir_fd=fd)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            # A broken cache must not prevent archiving or deleting the source.
+            logger.warning("Unable to remove transcript recall for %s", ctx.key, exc_info=True)
 
     def current_messages(
         self, ctx: ChatContext, provider: str = "claude", *, start_turn: int = 0

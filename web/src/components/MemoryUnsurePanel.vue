@@ -1,17 +1,18 @@
 <template>
-  <section ref="root" class="mu rq-page" :class="{ 'mu--deck': deck }" aria-labelledby="mu-title" :aria-busy="showSkeleton">
-    <h2 id="mu-title" class="sr-only" tabindex="-1">{{ t('Unsure') }}</h2>
+  <div ref="root" class="mu" tabindex="-1" :aria-busy="showSkeleton">
     <!-- Every change is said here once: what was done and what is showing now. -->
     <p class="sr-only" role="status" aria-live="polite" aria-atomic="true" data-unsure-live>{{ live }}</p>
 
     <!-- First read: placeholder rows, so the queue arrives in place. -->
-    <ul v-if="showSkeleton" class="rq-skeleton" aria-hidden="true">
-      <li v-for="n in 3" :key="n" class="rq-skeleton-row">
-        <span class="rq-skeleton-bar rq-skeleton-bar--title"></span>
-        <span class="rq-skeleton-bar rq-skeleton-bar--sub"></span>
-      </li>
-    </ul>
-    <p v-if="showSkeleton" class="sr-only" role="status">{{ t('Reading the list…') }}</p>
+    <template v-if="showSkeleton">
+      <ul class="rq-skeleton" aria-hidden="true">
+        <li v-for="n in 3" :key="n" class="rq-skeleton-row">
+          <span class="rq-skeleton-bar rq-skeleton-bar--title"></span>
+          <span class="rq-skeleton-bar rq-skeleton-bar--sub"></span>
+        </li>
+      </ul>
+      <p class="sr-only" role="status">{{ t('Reading the list…') }}</p>
+    </template>
 
     <div v-else-if="unsure.error && !list" class="rq-state rq-state--error" role="alert">
       <p class="rq-state-text">{{ t('Could not read the list.') }} {{ unsure.error }}</p>
@@ -41,21 +42,9 @@
         {{ t('Could not check whether this finding is waiting for an answer.') }}
         <button type="button" class="rq-link" @click="verifySelectedBinding()">{{ t('Try again') }}</button>
       </p>
-      <section v-if="standaloneQuestions.length" class="mu-questions" :aria-label="t('Questions from Ciaobot')">
-        <details v-for="question in standaloneQuestions" :key="question.id" :open="question.id === questionId">
-          <summary>{{ questionStatus(question) }} · {{ question.question }}</summary>
-          <MemoryQueueQuestion
-            v-bind="questionCard(question)"
-            @open-source="openQuestionSource"
-          />
-        </details>
-      </section>
-      <button v-if="nextQuestionsAfter" type="button" class="rq-btn" :disabled="loadingQuestions" @click="refreshQuestions(nextQuestionsAfter)">
-        {{ loadingQuestions ? t('Loading questions…') : t('Load more questions') }}
-      </button>
       <!-- What the last action did, with its Undo, sits where the eye already is:
            over the open item's buttons, under the card, or here once nothing is left. -->
-      <div v-if="notice && noticeAt === 'top'" class="rq-notice " data-unsure-notice>
+      <div v-if="notice && noticeAt === 'top'" class="rq-notice" data-unsure-notice>
         <span class="rq-notice-text">{{ notice.text }}</span>
         <button
           v-if="notice.undo"
@@ -69,257 +58,192 @@
         {{ t('Workspace care is running and may change this list. Approve, Dismiss and Undo wait until it finishes.') }}
       </p>
 
-      <p v-if="!items.length" ref="emptyEl" class="rq-state rq-state-text" tabindex="-1">
-        {{ standaloneQuestions.length ? t('No other findings are waiting.') : t('Nothing is waiting. Care adds a line here only when it is not sure enough to write something down.') }}
-      </p>
-
-      <!-- Phone: one card at a time, swiped or decided with the buttons under it. -->
-      <div v-else-if="deck" class="rq-deck">
-        <template v-if="selected && !selected.checked">
-          <div class="rq-deck-top">
-            <p class="rq-count" data-unsure-count>{{ t('{n} of {total}').replace('{n}', String(position)).replace('{total}', String(waiting.length)) }}</p>
-            <button
-              type="button"
-              class="rq-link rq-skip-link"
-              :disabled="waiting.length < 2"
-              :aria-label="`${t('Skip')}: ${selected.title}`"
-              @click="skip"
-            >{{ t('Skip') }}</button>
-          </div>
-          <ReviewDeck
-            ref="deckRef"
-            :item-key="selected.id"
-            :title-id="detailTitleId"
-            :behind="Math.min(2, waiting.length - 1)"
-            :disabled="locked(selected) || !!selectedQuestion"
-            :approve-stamp="isDiscussionOnly(selected) ? primaryAction(selected).toUpperCase() : 'APPROVE'"
-            @decide="op => decide(op, selected!)"
-          >
-            <MemoryQueueQuestion
-              v-if="selectedQuestion"
-              :key="selectedQuestion.id"
-              :title-id="detailTitleId"
-              v-bind="questionCard(selectedQuestion)"
-              @open-source="openQuestionSource"
-            />
-            <MemoryUnsureDetail
-              v-else :item="selected" :list-path="listPath" :title-id="detailTitleId" compact
-              @recording="recordingContext = $event"
-              :context="commentDrafts[selected.id] ?? ''"
-              @update:context="commentDrafts[selected.id] = $event"
-            />
-          </ReviewDeck>
-          <p v-if="!selectedQuestion" class="rq-swipe-hint" aria-hidden="true">
-            <span>{{ t('← swipe left to dismiss') }}</span><span>{{ isDiscussionOnly(selected) ? t('swipe right to {action} →').replace('{action}', primaryAction(selected).toLowerCase()) : t('swipe right to approve →') }}</span>
-          </p>
-          <div v-if="!selectedQuestion" class="rq-deck-actions">
-            <button
-              type="button"
-              class="rq-btn"
-              :disabled="locked(selected)"
-              :aria-label="`${t('Dismiss')}: ${selected.title}`"
-              @click="fling('dismiss')"
-            ><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>{{ t('Dismiss') }}</button>
-            <button
-              type="button"
-              class="rq-btn rq-btn--primary"
-              :disabled="approveLocked(selected)"
-              :aria-label="approveLabel(selected)"
-              @click="effectOf(selected).chat ? discussItem(selected) : fling('approve')"
-            ><svg v-if="!isDiscussionOnly(selected)" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>{{ primaryAction(selected) }}</button>
-          </div>
-          <div v-if="notice && noticeAt === 'deck'" class="rq-notice " data-unsure-notice>
-        <span class="rq-notice-text">{{ notice.text }}</span>
+      <button v-if="nextQuestionsAfter" type="button" class="rq-btn mu-more-questions" :disabled="loadingQuestions" @click="refreshQuestions(nextQuestionsAfter)">
+        {{ loadingQuestions ? t('Loading questions…') : t('Load more questions') }}
+      </button>
+      <article v-for="row in displayRows" :key="row.key">
         <button
-          v-if="notice.undo"
+          :id="row.optionId"
           type="button"
-          class="rq-link rq-undo"
-          :disabled="undoing || careRunning"
-          @click="undo"
-        >{{ t('Undo') }}</button>
-      </div>
-        </template>
-        <p v-else-if="!followDiscussion" class="rq-state rq-state-text" tabindex="-1" data-unsure-done>
-          {{ t('Nothing else is waiting.') }}
-        </p>
-        <details v-if="approved.length" class="mu-history">
-          <summary>
-            {{ t('Previously checked') }} <span class="mu-group-count">{{ approved.length }}</span>
-          </summary>
-          <p class="mu-approved-text">{{ t('Workspace Care may still act on checked items.') }}</p>
-          <ul class="mu-sublist">
-            <li v-for="item in approved" :key="item.id">
-              <MemoryUnsureDetail :item="item" :list-path="listPath" :title-id="`mu-history-${item.id}`" compact />
-              <button v-if="!item.malformed" type="button" class="rq-link" :disabled="locked(item)" :aria-label="`${t('Undo approval')}: ${item.title}`" @click="unapprove(item)">{{ t('Undo approval') }}</button>
-            </li>
-          </ul>
-          <button
-            v-if="approved.every(appliesUnattended)"
-            type="button"
-            class="rq-link"
-            :disabled="care.starting || careRunning"
-            @click="applyNow"
-          >{{ careRunning ? t('Care is running') : care.starting ? t('Starting…') : t('Apply now') }}</button>
-        </details>
-      </div>
-
-      <!-- Desktop: the queue on the left, the open item in full on the right. -->
-      <div v-else class="rq-queue" :class="{ 'mu-collapsed': !waiting.length && !selected && !historyOpen }">
-        <div class="rq-list-pane">
-          <div class="rq-list-head">
-            <h3 id="mu-list-title" class="rq-list-title">{{ t('Waiting for you') }}</h3>
-            <span class="rq-count" data-unsure-count>{{ selected && !selected.checked ? t('{n} of {total}').replace('{n}', String(position)).replace('{total}', String(waiting.length)) : waiting.length }}</span>
-          </div>
-          <div class="rq-list">
-            <p v-if="!waiting.length" class="rq-list-empty">{{ t('Nothing else is waiting.') }}</p>
-            <ul v-else class="mu-sublist" role="listbox" aria-labelledby="mu-list-title">
-              <li
-                v-for="entry in waitingRows"
-                :id="entry.optionId"
-                :key="entry.key"
-                class="rq-row"
-                :class="{ 'rq-row--current': entry.item === selected, 'rq-row--busy': unsure.busy.has(entry.item.id) }"
-                role="option"
-                :aria-selected="entry.item === selected"
-                :tabindex="entry.item === (selected?.checked ? waiting[0] : selected) ? 0 : -1"
-                data-unsure-row
-                @keydown="onListKeydown($event, entry.item)"
-                @click="select(entry.item)"
-              >
-                <span v-if="entry.question" class="rq-kind">{{ entry.question.answer ? t('Answered') : t('Question') }}</span>
-                <span v-else class="rq-kind" :class="{ 'mu-kind--chat': effectOf(entry.item).chat }" aria-hidden="true">{{ isDiscussionOnly(entry.item) ? t('conflict') : entry.item.malformed ? t('line') : t(kindLabel(entry.item.kind)) }}</span>
-                <span class="rq-row-title">{{ entry.question?.question ?? entry.title }}</span>
-                <span v-if="!entry.question && entry.sub" class="rq-row-sub">{{ entry.sub }}</span>
-              </li>
-            </ul>
-            <template v-if="approvedRows.length">
-              <button id="mu-approved-title" type="button" class="mu-group-title" :aria-expanded="historyOpen" @click="historyOpen = !historyOpen">
-                <AppIcon name="chevron" :size="16" />
-                {{ t('Previously checked') }} <span class="mu-group-count">{{ approvedRows.length }}</span>
-              </button>
-              <ul v-if="historyOpen" class="mu-sublist" role="listbox" aria-labelledby="mu-approved-title">
-                <li
-                  v-for="entry in approvedRows"
-                  :id="entry.optionId"
-                  :key="entry.key"
-                  class="rq-row mu-row--approved"
-                  :class="{ 'rq-row--current': entry.item === selected }"
-                  role="option"
-                  :aria-selected="entry.item === selected"
-                  :tabindex="entry.item === (selected?.checked ? selected : approved[0]) ? 0 : -1"
-                  data-unsure-row
-                  @keydown="onListKeydown($event, entry.item)"
-                  @click="select(entry.item)"
-                >
-                  <span class="rq-kind" :class="{ 'mu-kind--chat': effectOf(entry.item).chat }" aria-hidden="true">{{ entry.item.malformed ? t('line') : t(kindLabel(entry.item.kind)) }}</span>
-                  <span class="rq-row-title">{{ entry.title }}</span>
-                </li>
-              </ul>
-            </template>
-          </div>
-        </div>
-
-        <div v-if="selected" class="rq-detail" :aria-labelledby="detailTitleId" role="region" tabindex="0">
-          <div :key="selected.id" class="rq-detail-body">
+          class="rq-row"
+          :class="{ 'rq-row--busy': !!row.item && unsure.busy.has(row.item.id) }"
+          :aria-expanded="isExpanded(row)"
+          :aria-controls="isExpanded(row) ? row.detailId : undefined"
+          data-unsure-row
+          @click="toggle(row)"
+          @keydown="onRowKeydown($event, row)"
+        >
+          <span class="rq-kind" :class="{ 'mu-kind--chat': row.chat }">{{ row.kind }}</span>
+          <span>
+            <span class="rq-row-title">{{ row.title }}</span>
+            <span class="rq-row-sub">{{ row.sub }}</span>
+          </span>
+          <AppIcon name="chevron" :size="16" />
+        </button>
+        <div
+          v-if="isExpanded(row)"
+          :id="row.detailId"
+          class="mq-detail"
+          role="region"
+          :aria-labelledby="detailTitleId"
+          tabindex="0"
+        >
+          <div :key="row.item ? row.item.id : row.question?.id" class="rq-detail-body">
             <MemoryQueueQuestion
-              v-if="selectedQuestion"
-              :key="selectedQuestion.id"
+              v-if="row.question"
+              :key="questionDraftKey(row.question)"
               :title-id="detailTitleId"
-              v-bind="questionCard(selectedQuestion)"
+              v-bind="questionCard(row.question)"
               @open-source="openQuestionSource"
             />
             <MemoryUnsureDetail
-              v-else :item="selected" :list-path="listPath" :title-id="detailTitleId"
+              v-else-if="row.item"
+              :item="row.item"
+              :list-path="listPath"
+              :title-id="detailTitleId"
               @recording="recordingContext = $event"
-              :context="commentDrafts[selected.id] ?? ''"
-              @update:context="commentDrafts[selected.id] = $event"
+              :context="commentDrafts[row.item.id] ?? ''"
+              @update:context="commentDrafts[row.item.id] = $event"
             />
           </div>
           <div class="rq-detail-foot">
-          <div v-if="notice && noticeAt === 'detail'" class="rq-notice " data-unsure-notice>
-        <span class="rq-notice-text">{{ notice.text }}</span>
-        <button
-          v-if="notice.undo"
-          type="button"
-          class="rq-link rq-undo"
-          :disabled="undoing || careRunning"
-          @click="undo"
-        >{{ t('Undo') }}</button>
-      </div>
-          <div v-if="!selectedQuestion" class="rq-detail-actions">
-            <template v-if="selected.checked">
-              <p class="mu-approved-text">
-                {{ isDiscussionOnly(selected) ? t('Previously checked. Workspace Care skips this finding because it has no supported change to apply.') : t('Approved: saved by the next Workspace care run.') }}
-              </p>
+            <div v-if="notice && noticeAt === 'detail'" class="rq-notice" data-unsure-notice>
+              <span class="rq-notice-text">{{ notice.text }}</span>
               <button
-                v-if="!effectOf(selected).chat && approved.every(appliesUnattended)"
+                v-if="notice.undo"
                 type="button"
-                class="rq-btn"
-                :disabled="care.starting || careRunning"
-                :aria-label="t('Apply now: run care to save {title}').split('{title}').join(selected.title)"
-                @click="applyNow"
-              >{{ careRunning ? t('Care is running') : care.starting ? t('Starting…') : t('Apply now') }}</button>
-              <button
-                v-if="!selected.malformed"
-                type="button"
-                class="rq-btn"
-                :disabled="locked(selected)"
-                :aria-label="`${t('Undo approval')}: ${selected.title}`"
-                @click="unapprove(selected)"
-              >{{ t('Undo approval') }}</button>
-            </template>
-            <template v-else>
+                class="rq-link rq-undo"
+                :disabled="undoing || careRunning"
+                @click="undo"
+              >{{ t('Undo') }}</button>
+            </div>
+            <div v-if="row.question" class="rq-detail-actions">
+              <button type="button" class="rq-btn rq-btn--ghost" @click="skip">{{ t('Skip') }}</button>
+            </div>
+            <div v-else-if="row.item" class="rq-detail-actions">
               <button
                 type="button"
                 class="rq-btn rq-btn--primary"
-                :disabled="approveLocked(selected)"
-                :aria-label="approveLabel(selected)"
+                :disabled="approveLocked(row.item)"
+                :aria-label="approveLabel(row.item)"
                 aria-keyshortcuts="A"
-                @click="approve(selected)"
-              ><svg v-if="!isDiscussionOnly(selected)" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>{{ primaryAction(selected) }} <kbd aria-hidden="true">A</kbd></button>
+                @click="approve(row.item)"
+              ><svg v-if="!isDiscussionOnly(row.item)" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>{{ primaryAction(row.item) }} <kbd aria-hidden="true">A</kbd></button>
               <button
                 type="button"
                 class="rq-btn"
-                :disabled="locked(selected)"
-                :aria-label="`${t('Dismiss')}: ${selected.title}`"
+                :disabled="locked(row.item)"
+                :aria-label="`${t('Dismiss')}: ${row.item.title}`"
                 aria-keyshortcuts="D"
                 :title="t('Remove this line from the list')"
-                @click="decide('dismiss', selected)"
+                @click="decide('dismiss', row.item)"
               ><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>{{ t('Dismiss') }} <kbd aria-hidden="true">D</kbd></button>
               <button
                 type="button"
                 class="rq-btn rq-btn--ghost"
-                :disabled="waiting.length < 2"
-                :aria-label="`${t('Skip')}: ${selected.title}`"
+                :aria-label="`${t('Skip')}: ${row.item.title}`"
                 aria-keyshortcuts="S"
                 :title="t('Leave it for later and show the next one')"
                 @click="skip"
               >{{ t('Skip') }} <kbd aria-hidden="true">S</kbd></button>
-            </template>
-            <span class="rq-hint" aria-hidden="true">{{ t('↑ ↓ move · acting moves to the next') }}</span>
-          </div>
-          <div v-else class="rq-detail-actions">
-            <button type="button" class="rq-btn rq-btn--ghost" :disabled="waiting.length < 2" @click="skip">{{ t('Skip') }}</button>
-          </div>
+              <span class="rq-hint" aria-hidden="true">{{ t('↑ ↓ move · acting moves to the next') }}</span>
+            </div>
           </div>
           <button
-            v-if="!selected.checked && !selectedQuestion && !isDiscussionOnly(selected)"
+            v-if="row.item && !row.question && !isDiscussionOnly(row.item)"
             type="button"
             class="rq-link mu-discuss"
-            :aria-label="`${t('Discuss')}: ${selected.title}`"
+            :aria-label="`${t('Discuss')}: ${row.item.title}`"
             :title="t('Open a new chat about this item')"
-            @click="discussItem(selected)"
+            @click="discussItem(row.item)"
           >{{ t('Discuss it with Ciaobot') }}</button>
         </div>
-      </div>
+      </article>
     </template>
 
-    <div class="rq-actions">
-      <button type="button" class="rq-link" :disabled="!list?.found" :title="list ? `${t('Open')} ${list.path}` : t('Open Unsure.md')" @click="openList">{{ t('Open Unsure.md') }}</button>
-      <span aria-hidden="true">·</span>
-      <button type="button" class="rq-link" :disabled="!items.length" :title="t('Start a chat about the whole list')" @click="discussAll">{{ t('Go through it with Ciaobot') }}</button>
-    </div>
-  </section>
+    <slot />
+
+    <section class="mu-history" :aria-label="t('Previously checked')">
+      <template v-if="approvedRows.length">
+        <button id="mu-approved-title" type="button" class="mu-group-title" :aria-expanded="historyOpen" @click="toggleHistory">
+          <AppIcon name="chevron" :size="16" />
+          {{ t('Previously checked') }} <span class="mu-group-count">{{ approvedRows.length }}</span>
+        </button>
+        <template v-if="historyOpen">
+          <article v-for="row in approvedRows" :key="row.key" class="mu-row--approved">
+            <button
+              :id="row.optionId"
+              type="button"
+              class="rq-row mu-row--approved"
+              :class="{ 'rq-row--busy': !!row.item && unsure.busy.has(row.item.id) }"
+              :aria-expanded="isExpanded(row)"
+              :aria-controls="isExpanded(row) ? row.detailId : undefined"
+              data-unsure-row
+              @click="toggle(row)"
+              @keydown="onRowKeydown($event, row)"
+            >
+              <span class="rq-kind" :class="{ 'mu-kind--chat': row.chat }">{{ row.kind }}</span>
+              <span>
+                <span class="rq-row-title">{{ row.title }}</span>
+                <span class="rq-row-sub">{{ row.sub }}</span>
+              </span>
+              <AppIcon name="chevron" :size="16" />
+            </button>
+            <div
+              v-if="isExpanded(row)"
+              :id="row.detailId"
+              class="mq-detail"
+              role="region"
+              :aria-labelledby="detailTitleId"
+              tabindex="0"
+            >
+              <div :key="row.item!.id" class="rq-detail-body">
+                <MemoryUnsureDetail :item="row.item!" :list-path="listPath" :title-id="detailTitleId" compact />
+              </div>
+              <div class="rq-detail-foot">
+                <div v-if="notice && noticeAt === 'detail'" class="rq-notice" data-unsure-notice>
+                  <span class="rq-notice-text">{{ notice.text }}</span>
+                  <button
+                    v-if="notice.undo"
+                    type="button"
+                    class="rq-link rq-undo"
+                    :disabled="undoing || careRunning"
+                    @click="undo"
+                  >{{ t('Undo') }}</button>
+                </div>
+                <div class="rq-detail-actions">
+                  <p class="mu-approved-text">
+                    {{ isDiscussionOnly(row.item!) ? t('Previously checked. Workspace Care skips this finding because it has no supported change to apply.') : t('Approved: saved by the next Workspace care run.') }}
+                  </p>
+                  <button
+                    v-if="!effectOf(row.item!).chat && approved.every(appliesUnattended)"
+                    type="button"
+                    class="rq-btn"
+                    :disabled="care.starting || careRunning"
+                    :aria-label="t('Apply now: run care to save {title}').split('{title}').join(row.item!.title)"
+                    @click="applyNow"
+                  >{{ careRunning ? t('Care is running') : care.starting ? t('Starting…') : t('Apply now') }}</button>
+                  <button
+                    v-if="!row.item!.malformed"
+                    type="button"
+                    class="rq-btn"
+                    :disabled="locked(row.item!)"
+                    :aria-label="`${t('Undo approval')}: ${row.item!.title}`"
+                    @click="unapprove(row.item!)"
+                  >{{ t('Undo approval') }}</button>
+                </div>
+              </div>
+            </div>
+          </article>
+        </template>
+      </template>
+      <div class="rq-actions">
+        <button type="button" class="rq-link" :disabled="!list?.found" :title="list ? `${t('Open')} ${list.path}` : t('Open Unsure.md')" @click="openList">{{ t('Open Unsure.md') }}</button>
+        <span aria-hidden="true">·</span>
+        <button type="button" class="rq-link" :disabled="!items.length" :title="t('Start a chat about the whole list')" @click="discussAll">{{ t('Go through it with Ciaobot') }}</button>
+      </div>
+    </section>
+  </div>
 </template>
 
 <script setup lang="ts">
@@ -330,39 +254,58 @@ import { useFileViewerStore } from '../stores/fileViewer'
 import { useUnsureStore } from '../stores/unsure'
 import { useCareReportStore } from '../stores/careReport'
 import { useMemoryQueueQuestions, type QueueQuestion } from '../composables/useMemoryQueueQuestions'
-import { startFileDiscussion } from '../lib/fileDiscussion'
+import { sendDiscussionRequest, startFileDiscussion } from '../lib/fileDiscussion'
 import AppIcon from './AppIcon.vue'
-import MemoryQueueQuestion from './MemoryQueueQuestion.vue'
+import MemoryQueueQuestion, { type QuestionDraft } from './MemoryQueueQuestion.vue'
 import MemoryUnsureDetail from './MemoryUnsureDetail.vue'
-import ReviewDeck from './ReviewDeck.vue'
 import {
-  appliesUnattended, approveEffect, discussSeed, isDiscussionOnly, kindLabel, unsureHeading, unsureSources, vaultFile,
+  appliesUnattended, approveEffect, discussSeed, isDiscussionOnly, unsureHeading, unsureSources, vaultFile,
   type UnsureItem,
 } from '../lib/unsureList'
 import { keyBelongsElsewhere, queueKey } from '../lib/reviewQueue'
 import { workspaceLabel } from '../lib/workspaceLabel'
 
 /**
- * Memory · Unsure as a review queue over the lines of `Workspace/Unsure.md`.
- *
- * Desktop: the waiting items on the left (two-line titles over the reason),
- * the open one in full on the right with what approving does. Phone (a pane
- * under 640px): one card at a time, swiped right to approve and left to
- * dismiss, with the same buttons under it. Approve ticks the line (the next
- * care run saves it; a category, repository or rule item opens a chat
- * instead), Dismiss removes it, Skip shows the next without writing. Acting
- * moves to the next item. A approves, D dismisses, S skips and the arrows
- * move, unless a text field, menu or dialog has the key. The last action can
- * be undone: an approval is unticked, a dismissal puts the exact line back.
- * Every write goes through `/api/memory/unsure`, which names the line by a
- * hash of its text, so a stale page changes nothing.
+ * Memory · Queue · Unsure: the waiting findings of `Workspace/Unsure.md`
+ * (and all Queue questions, standalone or bound to a finding) as inline
+ * expandable rows inside the unified Memory Queue. The parent provides the
+ * queue wrapper and row styles and owns which source may keep a row open;
+ * this source emits `activate` when a row opens and `collapse` when it closes.
+ * Approve ticks the line (the next care run saves it; a category, repository
+ * or rule item opens a chat instead), Dismiss removes it, Skip shows the next
+ * without writing. Acting moves to the next item. A approves, D dismisses, S
+ * skips and the arrows move, unless another source is active, a text field,
+ * menu or dialog has the key, or focus is in a slotted source. The last action
+ * can be undone: an approval is unticked, a dismissal puts the exact line
+ * back. Every write goes through `/api/memory/unsure`, which names the line
+ * by a hash of its text, so a stale page changes nothing.
  */
+type Row = {
+  key: string
+  optionId: string
+  detailId: string
+  kind: string
+  title: string
+  sub: string
+  item: UnsureItem | null
+  question: QueueQuestion | null
+  approved: boolean
+  chat: boolean
+}
+
 const props = withDefaults(defineProps<{
   active?: boolean
   questionId?: string
   discussionChatId?: string
   discussionWorkspace?: string
 }>(), { active: true })
+const emit = defineEmits<{
+  (e: 'activate'): void
+  (e: 'collapse'): void
+  (e: 'history'): void
+  (e: 'summary', summary: { count: number; ready: boolean; partial: boolean }): void
+  (e: 'advance'): void
+}>()
 const store = useProjectStore()
 const fileViewer = useFileViewerStore()
 const unsure = useUnsureStore()
@@ -382,14 +325,27 @@ function questionStatus(question: QueueQuestion) {
   return question.binding_current === false ? t('Finding changed') : t('Needs an answer')
 }
 
+const drafts = new Map<string, QuestionDraft>()
+function questionDraftKey(question: QueueQuestion) {
+  return `${store.activeWorkspace}|${question.id}|${question.revision}`
+}
+
 function questionCard(question: QueueQuestion) {
   return {
+    drafts, draftKey: questionDraftKey(question),
     question: question.question,
     choices: question.choices,
     sources: question.sources.filter(source => listPath.value && vaultFile(listPath.value, source.path)),
     sourceChanged: question.binding_current === false,
     answer: question.answer ? { choiceId: question.answer.choice, comment: question.answer.comment } : undefined,
-    submit: (response: { choiceId: string; comment: string }) => answerQuestion(question, response),
+    submit: async (response: { choiceId: string; comment: string }) => {
+      const workspace = store.activeWorkspace
+      // Pin the implicit first row before an answer moves it out of the
+      // actionable list. A later explicit selection still takes precedence.
+      if (!selectedRow.value?.item) selectedQuestionId.value = question.id
+      await answerQuestion(question, response)
+      if (workspace === store.activeWorkspace && props.active && !collapsed.value && selectedQuestionId.value === question.id) emit('history')
+    },
     discuss: () => discussAnswer(question),
   }
 }
@@ -400,13 +356,12 @@ async function discussAnswer(question: QueueQuestion) {
   if (!store.workspaceScopeReady || !project || !questions.value.some(row => row.id === question.id && row.answer)) {
     throw new Error(t('This answer is no longer available in the current workspace.'))
   }
-  await store.createChat(
-    project.project_id,
-    'Discuss a Memory Queue answer',
-    `Read Memory Queue question ${question.id} and my recorded answer with \`memory_queue_question_get\`. Tell me what you recommend and, if memory should change, show the exact proposed change and where it would go. Do not save anything until I explicitly approve it in Ciaobot.`,
-    undefined,
-    { requireNew: true, shouldOpen: () => props.active && root.value?.isConnected === true && store.activeWorkspace === workspace },
-  )
+  const stillCurrent = () => props.active && root.value?.isConnected === true && store.activeWorkspace === workspace
+    && store.workspaceScopeReady && questions.value.some(row => row.id === question.id && row.answer)
+  const chat = await store.createChat(project.project_id, 'Discuss a Memory Queue answer', undefined, undefined,
+    { deferOpen: true, shouldOpen: stillCurrent })
+  const seed = `Read Memory Queue question ${question.id} and my recorded answer with memory {action:'get_question', question_id:'${question.id}'}. Tell me what you recommend and, if memory should change, show the exact proposed change and where it would go. Do not save anything until I explicitly approve it in Ciaobot.`
+  await sendDiscussionRequest(store, chat, workspace, seed, { stillCurrent })
 }
 
 function openQuestionSource(path: string) {
@@ -423,30 +378,22 @@ const items = computed(() => list.value?.items ?? [])
 const waiting = computed(() => items.value.filter(i => !i.checked))
 const approved = computed(() => items.value.filter(i => i.checked))
 const historyOpen = ref(false)
-const ordered = computed(() => historyOpen.value && !deck.value ? [...waiting.value, ...approved.value] : waiting.value)
 const showSkeleton = computed(() => !list.value && !unsure.error)
 const careRunning = computed(() => !!care.report?.running)
 
 const root = ref<HTMLElement | null>(null)
-const emptyEl = ref<HTMLElement | null>(null)
-const deckRef = ref<InstanceType<typeof ReviewDeck> | null>(null)
 const detailTitleId = 'mu-detail-title'
 
-// ── Layout: a card deck when the pane is phone-narrow ─────────────────────────
-const DECK_MAX_WIDTH = 640
-const deck = ref(false)
-let resizeObserver: ResizeObserver | null = null
-function measure(width: number): void {
-  if (width > 0) deck.value = width < DECK_MAX_WIDTH
-}
-
-// ── Selection ────────────────────────────────────────────────────────────────
-// Kept by id (two identical lines have different ones), then by line text (a
-// put-back line's id is not known until the list answers), then by place, so the
+// ── Selection and expansion ────────────────────────────────────────────────
+// The open row is the selected one while this source owns expansion. Kept by
+// id (two identical lines have different ones), then by line text (a put-back
+// line's id is not known until the list answers), then by place, so the
 // selection survives a re-read and acting lands on the item that took its place.
 const selectedId = ref('')
 const selectedRaw = ref('')
+const selectedQuestionId = ref('')
 const selectedPlace = ref(0)
+const collapsed = ref(false)
 const followDiscussion = ref(false)
 const discussionReadPending = ref(false)
 const discussionWorkspaceMismatch = computed(() => props.discussionWorkspace !== store.activeWorkspace)
@@ -473,25 +420,178 @@ watch(() => [props.active, props.discussionChatId, props.discussionWorkspace, st
   await unsure.refresh()
   if (current) discussionReadPending.value = false
 }, { immediate: true })
-const selected = computed<UnsureItem | null>(() => {
-  if (followDiscussion.value) {
-    // A fresh engine-proven binding is the only way to follow a discussion.
-    // Never fall back to an identical line or a neighbouring card.
-    if (discussionWorkspaceMismatch.value || checkingDiscussion.value || unsure.error) return null
-    return items.value.find(item => item.discussion_chat_id === props.discussionChatId) ?? null
+
+function rowSub(item: UnsureItem): string {
+  const chats = unsureSources(item).filter(s => s.kind === 'chat').length
+  const source = chats === 1 ? t('from 1 chat') : chats ? t('from {n} chats').replace('{n}', String(chats)) : ''
+  return [item.destination?.split('/').pop(), source].filter(Boolean).join(' · ')
+}
+function effectOf(item: UnsureItem) {
+  return approveEffect(item)
+}
+
+function standaloneRow(question: QueueQuestion): Row {
+  return {
+    key: `question:${question.id}`,
+    optionId: `mu-o-q-${question.id}`,
+    detailId: `mu-detail-q-${question.id}`,
+    kind: t('Question'),
+    title: question.question,
+    sub: questionStatus(question),
+    item: null,
+    question,
+    approved: false,
+    chat: false,
   }
-  const all = ordered.value
-  if (!all.length) return null
-  const exact = all.find(i => i.id === selectedId.value) ?? all.find(i => i.raw === selectedRaw.value)
-  if (exact) return exact
-  if (waiting.value.length) return waiting.value[Math.min(selectedPlace.value, waiting.value.length - 1)]
-  return all[0]
+}
+const openStandaloneRows = computed<Row[]>(() => standaloneQuestions.value.filter(question => question.status === 'open').map(standaloneRow))
+const answeredStandaloneRows = computed<Row[]>(() => standaloneQuestions.value.filter(question => question.status !== 'open').map(standaloneRow))
+const standaloneRows = computed<Row[]>(() => [...openStandaloneRows.value, ...answeredStandaloneRows.value])
+const waitingRows = computed<Row[]>(() => waiting.value.map((item, n) => {
+  const question = questionsByItem.value.get(item.id) ?? null
+  return {
+    key: `${item.id}-w${n}`,
+    optionId: `mu-o-${item.id}`,
+    detailId: `mu-detail-${item.id}`,
+    kind: question ? t('Question') : t('Unsure'),
+    title: question ? question.question : unsureHeading(item.title, listPath.value).title,
+    sub: question ? questionStatus(question) : rowSub(item),
+    item,
+    question,
+    approved: false,
+    chat: !question && effectOf(item).chat,
+  }
+}))
+// Standalone receipts stay visible but never lead the queue or take the first slot.
+const actionableRows = computed<Row[]>(() => [...openStandaloneRows.value, ...waitingRows.value])
+const displayRows = computed<Row[]>(() => [...actionableRows.value, ...answeredStandaloneRows.value])
+const approvedRows = computed<Row[]>(() => approved.value.map((item, n) => ({
+  key: `${item.id}-a${n}`,
+  optionId: `mu-o-${item.id}`,
+  detailId: `mu-detail-${item.id}`,
+  kind: t('Unsure'),
+  title: unsureHeading(item.title, listPath.value).title,
+  sub: rowSub(item),
+  item,
+  question: null,
+  approved: true,
+  chat: effectOf(item).chat,
+})))
+const orderedRows = computed<Row[]>(() => historyOpen.value ? [...actionableRows.value, ...approvedRows.value] : actionableRows.value)
+const exactRows = computed<Row[]>(() => historyOpen.value ? [...displayRows.value, ...approvedRows.value] : displayRows.value)
+
+function rowForApproved(item: UnsureItem): Row | undefined {
+  return approvedRows.value.find(row => row.item?.id === item.id)
+}
+function rowForItemAny(item: UnsureItem): Row | undefined {
+  return waitingRows.value.find(row => row.item?.id === item.id) ?? rowForApproved(item)
+}
+
+const followedItem = computed<UnsureItem | null>(() => {
+  if (!followDiscussion.value) return null
+  if (discussionWorkspaceMismatch.value || checkingDiscussion.value || unsure.error) return null
+  return items.value.find(item => item.discussion_chat_id === props.discussionChatId) ?? null
 })
-const selectedQuestion = computed(() => selected.value && !selected.value.checked && questionsByItem.value.get(selected.value.id))
+// A discussion can point at an approved finding: reveal its history row so the exact item is visible.
+watch(() => followedItem.value?.id, () => {
+  const item = followedItem.value
+  if (!item) return
+  if (item.checked) historyOpen.value = true
+  collapsed.value = false
+}, { immediate: true })
+
+const selectedRow = computed<Row | null>(() => {
+  if (followDiscussion.value) {
+    const item = followedItem.value
+    return item ? rowForItemAny(item) ?? null : null
+  }
+  if (selectedQuestionId.value) {
+    const question = exactRows.value.find(row => row.question && !row.item && row.question.id === selectedQuestionId.value)
+    if (question) return question
+  }
+  const exact = orderedRows.value.find(row => row.item?.id === selectedId.value)
+    ?? orderedRows.value.find(row => row.item?.raw === selectedRaw.value)
+  if (exact) return exact
+  if (actionableRows.value.length) return actionableRows.value[Math.min(selectedPlace.value, actionableRows.value.length - 1)]
+  return null
+})
+const selected = computed<UnsureItem | null>(() => {
+  if (followDiscussion.value) return followedItem.value
+  return selectedRow.value?.item ?? null
+})
+const selectedQuestion = computed<QueueQuestion | null>(() => (
+  selectedRow.value && !selectedRow.value.item?.checked ? selectedRow.value.question ?? null : null
+))
 const commentDrafts = ref<Record<string, string>>({})
 const recordingContext = ref(false)
 const bindingState = ref<'pending' | 'ready' | 'error'>('pending')
 let bindingRead = 0
+
+function isExpanded(row: Row): boolean {
+  return props.active && !collapsed.value && selectedRow.value?.key === row.key
+}
+function selectRow(row: Row, activate = false): void {
+  followDiscussion.value = false
+  if (row.approved) historyOpen.value = true
+  if (row.item) {
+    selectedId.value = row.item.id
+    selectedRaw.value = row.item.raw
+    selectedQuestionId.value = ''
+  } else {
+    selectedId.value = ''
+    selectedRaw.value = ''
+    selectedQuestionId.value = row.question?.id ?? ''
+  }
+  const at = actionableRows.value.findIndex(entry => entry.key === row.key)
+  if (at >= 0) selectedPlace.value = at
+  collapsed.value = false
+  if (!activate) return
+  if (row.approved) emit('history')
+  else emit('activate')
+}
+function open(row: Row): void {
+  selectRow(row, true)
+}
+function toggle(row: Row): void {
+  if (isExpanded(row)) {
+    collapsed.value = true
+    emit('collapse')
+    return
+  }
+  open(row)
+}
+function toggleHistory(): void {
+  historyOpen.value = !historyOpen.value
+}
+function first(): boolean {
+  const row = actionableRows.value[0]
+  if (!row) return false
+  open(row)
+  return true
+}
+defineExpose({ first })
+
+const linkedItem = computed(() => {
+  const id = props.questionId
+  const question = id && questions.value.find(row => row.id === id)
+  if (!question || question.binding_current === false) return undefined
+  return items.value.find(item => item.id === question.item_id)
+})
+watch(() => linkedItem.value?.id, () => {
+  const item = linkedItem.value
+  if (!item) return
+  const row = rowForItemAny(item)
+  if (!row) return
+  const changed = !(selectedId.value === row.item?.id || (!!selectedRaw.value && selectedRaw.value === row.item?.raw))
+  selectRow(row, !props.active && changed)
+})
+const linkedStandalone = computed(() => standaloneRows.value.find(row => row.question?.id === props.questionId) ?? null)
+watch(() => linkedStandalone.value?.key, () => {
+  const row = linkedStandalone.value
+  if (!row) return
+  const changed = selectedQuestionId.value !== row.question?.id
+  selectRow(row, !props.active && changed)
+}, { immediate: true })
 
 async function verifySelectedBinding() {
   const version = ++bindingRead
@@ -516,48 +616,22 @@ async function verifySelectedBinding() {
 
 watch([() => store.activeWorkspace, () => selected.value?.id, selectedQuestion, questionsLoaded, questionsError, nextQuestionsAfter],
   () => { void verifySelectedBinding() }, { immediate: true, flush: 'sync' })
-const linkedItem = computed(() => {
-  const id = props.questionId
-  const question = id && questions.value.find(row => row.id === id)
-  return question ? items.value.find(item => item.id === question.item_id) : undefined
-})
-watch(() => linkedItem.value?.id, () => {
-  if (linkedItem.value) select(linkedItem.value)
-})
-/** 1-based place of the open item among the waiting ones. */
-const position = computed(() => (selected.value ? waiting.value.indexOf(selected.value) + 1 : 0))
 
-/** Show `item`, or the line with this text once the list has it. */
+/** Show `raw`, or the line with this text once the list has it. */
 function pick(raw: string): void {
   followDiscussion.value = false
+  collapsed.value = false
+  const item = items.value.find(row => raw && row.raw === raw)
+  const row = item ? rowForItemAny(item) : undefined
+  if (row) {
+    selectRow(row)
+    return
+  }
   selectedId.value = ''
   selectedRaw.value = raw
-}
-function select(item: UnsureItem): void {
-  followDiscussion.value = false
-  if (item.checked) historyOpen.value = true
-  selectedId.value = item.id
-  selectedRaw.value = item.raw
-  const at = waiting.value.indexOf(item)
-  if (at >= 0) selectedPlace.value = at
+  selectedQuestionId.value = ''
 }
 
-function rowSub(item: UnsureItem): string {
-  const reason = item.reason ? t('Unsure because {reason}').replace('{reason}', () => item.reason.replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')) : ''
-  const chats = unsureSources(item).filter(s => s.kind === 'chat').map(s => (s as { id: string }).id)
-  return [reason, chats.join(', ')].filter(Boolean).join(' · ')
-}
-const waitingRows = computed(() => waiting.value.map((item, n) => ({
-  item, key: `${item.id}-w${n}`, optionId: `mu-o-${item.id}`, sub: rowSub(item),
-  title: unsureHeading(item.title, listPath.value).title, question: questionsByItem.value.get(item.id),
-})))
-const approvedRows = computed(() => approved.value.map((item, n) => ({
-  item, key: `${item.id}-a${n}`, optionId: `mu-o-${item.id}`, title: unsureHeading(item.title, listPath.value).title,
-})))
-
-function effectOf(item: UnsureItem) {
-  return approveEffect(item)
-}
 /** A write is in flight for this line, or care is running and may be editing the file. */
 function locked(item: UnsureItem): boolean {
   if (recordingContext.value) return true
@@ -579,8 +653,8 @@ function approveLabel(item: UnsureItem): string {
 // ── Saying what happened ────────────────────────────────────────────────────
 interface LastAction { op: 'approve' | 'dismiss'; raw: string; before: string; after: string; section: string; title: string }
 const notice = ref<{ text: string; undo: boolean } | null>(null)
-/** Where the notice shows: over the open item's buttons, under the card, or at the top once no item is open. */
-const noticeAt = computed(() => (!selected.value ? 'top' : deck.value ? (selected.value.checked ? 'top' : 'deck') : 'detail'))
+/** Where the notice shows: over the open row's buttons, or at the top once no row is open. */
+const noticeAt = computed(() => (selectedRow.value && props.active && !collapsed.value ? 'detail' : 'top'))
 const live = ref('')
 const lastAction = ref<LastAction | null>(null)
 const acting = ref(false)
@@ -592,10 +666,12 @@ function say(text: string): void {
   void nextTick(() => { live.value = text })
 }
 function where(): string {
-  const item = selected.value
-  if (!item) return t('Nothing else is waiting.')
-  if (item.checked) return t('Showing an approved item: “{title}”.').replace('{title}', () => item.title)
-  const values: Record<string, string> = { n: String(position.value), total: String(waiting.value.length), title: item.title }
+  const row = selectedRow.value
+  if (!row) return t('Nothing else is waiting.')
+  const title = row.item?.title ?? row.question?.question ?? row.title
+  if (row.approved) return t('Showing an approved item: “{title}”.').replace('{title}', () => title)
+  const at = actionableRows.value.findIndex(entry => entry.key === row.key)
+  const values: Record<string, string> = { n: String(Math.max(1, at + 1)), total: String(actionableRows.value.length || 1), title }
   return t('Now {n} of {total}: “{title}”.').replace(/\{(n|total|title)\}/g, (_, key) => values[key])
 }
 
@@ -605,12 +681,12 @@ function ticked(raw: string): string {
 
 // ── Focus after acting ──────────────────────────────────────────────────────
 /**
- * The acted-on row or card goes away, so focus would fall to the page. It
- * moves to the item that took its place: its row on the desktop, its title on
- * the phone, else the empty line. A button that is still there keeps focus.
+ * The acted-on row goes away, so focus would fall to the page. It moves to
+ * the open row, the history control, the next row, or this panel.
  */
 async function settleFocus(): Promise<void> {
   await nextTick()
+  if (!props.active) return
   const el = root.value
   if (!el) return
   const active = document.activeElement as HTMLElement | null
@@ -620,46 +696,40 @@ async function settleFocus(): Promise<void> {
   focusCurrent()
 }
 function focusCurrent(): void {
+  if (!props.active) return
   const el = root.value
   if (!el) return
-  const current = deck.value ? `#${detailTitleId}` : '[data-unsure-row][aria-selected="true"]'
-  const target = el.querySelector<HTMLElement>(current)
-    ?? el.querySelector<HTMLElement>('.mu-history summary, #mu-approved-title')
-    ?? emptyEl.value
-    ?? el.querySelector<HTMLElement>('[data-unsure-done]')
-    ?? el.querySelector<HTMLElement>('#mu-title')
+  const target = el.querySelector<HTMLElement>('[data-unsure-row][aria-expanded="true"]')
+    ?? el.querySelector<HTMLElement>('[data-unsure-row]')
+    ?? el.querySelector<HTMLElement>('#mu-approved-title')
+    ?? el
   target?.focus()
 }
 
 async function browseOtherFindings(): Promise<void> {
   followDiscussion.value = false
+  collapsed.value = false
   await nextTick()
   focusCurrent()
 }
 
 // ── Acting ──────────────────────────────────────────────────────────────────
 async function decide(op: 'approve' | 'dismiss', item: UnsureItem): Promise<void> {
-  if (questionsByItem.value.has(item.id)) {
-    deckRef.value?.reset()
-    return
-  }
+  if (questionsByItem.value.has(item.id)) return
   if (op === 'approve' && !appliesUnattended(item)) {
-    deckRef.value?.reset()
     await discussItem(item)
     return
   }
   // A destination the engine refuses is never approved, by a swipe, a key or a click.
   if (op === 'approve' && approveEffect(item).blocked) {
-    deckRef.value?.reset()
     say(t('This line names a place Ciaobot will not write to, so it cannot be approved here. Dismiss it, or discuss it.'))
     return
   }
   if (locked(item)) {
-    deckRef.value?.reset()
     if (careRunning.value) say(t('Workspace care is running; try again when it finishes.'))
     return
   }
-  const place = Math.max(0, waiting.value.indexOf(item))
+  const place = Math.max(0, actionableRows.value.findIndex(row => row.item === item))
   const at = items.value.indexOf(item)
   // Its neighbours and heading, so an Undo puts it back where it was.
   const before = items.value[at + 1]?.id ?? ''
@@ -667,7 +737,6 @@ async function decide(op: 'approve' | 'dismiss', item: UnsureItem): Promise<void
   acting.value = true
   const problem = await unsure.act(op === 'approve' ? 'tick' : 'remove', item)
   acting.value = false
-  deckRef.value?.reset()
   if (problem) {
     void refreshQuestions()
     notice.value = { text: problem, undo: false }
@@ -676,8 +745,19 @@ async function decide(op: 'approve' | 'dismiss', item: UnsureItem): Promise<void
     return
   }
   lastAction.value = { op, raw: item.raw, before, after, section: item.section, title: item.title }
-  pick('')
-  selectedPlace.value = place
+  followDiscussion.value = false
+  selectedId.value = ''
+  selectedRaw.value = ''
+  selectedQuestionId.value = ''
+  const next = actionableRows.value
+  if (next.length) {
+    const index = Math.min(place, next.length - 1)
+    selectedPlace.value = index
+    selectRow(next[index])
+  } else {
+    selectedPlace.value = 0
+    collapsed.value = false
+  }
   const done = op === 'approve'
     ? t('Approved “{title}”. The next Workspace care run saves it.').replace('{title}', () => item.title)
     : t('Dismissed “{title}”.').replace('{title}', () => item.title)
@@ -692,25 +772,28 @@ function approve(item: UnsureItem): void {
   else void discussItem(item)
 }
 
-/** The buttons and keys on the phone send the card off the way a swipe does. */
-function fling(op: 'approve' | 'dismiss'): void {
+function act(op: 'approve' | 'dismiss'): void {
   const item = selected.value
   if (!item) return
   if (locked(item)) {
     if (careRunning.value) say(t('Workspace care is running; try again when it finishes.'))
     return
   }
-  if (deckRef.value) void deckRef.value.fling(op)
-  else void decide(op, item)
+  if (op === 'approve') approve(item)
+  else void decide('dismiss', item)
 }
 
 function skip(): void {
-  const all = waiting.value
-  const item = selected.value
-  if (all.length < 2 || !item) return
-  const at = all.indexOf(item)
-  const next = all[(at + 1) % all.length]
-  select(next)
+  const all = actionableRows.value
+  const row = selectedRow.value
+  if (!row) return
+  const at = all.findIndex(entry => entry.key === row.key)
+  if (at < 0) return
+  if (at >= all.length - 1) {
+    emit('advance')
+    return
+  }
+  selectRow(all[at + 1])
   say(`${t('Skipped.')} ${where()}`)
 }
 
@@ -749,27 +832,21 @@ async function undo(): Promise<void> {
 }
 
 // ── Keys ────────────────────────────────────────────────────────────────────
-function move(step: 1 | -1, from = selected.value): boolean {
-  const all = ordered.value
-  if (!all.length) return false
-  const at = from ? all.indexOf(from) : -1
+function move(step: 1 | -1, from = selectedRow.value): void {
+  const all = orderedRows.value
+  if (!all.length) return
+  const at = from ? all.findIndex(row => row.key === from.key) : -1
   const next = all[Math.max(0, Math.min(all.length - 1, at + step))]
-  if (!next || next === selected.value) return true
-  select(next)
-  return true
+  if (!next || next.key === selectedRow.value?.key) return
+  selectRow(next)
 }
 
-/** Tab can cross the other listbox without replacing the open decision. */
-function onListKeydown(event: KeyboardEvent, row: UnsureItem): void {
-  if (event.key === 'Enter' || event.key === ' ') {
-    event.preventDefault()
-    select(row)
-    return
-  }
+function onRowKeydown(event: KeyboardEvent, row: Row): void {
+  if (!props.active) return
   const key = queueKey(event)
   if (key !== 'next' && key !== 'previous') {
     // A review shortcut must never act on a different row behind focus.
-    if (key && row !== selected.value) event.preventDefault()
+    if (key && !isExpanded(row)) event.preventDefault()
     return
   }
   event.preventDefault()
@@ -779,35 +856,34 @@ function onListKeydown(event: KeyboardEvent, row: UnsureItem): void {
 
 function onWindowKeydown(event: KeyboardEvent): void {
   const key = queueKey(event)
-  if (!props.active || !key || !root.value?.isConnected || !items.value.length) return
+  if (!props.active || !key || !root.value?.isConnected || !displayRows.value.length) return
   if (keyBelongsElsewhere(event.target, root.value)) return
+  // Another panel mounted in this host owns its own keys.
+  if (event.target instanceof Element && event.target.closest('.msk, .managed-queue, .managed-unified')) return
   // A menu, sheet, confirm or the file viewer over the page owns the keyboard.
   if (fileViewer.isOpen || document.querySelector('[data-dismissable-layer], [aria-modal="true"]')) return
-  const item = selected.value
-  if (!item) return
+  const row = selectedRow.value
+  if (!row) return
   // The arrows belong to the list (its own handler) so the page and the detail
-  // still scroll with them; only the phone's card, which has no list, takes them.
-  if (key === 'next' || key === 'previous') {
-    if (!deck.value || !(event.target instanceof Node) || !root.value.contains(event.target)) return
-    event.preventDefault()
-    move(key === 'next' ? 1 : -1)
-    say(where())
-    return
-  }
+  // still scroll with them.
+  if (key === 'next' || key === 'previous') return
   event.preventDefault()
   if (key === 'skip') {
+    const before = row.key
     skip()
-    if (selected.value !== item) void nextTick(focusCurrent)
+    if (selectedRow.value?.key !== before) void nextTick(focusCurrent)
     return
   }
-  if (questionsByItem.value.has(item.id)) return
+  if (row.question) return
+  const item = row.item
+  if (!item) return
   if (item.checked) { say(t('This one is already approved.')); return }
   if (key === 'approve') {
     if (!appliesUnattended(item)) { void discussItem(item); return }
-    fling('approve')
+    act('approve')
     return
   }
-  fling('dismiss')
+  act('dismiss')
 }
 
 // ── Chats and the file ──────────────────────────────────────────────────────
@@ -835,8 +911,8 @@ async function discussItem(item: UnsureItem): Promise<void> {
       return
     }
     const linked = !item.checked && isDiscussionOnly(item)
-    const chat = await startFileDiscussion(store, { path, seed, title: `Settle: ${short}`,
-      ...(linked ? { workspace, unsureItemId: item.id, unsureSection: item.section, unsureToken: token, stillCurrent } : {}),
+    const chat = await startFileDiscussion(store, { path, seed, title: `Settle: ${short}`, sendNow: true, workspace, stillCurrent,
+      ...(linked ? { unsureItemId: item.id, unsureSection: item.section, unsureToken: token } : {}),
     })
     if (chat && linked && list.value?.workspace === workspace && list.value.path === path && list.value.discussion_token === token) {
       const current = list.value.items.find(row => row.id === item.id && row.section === item.section)
@@ -866,6 +942,20 @@ async function discussAll(): Promise<void> {
   })
 }
 
+// ── Summary for the combined Queue count ────────────────────────────────────
+const summary = computed(() => ({
+  count: waiting.value.length + openStandaloneRows.value.length,
+  ready: Boolean(list.value || unsure.error) && (questionsLoaded.value || !!questionsError.value),
+  partial: Boolean(unsure.error || questionsError.value || questionLinkError.value || nextQuestionsAfter.value),
+}))
+let lastSummary = ''
+watch(summary, value => {
+  const key = `${value.count}|${value.ready}|${value.partial}`
+  if (key === lastSummary) return
+  lastSummary = key
+  emit('summary', value)
+}, { immediate: true })
+
 // ── Lifecycle ───────────────────────────────────────────────────────────────
 let releaseCare: () => void = () => {}
 onMounted(() => {
@@ -875,35 +965,27 @@ onMounted(() => {
   if (mountedOnWorkspace && !props.discussionChatId) void unsure.refresh()
   document.addEventListener('visibilitychange', refreshVisibleQuestions)
   window.addEventListener('keydown', onWindowKeydown)
-  if (root.value) {
-    measure(root.value.clientWidth)
-    if (typeof ResizeObserver !== 'undefined') {
-      resizeObserver = new ResizeObserver(entries => measure(entries[0]?.contentRect.width ?? 0))
-      resizeObserver.observe(root.value)
-    }
-  }
 })
 onBeforeUnmount(() => {
   releaseCare()
   document.removeEventListener('visibilitychange', refreshVisibleQuestions)
   window.removeEventListener('keydown', onWindowKeydown)
-  resizeObserver?.disconnect()
 })
 function refreshVisibleQuestions() {
-  if (props.active && document.visibilityState === 'visible') void refreshQuestions()
+  if (document.visibilityState === 'visible') void refreshQuestions()
 }
 watch(() => props.active, active => {
-  if (active) {
-    void refreshQuestions()
-    if (!props.discussionChatId) void unsure.refresh()
-  }
+  if (active) collapsed.value = false
 })
 // A new workspace is a new queue: start from its first item, with nothing to undo.
 watch(() => store.activeWorkspace, () => {
   historyOpen.value = false
+  collapsed.value = false
   commentDrafts.value = {}
+  drafts.clear()
   selectedId.value = ''
   selectedRaw.value = ''
+  selectedQuestionId.value = ''
   selectedPlace.value = 0
   notice.value = null
   lastAction.value = null
@@ -911,33 +993,9 @@ watch(() => store.activeWorkspace, () => {
 </script>
 
 <style scoped>
-.mu-questions {
-  display: grid;
-  gap: var(--space-2);
-}
-.mu-questions details {
-  border-bottom: 1px solid var(--border);
-  padding: var(--space-2) 0;
-}
-.mu-questions summary {
-  align-content: center;
-  min-height: 44px;
-  cursor: pointer;
-  font-weight: 600;
-  overflow-wrap: anywhere;
-}
-.mu-questions details[open] summary { margin-bottom: var(--space-2); }
-#mu-title:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-xs); }
-.mu-sublist { margin: 0; padding: 0; list-style: none; }
+.mu:focus { outline: none; }
 .mu-kind--chat { border-style: dashed; }
 .mu-row--approved .rq-row-title { color: var(--fg3); font-weight: 500; }
-.mu .rq-queue.mu-collapsed {
-  flex: none;
-  min-height: 0;
-  grid-template-columns: 1fr;
-  grid-template-rows: auto;
-}
-.mu-collapsed .rq-list-pane { border: 0; }
 .mu-group-title {
   display: flex;
   align-items: center;
@@ -960,25 +1018,9 @@ watch(() => store.activeWorkspace, () => {
 }
 .mu-group-title[aria-expanded="true"] svg { transform: rotate(90deg); }
 .mu-group-count { font-family: var(--font-mono); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
+.mu-more-questions { margin: var(--space-3) var(--space-4); }
 .mu-discuss { align-self: flex-start; }
 .mu-approved-text { flex: 1 1 100%; margin: 0; color: var(--fg2); font-size: var(--text-sm); line-height: 1.45; }
 .mu-history { border-block-start: 1px solid var(--border); }
-.mu-history summary {
-  min-height: 44px;
-  align-content: center;
-  cursor: pointer;
-  font-weight: 600;
-}
-.mu-history summary::marker { color: var(--fg3); }
-.mu-history .mu-group-count { margin-inline-start: var(--space-2); color: var(--fg2); }
-.mu-history li {
-  display: grid;
-  justify-items: start;
-  padding-block-start: var(--space-3);
-  border-block-end: 1px solid var(--border);
-  overflow-wrap: anywhere;
-  line-height: 1.5;
-}
-.mu-history li:last-child { border-block-end: 0; }
-.mu-history .rq-link { min-height: 44px; }
+.mu-history:has(> .rq-actions:only-child) { border-block-start: 0; }
 </style>

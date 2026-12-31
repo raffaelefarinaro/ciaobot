@@ -1,10 +1,11 @@
 <template>
-  <span ref="host" class="field-mic" :class="{ recording: voice.inline && !voice.preparing }">
+  <span ref="host" class="field-mic" :class="{ recording: voice.inlineRecording }">
     <ChatVoiceButtons dictation-only :available="!voice.micBusy" :dictating="voice.inline"
+      :paused="voice.dictationPaused" @resume="voice.resumeDictation"
       :cancel-only="voice.preparing || (voice.inline && !!finishing)" @dictate="toggle" @cancel="voice.saveDictation" />
   </span>
   <div v-if="voice.preparing" class="dictation-preparing" role="status">{{ t('Preparing dictation…') }}</div>
-  <DictationWave v-else-if="voice.inline" :levels="voice.levels.mic" />
+  <DictationWave v-else-if="voice.inlineRecording" :levels="voice.levels.mic" />
 </template>
 
 <script setup lang="ts">
@@ -149,9 +150,11 @@ defineExpose({
   position: absolute;
   inset-inline-end: 4px;
   top: 4px;
-  width: var(--field-mic-size);
+  width: max-content;
   height: var(--field-mic-size);
   display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: var(--field-mic-size);
   place-items: center;
   border: none;
   border-radius: 6px;

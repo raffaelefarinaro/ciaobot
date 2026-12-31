@@ -20,9 +20,9 @@
 # installed, so the download is only installed when it is the release
 # artifact byte for byte. uv publishes no signature for its release archive,
 # so that archive's sha256 is pinned below and verified before it is
-# extracted. A uv already on the machine is trusted only when it runs and
-# reports at least UV_MIN_VERSION, the first uv whose `uv tool install`
-# supports --force --python together; anything else -- a truncated copy left
+# extracted. A uv already on the machine must run on the updater's PATH,
+# support relocatable environments and report at least UV_MIN_VERSION for
+# `tool install --force --python`; anything else -- a truncated copy left
 # by an interrupted earlier run, a uv too old for those flags -- is ignored
 # and replaced by the freshly downloaded one, which is copied to a temporary
 # name inside the destination directory and moved into place, so a crashed
@@ -239,14 +239,21 @@ uv_ver_ge() {
   return 0
 }
 
-# uv_is_usable CANDIDATE: 0 when CANDIDATE is an executable that runs and
-# reports a version at least UV_MIN_VERSION.
+# Match ciao.linux_release._run, including for a later --no-service handoff.
+# An interactive shell can supply a uv shim the service cannot execute.
+SERVICE_PATH=$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin
+service_uv() {
+  (cd "$tmpd" && env -i HOME="$HOME" PATH="$SERVICE_PATH" "$@") </dev/null 2>/dev/null
+}
+
 uv_is_usable() {
   [ -x "$1" ] || return 1
-  out=$("$1" --version </dev/null 2>/dev/null) || return 1
+  out=$(service_uv "$1" --version) || return 1
   ver=${out#uv }
   ver=${ver%%[!0-9.]*}
-  uv_ver_ge "$ver" "$UV_MIN_VERSION"
+  uv_ver_ge "$ver" "$UV_MIN_VERSION" || return 1
+  help=$(service_uv "$1" venv --no-config --help) || return 1
+  case "$help" in *--relocatable*) return 0 ;; *) return 1 ;; esac
 }
 
 # uv_place SRC DEST: copy SRC to a temporary name in DEST's directory, make
@@ -272,18 +279,13 @@ uv_place() {
 # The uv to use: an already-provided one only when it passes the check above,
 # otherwise the freshly downloaded one.
 uv=
-cand=$(command -v uv 2>/dev/null) || cand=
+cand=$(PATH="$SERVICE_PATH" command -v uv 2>/dev/null) || cand=
 if [ -n "$cand" ]; then
   if uv_is_usable "$cand"; then
     uv=$cand
   else
-    echo "install.sh: ignoring uv on PATH ($cand): it does not run or predates uv $UV_MIN_VERSION" >&2
+    echo "install.sh: ignoring uv on PATH ($cand): service requires runnable uv >= $UV_MIN_VERSION with venv --relocatable" >&2
   fi
-fi
-if [ -z "$uv" ] && uv_is_usable "$HOME/.local/bin/uv"; then
-  uv=$HOME/.local/bin/uv
-elif [ -z "$uv" ] && [ -e "$HOME/.local/bin/uv" ]; then
-  echo "install.sh: ignoring $HOME/.local/bin/uv: it does not run or predates uv $UV_MIN_VERSION" >&2
 fi
 
 if [ -z "$uv" ]; then
@@ -341,6 +343,10 @@ if [ -z "$uv" ]; then
     exit 1
   }
   uv=$local_bin/uv
+  if ! uv_is_usable "$uv"; then
+    echo "install.sh: downloaded uv failed the service compatibility check" >&2
+    exit 1
+  fi
 fi
 
 if [ -n "$wheel_arg" ]; then
@@ -453,7 +459,8 @@ if [ "$no_service" -eq 0 ]; then
   # No stdin redirection here: ciao service install reaches sudo through this
   # terminal and must be able to prompt.
   service_rc=0
-  "$ciao_bin" service install "$@" || service_rc=$?
+  # Only this installer owns a stable uv tool environment for the supervisor.
+  CIAO_LINUX_INSTALLER=1 "$ciao_bin" service install "$@" || service_rc=$?
   if [ "$service_rc" -eq 3 ]; then
     {
       echo "install.sh: the existing $UNIT_PATH belongs to a source install, and installing over it"
@@ -476,7 +483,7 @@ if [ "$no_service" -eq 0 ]; then
   echo "  - Check the service: systemctl status ciaobot"
 else
   echo "  - The service was skipped (--no-service): install it later with:"
-  echo "      $ciao_bin service install"
+  echo "      CIAO_LINUX_INSTALLER=1 $ciao_bin service install"
 fi
 echo "  - Sign in to a model provider from the Home screen."
 exit 0

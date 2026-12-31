@@ -82,8 +82,6 @@ class WorkspaceRegistryBusy(WorkspaceRegistryConflict):
     """Another process currently owns the workspace registry transaction."""
 
 
-WorkspaceRegistryChanged = WorkspaceRegistryConflict
-
 _ACTIVE_REGISTRY_OWNER: contextvars.ContextVar[WorkspaceRegistryOwnership | None] = (
     contextvars.ContextVar("active_workspace_registry_owner", default=None)
 )

@@ -166,7 +166,7 @@ It is the Linux installer; on macOS it refuses and names the app. Install paths:
 - **macOS:** the Ciaobot app (DMG from the latest GitHub release). The app carries the engine. `scripts/install.sh` refuses macOS and names the app.
 - **Linux:** `scripts/install.sh`, run as the account that will own Ciaobot (`sh install.sh`). It installs the release wheel with uv for the invoking user, runs `ciao setup`, and installs the systemd unit through `ciao service install` (asks for sudo). Flags: `--workspace DIR`, `--no-service`, `--replace-unit`, `--wheel PATH`. It refuses to run as root and refuses to run from a source checkout, naming the release asset instead. See [Linux hosting](LINUX.md).
 
-**Engine updates** no longer run through the engine. On macOS, Ciaobot for Mac updates the bundled engine with the app (Sparkle). On Linux, `ciao update` re-runs the latest stamped installer (`linux_service.run_update`; see [Linux hosting](LINUX.md)). `update_package()` (`ciao/package_version.py`) answers the Settings hint for an installer-managed engine that it no longer updates itself, and for a `uv_tool` engine (a Linux one-line install) with `ciao update`. What is left of the transaction is the receiving half that a 1.x install hops through: `ciao update status`, and the hidden `run-apply` and `run-recover` verbs its detached updater job runs (`ciao/engine_update.py`, `update_host.MacUpdateHost` on launchd). `ciao update` on Linux sends everything except those three verbs to the installer. `current_update_host()` raises `UnsupportedPlatformError` on other platforms. `ciao update stage` and `ciao update apply` are gone and exit 2.
+**Engine updates.** Ciaobot for Mac uses Sparkle. Official Linux systemd installs use the unprivileged supervisor for Settings updates. `ciao update` still re-runs the latest stamped installer (`linux_service.run_update`; see [Linux hosting](LINUX.md)). The legacy `update_package()` path only provides guidance. The 1.x migration keeps `ciao update status` and hidden `run-apply` and `run-recover` verbs (`ciao/engine_update.py`, `update_host.MacUpdateHost` on launchd).
 
 `ciao setup` deletes the `com.ciao.menubar` LaunchAgent the pre-1.0 macOS app left behind. That app's updater, the native verifier and its signed `.app` feed are not published.
 
@@ -269,7 +269,7 @@ scripts/prepare-release --apply --create-pr --ready
   checks, and opens a PR into `main`. Use
   `--bump minor` or `--version X.Y.Z` when needed.
 
-- **Publish:** merging the release PR into `main` triggers `.github/workflows/release-on-main.yml`, which creates the `vX.Y.Z` tag and a GitHub release that is a pre-release and not latest (`--prerelease --latest=false`; a pre-release still fires `release: published`, a draft would not). `releases/latest` feeds the download page, the `install.sh` one-liner and the 1.x updater, so the release stays off it until the operator has attached the signed DMG by hand and run `mac/scripts/promote-release.sh --tag vX.Y.Z` (the runbook, appcast order and rollback are in `skills/release-mac/SKILL.md` sections 6 and Rollback). `publish.yml` then builds the PWA and the engine wheel, verifies the wheel in a clean environment, and signs the engine manifest with the release minisign key (`ciaobot-engine-manifest.json` + `.sig`, gated by `ciao.release_manifest verify`), which lists the wheel alone. It attaches the stamped `install.sh` and the wheel it pins on every release. The signed manifest and its signature are attached to 2.0.0 only, the one release 1.x engines update to (#3131 Q3); before upload a 1.x engine must stage that release through `scripts/legacy-update-gate.py`. The server host archive and the installer scripts are no longer built, listed or attached. Cutting a patch release before 2.0.0 strands 1.x engines, because the manifest is 2.0.0-only. `release-smoke.yml` installs the published Linux `install.sh`, re-runs it as a same-version reinstall (the service must restart under a new main PID), and (for the 2.0.0 release only) runs the 1.x update gate against the published assets. After the upload it re-downloads the attached files and fails unless the installer pins this version and the attached wheel's sha256, and, for 2.0.0, `ciao.release_manifest verify --asset` matches the wheel to its signed entry. Since #653 it publishes no app, no `latest.json` feed, no native verifier and no bundled runtime, and its signer is `@tauri-apps/cli` run standalone, so it never depended on the now-deleted `desktop/` tree. It does not publish PyPI, Homebrew, or DMG artifacts. A follow-up job merges `main` back into `develop`.
+- **Publish:** merging the release PR into `main` triggers `.github/workflows/release-on-main.yml`, which creates the `vX.Y.Z` tag and a GitHub release that is a pre-release and not latest (`--prerelease --latest=false`; a pre-release still fires `release: published`, a draft would not). `releases/latest` feeds the download page, the `install.sh` one-liner and the 1.x updater, so the release stays off it until the operator has attached the signed manual `Ciaobot-<version>.dmg` and byte-identical updater `Sparkle-<version>.dmg` by hand and run `mac/scripts/promote-release.sh --tag vX.Y.Z` (the runbook, appcast order and rollback are in `skills/release-mac/SKILL.md` sections 6 and Rollback). `publish.yml` then builds the PWA and the engine wheel, verifies the wheel in a clean environment, and signs the engine manifest with the release minisign key (`ciaobot-engine-manifest.json` + `.sig`, gated by `ciao.release_manifest verify`), which lists the wheel alone. It attaches the stamped `install.sh` and the wheel it pins on every release. The signed manifest and its signature are attached to 2.0.0 only, the one release 1.x engines update to (#3131 Q3); before upload a 1.x engine must stage that release through `scripts/legacy-update-gate.py`. The server host archive and the installer scripts are no longer built, listed or attached. Cutting a patch release before 2.0.0 strands 1.x engines, because the manifest is 2.0.0-only. `release-smoke.yml` installs the published Linux `install.sh`, re-runs it as a same-version reinstall (the service must restart under a new main PID), and (for the 2.0.0 release only) runs the 1.x update gate against the published assets. After the upload it re-downloads the attached files and fails unless the installer pins this version and the attached wheel's sha256, and, for 2.0.0, `ciao.release_manifest verify --asset` matches the wheel to its signed entry. Since #653 it publishes no app, no `latest.json` feed, no native verifier and no bundled runtime, and its signer is `@tauri-apps/cli` run standalone, so it never depended on the now-deleted `desktop/` tree. It does not publish PyPI, Homebrew, or DMG artifacts. A follow-up job merges `main` back into `develop`.
 
 - **Release rehearsal:** `.github/workflows/release-rehearsal.yml` builds the same artifact set a release would publish (the engine wheel, the stamped `install.sh`, the signed engine manifest and its `.sig`) without creating a release. Dispatch it from `develop` or `main` only; other refs are refused:
 
@@ -535,9 +535,11 @@ python scripts/public_release.py scan <export-root> --private-patterns <file> # 
 python scripts/public_release.py export . /tmp/ciao-public-export # Copy allowlisted public tree
 python scripts/package_smoke.py --skip-frontend # Wheel install smoke test
 ciao vault-index --workspace default --format json  # Query the vault index
+ciao vault-index --format category-review  # Preview recurring filing patterns without writing
 ciao vault-search "keyword" --limit 5 # FTS search over the configured vault
 ciao vault-lint --vault-root memory-vault # Vault hygiene lint
 ciao project-notes check # Which projects differ from the standard main note + log.md (read-only)
+ciao project-notes keep --project atlas # Join two main notes into atlas.md; --main README.md puts that one first
 ciao os-audit --json # Strict AI OS setup and context-hygiene audit
 ciao memory-audit --json # Bounded-memory rot only (regions; add --with-vault for note aging)
 cd web && npm test             # Frontend unit tests
@@ -667,6 +669,51 @@ For a shadow review, compare `shortlist` with the original project objectives
 and existing schedules. Record missed dependencies, duplicate offers, unsupported
 inferences and any leaked prose. An empty shortlist is valid.
 
+For interaction changes run `pytest tests/test_interaction_learning.py
+tests/test_reply_suggestions.py tests/test_archive_suggestions.py
+tests/test_mcp_agent_transport.py`. The chat registry retains at most 48
+category observations per chat, dropping old entries on the next observation.
+Weekly Care considers the last 30 days in the same workspace lifetime and
+project. It sees action categories, verified picker names, context counts and
+review outcomes. No transcript backfill. The interactive model can classify
+the current request and its next decision with `chat {action:'interaction'}`.
+It uses the existing conversation in any language, emitting short generic
+English labels from `interaction_learning.CATEGORIES`. Unrecognized tokens
+are rejected before staging. Untagged turns use a small English vocabulary; unsupported
+wording often becomes `other`. A published
+offer can be offscreen; it does not establish a view, refusal or preference.
+
+`interactions.evaluation` is a chronological replay on spontaneous replies.
+Each chat votes once per situation. Compare `correct` with `baseline_correct`
+on the same `predictions`, and check coverage against `opportunities`. An
+abstention is not a hit. The baseline uses the most frequent follow-up in
+other chats in the project, sampling each situation once per chat and excluding
+opening prompts. The candidate needs five previous votes for the
+same response and at least 80% agreement in that situation. Care can consider
+a proactive timing proposal only after 20 predictions, 80% accuracy and a
+strict improvement over the baseline, with separate support for the specific
+action and stage. Neither score
+enables automatic replies. Confirmed preferences use the normal managed
+memory review and are context for optional choices only. Preserve the native
+provider question protocol for answers required inside a live execution.
+
+To benchmark a release, record the digest `interactions` before and after a
+fixed window per installation. Use `evaluation.opportunities`, `predictions`,
+`correct` and `baseline_correct` for coverage and lift. Compare the same
+project, situation and command using `interactions.benchmarks`. A model
+shortlist can yield one optional command after at least 25 distinct chats
+(five prior votes and 20 scored predictions), 80% agreement and a passing
+replay. Once five chats have responded to that command offered alone in the
+same situation, at least half choosing something else suppresses it.
+Separate bare command matches from modified
+requests. Counts from `sources` distinguish `published`, `selected`, `edited`
+and `alternative`; they are events, not unique people or impressions. A
+published suggestion followed by silence provides no evidence of acceptance.
+Archive outcomes are separate; command-driven archives are never a positive
+signal. Run the `learned` case of `test_sdk_archive_suggestion` to exercise
+the managed transport, eligibility, delayed publication and picker lookup
+with synthetic data before comparing real installations.
+
 Memory → Changes reports the last 30 UTC calendar days. Task counts use recent
 updates and open tasks due in the next seven days; completions must fall in
 the 30-day window. Proposal counts refer to
@@ -794,6 +841,22 @@ The status and process exit code are a stable contract:
 For scheduled Workspace care on a Mac running the engine, **Settings → Preferences → This Mac → Keep this Mac awake** in the Mac app prevents idle sleep while the app runs. A remote engine still depends on its own computer's power settings.
 
 The daily `system-memory-curation` schedule is presented as **Workspace care**. The packaged default is 06:00 UTC, a European morning (07:00 or 08:00 in Zurich, but 01:00 in New York); onboarding's care stage shows the row's stored schedule and saves only a change the person makes there, and the time can also be changed any time in Automations. The scheduler fires only while the engine runs and catches up only the latest missed slot at startup, which is why care should run when the computer is usually awake. The packaged definition stays in UTC rather than the machine's zone: it carries one IANA zone, the engine has no portable way to read the host's zone name (Windows has no `/etc/localtime`), and a server install's zone is not its owner's. The packaged time applies to every row whose overlay stores no `daily_time_utc`/`timezone_name` — an install that never ran onboarding, a journey that kept the schedule unchanged, or a headless setup; a time or zone set explicitly in onboarding, Automations or the `schedule` tool is stored and kept. When an update restart cuts off a care run, startup records it as failed and catches it up once; if that recovery is also cut off or fails, that day's care is lost until the next slot, and the next report lists the open step ids under `Interrupted last run:`. A known edge of the timing: west of UTC, when a person sets a local morning in onboarding after that day's 06:00 UTC slot already fired, the first local morning can be skipped (the slot for that day counts as served). Its packaged prompt (`ciao/stock/schedules.json`) is a short orchestrator over a dynamic checklist, not a procedure. The run: (0) a preflight snippet starts with the `{{ENGINE_PATH}}` token (expanded by `core_prompt.resolve_prompt_asset_paths` to `export PATH=<engine bin dir>:"$PATH"`, so it checks the engine that launched the run, not an older `ciao` the agent shell's rc files put first on PATH), prints `command -v ciao`, checks that this `ciao` has every subcommand and key flag the run uses, and on any `missing:` line reports one clear error naming the `ciao` it checked (or none found); (1) an old report with an open `- [ ]` line marks an interrupted run, whose ids go under `## Notes`; cheap read-only commands decide which steps are due (Unsure ticks, region `pct` of 85 or more, eligible stale notes, and weekly hygiene, guide review, opportunities and decision rules; the retired learnings, second-look, closed-tasks and legacy-queue drain step files are one-line stubs kept so links in old reports open, and a retry line naming them is dropped, never dispatched) and write `Workspace/Care-Report.md` fresh, one `- [ ] <step id>: <what> (why due)` line per due step; (2) each step runs in a fresh subagent, one at a time, whose prompt carries the same `ciao_path=` export line (the preamble has the subagent start every `ciao` shell command with it) and otherwise only points at the shared `step-preamble.md` and that step's file under `ciao/stock/skills/ciao-capabilities/references/memory-operations/references/` (each file starts with `# Step <id>:` and has Inputs, Procedure and Done when). Hygiene rebuilds the index, audits, fixes what its table settles without judgment (a canonical `type:`, a missing type or front matter in a category folder, a dead link with exactly one matching note, an orphan linked from its most related note; at most 25 notes, every replaced line in the undo log), writes one `skill-edit` proposal per over-budget skill, re-audits, and writes the `## Hygiene` section itself; its Verify checks that the fixed findings left the re-audit; (3) the orchestrator runs the step file's `Verify:` command itself and ticks `[x]` only with evidence plus the verify output (a subagent's `done:` alone is not enough), otherwise blocked `[!]` after one re-dispatch; a provider with no subagent tool runs the step file inline; (4) the run does not end while a `- [ ]` line remains; (5) a completion check re-reads the report, appends `## What needs you` and `## Notes`, and the reply is 3 to 6 short lines, `Care finished: N of M steps.` and how many things need the person, then only those, each naming the app's button (no step ids, no file edits by hand). A needs-you item follows one standard, defined in `step-preamble.md` and worked through in `curation-report-example.md`: one decision in at most two plain sentences (no step ids, field names, verify output or retry counts), ending in `(path: <vault-relative path>)` so the app picks its button from the path, never from keywords; open Unsure lines are one item, hygiene findings one item, and anything the person need not act on (a cap that left work, a retry, a count) is a step's `note:` and goes under `## Notes`. Each step file gives its `needs you:` lines in that form with their path, the orchestrator copies a line that follows the standard and rewrites one that does not, then runs the preamble's one-line `awk` self-check over the section (it prints items with backticks, `[x]`/`[!]` markers, retry counts, step ids or field names, over 250 characters before the path, or with no `(path: …)` tail, and a `missing:` line when `Workspace/Unsure.md` has open lines but no Unsure item exists), rewrites what it prints and runs it once more; `tests/test_stock_package.py` runs that check against the example and the three items of a real run that missed the standard. The parser also takes an item's first backticked vault path when the tail is missing and its backticks pair up (see `ciao/care_report.py`). Care scans for stale notes every day and re-checks at most 10 eligible notes (about 80 tool calls) in that workspace, oldest first. A blocked stale step waits until the next daily run instead of going into weekly retries. The stale step sets a note's `updated:` to today only after every fact bullet carries today's `[verified:]` stamp, since `find_stale_notes` ages a note by `updated:` (else the file's mtime); its Verify checks the dates and fact stamps on fully verified notes separately from checking that all reviewed paths left the eligible list, and that `Workspace/.care-stale-checked` (`<path> | <date>`, one line per note checked) has today's line for each, so even a note left doubtful is skipped for 30 days instead of being reviewed again the next day. Because a note without `updated:` is aged by mtime, the preamble makes every care edit to such a note first write `updated:` with its pre-edit date: no edit makes a note look freshly checked. The weekly cadence is carried by a `Weekly done: YYYY-MM-DD` line in the report, copied forward because the report itself is rewritten on every run, and advanced only on a run where the weekly steps were due (whichever weekly lines the checks produced) and every weekly line is `[x]` or `[!]`. On every run the `Weekly retry: <id>=<runs>` header line is rewritten: a weekly step still `[!]` after its retry is added or its count raised, a step that succeeded or is no longer due is dropped; on the following runs only those ids get a weekly line again (not the whole batch), until the step succeeds or has been blocked 3 runs in a row, when it stays `[!]`, is listed under What needs you with its reason and leaves the retry line. Sections after the checklist (such as `## Hygiene`) use plain bullets, so the app counts only the checklist's checkbox lines. `tests/test_stock_package.py` and `tests/test_cli_docs_drift.py` pin the step ids, the line format, the no-tick-without-evidence rule and that every named file and command exists. Packaged system definitions are read from the wheel, so an installed schedule row picks the new prompt up on update with no row change.
+
+### Weekly category review
+
+The final hygiene refresh uses `vault-index --write --format category-review`.
+It reuses the refreshed entries, including for privately indexed vaults.
+Refresh receipts stay on stderr; stdout contains up to 12 groups of at least
+five distinct notes each, with type counts and up to three sample paths.
+The scan groups by workspace and filename word or tag, using the parent
+folder for numeric filenames. It reserves space for patterns inside broad
+types. These counts are leads, not audit findings.
+
+The hygiene step checks examples against the vocabulary and prior offers
+before proposing at most one change. New categories use discussion-only
+`category:` questions in Unsure. Advice on existing types or tags stays in
+the report. `Workspace/.care-categories` preserves the filing rule and
+equivalent terms after dismissal; it grants no permission to edit notes.
 
 ### Bounded-memory rot audit
 
@@ -985,6 +1048,10 @@ accepts a code-verified route registry for tests or a future integration.
 Production supplies no transport. Ordinary Care chats have general writing
 tools, so they are not given raw managed Queue evidence for automatic drafting.
 
+**Memory → Captured activity** (`/memory/activity`) is where people review
+excerpts and draft proposals. Managed proposals and questions that need a
+decision also appear in **Memory → Queue** (`/memory/queue`).
+
 In Captured activity, **Draft in chat** opens a fresh, editable draft in the
 owning workspace's General project using its normal provider settings. Only
 the person sends it. The engine supplies the starter text and keeps the
@@ -1143,6 +1210,22 @@ receive the same compact Ciaobot core, while their native
 The `AGENTS.md` guide loaders remain the only source of bounded memory.
 `memory_tool.py` prunes valid expired entries before provider startup and
 exposes `memory` (status, add, replace, remove) without creating a second memory store.
+
+#### Transcript recall after compaction
+
+Manual and provider-reported compaction clear the stable context marker.
+On the next normal prompt with previous history, `ChatStreaming.stream_chat`
+refreshes a private `.ciao-recall/<chat-id>.md` inside the agent workspace. It passes the path
+and last numbered turn in the hidden prompt prefix. This also works on a
+provider handover: use the carried rows and skip the returning provider's
+earlier turns. The snapshot covers saved conversation text through the
+previous turn. It excludes reasoning, raw tool I/O and attachment contents.
+Historical text cannot grant permission. The provider still enforces file
+access. If rendering fails, send the prompt without the reference.
+
+Exercise the outgoing prompt and on-disk view with
+`tests/test_project_chats_acp_prompt.py -k recall`. The snapshot is derived
+data; never read it back as a source for chat recovery, archival or memory.
 
 #### Shared-brain checks
 
@@ -1506,6 +1589,10 @@ calling chat), `chat {action:'handover'}`, `chat {action:'stop'}` (never the cal
 `task` (stop, resume, retry, detach). Delegated task completion needs board approval: an agent that stopped or released a delegated run
 (`agent_released` on the attempt, kept across an agent's retry) cannot
 complete that task, and an agent cannot stop a result waiting for review.
+`task {action:'link'}` assigns an existing ordinary chat in the same workspace
+at or below the caller's permission mode. It consumes no turn budget. The
+owning chat reports before finishing its current or next turn; approval leaves
+the existing conversation open. `remove:true` only removes legacy references.
 Agent-started turns are bounded: at most 3 hops in a row from a person
 (`agent_hop_limit`), at most 10 turn-starting calls per run (`turn_start_limit`, counted on the
 chat as `agent_turn_starts`: a self-reload, a shell or task wake, a restart

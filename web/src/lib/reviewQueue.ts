@@ -77,6 +77,9 @@ export function keyBelongsElsewhere(target: EventTarget | null, queue: Element |
   if (target instanceof HTMLElement && target.isContentEditable) return true
   // A chat or terminal in the slot beside the page keeps its own keys.
   if (target.closest('.chat-split-side')) return true
-  const owner = target.closest('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="tablist"], [role="slider"], .title-rail, .mm-queue-switch')
+  // Tab can focus a collapsed row without opening it. Never apply its
+  // keystrokes to the item that happens to be expanded elsewhere.
+  if (target.closest('.rq-row[aria-expanded="false"], .mq-budget')) return true
+  const owner = target.closest('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="tablist"], [role="slider"], .title-rail')
   return !!owner && !(queue && queue.contains(owner))
 }

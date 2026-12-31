@@ -29,7 +29,7 @@ enum QuickAction: String, AppEnum {
     var explanation: String {
         switch self {
         case .chat: tr("Open a blank chat ready to type.")
-        case .voice: tr("Start a hands-free conversation with Ciaobot.")
+        case .voice: tr("Start a voice conversation with Ciaobot.")
         case .dictate: tr("Dictate an editable draft without sending it.")
         }
     }

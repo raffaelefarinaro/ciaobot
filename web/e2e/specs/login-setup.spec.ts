@@ -3,6 +3,61 @@ import { boot, horizontalOverflow, isolate } from '../support/app'
 
 const command = 'curl -fsSL https://claude.ai/install.sh | bash'
 
+for (const width of [1280, 360]) {
+  test(`biometric retry follows the sign-in skeleton at ${width}px`, async ({ page }, info) => {
+    await isolate(page, info.testId)
+    await page.setViewportSize({ width, height: 800 })
+    await page.addInitScript(() => {
+      let attempts = 0
+      Object.assign(window, { ciaobotNative: {
+        platform: 'ios', biometricLogin: async () => ++attempts === 1 ? 'Face ID' : '',
+      } })
+    })
+    let releaseChunk!: () => void
+    let releaseStatus!: () => void
+    const chunk = new Promise<void>(resolve => { releaseChunk = resolve })
+    const status = new Promise<void>(resolve => { releaseStatus = resolve })
+    await page.route('**/LoginView-*.js', async route => {
+      await chunk
+      await route.continue()
+    })
+    await page.route('**/api/setup-status', async route => {
+      await status
+      await route.fulfill({ json: { bootstrap: false, configured: true } })
+    })
+    const requested = page.waitForRequest('**/api/setup-status')
+    await page.goto('/login', { waitUntil: 'commit' })
+    const skeleton = page.locator('.login-loading')
+    await expect(skeleton).toBeVisible()
+    releaseChunk()
+    await requested
+    await expect(skeleton).toBeVisible()
+    releaseStatus()
+    const retry = page.getByRole('button', { name: 'Use Face ID' })
+    await expect(retry).toBeVisible()
+    await page.locator('#login-token').focus()
+    await page.keyboard.press('Tab')
+    await expect(retry).toBeFocused()
+    await expect(retry).toHaveCSS('outline-style', 'solid')
+    for (const light of [false, true]) {
+      await page.evaluate(light => {
+        document.documentElement.classList.toggle('theme-light', light)
+        document.documentElement.style.setProperty('--font-scale', light ? '1.25' : '1')
+      }, light)
+      const box = await retry.boundingBox()
+      expect(box?.height).toBeGreaterThanOrEqual(44)
+      expect(box?.width).toBeGreaterThanOrEqual(44)
+      expect((await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
+      await page.screenshot({ path: info.outputPath(`retry-${width}-${light ? 'light' : 'dark'}.png`) })
+    }
+    await page.setViewportSize({ width: width / 2, height: 400 })
+    await expect(retry).toBeVisible()
+    await page.keyboard.press('Enter')
+    await expect(retry).toHaveCount(0)
+    await expect(page.locator('#login-token')).toBeEnabled()
+  })
+}
+
 async function setup(page: Page) {
   await isolate(page, `native-login-setup-${test.info().testId}`)
   await page.route('**/api/setup-status', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({

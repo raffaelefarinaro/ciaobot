@@ -56,6 +56,21 @@ def test_startup_omits_archives_but_preserves_memory_source(catalog):
     manager.is_session_local.assert_not_called()
 
 
+def test_project_lists_hide_care_before_paging_but_keep_catalog_and_links(catalog):
+    client, manager = catalog
+    manager._chats["active"].schedule_id = "system-memory-curation@work"
+    manager._chats["old-022"].schedule_id = "system-memory-curation"
+    manager._chats["old-021"].schedule_id = "user-schedule"
+    manager._chats["old-021"].title = "Workspace care"
+    page = client.get("/api/projects/p1/chats?archived=1&limit=1").json()
+    assert page["total"] == 22
+    assert [row["chat_id"] for row in page["items"]] == ["old-021"]
+    ids = {row["chat_id"] for row in client.get("/api/projects/p1/chats").json()}
+    assert "old-021" in ids and ids.isdisjoint({"active", "old-022"})
+    assert "active" in {row["chat_id"] for row in client.get("/api/chats?active_only=1").json()}
+    assert client.get("/api/chats/old-022").json()["chat_id"] == "old-022"
+
+
 def test_archives_are_paginated_with_stable_order_and_no_session_probes(catalog):
     client, manager = catalog
     first = client.get("/api/projects/p1/chats?archived=1&limit=10").json()

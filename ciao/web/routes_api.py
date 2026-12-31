@@ -18,6 +18,7 @@ import os
 import posixpath
 import re
 import secrets
+import shlex
 import shutil
 import subprocess
 import sys
@@ -1276,8 +1277,50 @@ def _write_env_values(path: Path, updates: dict[str, str]) -> None:
     write_private_text(path, "\n".join(out).rstrip() + "\n")
 
 
+def _safe_terminal_action_command(action: str) -> str:
+    try:
+        return host_terminal.action_command(action)
+    except (KeyError, host_terminal.NotInstalled, host_terminal.NothingToUpdate, OSError):
+        return ""
+
+
+def _device_auth_command(descriptor: provider_registry.ProviderDescriptor) -> str:
+    """The provider's supported device-authorization command, or "" when unavailable."""
+    if not descriptor.supports_device_auth or not descriptor.auth_command_path:
+        return ""
+    try:
+        return shlex.join(descriptor.auth_command(device_auth=True))
+    except (FileNotFoundError, NotImplementedError):
+        return ""
+
+
+def _required_device_auth_command(descriptor: provider_registry.ProviderDescriptor) -> str:
+    if not descriptor.supports_device_auth or not descriptor.auth_command_path:
+        return ""
+    try:
+        return shlex.join(descriptor.auth_command(device_auth=True))
+    except FileNotFoundError as exc:
+        raise host_terminal.NotInstalled(str(exc)) from exc
+    except NotImplementedError:
+        return ""
+
+
 def _labeled_connection(descriptor: provider_registry.ProviderDescriptor, row: dict) -> dict:
-    return {**row, "label": descriptor.cli_label, "short_label": descriptor.short_label}
+    labeled = {**row, "label": descriptor.cli_label, "short_label": descriptor.short_label}
+    # The exact install/repair command the host terminal action would run, so a
+    # remote browser terminal can offer the same flow (and include adapter repair).
+    action = row.get("terminal_action")
+    if isinstance(action, str) and action.endswith("-install"):
+        command = _safe_terminal_action_command(action)
+        if command:
+            labeled["terminal_command"] = command
+    # Remote browsers cannot finish Codex's default loopback-callback login;
+    # expose the supported device-auth command only when the CLI is installed.
+    if descriptor.supports_device_auth and row.get("state") not in {"disabled", "not_installed"}:
+        command = _device_auth_command(descriptor)
+        if command:
+            labeled["device_auth_command"] = command
+    return labeled
 
 
 def _provider_config_payload(config) -> dict:
@@ -1346,6 +1389,7 @@ async def provider_connection_action(request: Request) -> JSONResponse:
     if not provider_registry.is_enabled(config, provider):
         return JSONResponse({"error": "Provider is disabled", "reason": "disabled"}, status_code=409)
     if action == "connect":
+        descriptor = provider_registry.require(provider)
         login_action = f"{provider}-login"
         if login_action not in host_terminal.ACTION_IDS:
             return JSONResponse({"error": "this provider has no sign-in action"}, status_code=404)
@@ -1353,7 +1397,27 @@ async def provider_connection_action(request: Request) -> JSONResponse:
             command = await asyncio.to_thread(host_terminal.action_command, login_action)
         except host_terminal.NotInstalled as exc:
             return JSONResponse({"ok": False, "reason": "not_installed", "error": str(exc)}, status_code=409)
+        device_command = ""
         if not host_browser_request(request):
+            if descriptor.supports_device_auth:
+                try:
+                    device_command = await asyncio.to_thread(_required_device_auth_command, descriptor)
+                except host_terminal.NotInstalled as exc:
+                    return JSONResponse({"ok": False, "reason": "not_installed", "error": str(exc)}, status_code=409)
+            if device_command:
+                # Remote Codex sign-in runs the CLI's own device-auth flow in the
+                # existing browser terminal; no terminal window or auth proxy.
+                return JSONResponse(
+                    {
+                        "ok": True,
+                        "launched": "browser_terminal",
+                        "mode": "device_auth",
+                        "device_auth": True,
+                        "command": device_command,
+                        "fallback_command": command,
+                    },
+                    status_code=202,
+                )
             return JSONResponse(
                 {
                     "ok": False,
@@ -1373,11 +1437,25 @@ async def provider_connection_action(request: Request) -> JSONResponse:
                 runtime_dir=Path(config.state_path).parent,
             )
         except host_terminal.TerminalUnavailable as exc:
-            return JSONResponse(
-                {"ok": False, "reason": exc.reason, "command": command,
-                 "error": f"{exc} {_connect_hint(command)}"},
-                status_code=409,
-            )
+            fallback = command
+            if exc.reason == "unavailable_headless" and descriptor.supports_device_auth:
+                try:
+                    candidate = await asyncio.to_thread(_required_device_auth_command, descriptor)
+                except host_terminal.NotInstalled:
+                    candidate = ""
+                if candidate:
+                    fallback = candidate
+                    device_command = candidate
+            body: dict[str, Any] = {
+                "ok": False,
+                "reason": exc.reason,
+                "command": fallback,
+                "error": f"{exc} {_connect_hint(fallback)}",
+            }
+            if device_command and fallback == device_command:
+                body["mode"] = "device_auth"
+                body["device_auth"] = True
+            return JSONResponse(body, status_code=409)
         except OSError as exc:
             return JSONResponse(
                 {"ok": False, "reason": "launch_failed", "command": command,
@@ -1385,8 +1463,24 @@ async def provider_connection_action(request: Request) -> JSONResponse:
                 status_code=500,
             )
         return JSONResponse({"ok": True, "launched": launched, "command": command}, status_code=202)
-    if action == "verify":
+    if action in {"verify", "sign-in-status"}:
         adapter = provider_registry.require(provider).factory()
+        # A sign-in screen polls repeatedly. Do not rediscover every installed
+        # provider or invalidate unrelated model reads while waiting for OAuth.
+        if action == "sign-in-status":
+            if not await adapter.wait_for_model_catalog_mutations():
+                return JSONResponse({"error": "Provider logout is still running"}, status_code=503)
+            epoch = adapter.model_catalog_epoch()
+            descriptor = provider_registry.require(provider)
+            row = await asyncio.to_thread(
+                descriptor.status_probe, os.environ, config=config, config_path=None,
+                workspace_root=Path(config.workspace_root), inventory=False,
+            )
+            if epoch != adapter.model_catalog_epoch() or not provider_registry.is_enabled(config, provider):
+                return JSONResponse({"error": "Provider status changed"}, status_code=409)
+            if row.get("ok") and row.get("auth") in {"oauth", "signed_in"}:
+                adapter.invalidate_model_catalog()
+            return JSONResponse({**row, "label": descriptor.cli_label}, headers={"Cache-Control": "no-store"})
         adapter.invalidate_model_catalog()
         try:
             if not await adapter.wait_for_model_catalog_mutations():
@@ -1651,7 +1745,7 @@ async def project_restore(request: Request) -> JSONResponse:
 async def project_chats(request: Request) -> JSONResponse:
     pcm = request.app.state.project_chat_manager
     project_id = request.path_params["project_id"]
-    chats = pcm.list_chats(project_id)
+    chats = (chat for chat in pcm.list_chats(project_id) if not is_care_schedule_id(chat.schedule_id))
     if request.query_params.get("archived") == "1":
         if pcm.get_project(project_id) is None:
             return JSONResponse({"error": "not found"}, status_code=404)
@@ -2654,13 +2748,15 @@ async def chat_detail(request: Request) -> Response:
         return JSONResponse({"error": "invalid JSON body"}, status_code=400)
     if not isinstance(body, dict):
         return JSONResponse({"error": "body must be a JSON object"}, status_code=400)
-    if "archive_suggestion_dismissed" in body:
-        if len(body) != 1 or body["archive_suggestion_dismissed"] is not True:
+    if "archive_suggestion_dismissed" in body or "temporary" in body:
+        if (body.keys() - {"archive_suggestion_dismissed", "temporary"}
+                or body.get("archive_suggestion_dismissed") is not True
+                or not isinstance(body.get("temporary", False), bool)):
             return JSONResponse({"error": "expected archive_suggestion_dismissed: true"}, status_code=400)
         chat = pcm.get_chat(chat_id)
         if chat is None:
             return JSONResponse({"error": "not found"}, status_code=404)
-        pcm.dismiss_archive_suggestion(chat)
+        pcm.dismiss_archive_suggestion(chat, temporary=body.get("temporary", False))
         return JSONResponse(chat.to_dict(local=pcm.is_session_local(chat)))
     # A pin write is its own body shape, not another `update_chat` field
     # (#1118). It never falls through to `update_chat`, so `path: ""` cannot be
@@ -3221,6 +3317,12 @@ async def chat_archive(request: Request) -> JSONResponse:
     project_meta = (
         pcm.get_project(chat_meta.project_id) if chat_meta is not None else None
     )
+    from ciao.interaction_learning import archive_request
+
+    attribution = "manual"
+    if expected is not None:
+        attribution = "accepted" if getattr(chat_meta, "archive_suggested_at", "") == expected else "age_review"
+    token = archive_request.set((chat_id, attribution))
     try:
         if expected is not None:
             outcome = await pcm.archive_if_unchanged(chat_meta, expected) if chat_meta else None
@@ -3230,6 +3332,8 @@ async def chat_archive(request: Request) -> JSONResponse:
             outcome = await pcm.archive_chat(chat_id)
     except RecoveryLifecycleConflict as exc:
         return JSONResponse({"error": str(exc)}, status_code=409)
+    finally:
+        archive_request.reset(token)
     if outcome is not None:
         await pcm.run_archive_postprocess(chat_id, outcome, chat_meta, project_meta)
     return JSONResponse({
@@ -3284,6 +3388,33 @@ def _activity_revision(key: str, slot: int, run: list[dict]) -> str:
     return digest.hexdigest()
 
 
+def _intact_run(run: list[dict]) -> list[dict]:
+    """A run that keeps its tool detail, without bytes history never renders.
+
+    The reducer keeps a subagent's own prose out of the transcript, and joins
+    text deltas, so drop the former and send adjacent pieces as one event.
+    """
+    result: list[dict] = []
+    parts: list[str] = []
+    for event in run:
+        kind = event["type"]
+        if kind.startswith(("REASONING_", "TEXT_MESSAGE_")):
+            if event.get("subagentRunId") or (event.get("ciao") or {}).get("parent_tool_use_id"):
+                continue
+            last = result[-1] if result else {}
+            if (kind in {"REASONING_MESSAGE_CONTENT", "TEXT_MESSAGE_CONTENT"} and last.get("type") == kind
+                    and last.get("messageId") == event.get("messageId") and last.get("ciao") == event.get("ciao")):
+                parts.append(event["delta"])
+                continue
+        if len(parts) > 1:
+            result[-1] = {**result[-1], "delta": "".join(parts)}
+        parts = [event["delta"]] if kind in {"REASONING_MESSAGE_CONTENT", "TEXT_MESSAGE_CONTENT"} else []
+        result.append(event)
+    if len(parts) > 1:
+        result[-1] = {**result[-1], "delta": "".join(parts)}
+    return result
+
+
 def _collapsed_run(run: list[dict], key: str, slot: int) -> list[dict]:
     """Keep the reducer's text boundaries, visible cards and terminal facts.
 
@@ -3293,7 +3424,7 @@ def _collapsed_run(run: list[dict], key: str, slot: int) -> list[dict]:
     """
     if (run[0]["type"] != "RUN_STARTED" or not run[0].get("runId")
             or not any(e["type"] in {"RUN_FINISHED", "RUN_ERROR"} for e in run)):
-        return run
+        return _intact_run(run)
     result = [run[0]]
     preserved: set[str] = set()
     skills: set[str] = set()
@@ -3318,7 +3449,7 @@ def _collapsed_run(run: list[dict], key: str, slot: int) -> list[dict]:
         if kind in {"TOOL_CALL_START", "SUBAGENT_STARTED"}:
             parent = event.get("parentSubagentRunId") if kind == "SUBAGENT_STARTED" else child
             if parent and parent not in agents and parent not in workflow_agents:
-                return run
+                return _intact_run(run)
         if kind == "REASONING_MESSAGE_CONTENT":
             if not child and not thinking and event["delta"].strip():
                 result.append({**event, "delta": "…"})
@@ -3694,16 +3825,17 @@ def _is_same_chat_target(requested: str, found: Path) -> bool:
     """Whether a fuzzy match is the file a chat link named.
 
     Fuzzy search may drop leading directories or the extension, which can pick
-    `scripts/report.py` for a missing `report.md`. A match is accepted only
-    when it has the requested basename, or when its trailing path parts equal
-    the requested ones. Case is ignored in both comparisons.
+    `scripts/report.py` for a missing `report.md`. A bare filename may match a
+    file in a subdirectory, but a requested path with directories must keep its
+    trailing path parts: otherwise a missing `Artifacts/active/A/index.html`
+    could silently open `Artifacts/active/B/index.html`. Case is ignored.
     """
     wanted = Path(requested)
-    if found.name.lower() == wanted.name.lower():
-        return True
     count = len(wanted.parts)
     if count > len(found.parts):
         return False
+    if count == 1:
+        return found.name.lower() == wanted.name.lower()
     return [p.lower() for p in found.parts[-count:]] == [p.lower() for p in wanted.parts]
 
 
@@ -5454,11 +5586,17 @@ async def care_report(request: Request) -> JSONResponse:
             current = None
         entry = current[0] if current is not None else None
         if entry is not None:
+            run_id = ""
+            if pcm and entry.last_run_chat_id:
+                run = pcm.get_chat(entry.last_run_chat_id)
+                if run and (project := pcm.get_project(run.project_id)) and project.workspace == workspace:
+                    run_id = run.chat_id
             schedule = {
                 "id": entry.schedule_id,
                 "enabled": bool(entry.enabled),
                 "last_status": entry.last_status or "",
                 "last_run_at": entry.last_dispatched_at or "",
+                "last_run_chat_id": run_id,
             }
             recheck = getattr(sm, "care_rechecking_since", {}).get(schedule_id)
             if recheck:
@@ -7771,9 +7909,9 @@ async def menubar_chats_endpoint(request: Request) -> JSONResponse:
         project = pcm.get_project(chat.project_id)
         if project is None:
             continue
-        if is_memory_pass_chat(chat, project):
-            # The menu bar is a notification surface: a memory pass is app
-            # housekeeping and must not reach its count or rows, blocked or not.
+        if is_memory_pass_chat(chat, project) or is_care_schedule_id(getattr(chat, "schedule_id", "")):
+            # The tray and widgets count only chats they can show. Care
+            # approvals remain reachable in the app's notification inbox.
             continue
         activity = chat.last_activity_at or ""
         read = chat.last_read_at or ""
@@ -8742,6 +8880,8 @@ async def admin_restart(request: Request) -> JSONResponse:
     from starlette.background import BackgroundTask
 
     restart = getattr(request.app.state, "request_restart", None)
+    if getattr(request.app.state, "server_recovery_busy", False):
+        return JSONResponse({"ok": False, "error": "Backup or restore in progress"}, status_code=409)
     if not callable(restart):
         return JSONResponse({"ok": False, "error": "restart unavailable"}, status_code=503)
 
@@ -8816,9 +8956,18 @@ async def admin_drain(request: Request) -> JSONResponse:
     owner = await _drain_owner(request)
     if owner is None:
         return JSONResponse({"error": "drain owner required"}, status_code=400)
+    if getattr(request.app.state, "server_recovery_busy", False):
+        return JSONResponse({"error": "Backup or restore in progress"}, status_code=409)
     if pcm.restart_draining and not getattr(request.app.state, "update_drain_active", False):
         return JSONResponse({"error": "a restart is already draining"}, status_code=409)
     claimed_owner = str(getattr(pcm, "drain_owner", "") or "")
+    if (await request.json()).get("require_existing") is True:
+        # The service parent must never acquire a fresh drain from a stale
+        # request, even if an intervening restart cleared the previous owner.
+        if (not pcm.restart_draining or claimed_owner != owner
+                or not getattr(request.app.state, "update_drain_active", False)
+                or pcm.restart_blockers()):
+            return JSONResponse({"error": "update drain no longer idle or owned"}, status_code=409)
     if pcm.restart_draining and claimed_owner and claimed_owner != owner:
         return JSONResponse({"error": "drain owned by another operation"}, status_code=409)
     request.app.state.update_drain_active = True
@@ -8881,6 +9030,9 @@ async def admin_restart_blockers(request: Request) -> JSONResponse:
 async def admin_deploy(request: Request) -> JSONResponse:
     """Snapshot local work, pull latest, rebuild frontend, restart service."""
     from ciao.package_version import detect_install_mode
+
+    if getattr(request.app.state, "server_recovery_busy", False):
+        return JSONResponse({"ok": False, "steps": [], "error": "Backup or restore in progress"}, status_code=409)
 
     # Refuse before the secrets preflight and the snapshot: a packaged app can
     # never be redeployed from source, so none of the steps below may run.
@@ -9556,8 +9708,8 @@ def _housekeeping_context(request: Request) -> "operator_actions.DetectionContex
     """Build the cheap detection context from the request's app state.
 
     The package-status fetcher is the cached one the app already owns (see
-    ``make_cached_package_status`` in ``app.py``), so detection never blocks
-    on GitHub. The schedule manager, when present, exposes the missed one-time
+    ``make_cached_package_status`` in ``app.py``). An expired cache asks GitHub
+    or runs a provider CLI, so callers detect in a worker thread. The schedule manager, when present, exposes the missed one-time
     reminders. ``provider_checks_fetcher`` is the cached, offline provider-CLI
     check (``provider_versions.make_cached_checks``); absent, the provider
     update tile stays silent.
@@ -9585,7 +9737,7 @@ async def list_housekeeping(request: Request) -> JSONResponse:
     from ciao import operator_actions
 
     context = _housekeeping_context(request)
-    actions = operator_actions.detect_actions(context)
+    actions = await asyncio.to_thread(operator_actions.detect_actions, context)
     return JSONResponse({"actions": [action.as_dict() for action in actions]})
 
 
@@ -9607,7 +9759,7 @@ async def run_housekeeping_action(request: Request) -> JSONResponse:
         return JSONResponse({"error": str(exc)}, status_code=404)
     except Exception as exc:  # noqa: BLE001 — a failed run is a tile, not a crash
         logger.exception("operator action %s failed", action_id)
-        actions = operator_actions.detect_actions(context)
+        actions = await asyncio.to_thread(operator_actions.detect_actions, context)
         # The condition persisted, so the same id is still detected. Replace its
         # detail with the failure text so the client shows a failed tile rather
         # than silently re-offering the button as though nothing happened.
@@ -9629,7 +9781,7 @@ async def run_housekeeping_action(request: Request) -> JSONResponse:
                 ],
             }
         )
-    actions = operator_actions.detect_actions(context)
+    actions = await asyncio.to_thread(operator_actions.detect_actions, context)
     return JSONResponse(
         {
             "ok": True,
@@ -9658,7 +9810,7 @@ async def dismiss_housekeeping_action(request: Request) -> JSONResponse:
         result, summary = operator_actions.dismiss_action(action_id, context)
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, status_code=404)
-    actions = operator_actions.detect_actions(context)
+    actions = await asyncio.to_thread(operator_actions.detect_actions, context)
     return JSONResponse(
         {
             "ok": True,

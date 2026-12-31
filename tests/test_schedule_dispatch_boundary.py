@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import os
 import threading
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -188,6 +190,7 @@ class _ScheduleHost:
         model: str | None = None,
         mode: str | None = None,
         provider: str | None = None,
+        _schedule_stamp=None,
     ) -> ChatInfo:
         chat = ChatInfo(
             chat_id="chat-new",
@@ -197,6 +200,8 @@ class _ScheduleHost:
             mode=cast(BridgeMode, mode or "auto"),
             provider=provider or "claude",
         )
+        if _schedule_stamp is not None:
+            _schedule_stamp(chat)
         self._chats[chat.chat_id] = chat
         return chat
 
@@ -1553,6 +1558,10 @@ async def test_project_health_on_care_page_preserves_report(tmp_path, monkeypatc
 
     def start(*args, **kwargs):
         report.write_text(text)
+        # A fast fixture write can get a filesystem timestamp before dispatch.
+        # Stamp the completed report explicitly from the same wall clock.
+        now = time.time_ns()
+        os.utime(report, ns=(now, now))
         return original(*args, **kwargs)
 
     monkeypatch.setattr(host, "start_stream", start)

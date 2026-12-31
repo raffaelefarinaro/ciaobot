@@ -2,6 +2,50 @@ import { expect, test } from '@playwright/test'
 import { snapshot } from '../../src/test/agUiFixtures'
 import { boot, COMPOSER, fixtureWrites, isolate, seedInbox } from '../support/app'
 
+test('reply shortcuts respect typing and send the visible choice with its revision', async ({ page }, info) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await isolate(page, `reply-suggestion-${info.workerIndex}`)
+  const id = 'alpha-chat-1'
+  const frames: string[] = []
+  page.on('websocket', socket => {
+    if (new URL(socket.url()).pathname !== `/ws/chat/${id}`) return
+    socket.on('framesent', ({ payload }) => {
+      if (typeof payload === 'string' && payload.includes('reply_suggestion_revision')) frames.push(payload)
+    })
+  })
+  const revision = 'b'.repeat(32)
+  await seedInbox(page, { chats: { [id]: {
+    title: 'Review changes', reply_suggestions: { revision, items: [
+      { reply: 'Leave it.' }, { command: 'review', description: 'Review changes locally.' },
+    ] },
+  } } })
+  await page.route(`**/api/chats/${id}/messages*`, route => route.fulfill({ json: {
+    events: snapshot([
+      { i: 0, role: 'user', turn_index: 0, content: 'What changed?' },
+      { i: 1, role: 'assistant', phase: 'final_answer', content: 'The fix is ready to review.' },
+    ]),
+    total: 2, offset: 0, limit: 50, hasMore: false, nextOffset: null,
+  } }))
+  await boot(page, `/chat/${id}`, COMPOSER)
+  const composer = page.locator(COMPOSER).first()
+  const command = page.locator('.reply-choices button[aria-keyshortcuts="2"]')
+  await expect(command).toBeInViewport()
+  await composer.press('2')
+  await expect(composer).toHaveValue('2')
+  await expect(command).toBeHidden()
+  await composer.fill('')
+  await composer.blur()
+  await expect(command).toBeInViewport()
+  expect(frames).toHaveLength(0)
+  await page.keyboard.press('2')
+  await expect.poll(() => frames.length).toBe(1)
+  expect(JSON.parse(frames[0])).toMatchObject({
+    messages: [{ content: '/review' }],
+    forwardedProps: { ciao: { reply_suggestion_revision: revision, reply_suggestion_index: 1 } },
+  })
+  await expect(command).toBeHidden()
+})
+
 // A late result can arrive on another device while the composer is focused.
 // Exercise the real events socket, chat list refresh and narrow chat layout.
 test('archive suggestion leaves typing alone and disappears when another device dismisses it', async ({ page }, info) => {
@@ -20,13 +64,14 @@ test('archive suggestion leaves typing alone and disappears when another device 
   await expect(page.getByText(/Scheduled for Tuesday at 09:00/).first()).toBeVisible()
   const composer = page.locator(COMPOSER).first()
   await composer.focus()
-  const keep = page.getByRole('button', { name: 'Keep chatting', exact: true })
+  const keep = page.getByRole('button', { name: 'Keep open for now', exact: true })
   await expect(keep).toHaveCount(0)
   await seedInbox(page, {
     chats: { [id]: { archive_suggested: true, archive_eligible: true, last_activity_at: new Date().toISOString() } },
     events: [{ type: 'chat_result_ready', chat_id: id, project_id: 'alpha-general', title: 'Launch email', snippet: 'Done' }],
   })
   await expect(keep).toBeInViewport()
+  await expect(page.getByRole('button', { name: 'Never suggest again', exact: true })).toBeVisible()
   await expect(composer).toBeFocused()
   await expect(page.locator('.history-skeleton-stack')).toBeHidden()
   await page.screenshot({ path: info.outputPath('inline.png') })

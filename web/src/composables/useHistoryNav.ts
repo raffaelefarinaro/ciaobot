@@ -50,6 +50,7 @@ const SECTION_LABELS: Record<string, string> = {
   '/memory/unsure': 'Unsure list',
   '/memory/skills': 'Skill suggestions',
   '/memory/queue': 'Memory queue',
+  '/memory/activity': 'Captured activity',
   '/settings': 'Settings',
 }
 

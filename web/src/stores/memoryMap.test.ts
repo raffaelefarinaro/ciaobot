@@ -60,7 +60,7 @@ describe('visibility', () => {
   test('opens on the map', () => {
     const mm = useMemoryMapStore()
     expect(mm.section).toBe('map')
-    expect(mm.view).toBe('graph')
+    expect(mm.view).toBe('topics')
   })
 
   test('the whole vault is visible by default — there is no local scope', () => {
@@ -133,7 +133,8 @@ describe('sections', () => {
   })
 
   test('the sections are the map, categories, the Unsure list, Skills, Changes and Workspace care', () => {
-    expect(MEMORY_SECTIONS).toEqual(['map', 'categories', 'queue', 'unsure', 'skills', 'changes', 'care'])
+    expect(MEMORY_SECTIONS).toEqual(['map', 'categories', 'queue', 'unsure', 'skills', 'activity', 'changes', 'care'])
+    expect(memorySectionPath('activity')).toBe('/memory/activity')
     expect(memorySectionPath('skills')).toBe('/memory/skills')
     expect(memorySectionPath('changes')).toBe('/memory/changes')
     expect(memorySectionPath('care')).toBe('/memory/care')
@@ -317,6 +318,18 @@ describe('graph snapshots', () => {
     expect(before[0]).not.toEqual(before[1])
   })
 
+  test('refreshes community inputs when links change but degrees stay the same', async () => {
+    const nodes = ['a', 'b', 'c', 'd'].map(id => node(id, 1))
+    const mm = useMemoryMapStore()
+    const edges = [{ source: 'a', target: 'c' }, { source: 'b', target: 'd' }]
+    vi.mocked(api.get)
+      .mockResolvedValueOnce({ nodes, edges: [{ source: 'a', target: 'b' }, { source: 'c', target: 'd' }] })
+      .mockResolvedValueOnce({ nodes, edges })
+    await mm.ensureGraph('work')
+    await mm.loadGraph('work', { background: true })
+    expect(mm.edges).toEqual(edges)
+  })
+
   test('a changed vault replaces the graph but keeps the positions it can', async () => {
     vi.mocked(api.get).mockResolvedValue(payload(['a', 'b']))
     const mm = useMemoryMapStore()
@@ -343,13 +356,42 @@ describe('graph snapshots', () => {
     expect(mm.visibleNodes.map(n => n.id)).toEqual(['a', 'c'])
   })
 
-  test('a failed background refresh leaves the visible graph and shows no error', async () => {
+  test('returning to the displayed snapshot cancels a pending workspace spinner', async () => {
+    const mm = useMemoryMapStore()
+    vi.mocked(api.get).mockResolvedValue(payload(['a']))
+    await mm.ensureGraph('work')
+    let finish!: (value: unknown) => void
+    vi.mocked(api.get).mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const abandoned = mm.ensureGraph('other')
+    expect(mm.loading).toBe(true)
+    await mm.ensureGraph('work')
+    expect(mm.loading).toBe(false)
+    finish(payload(['b']))
+    await abandoned
+    expect(mm.loadedWorkspace).toBe('work')
+    expect(mm.nodes[0].id).toBe('a')
+  })
+
+  test('refreshes search fields and keeps the review filter when eligible notes remain', async () => {
+    const mm = useMemoryMapStore()
+    const entry = node('a', 1, { stale: true })
+    vi.mocked(api.get).mockResolvedValueOnce({ nodes: [entry], edges: [] })
+      .mockResolvedValueOnce({ nodes: [{ ...entry, aliases: ['renamed'], description: 'new context' }], edges: [] })
+    await mm.ensureGraph('work')
+    mm.staleFilter = true
+    await mm.loadGraph('work', { background: true })
+    expect(mm.staleFilter).toBe(true)
+    expect(mm.nodes[0]).toMatchObject({ aliases: ['renamed'], description: 'new context' })
+  })
+
+  test('a failed background refresh leaves the visible graph and flags a retry', async () => {
     vi.mocked(api.get).mockResolvedValue(payload(['a']))
     const mm = useMemoryMapStore()
     await mm.ensureGraph('work')
 
     vi.mocked(api.get).mockRejectedValue(new Error('offline'))
     await mm.loadGraph('work', { background: true })
+    expect(mm.refreshFailed).toBe(true)
     expect(mm.loadError).toBe('')
     expect(mm.nodes).toHaveLength(1)
   })

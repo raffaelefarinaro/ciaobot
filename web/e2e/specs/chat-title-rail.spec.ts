@@ -32,6 +32,10 @@ for (const width of [390, 1280]) {
     await expect(title).toHaveAttribute('aria-expanded', 'true')
     const row = recents.getByRole('button', { name: /alpha second conversation/ })
     await expect(recents.getByRole('button')).toHaveCount(1)
+    if (width === 390) {
+      await expect(recents.getByText('alpha first conversation')).toBeHidden()
+      await expect(recents.locator('.current-chat-name')).toBeHidden()
+    }
     await expect(row.getByRole('img', { name: 'Unread chat' })).toBeVisible()
     const box = (await row.boundingBox())!
     expect(box.x).toBeGreaterThanOrEqual(0)

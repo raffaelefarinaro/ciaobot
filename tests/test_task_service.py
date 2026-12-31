@@ -541,15 +541,12 @@ def test_task_delete_removes_only_the_requested_record(tmp_path: Path) -> None:
     doomed = plane.task_create(principal, title="Remove me", body="Temporary.")["data"]
     keeper = plane.task_create(principal, title="Keep me", body="Still here.")["data"]
     chat = plane.pcm.get_chat("chat-1")
-    linked = plane.workspace_task_link_chat(
-        "personal",
-        doomed["id"],
-        expected_revision=doomed["revision"],
-        chat_id="chat-1",
+    linked = plane._task_store("personal").set_linked_chats(
+        doomed["id"], expected_revision=doomed["revision"], add="chat-1",
     )
 
     removed = plane.workspace_task_delete(
-        "personal", doomed["id"], expected_revision=linked["revision"], reason="user asked", actor="user"
+        "personal", doomed["id"], expected_revision=linked.revision, reason="user asked", actor="user"
     )
 
     assert removed["id"] == doomed["id"] and removed["deleted"] is True

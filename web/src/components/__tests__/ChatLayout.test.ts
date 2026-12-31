@@ -6,6 +6,7 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import { flushPromises, mount } from '@vue/test-utils'
 import { defineComponent, h, nextTick, ref } from 'vue'
 import { useProjectStore } from '../../stores/projects'
+import { api } from '../../lib/api'
 import { useTerminalStore } from '../../stores/terminal'
 import { useFileViewerStore } from '../../stores/fileViewer'
 import { useItemPeekStore } from '../../stores/itemPeek'
@@ -18,6 +19,7 @@ import { applyKeyboardSettings } from '../../composables/useKeyboardSettings'
 import { homeNewChatProjectId, pendingNewChat } from '../../lib/newChat'
 import { setDesktopClientForStory } from '../../lib/pwaPlatform'
 import { terminalPanelWanted } from '../../lib/terminalPanel'
+import { voiceSource } from '../../lib/voiceSource'
 
 const toggleModelPicker = vi.fn()
 const handleSendShortcut = vi.fn(() => true)
@@ -26,12 +28,13 @@ const selectAdjacentChat = vi.fn(() => true)
 const openRecentChats = vi.fn(() => true)
 const handleQuestionShortcut = vi.fn(() => false)
 const handlePermissionShortcut = vi.fn(() => false)
+const handleChoiceShortcut = vi.fn(() => false)
 
 const ChatPanelStub = defineComponent({
   name: 'ChatPanel',
   emits: ['close', 'pull', 'pull-end'],
   setup(_, { emit, expose, slots }) {
-    expose({ toggleModelPicker, handleSendShortcut, archiveActiveChat, selectAdjacentChat, openRecentChats, handleQuestionShortcut, handlePermissionShortcut })
+    expose({ toggleModelPicker, handleSendShortcut, archiveActiveChat, selectAdjacentChat, openRecentChats, handleQuestionShortcut, handlePermissionShortcut, handleChoiceShortcut })
     return () => h('div', [
       h('button', {
         'data-testid': 'close-chat',
@@ -85,7 +88,44 @@ describe('ChatLayout', () => {
     openRecentChats.mockReturnValue(true)
     handleQuestionShortcut.mockReset().mockReturnValue(false)
     handlePermissionShortcut.mockReset().mockReturnValue(false)
+    handleChoiceShortcut.mockReset().mockReturnValue(false)
     vi.restoreAllMocks()
+  })
+
+  it('exposes only the active iOS mini player and connects its three accessible actions', async ({ onTestFinished }) => {
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: EmptyStub }] })
+    await router.push('/')
+    const store = useProjectStore()
+    store.bootstrapped = true
+    vi.spyOn(store, 'fetchAll').mockResolvedValue()
+    vi.spyOn(useTaskStore(), 'fetchSchedules').mockResolvedValue()
+    const { default: ChatLayout } = await import('../ChatLayout.vue')
+    const wrapper = mount(ChatLayout, {
+      global: { plugins: [router], stubs: { ProjectSidebar: EmptyStub, HomeSurface: EmptyStub } },
+    })
+    onTestFinished(() => { voiceSource.value = undefined; wrapper.unmount() })
+    const selector = '[data-testid="ios-mini-player"]'
+    expect(wrapper.find(selector).exists()).toBe(false)
+    const paused = ref(false)
+    const show = vi.fn()
+    const stop = vi.fn(() => { voiceSource.value = undefined })
+    voiceSource.value = {
+      chatId: 'source', stop, editDetached: vi.fn(),
+      player: { title: 'Budget $& travel', show, toggle: () => { paused.value = !paused.value }, get paused() { return paused.value } },
+    }
+    await nextTick()
+    await vi.dynamicImportSettled()
+    const player = wrapper.get(selector)
+    expect(player.get('[role="status"]').text()).toBe('Reading')
+    await player.get('[aria-label="Pause"]').trigger('click')
+    expect(player.get('[role="status"]').text()).toBe('Paused')
+    await player.get('[aria-label="Play"]').trigger('click')
+    expect(paused.value).toBe(false)
+    await player.get('[aria-label="Open chat Budget $& travel"]').trigger('click')
+    expect(show).toHaveBeenCalledOnce()
+    await player.get('[aria-label="Stop reading"]').trigger('click')
+    expect(stop).toHaveBeenCalledOnce()
+    expect(wrapper.find(selector).exists()).toBe(false)
   })
 
   it('counts unread chats in the home attention summary', async () => {
@@ -1435,7 +1475,7 @@ describe('ChatLayout', () => {
     } finally { layer.remove(); wrapper.unmount() }
   })
 
-  it.each(['question', 'permission'])('gives a bare digit to a pending %s card before switching workspaces', async (owner) => {
+  it.each(['question', 'permission', 'choice'])('gives a bare digit to a pending %s card before switching workspaces', async (owner) => {
     const wrapper = await mountOpenChat()
     const store = useProjectStore()
     store.workspaces = [
@@ -1444,11 +1484,15 @@ describe('ChatLayout', () => {
     ]
     const switchWorkspace = vi.spyOn(store, 'switchWorkspace').mockResolvedValue(true)
     if (owner === 'question') handleQuestionShortcut.mockReturnValue(true)
-    else handlePermissionShortcut.mockReturnValue(true)
+    if (owner === 'permission') handlePermissionShortcut.mockReturnValue(true)
+    handleChoiceShortcut.mockReturnValue(true)
     try {
       const event = new KeyboardEvent('keydown', { key: '2', code: 'Digit2', bubbles: true, cancelable: true })
       window.dispatchEvent(event)
-      expect(owner === 'question' ? handleQuestionShortcut : handlePermissionShortcut).toHaveBeenCalledOnce()
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: '2', code: 'Digit2', repeat: true, bubbles: true }))
+      expect(handleQuestionShortcut).toHaveBeenCalledOnce()
+      expect(handlePermissionShortcut).toHaveBeenCalledTimes(owner === 'question' ? 0 : 1)
+      expect(handleChoiceShortcut).toHaveBeenCalledTimes(owner === 'choice' ? 1 : 0)
       expect(switchWorkspace).not.toHaveBeenCalled()
       expect(event.defaultPrevented).toBe(true)
     } finally { wrapper.unmount() }
@@ -2372,6 +2416,31 @@ describe('ChatLayout Home navigation clears the selected chat', () => {
     expect(wrapper.find('[data-testid="close-chat"]').exists()).toBe(true)
     expect(wrapper.find('.chat-split').exists()).toBe(true)
     wrapper.unmount()
+  })
+
+  it.each([390, 1180])('keeps a newly opened pane visible through an older refresh at %i px', async width => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: width })
+    const { wrapper, router, store } = await mountWithSelection()
+    try {
+      const before = [...store.chats]
+      let finish!: () => void
+      const response = new Promise<typeof before>(resolve => { finish = () => resolve(before) })
+      vi.spyOn(api, 'get').mockReturnValueOnce(response)
+      const refresh = store.syncLatest()
+      vi.spyOn(api, 'post').mockResolvedValueOnce({ ...before[0], chat_id: 'fresh' })
+      const chat = await store.createChat('project-1', 'New Chat', undefined, undefined, { deferOpen: true })
+      store.activeChatId = chat.chat_id
+      await router.push(`/chat/${chat.chat_id}`)
+      await flushPromises()
+      expect(wrapper.find('[data-testid="close-chat"]').exists()).toBe(true)
+      finish()
+      await refresh
+      await nextTick()
+      expect(wrapper.find('.empty-shell').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="close-chat"]').exists()).toBe(true)
+    } finally {
+      wrapper.unmount()
+    }
   })
 
   it('a reload of Home does not reopen the chat restored from storage', async () => {

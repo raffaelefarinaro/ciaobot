@@ -1,6 +1,43 @@
 import { expect, test } from '@playwright/test'
 import { boot, isolate } from '../support/app'
 
+test('Captured activity keeps visible evidence during refresh and recovers from a failed read', async ({ page }, info) => {
+  await isolate(page, `managed-refresh-${info.testId}`)
+  let release!: () => void
+  const hold = new Promise<void>(resolve => { release = resolve })
+  let phase: 'initial' | 'refresh' | 'retry' = 'initial'
+  await page.route('**/api/memory/managed-queue?*', async route => {
+    const query = new URL(route.request().url()).searchParams
+    if (query.has('summary')) return route.fallback()
+    if (phase === 'refresh') {
+      await hold
+      return route.fulfill({ status: 503, json: { error: 'Activity unavailable' } })
+    }
+    return route.fulfill({ json: {
+      workspace: query.get('workspace'), next_after: null, proposals: [], questions: [],
+      captures: phase === 'retry' ? [] : [{ id: 'd'.repeat(64), kind: 'task_completion', evidence: 'Release checklist' }],
+    } })
+  })
+  await boot(page, '/memory/activity', '.managed-queue-capture')
+  const activity = page.getByRole('region', { name: 'Captured activity' })
+  const refresh = activity.getByRole('button', { name: 'Refresh' })
+  phase = 'refresh'
+  try {
+    await refresh.click()
+    await expect(activity).toHaveAttribute('aria-busy', 'true')
+    await expect(activity.locator('summary')).toContainText('Release checklist')
+    await expect(activity.locator('.skeleton--custom')).toHaveCount(0)
+  } finally {
+    release()
+  }
+  await expect(activity.getByRole('alert')).toContainText('Activity unavailable')
+  await expect(activity.locator('summary')).toContainText('Release checklist')
+  phase = 'retry'
+  await refresh.click()
+  await expect(activity.getByText('No managed proposals or captured activity to review.')).toBeVisible()
+  await expect(activity.getByRole('alert')).toHaveCount(0)
+})
+
 test('opens the captured evidence as an editable draft in a normal chat', async ({ page }, info) => {
   await isolate(page, `managed-chat-${info.workerIndex}`)
   const mutations: unknown[] = []
@@ -28,7 +65,8 @@ test('opens the captured evidence as an editable draft in a normal chat', async 
       captures: [{ id: 'c'.repeat(64), kind: 'project_closure', evidence: 'Check each release checksum.' }],
     } })
   })
-  await boot(page, '/memory/queue?section=managed', '.managed-queue-capture')
+  await boot(page, '/memory/queue?section=managed&source=bookmark#top', '.managed-queue-capture')
+  await expect(page).toHaveURL(/\/memory\/activity\?source=bookmark#top$/)
   await page.locator('.managed-queue-capture summary').click()
   await page.getByRole('button', { name: 'Draft in chat' }).click()
   await expect(page.locator('textarea.chat-input')).toHaveValue(/attached Queue evidence/)
@@ -38,7 +76,7 @@ test('opens the captured evidence as an editable draft in a normal chat', async 
   expect(mutations).toEqual([])
 })
 
-test('opens a linked excerpt only in Queue and treats it as plain text', async ({ page }, info) => {
+test('opens a linked excerpt only in Captured activity and treats it as plain text', async ({ page }, info) => {
   await isolate(page, `managed-linked-${info.workerIndex}`)
   const id = 'b'.repeat(64)
   const excerpt = '<b>Literal linked evidence.</b>'
@@ -54,7 +92,7 @@ test('opens a linked excerpt only in Queue and treats it as plain text', async (
       captures: [{ id, kind: 'external_care', evidence: 'Workspace Care sampled a linked note.' }],
     } })
   })
-  await boot(page, '/memory/queue?section=managed', '.managed-queue-capture')
+  await boot(page, '/memory/activity', '.managed-queue-capture')
   const row = page.locator('.managed-queue-capture')
   await row.locator('summary').click()
   await expect(row.getByText(excerpt, { exact: true })).toHaveCount(0)
@@ -63,7 +101,7 @@ test('opens a linked excerpt only in Queue and treats it as plain text', async (
   await row.getByRole('button', { name: 'Read linked evidence' }).click()
   await expect(row.getByText(excerpt, { exact: true })).toBeVisible()
   expect(changes).toEqual([{ action: 'read_linked', capture_id: id }])
-  await expect(page).toHaveURL(/\/memory\/queue/)
+  await expect(page).toHaveURL(/\/memory\/activity/)
   await row.getByRole('button', { name: 'Close excerpt' }).click()
   await expect(row.getByText(excerpt, { exact: true })).toHaveCount(0)
 })
@@ -103,7 +141,7 @@ test('requires explicit confirmation to create a note from an approved proposal'
     } })
   })
 
-  await boot(page, '/memory/queue?section=managed', '.managed-queue-capture')
+  await boot(page, '/memory/activity', '.managed-queue-capture')
   const queue = page.getByRole('region', { name: 'Captured activity' })
   await expect(queue.locator('summary')).toContainText(evidence)
   await expect(queue.locator('summary')).toHaveAccessibleName('Completed task Evidence aaaaaaaa')

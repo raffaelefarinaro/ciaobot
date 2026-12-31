@@ -1461,20 +1461,19 @@ describe('setListIndex guard', () => {
   })
 })
 
-describe('pending comment updates through the guarded write', () => {
+describe('pending comment updates', () => {
   test('updates text and images on a chat comment', () => {
     const store = useProjectStore()
     const chatId = 'chat-guarded-chat-comments'
     store.activeChatId = chatId
     const id = store.addPendingChatComment(store.activeChatId!, { messageId: 'msg-123', selection: 'quote', comment: 'note' })
 
-    store.updatePendingChatComment(id, 'edited')
+    store.updatePendingChatComment(id, 'edited', ['a.png'])
     expect(store.pendingChatComments[0].comment).toBe('edited')
 
-    store.addPendingChatCommentImage(id, 'a.png')
     expect(store.pendingChatComments[0].images).toEqual(['a.png'])
 
-    store.removePendingChatCommentImage(id, 'a.png')
+    store.updatePendingChatComment(id, 'edited', [])
     expect(store.pendingChatComments[0].images).toBeUndefined()
   })
 
@@ -1484,11 +1483,11 @@ describe('pending comment updates through the guarded write', () => {
     const id = store.addPendingComment({ path: 'notes/a.md', selection: 'sel', comment: 'note' })
     expect(store.fileComments['notes/a.md']?.map(c => c.id)).toContain(id)
 
-    store.addFileCommentImage('notes/a.md', id, 'a.png')
+    store.updateFileComment('notes/a.md', id, 'note', ['a.png'])
     expect(store.pendingComments.find(c => c.id === id)?.images).toEqual(['a.png'])
     expect(store.fileComments['notes/a.md']?.find(c => c.id === id)?.images).toEqual(['a.png'])
 
-    store.removeFileCommentImage('notes/a.md', id, 'a.png')
+    store.updateFileComment('notes/a.md', id, 'note', [])
     expect(store.pendingComments.find(c => c.id === id)?.images).toBeUndefined()
     expect(store.fileComments['notes/a.md']?.find(c => c.id === id)?.images).toBeUndefined()
   })
@@ -2473,6 +2472,36 @@ describe('unacknowledged send recovery', () => {
     expect(sessionStorage.getItem('ciao-unconfirmed-messages') ?? '').not.toContain('Moonbin')
   })
 
+  test('sends the visible slash command as an ordinary message with its selection only once', () => {
+    const store = useProjectStore()
+    const id = 'choices'
+    store.activeChatId = id
+    store.connectWs(id)
+    const selection = { reply_suggestion_revision: 'rev2', reply_suggestion_index: 0 }
+    store.sendMessage(id, '/review', undefined, undefined, undefined, false, selection)
+    store.sendMessage(id, 'Typed')
+    const frames = sentMessageFrames().map(raw => sentRun(JSON.parse(raw)))
+    expect(frames[0]).toMatchObject({ text: '/review', ...selection })
+    expect(frames[1]).not.toHaveProperty('reply_suggestion_index')
+    expect(frames[1]).not.toHaveProperty('reply_suggestion_revision')
+  })
+
+  test('keeps explicit composer sources off attachments, generated messages and persisted sends', () => {
+    const store = useProjectStore()
+    const id = 'sources'
+    store.activeChatId = id
+    store.connectWs(id)
+    store.sendMessage(id, 'Hello', undefined, undefined, undefined, false, 'typed')
+    store.sendMessage(id, 'Edited', undefined, undefined, undefined, false, 'edited')
+    store.sendMessage(id, 'Generated')
+    store.addPendingImageRefs(id, ['photo.png'])
+    store.sendMessage(id, 'Photo', undefined, undefined, undefined, false, 'typed')
+    const frames = sentMessageFrames().map(raw => sentRun(JSON.parse(raw)))
+    expect(frames.map(frame => frame.interaction_source)).toEqual(['typed', 'edited', undefined, undefined])
+    expect(JSON.stringify(localStorageData)).not.toContain('interaction_source')
+    expect(sessionStorage.getItem('ciao-unconfirmed-messages') ?? '').not.toContain('interaction_source')
+  })
+
   test('marks messages sent by voice mode, sent or queued', () => {
     const store = useProjectStore()
     const chatId = 'spoken'
@@ -2483,6 +2512,29 @@ describe('unacknowledged send recovery', () => {
     store.sendMessage(chatId, 'Typed')
     const frames = sentMessageFrames().map(raw => sentRun(JSON.parse(raw)))
     expect(frames.map(frame => frame.voice)).toEqual([true, true, undefined])
+  })
+
+  test.each(['sending', 'finished'] as const)('Home reconnect without a stream start event: %s', status => {
+    apiGet.mockResolvedValue([])
+    const store = useProjectStore()
+    const id = 'away'
+    store.activeChatId = id
+    store.connectWs(id)
+    store.sendMessage(id, 'Check')
+    const { send_id } = sentRun(JSON.parse(sentMessageFrames()[0]))
+    if (status === 'finished') {
+      fakeSockets.at(-1)?.onmessage?.({ data: JSON.stringify({
+        type: 'CUSTOM', name: 'ciao.user_echo', value: { text: 'Check', send_id, turn_index: 0 },
+      }) })
+      store.clearActiveChatView()
+    } else {
+      // Navigation has changed the selection but the send is still on the wire.
+      store.activeChatId = null
+    }
+    expect(store.isChatStreaming(id)).toBe(true)
+    store.connectEventsWs()
+    fakeSockets.at(-1)?.onmessage?.({ data: JSON.stringify({ type: 'snapshot', active_streams: [], chat_pins: {} }) })
+    expect(store.isChatStreaming(id)).toBe(status === 'sending')
   })
 
   test('tracks a send until the server echoes it', () => {
@@ -2862,6 +2914,7 @@ describe('deferred message sends', () => {
       const msgs = store.messages[chatId] || []
       expect(msgs.some(m => m.role === 'system' && m.content.includes('Could not send'))).toBe(true)
       expect(store.streaming[chatId]).toBe(false)
+      expect(store.isChatStreaming(chatId)).toBe(false)
       // The user's own message survives next to the error so ChatPanel's retry
       // has a user turn to resend, and it is no longer marked pending — the
       // pending state must not outlive the retry chain.
@@ -3118,7 +3171,7 @@ describe('deferred send visibility and re-send de-duplication', () => {
       expect(userBubbles(store, chatId, 'follow up')).toHaveLength(1)
 
       // A turn is running by the time the socket comes back.
-      store.streaming[chatId] = true
+      store.projectStreaming[chatId] = true
       const socket = lateSockets[0]
       socket.open()
       await vi.advanceTimersByTimeAsync(3000)
@@ -3131,6 +3184,80 @@ describe('deferred send visibility and re-send de-duplication', () => {
       expect(store.queuedMessages[chatId] || []).toHaveLength(1)
       expect(store.queuedMessages[chatId][0].text).toBe('follow up')
       expect(userBubbles(store, chatId, 'follow up')).toHaveLength(0)
+    } finally {
+      vi.useRealTimers()
+      vi.stubGlobal('WebSocket', FakeWebSocket)
+    }
+  })
+
+  test('shows Working immediately while a deferred first message waits for its socket', async () => {
+    try {
+      const store = useProjectStore()
+      const chatId = 'chat-deferred-starting'
+      store.activeChatId = chatId
+
+      store.sendMessage(chatId, 'first message')
+
+      // Home has already opened the chat and rendered the user bubble. The
+      // turn must look started before the socket opens, not after its retry.
+      expect(store.isChatStreaming(chatId)).toBe(true)
+      expect(store.chatIsWorking(chatId)).toBe(true)
+      expect(userBubbles(store, chatId, 'first message')).toHaveLength(1)
+      const socket = lateSockets[0]
+      socket.open()
+      await vi.advanceTimersByTimeAsync(600)
+
+      const frames = messageFrames(socket)
+      expect(frames).toHaveLength(1)
+      expect(frames[0].send_id).toBeTruthy()
+      expect(store.isChatStreaming(chatId)).toBe(true)
+      expect(store.streamStartedAtFor(chatId)).toBeGreaterThan(0)
+      expect(userBubbles(store, chatId, 'first message')).toHaveLength(1)
+    } finally {
+      vi.useRealTimers()
+      vi.stubGlobal('WebSocket', FakeWebSocket)
+    }
+  })
+
+  test('Stop leaves separately deferred messages intact', async () => {
+    try {
+      const store = useProjectStore()
+      const chatId = 'chat-deferred-follow-up'
+      store.activeChatId = chatId
+      store.sendMessage(chatId, 'cancel me')
+      store.sendMessage(chatId, 'keep this')
+      store.stopChat(chatId)
+      const socket = lateSockets[0]
+      socket.open()
+      await vi.advanceTimersByTimeAsync(600)
+      expect(messageFrames(socket).map(frame => frame.text)).toEqual(['keep this'])
+      expect(userBubbles(store, chatId, 'keep this')).toHaveLength(1)
+    } finally {
+      vi.useRealTimers()
+      vi.stubGlobal('WebSocket', FakeWebSocket)
+    }
+  })
+
+  test('Stop cancels a deferred send before its retry reaches the socket', async () => {
+    try {
+      const store = useProjectStore()
+      const chatId = 'chat-deferred-stop'
+      store.activeChatId = chatId
+      store.sendMessage(chatId, 'cancel me')
+      expect(store.isChatStreaming(chatId)).toBe(true)
+      expect(userBubbles(store, chatId, 'cancel me')).toHaveLength(1)
+
+      store.stopChat(chatId)
+      expect(store.isChatStreaming(chatId)).toBe(false)
+      expect(store.chatIsWorking(chatId)).toBe(false)
+      expect(store.streamStartedAtFor(chatId)).toBe(0)
+      expect(userBubbles(store, chatId, 'cancel me')).toHaveLength(0)
+
+      const socket = lateSockets[0]
+      socket.open()
+      await vi.advanceTimersByTimeAsync(3000)
+      expect(messageFrames(socket)).toHaveLength(0)
+      expect(store.isChatStreaming(chatId)).toBe(false)
     } finally {
       vi.useRealTimers()
       vi.stubGlobal('WebSocket', FakeWebSocket)
@@ -3618,10 +3745,10 @@ describe('trace-only history tails', () => {
     }
   })
 
-  test('opening an idle chat waits through a commentary tail for its final answer', async () => {
-    // The open path holds the loading card while it waits for a reply that has
-    // not landed yet. It only recognised a trailing user row as "pending", so
-    // a trace tail released the flag on a transcript still missing the answer.
+  test('opening an idle chat shows its text at once and still picks up a late final answer', async () => {
+    // The open path keeps looking for a reply that has not landed yet, a trace
+    // tail included, but the text it already has must not wait for that: a turn
+    // that ended without a reply held the loading card for over five seconds.
     vi.useFakeTimers()
     try {
       const store = useProjectStore()
@@ -3636,8 +3763,11 @@ describe('trace-only history tails', () => {
       ])
 
       const opening = store.loadMessages(chatId, { waitForSettledReply: true })
-      // The loading card stays up while the wait is still owed.
       expect(store.messageHistoryLoading).toBe(true)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(calls()).toBe(1)
+      expect(store.messageHistoryLoading).toBe(false)
+      expect(store.messagesFor(chatId).map(row => row.content)).toEqual([USER.content, COMMENTARY.content])
       await vi.advanceTimersByTimeAsync(12000)
       await opening
 
@@ -6106,38 +6236,20 @@ describe('provider-neutral input state', () => {
     expect(store.questionSubmissions[chatId]?.pending).toBe(true)
   })
 
-  test('a timed-out chat answer blocks Home and replays the original exactly once', () => {
+  test('a timed-out chat answer replays exactly once across reconnects', () => {
     vi.useFakeTimers()
     try {
       const store = useProjectStore()
-      const id = 'mixed-answer'
+      const id = 'timed-out-answer'
       store.connectWs(id)
       const socket = fakeSockets[0]
       toolCall('AskUserQuestion', JSON.stringify({ questions: [{ id: 'choice', question: 'Choose?' }] }),
         undefined, { request_id: 'form', session_id: 'session' })
         .forEach(part => socket.onmessage?.({ data: JSON.stringify(part) }))
       store.streaming[id] = true
-      const eligibility: boolean[] = []
-      const stop = watch(() => store.canAnswerHere(id), value => eligibility.push(value), { immediate: true, flush: 'sync' })
       expect(store.respondQuestion(id, 'form', { choice: ['original'] }, 'reply', 'session')).toBe(true)
       vi.advanceTimersByTime(15_001)
-      expect(store.questionSubmissions[id]).toMatchObject({ queued: true, pending: false })
-      const attempts = socket.send.mock.calls.length
-      socket.send.mockImplementationOnce(() => { throw new Error('must not reach the socket') })
-      expect(store.respondQuestion(id, 'form', { choice: ['replacement'] }, 'reply', 'session', 'home')).toBe(false)
-      expect(socket.send).toHaveBeenCalledTimes(attempts)
-      expect(eligibility).toEqual([true, false])
-      const original = store.questionSubmissions[id]
-      expect(original).toMatchObject({ queued: true, answers: { choice: ['original'] } })
-      // The queue outlives transient card state. A reused id in another
-      // session must remain independent, even while the old frame is held.
-      delete store.questionSubmissions[id]
-      store.activeQuestions[id][0].sessionId = 'different'
-      expect(store.canAnswerHere(id)).toBe(true)
-      store.activeQuestions[id][0].sessionId = 'session'
-      expect(store.canAnswerHere(id)).toBe(false)
-      store.questionSubmissions[id] = original
-      stop()
+      expect(store.questionSubmissions[id]).toMatchObject({ queued: true, pending: false, answers: { choice: ['original'] } })
       socket.close()
       store.connectWs(id)
       const replay = fakeSockets[1]
@@ -6150,60 +6262,6 @@ describe('provider-neutral input state', () => {
         type: 'question_response', request_id: 'form', session_id: 'session', action: 'reply', answers: { choice: ['original'] },
       }])
     } finally { vi.useRealTimers() }
-  })
-
-  test.each(['throw', 'disconnect', 'timeout', 'intentional'] as const)('Home never replays an answer after %s', failure => {
-    vi.useFakeTimers()
-    try {
-      const store = useProjectStore()
-      const id = 'home-form'
-      store.connectWs(id)
-      const socket = fakeSockets[0]
-      toolCall('AskUserQuestion', JSON.stringify({ questions: [{ id: 'choice', question: 'Choose?' }] }),
-        undefined, { request_id: 'form-1', session_id: 'session-1' })
-        .forEach(part => socket.onmessage?.({ data: JSON.stringify(part) }))
-      if (failure === 'throw') socket.send.mockImplementationOnce(() => { throw new Error('closed') })
-      expect(store.respondQuestion(id, 'form-1', { choice: ['yes'] }, 'reply', 'session-1', 'home')).toBe(failure !== 'throw')
-      if (failure === 'timeout') vi.advanceTimersByTime(15_001)
-      if (failure === 'intentional') store.disconnectWs(id)
-      else socket.close()
-      expect(store.questionSubmissions[id]).toMatchObject({ pending: false, queued: false, error: expect.stringContaining('not confirmed') })
-      store.connectWs(id)
-      vi.advanceTimersByTime(15_001)
-      fakeSockets[1].close()
-      store.connectWs(id)
-      for (const next of fakeSockets.slice(1)) {
-        expect(next.send.mock.calls.map(([raw]) => JSON.parse(raw).type)).not.toContain('question_response')
-      }
-    } finally { vi.useRealTimers() }
-  })
-
-  test('Home observes delayed native handshakes and checks readiness again on submit', () => {
-    let open: (() => void) | null = null
-    class DelayedSocket extends FakeWebSocket {
-      override readyState = FakeWebSocket.CONNECTING
-      override set onopen(fn: (() => void) | null) {
-        open = () => { this.readyState = FakeWebSocket.OPEN; fn?.() }
-      }
-    }
-    vi.stubGlobal('WebSocket', DelayedSocket)
-    const store = useProjectStore()
-    const states: boolean[] = []
-    const stop = watch(() => store.canAnswerHere('home'), value => states.push(value), { flush: 'sync' })
-    for (let i = 0; i < 2; i++) {
-      store.connectWs('home')
-      expect(store.canAnswerHere('home')).toBe(false)
-      open!()
-      const socket = fakeSockets[i]
-      toolCall('AskUserQuestion', JSON.stringify({ questions: [{ id: 'x', question: 'Choose?' }] }),
-        undefined, { request_id: 'form' }).forEach(part => socket.onmessage?.({ data: JSON.stringify(part) }))
-      socket.readyState = FakeWebSocket.CLOSING
-      expect(store.respondQuestion('home', 'form', { x: ['yes'] }, 'reply', '', 'home')).toBe(false)
-      expect(store.questionSubmissions.home).toBeUndefined()
-      socket.close()
-    }
-    stop()
-    expect(states).toEqual([true, false, true, false])
   })
 
   test('does not send a second native question response while acknowledgement is pending', () => {
@@ -7332,6 +7390,25 @@ describe('chat_streaming_done clears stale streaming for inactive chats', () => 
     expect(store.chats[0].repo_location).toEqual({ ...loc, exists: false })
   })
 
+  test('Home clears Working on reconnect after missing an inactive chat completion', () => {
+    apiGet.mockResolvedValue([])
+    const store = useProjectStore()
+    store.connectEventsWs()
+    const sock = fakeSockets[fakeSockets.length - 1]
+    store.streaming.away = true
+    store.projectStreaming.away = true
+    store.streaming.live = true
+    sock.onmessage?.({
+      data: JSON.stringify({
+        type: 'snapshot', active_streams: [{ chat_id: 'live', project_id: 'p1' }], chat_pins: {},
+      }),
+    })
+    expect(store.isChatStreaming('live')).toBe(true)
+    expect(store.projectStreaming.away).toBeUndefined()
+    expect(store.streaming.away).toBe(false)
+    expect(store.isChatStreaming('away')).toBe(false)
+  })
+
   test('an inactive chat finishing clears its orphaned local streaming flag', () => {
     apiGet.mockResolvedValue([])
     const store = useProjectStore()
@@ -8156,6 +8233,23 @@ describe('compact chat', () => {
 })
 
 describe('chat creation', () => {
+  test('an older poll cannot remove a chat discovered by a newer list request', async () => {
+    const store = useProjectStore()
+    store.connectEventsWs()
+    const poll = deferred<ChatInfo[]>()
+    apiGet.mockReturnValueOnce(poll.promise)
+    const syncing = store.syncLatest()
+    apiGet.mockResolvedValueOnce([{ chat_id: 'fresh', project_id: 'p1', archived: false }])
+    fakeSockets[0].onmessage?.({
+      data: JSON.stringify({ type: 'chat_result_ready', chat_id: 'other' }),
+    })
+    await vi.waitFor(() => expect(store.chats.some(c => c.chat_id === 'fresh')).toBe(true))
+    store.activeChatId = 'fresh'
+    poll.resolve([])
+    await syncing
+    expect(store.activeChat?.chat_id).toBe('fresh')
+  })
+
   test('distinct pending creations stay distinct while identical finding requests join', async () => {
     const store = useProjectStore()
     const first = deferred<ChatInfo>()
@@ -8238,6 +8332,31 @@ describe('chat creation', () => {
     expect(store.activeChatId).toBe(before)
   })
 
+  test('a poll started before creation cannot send the new chat back to Home', async () => {
+    const store = useProjectStore()
+    const poll = deferred<ChatInfo[]>()
+    apiGet.mockReturnValueOnce(poll.promise)
+    const syncing = store.syncLatest()
+    const chat: ChatInfo = {
+      chat_id: 'c-new', project_id: 'p1', title: 'New Chat', model: 'sonnet',
+      provider: 'claude', mode: 'default', session_id: '', created_at: '', archived: false,
+    }
+    apiPost.mockResolvedValueOnce(chat)
+    await store.createChat('p1')
+    await vi.waitFor(() => expect(store.activeChat?.chat_id).toBe(chat.chat_id))
+    poll.resolve([])
+    await syncing
+    expect(store.activeChatId).toBe(chat.chat_id)
+    expect(store.chats.some(c => c.chat_id === chat.chat_id)).toBe(true)
+    expect(store.activeChat?.chat_id).toBe(chat.chat_id)
+    expect(store.messages[chat.chat_id]).toEqual([])
+
+    // A subsequent poll can still report a genuine deletion.
+    apiGet.mockResolvedValueOnce([])
+    await store.syncLatest()
+    expect(store.activeChat).toBeFalsy()
+  })
+
   test('does not duplicate a chat when its event arrives before the POST response', async () => {
     const store = useProjectStore()
     const chat: ChatInfo = {
@@ -8255,10 +8374,16 @@ describe('chat creation', () => {
     apiPost.mockReturnValue(new Promise<ChatInfo>(resolve => { resolvePost = resolve }))
 
     const creating = store.createChat('p1')
+    const poll = deferred<ChatInfo[]>()
+    apiGet.mockReturnValueOnce(poll.promise)
+    const syncing = store.syncLatest()
     store.connectEventsWs()
     fakeSockets[0].onmessage?.({
       data: JSON.stringify({ type: 'chat_created', chat }),
     })
+    poll.resolve([])
+    await syncing
+    expect(store.chats.map(c => c.chat_id)).toContain(chat.chat_id)
     resolvePost(chat)
     await creating
 
@@ -10327,7 +10452,7 @@ describe('older history pages', () => {
       apiGet.mockImplementation(pagedHistory(() => 21))
       const opening = store.loadMessages('live', { waitForSettledReply: true })
       await vi.advanceTimersByTimeAsync(100)
-      expect(store.isMessageHistoryLoading('live')).toBe(true)
+      expect(store.isMessageHistoryLoading('live')).toBe(false)
       store.streaming.live = true
       await vi.advanceTimersByTimeAsync(200)
       await opening

@@ -12,7 +12,7 @@
           <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
             <circle cx="5" cy="12" r="1.6" /><circle cx="12" cy="12" r="1.6" /><circle cx="19" cy="12" r="1.6" />
           </svg>
-          <span v-if="inbox.count > 0" class="item-menu-dot" aria-hidden="true"></span>
+          <span v-if="inbox?.count" class="item-menu-dot" aria-hidden="true"></span>
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuPortal>
@@ -29,14 +29,14 @@
             <slot />
             <!-- On a phone the header's Back and bell fold in here, as in a chat's
                  ⋯ menu; a wide pane shows them in the header, so these hide there. -->
-            <DropdownMenuSeparator class="item-menu-sep item-menu-nav" />
-            <DropdownMenuItem as-child class="item-menu-nav" @select="requestSheet">
+            <DropdownMenuSeparator v-if="inbox" class="item-menu-sep item-menu-nav" />
+            <DropdownMenuItem v-if="inbox" as-child class="item-menu-nav" @select="requestSheet">
               <button type="button">
                 <span class="item-menu-label">{{ t('Notifications') }}</span>
                 <span v-if="inbox.count > 0" class="item-menu-count" aria-hidden="true">{{ inbox.badgeText }}</span>
               </button>
             </DropdownMenuItem>
-            <DropdownMenuItem v-if="historyNav.canBack.value" as-child class="item-menu-nav" @select="historyNav.back">
+            <DropdownMenuItem v-if="historyNav?.canBack.value" as-child class="item-menu-nav" @select="historyNav.back">
               <!-- The label names the page behind this one, so it can be any
                    length: it truncates, and the title carries the whole of it. -->
               <button type="button" :title="historyNav.backLabel.value">
@@ -48,7 +48,7 @@
       </DropdownMenuPortal>
     </DropdownMenuRoot>
     <!-- The sheet has no button of its own here: the ⋯ trigger is its anchor. -->
-    <NotificationBell ref="bell" :trigger="false" variant="sheet" />
+    <NotificationBell v-if="inbox" ref="bell" :trigger="false" variant="sheet" />
   </span>
 </template>
 
@@ -80,17 +80,19 @@ const props = defineProps<{
   /** The trigger's accessible name ("More task actions"). */
   label: string
   phoneOnly?: boolean
+  /** List rows carry only their own actions. */
+  row?: boolean
 }>()
 
-const inbox = useNotificationInboxStore()
-const historyNav = useHistoryNav()
+const inbox = props.row ? null : useNotificationInboxStore()
+const historyNav = props.row ? null : useHistoryNav()
 
 const triggerEl = ref<HTMLButtonElement | null>(null)
 const bell = ref<InstanceType<typeof NotificationBell> | null>(null)
 let sheetRequested = false
 
 const triggerLabel = computed(() => (
-  inbox.count > 0 ? `${props.label}, ${t('{count} unread notifications').replace('{count}', String(inbox.count))}` : props.label
+  inbox?.count ? `${props.label}, ${t('{count} unread notifications').replace('{count}', String(inbox.count))}` : props.label
 ))
 
 // Choosing Notifications closes the menu. Reka would then return focus to the

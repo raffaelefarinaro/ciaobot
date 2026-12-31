@@ -57,6 +57,8 @@ def _route_limit(app: Any, scope: dict[str, Any]) -> tuple[int, str]:
                 return WORKSPACE_WRITE_BODY_LIMIT, ""
             if method == "POST" and route_path == "/api/skills/import":
                 return SKILL_IMPORT_BODY_LIMIT, "skill_import"
+            if method == "POST" and route_path == "/api/local/server-recovery/restore":
+                return UPLOAD_BODY_LIMIT, "multipart_only"
             if method == "POST" and route_path == "/api/chats/{chat_id}/file-paths/resolve":
                 return FILE_MENTION_BODY_LIMIT, ""
             return DEFAULT_BODY_LIMIT, ""

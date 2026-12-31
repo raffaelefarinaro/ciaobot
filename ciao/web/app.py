@@ -25,6 +25,14 @@ from ciao.terminal_auth import TerminalGrantStore
 from ciao.terminal_sessions import TerminalSessionManager
 from ciao.web.routes_mcp_agent import ManagedMcpEndpoint, make_manager
 from ciao.web.routes_artifacts import artifact_endpoint
+from ciao.web.routes_server_alerts import ServerAlerts, server_alerts_endpoint
+from ciao.web.routes_server_health import server_health_endpoint
+from ciao.web.routes_mac_management import mac_management_endpoint, mac_management_native_endpoint
+from ciao.web.routes_server_recovery import (
+    server_recovery_backup,
+    server_recovery_restore,
+    server_recovery_status,
+)
 from ciao.web.routes_chat_actions import (
     chat_action_continue,
     chat_action_answer,
@@ -48,6 +56,9 @@ from ciao.web.agent_assets import (
 )
 from ciao.web.commands import list_commands_endpoint
 from ciao.web.routes_auth import (
+    biometric_login,
+    biometric_register,
+    biometric_revoke,
     auth_check,
     auth_host_sign_in,
     auth_login,
@@ -173,6 +184,7 @@ from ciao.web.routes_api import (
 )
 from ciao.web.routes_chat import ws_chat, ws_events
 from ciao.web.routes_node import (
+    linux_update_endpoint,
     package_changelog_endpoint,
     package_status_endpoint,
     package_update_endpoint,
@@ -354,6 +366,9 @@ def create_app(config, app_settings=None, mcp_service=None) -> Starlette:
     routes = [
         # Auth
         Route("/api/auth", auth_login, methods=["POST"]),
+        Route("/api/auth/biometric/register", biometric_register, methods=["POST"]),
+        Route("/api/auth/biometric/login", biometric_login, methods=["POST"]),
+        Route("/api/auth/biometric/revoke", biometric_revoke, methods=["POST"]),
         Route("/api/auth/logout", auth_logout, methods=["POST"]),
         Route("/api/auth/check", auth_check, methods=["GET"]),
         Route("/api/auth/settings", auth_settings_get, methods=["GET"]),
@@ -560,6 +575,14 @@ def create_app(config, app_settings=None, mcp_service=None) -> Starlette:
         Route("/api/voice-models", voice_models, methods=["GET"]),
         Route("/api/voice-models/{model_id}/files/{index}", voice_model_file, methods=["GET"]),
         Route("/api/package/status", package_status_endpoint, methods=["GET"]),
+        Route("/api/server/alerts", server_alerts_endpoint, methods=["GET", "POST"]),
+        Route("/api/server/health", server_health_endpoint, methods=["GET"]),
+        Route("/api/mac/management", mac_management_endpoint, methods=["GET", "POST"]),
+        Route("/api/mac/management/native", mac_management_native_endpoint, methods=["POST"]),
+        Route("/api/local/server-recovery/status", server_recovery_status, methods=["GET"]),
+        Route("/api/local/server-recovery/backup", server_recovery_backup, methods=["POST"]),
+        Route("/api/local/server-recovery/restore", server_recovery_restore, methods=["POST"]),
+        Route("/api/package/linux-update", linux_update_endpoint, methods=["POST"]),
         Route("/api/package/changelog", package_changelog_endpoint, methods=["GET"]),
         Route("/api/package/update", package_update_endpoint, methods=["POST"]),
         # The Settings update card driving the installer-only engine update job.
@@ -729,6 +752,18 @@ def create_app(config, app_settings=None, mcp_service=None) -> Starlette:
             run_catalog_refresh_loop(config),
             name="model-catalog-refresh",
         )
+        from ciao.linux_updates import for_service
+
+        updates = None if getattr(config, "bootstrap_mode", False) else for_service(_app.state)
+        _app.state.linux_updates = updates
+        if updates is not None:
+            updates.timer = asyncio.create_task(updates.periodic(), name="linux-update-check")
+        alert_task = None
+        if (not getattr(config, "bootstrap_mode", False) and getattr(config, "state_path", None)
+                and getattr(_app.state, "project_chat_manager", None)):
+            monitor = ServerAlerts(_app.state, config.state_path.parent / "server-alerts.json")
+            _app.state.server_alerts = monitor
+            alert_task = asyncio.create_task(monitor.run(), name="server-health-alerts")
         try:
             if _app.state.mcp_service is not None:
                 _app.state.mcp_manager = make_manager(_app.state.mcp_service)
@@ -738,6 +773,11 @@ def create_app(config, app_settings=None, mcp_service=None) -> Starlette:
                 yield
         finally:
             _app.state.mcp_manager = None
+            if alert_task is not None:
+                alert_task.cancel()
+                await asyncio.gather(alert_task, return_exceptions=True)
+            if updates is not None:
+                await updates.close()
             catalog_refresh_task.cancel()
             await asyncio.gather(catalog_refresh_task, return_exceptions=True)
             await shutdown_catalog_probes()
@@ -768,6 +808,7 @@ def create_app(config, app_settings=None, mcp_service=None) -> Starlette:
     app.state.serializer = serializer
     app.state.in_flight_requests = in_flight_requests
     app.state.config = config
+    app.state.engine_started_monotonic = time.monotonic()
     app.state.terminal_clock = time.monotonic
     app.state.terminal_grants = TerminalGrantStore(clock=app.state.terminal_clock)
     # The one owner of every terminal shell the browser opens. It is built

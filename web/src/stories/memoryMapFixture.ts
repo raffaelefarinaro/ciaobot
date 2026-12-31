@@ -1,5 +1,6 @@
 import type { Component } from 'vue'
-import type { MemoryGraphEntryCoverage } from '../stores/memoryMap'
+import type { MapView, MemoryGraphEntryCoverage } from '../stores/memoryMap'
+import { topicDemo } from './memoryTopicFixture'
 import type { SharedMapGraph } from '../lib/memoryBrainGraph'
 import { useMemoryMapStore } from '../stores/memoryMap'
 import { useProjectStore } from '../stores/projects'
@@ -351,12 +352,30 @@ export function syntheticSharedGraph(local: SyntheticGraph, populated = false): 
   }
 }
 
-export function mapRoutes(options: { graph: GraphMode; dense?: boolean; shared?: boolean; notes?: string[]; unsure?: UnsureMode; skills?: SkillsMode }): FixtureRoute[] {
-  const local = (options.dense ? denseSyntheticVault : syntheticVault)()
+export function mapRoutes(options: {
+  graph: GraphMode; dense?: boolean; shared?: boolean; topics?: boolean; sharedMode?: GraphMode
+  notes?: string[]; unsure?: UnsureMode; skills?: SkillsMode
+}): FixtureRoute[] {
+  const demo = options.topics ? topicDemo(mapWorkspace) : undefined
+  const local: SyntheticGraph = demo ? {
+    edges: demo.local.edges,
+    nodes: demo.local.nodes.map(({ id, title, type, degree }, index) => {
+      const journal = type === 'journal'
+      const today = Date.UTC(2026, 10, 19)
+      const modified = journal ? Date.parse(title.slice(0, 10)) : today - (index % 37) * 86400000
+      const age = (today - modified) / 86400000
+      return makeNode(id, title, type, degree, {
+        updated: new Date(modified).toISOString().slice(0, 10), mtime: modified / 1000,
+        age_days: age, stale: !journal && age >= 30, threshold_days: journal ? null : 30,
+      })
+    }),
+  } : (options.dense ? denseSyntheticVault : syntheticVault)()
   const routes: FixtureRoute[] = [
     graphRoute(options.graph, local),
     { method: 'GET', path: `/api/vault/shared-brain-graph?workspace=${mapWorkspace}`,
-      respond: () => response(syntheticSharedGraph(local, options.shared)) },
+      respond: () => options.sharedMode === 'held' ? held()
+        : options.sharedMode === 'error' ? response({ error: 'Synthetic shared graph unavailable' }, 503)
+          : response(demo?.shared ?? syntheticSharedGraph(local, options.shared)) },
     ...memoryPageRoutes(options.unsure),
   ]
   if (options.skills) routes.push(...skillsRoutes(options.skills))
@@ -371,7 +390,7 @@ export function mapRoutes(options: { graph: GraphMode; dense?: boolean; shared?:
       },
     })
   }
-  for (const id of options.notes ?? []) routes.push(noteFileRoute(id))
+  for (const id of demo ? local.nodes.map(n => n.id) : options.notes ?? []) routes.push(noteFileRoute(id))
   routes.push(markdownPathsRoute)
   return routes
 }
@@ -421,7 +440,7 @@ export function categoriesRoutes(options: {
 
 export type MapFixtureOptions = {
   section?: 'unsure' | 'skills' | 'queue'
-  view?: 'graph' | 'list'
+  view?: MapView
   selectedId?: string
 }
 

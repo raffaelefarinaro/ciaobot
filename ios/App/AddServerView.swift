@@ -4,11 +4,13 @@ import VisionKit
 struct AddServerView: View {
     var start: AppModel.AddServerStart = .scan
     @EnvironmentObject private var model: AppModel
+    @EnvironmentObject private var lock: AppLock
     @Environment(\.dismiss) private var dismiss
     @State private var address = ""
     @State private var checking = false
     @State private var problem: String?
     @State private var scannedOnce = false
+    @State private var connection: Task<Void, Never>?
     @FocusState private var addressFocused: Bool
 
     private var scannerAvailable: Bool {
@@ -20,10 +22,10 @@ struct AddServerView: View {
     var body: some View {
         NavigationStack {
             Form {
-                if start == .scan { Section {
+                if start == .scan && lock.allowsActions { Section {
                     if scannerAvailable {
                         QRScannerView { payload in
-                            guard !scannedOnce, !checking else { return }
+                            guard lock.allowsActions, !scannedOnce, !checking else { return }
                             guard let origin = PairingCode.origin(from: payload) else {
                                 problem = tr("That QR code isn't a Ciaobot address. Use the QR code in Settings → Devices.")
                                 Haptic.error.play()
@@ -31,7 +33,7 @@ struct AddServerView: View {
                             }
                             scannedOnce = true
                             address = origin.description
-                            Task { await connect(origin) }
+                            connect(origin)
                         }
                         .frame(height: 300)
                         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -93,6 +95,10 @@ struct AddServerView: View {
                 }
             }
             .onAppear { if !showScanner { addressFocused = true } }
+            .onChange(of: lock.allowsActions) { _, allowed in
+                if !allowed { cancelConnection() }
+            }
+            .onDisappear { cancelConnection() }
         }
     }
 
@@ -102,21 +108,37 @@ struct AddServerView: View {
                          ["https": "https://my-mac.tailnet.ts.net", "http": "http://192.168.1.20:8443"])
             return
         }
-        Task { await connect(origin) }
+        connect(origin)
     }
 
-    private func connect(_ origin: ServerOrigin) async {
+    private func cancelConnection() {
+        connection?.cancel()
+        connection = nil
+        checking = false
+        scannedOnce = false
+    }
+
+    private func connect(_ origin: ServerOrigin) {
+        guard lock.allowsActions, !checking else { return }
         checking = true
         problem = nil
-        defer { checking = false }
-        switch await ServerProbe.check(origin) {
-        case .ok:
-            model.add(origin)
-            dismiss()
-        case .failure(let message):
-            problem = message
-            scannedOnce = false
-            Haptic.error.play()
+        connection = Task {
+            guard !Task.isCancelled else { return }
+            guard lock.allowsActions else { cancelConnection(); return }
+            let result = await ServerProbe.check(origin)
+            guard !Task.isCancelled else { return }
+            guard lock.allowsActions else { cancelConnection(); return }
+            checking = false
+            connection = nil
+            switch result {
+            case .ok:
+                model.add(origin)
+                dismiss()
+            case .failure(let message):
+                problem = message
+                scannedOnce = false
+                Haptic.error.play()
+            }
         }
     }
 }
@@ -140,6 +162,7 @@ struct QRScannerView: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: DataScannerViewController, context: Context) {}
 
     static func dismantleUIViewController(_ controller: DataScannerViewController, coordinator: Coordinator) {
+        controller.delegate = nil
         controller.stopScanning()
     }
 

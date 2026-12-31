@@ -59,6 +59,7 @@ from ciao.providers.acp.session import (
 )
 from ciao.providers.acp.spec import AgentSpec
 from ciao.redact import redact_text
+from ciao.tool_path import resolve_tool
 from ciao.turn_stall import QuietTurn
 from ciao.providers.base import (
     ActiveHandle,
@@ -85,11 +86,27 @@ _MANAGED_MCP_DISCOVERY_POLL_S = 0.05
 _MANAGED_MCP_DISCOVERY_ERROR = "Managed MCP discovery failed."
 # Successful probes only: a failed refresh keeps the last good rows and is retried.
 _catalog_cache: dict[tuple[str, str], tuple[float, list[dict[str, Any]]]] = {}
+# When an agent was refused for its version. Asking again starts the same outdated
+# binary, so only a new binary, a forced refresh or an invalidation retries sooner.
+_CATALOG_REFUSED_TTL_S = 600.0
+_catalog_refused: dict[tuple[str, str], tuple[float, object]] = {}
 _catalog_probes: dict[
     tuple[str, str], tuple[int, asyncio.Task[list[dict[str, Any]] | None]]
 ] = {}
 _catalog_epochs: dict[str, int] = {}
 _pending_catalog_logouts: dict[str, set[asyncio.Task[Any]]] = {}
+
+
+def _binary_stamp(name: str) -> object:
+    """What identifies the installed agent binary, so an update is noticed; None when it is missing."""
+    path = resolve_tool(name)
+    if path is None:
+        return None
+    try:
+        info = os.stat(path)
+    except OSError:
+        return None
+    return os.path.realpath(path), info.st_ino, info.st_size, info.st_mtime_ns
 
 
 def acp_catalog_epoch(agent_id: str) -> int:
@@ -128,6 +145,8 @@ def invalidate_acp_catalog(agent_id: str) -> None:
     _catalog_epochs[agent_id] = acp_catalog_epoch(agent_id) + 1
     for key in [key for key in _catalog_cache if key[0] == agent_id]:
         _catalog_cache.pop(key, None)
+    for key in [key for key in _catalog_refused if key[0] == agent_id]:
+        _catalog_refused.pop(key, None)
 
 
 async def refresh_cached_catalogs(config: object) -> None:
@@ -1054,6 +1073,7 @@ class AcpProvider(BaseProvider):
                 try:
                     phase = "prompt"
                     write()
+                    registry.watch_artifacts(attachment.bearer, session.artifact_saved)
                     self._managed_unattended = bool(request.unattended)
                 except BaseException:
                     # A write error need not prove the peer received no bytes.
@@ -1491,6 +1511,8 @@ class AcpProvider(BaseProvider):
             attachment_registry.revoke(attachment.bearer)
             return
         self._late_managed_attachment = attachment
+        if self._session is not None:
+            registry.watch_artifacts(attachment.bearer, self._session.artifact_saved)
 
     def _close_late_managed_turn(self) -> None:
         attachment, self._late_managed_attachment = self._late_managed_attachment, None
@@ -1705,6 +1727,13 @@ class AcpProvider(BaseProvider):
                         cached = _catalog_cache.get(key)
                         if not force and cached is not None and time.monotonic() - cached[0] < _CATALOG_TTL_S:
                             return [dict(row) for row in cached[1]]
+                        refused = _catalog_refused.get(key)
+                        if (
+                            not force and refused is not None
+                            and time.monotonic() - refused[0] < _CATALOG_REFUSED_TTL_S
+                            and refused[1] == _binary_stamp(cls.spec.binary)
+                        ):
+                            return [dict(row) for row in cached[1]] if cached is not None else []
                         task = asyncio.create_task(cls._refresh_catalog(key, epoch))
                         _catalog_probes[key] = (epoch, task)
                         probe_epoch = epoch
@@ -1729,6 +1758,8 @@ class AcpProvider(BaseProvider):
     async def _refresh_catalog(
         cls, key: tuple[str, str], epoch: int
     ) -> list[dict[str, Any]] | None:
+        # Read before the probe, so an update during it is not mistaken for the refused binary.
+        stamp = _binary_stamp(cls.spec.binary)
         try:
             try:
                 rows = await cls._probe_catalog(Path(key[1]))
@@ -1741,9 +1772,12 @@ class AcpProvider(BaseProvider):
             except Exception as exc:  # noqa: BLE001 — a failed probe serves the last good rows
                 # The adapter's error text stays out of the log, as in the turn path.
                 logger.warning("%s model catalog probe failed (%s).", cls.spec.id, type(exc).__name__)
+                if isinstance(exc, AgentVersionError) and epoch == acp_catalog_epoch(cls.spec.id):
+                    _catalog_refused[key] = (time.monotonic(), stamp)
                 return None
             if epoch != acp_catalog_epoch(cls.spec.id):
                 return None
+            _catalog_refused.pop(key, None)
             _catalog_cache[key] = (time.monotonic(), rows)
             return rows
         finally:

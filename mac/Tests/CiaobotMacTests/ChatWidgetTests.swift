@@ -5,6 +5,19 @@ import XCTest
 import CiaobotWidgetData
 
 final class ChatWidgetTests: XCTestCase {
+    func testUnchangedPollsRenewTheTimelineBeforeItsExpiry() {
+        var renewal = WidgetTimelineRenewal()
+        let start = Date()
+        let half = WidgetSnapshot.lifetime / 2
+        XCTAssertTrue(renewal.shouldReload(changed: true, at: start))
+        XCTAssertFalse(renewal.shouldReload(changed: false, at: start.addingTimeInterval(half - 1)))
+        XCTAssertTrue(renewal.shouldReload(changed: false, at: start.addingTimeInterval(half)))
+        XCTAssertFalse(renewal.shouldReload(changed: false, at: start.addingTimeInterval(half + 1)))
+        XCTAssertTrue(renewal.shouldReload(changed: true, at: start.addingTimeInterval(half + 2)))
+        XCTAssertFalse(renewal.shouldReload(changed: false, at: start.addingTimeInterval(half * 2)))
+        XCTAssertTrue(renewal.shouldReload(changed: false, at: start.addingTimeInterval(half * 2 + 2)))
+    }
+
     @MainActor
     func testMissingPinnedWorkspaceCannotReadAnotherBoard() async throws {
         let origin = try XCTUnwrap(Origin("https://second.test"))
@@ -145,6 +158,16 @@ final class ChatWidgetTests: XCTestCase {
         XCTAssertEqual(content.rows.map(\.id), ["question", "parent"])
         XCTAssertEqual(content.rows.map(\.section), [.needsYou, .working])
         XCTAssertEqual(content.attention, 1)
+    }
+
+    func testATurnThatEndedWithoutAReportHasNoTaskMark() throws {
+        for (unreported, mark) in [(true, nil), (false, TaskGlance.Card.Mark.needsYou), (nil, .needsYou)] as [(Bool?, TaskGlance.Card.Mark?)] {
+            var row: [String: Any] = ["id": String(repeating: "a", count: 32), "title": "Delegated", "status": "in_progress", "attempt_state": "needs_you"]
+            row["attempt_unreported"] = unreported
+            let raw: [String: Any] = ["workspace": "personal", "tasks": [row]]
+            let board = try JSONDecoder().decode(TaskGlance.Board.self, from: JSONSerialization.data(withJSONObject: raw))
+            XCTAssertEqual(TaskGlance(board: board, projects: [:]).cards.first?.mark, mark)
+        }
     }
 
     func testWidgetWordsAreHomeWords() {

@@ -22,7 +22,7 @@ import type { ChatAction, ChatActionKind } from '../lib/types'
 /** Kinds whose card has no Not now: the body owns the way out. */
 const HIDE_DISMISS: Partial<Record<ChatActionKind, true>> = {}
 
-const props = defineProps<{ chatId: string; action: ChatAction }>()
+const props = defineProps<{ chatId: string; action: ChatAction; numbered?: boolean }>()
 
 const store = useProjectStore()
 const terminal = useRunInTerminal()
@@ -119,7 +119,7 @@ async function continueChat(confirmCommand = false): Promise<void> {
       terminal.hideChatSession(chatId)
     }
     if (disposed) return
-    if (result === 'conflict') notice.value = ['provider_settings', 'mail_draft_handoff'].includes(action.kind)
+    if (result === 'conflict') notice.value = action.kind === 'provider_settings'
       ? 'The chat may be busy or this request changed. Check the current card before trying again.'
       : 'This card changed. The newer state is shown.'
   } catch {
@@ -175,6 +175,7 @@ onBeforeUnmount(() => {
         :key="`${action.id}:${action.revision ?? ''}`"
         :chat-id="chatId"
         :action="shownAction"
+        v-bind="action.kind === 'request_input' ? { numbered } : {}"
         :disabled="pending"
         @ran="continueChat(true)"
         @pending="(value: boolean) => (bodyPending = value)"
@@ -184,7 +185,7 @@ onBeforeUnmount(() => {
 
       <div class="needs-you-card-actions">
         <button
-          v-if="(shownAction.state === 'done' && action.kind !== 'request_input') || (['provider_settings', 'mail_draft_handoff'].includes(action.kind) && shownAction.state === 'open')"
+          v-if="(shownAction.state === 'done' && action.kind !== 'request_input') || (action.kind === 'provider_settings' && shownAction.state === 'open')"
           type="button"
           class="needs-you-btn needs-you-btn--primary"
           :disabled="pending || bodyPending"

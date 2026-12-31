@@ -276,16 +276,19 @@ def test_archive_dedicated_chat_and_restore_schedules(library):
     assert client.patch(url + WS, json={"project_id": ""}).status_code == 409
     assert client.patch(url + WS, json={"saved": False}).is_success
     assert schedules.get(entries[0].schedule_id).enabled
+    assert client.patch(url + WS, json={"saved": True}).json()["saved"]
     assert client.delete(url + WS + "&confirm=" + item["id"]).status_code == 409
     archived = client.patch(url + WS, json={"archived": True})
     assert archived.is_success, archived.text
     assert archived.json()["archived"]
+    assert not archived.json()["saved"]
     assert not pcm.get_chat(origin.chat_id).archived
     assert pcm.get_chat(discussion).archived
     assert all(not schedules.get(entry.schedule_id).enabled for entry in entries)
     assert client.post(url + "/chat" + WS).status_code == 409
     assert client.delete(url + WS + "&confirm=" + item["id"]).status_code == 409
-    assert client.patch(url + WS, json={"archived": False, "resume_schedules": True}).is_success
+    restored = client.patch(url + WS, json={"archived": False, "resume_schedules": True})
+    assert restored.is_success and not restored.json()["saved"]
     assert schedules.get(entries[0].schedule_id).enabled
     assert not schedules.get(entries[1].schedule_id).enabled
     assert client.post(url + "/chat" + WS).json()["chat_id"] != discussion

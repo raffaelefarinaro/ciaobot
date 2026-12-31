@@ -5,7 +5,7 @@ import type { Task } from './types'
 
 export type TaskClosureKind = 'approve' | 'mark-done'
 
-/** Approve a result waiting on review: complete at the revision read. The server archives the chat. */
+/** Approve at the revision read. The server archives only chats created for the task. */
 export async function approveTask(task: Task, workspace: string, resolution: string): Promise<void> {
   await api.post(`/api/tasks/${encodeURIComponent(task.id)}/complete`, {
     workspace,

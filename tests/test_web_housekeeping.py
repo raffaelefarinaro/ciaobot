@@ -282,3 +282,25 @@ def test_housekeeping_lists_provider_update_tile(tmp_path: Path) -> None:
     assert resp.status_code == 200
     assert not [a for a in resp.json()["actions"] if a["kind"] == "provider-update"]
     assert client.post("/api/housekeeping/provider-update:nope/dismiss").status_code == 404
+
+
+def test_detection_runs_off_the_event_loop(tmp_path: Path) -> None:
+    """An expired cache calls GitHub and provider CLIs, which must not stall every other request."""
+    import threading
+
+    loop_threads: list[int] = []
+    probe_threads: list[int] = []
+
+    def package_status() -> dict:
+        probe_threads.append(threading.get_ident())
+        return {"update_available": False}
+
+    async def where(request):
+        loop_threads.append(threading.get_ident())
+        return await list_housekeeping(request)
+
+    app = Starlette(routes=[Route("/api/housekeeping", where)])
+    app.state.config = _Config(tmp_path)
+    app.state.package_status_fetcher = package_status
+    assert TestClient(app).get("/api/housekeeping").status_code == 200
+    assert probe_threads and set(probe_threads).isdisjoint(loop_threads)

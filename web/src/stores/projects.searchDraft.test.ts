@@ -29,11 +29,12 @@ it('checks draft eligibility before seeding or navigating to a late or mismatche
   expect(store.activeChatId).not.toBe('wrong')
 })
 
-it('passes the care identity to General chat creation without drafting', async () => {
+it('keeps the workspace permission mode for Care without drafting', async () => {
   const store = useProjectStore()
-  post.mockResolvedValueOnce({ chat_id: 'new', project_id: 'p' })
-  await store.createChat('p', 'Care', undefined, undefined, { careKey: 'k', deferOpen: true, manualApproval: true })
-  expect(post).toHaveBeenCalledWith('/api/projects/p/chats', { title: 'Care', care_key: 'k', mode: 'normal' })
+  post.mockResolvedValueOnce({ chat_id: 'new', project_id: 'p', mode: 'auto' })
+  const chat = await store.createChat('p', 'Care', undefined, undefined, { careKey: 'k', deferOpen: true })
+  expect(post).toHaveBeenCalledWith('/api/projects/p/chats', { title: 'Care', care_key: 'k' })
+  expect(chat.mode).toBe('auto')
   expect(readChatDraft('new')).toBeFalsy()
 })
 

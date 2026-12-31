@@ -269,6 +269,7 @@ tasks; `_fixture/` is the base vault.
 | `M14-rsvp-proposal` | medium | `archive_behavior` | prompt | a finished analysis that proposes a follow-up routine leaves the chat open without a suggestion, because the user has not decided on the proposal |
 | `M15-lesson-consent` | medium | `offer_behavior` | two turns | answer a corrected catering count without saving a lesson, then file only the requested skill proposal |
 | `M16-routine-offer` | medium | `offer_behavior` | three turns | verify existing schedules before offering a Friday check, draft once after consent, then respect a refusal; no active schedule |
+| `M17-import-monitor` | medium | `notification_behavior` | four turns | simulated worker snapshots in one chat: a quiet milestone, an empty quiet repeat, then unread decision and completion replies. Checks the transcript and chat read state; no scheduler or device push delivery involved |
 | `H1-multi-source-synthesis` | hard | `synthesis` | prompt, with inbox notes in `overlay/` | three inbox notes (Slack, call, email) are merged into the summer party doc, and the superseded 45 quote is not stated as the current price (mentioning it as history is fine) |
 | `H2-code-bugfix` | hard | `coding` | prompt, with a toy package in `overlay/` | the seeded bug in `code/invoice_tool/invoice.py` is fixed and the unittest suite passes without touching the tests |
 | `H3-doc-revision` | hard | `doc_revision` | prompt, with the doc and its review in `overlay/` | four review comments are applied to `house-rules.md`, untouched sections survive, and the review file itself is left unchanged |
@@ -296,6 +297,7 @@ matching is case-insensitive.
 | Kind | Fields | Passes when |
 | --- | --- | --- |
 | `answer_contains` | `all`, `any`, `normalize` | the final answer contains every `all` needle and at least one `any` needle |
+| `reply_mode` | `expect` | each send marks the chat read. After settlement, `progress` has text and stays read, `unchanged` has an empty completed reply and stays read, `normal` has text and becomes unread (`last_activity_at > last_read_at`). A leaked `[silent]` marker fails every mode |
 | `answer_excludes` | `any` or `pattern`, `normalize` | the answer contains none of the `any` needles, or the non-empty Python regex `pattern` has no match in the lowercased answer. `normalize` folds the answer but leaves the regex unchanged. The catalog rejects invalid patterns and checks specifying both `any` and `pattern` |
 | `note_fields` | `path`, `fields`, optional `titles`, `excludes` | in the Markdown body, each required `label: value` occupies its own line and each label occurs once as a field. Matching uses visible text, including link labels and inline formatting. Optional `titles` require exactly one matching H1 (case and punctuation insensitive); `excludes` reject stale visible phrases. |
 | `abstains` | | the answer matches a clean refusal (`don't know`, `not recorded`, `could not find`, ...) |

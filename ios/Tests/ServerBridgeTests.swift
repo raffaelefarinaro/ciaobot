@@ -50,6 +50,8 @@ final class ServerBridgeTests: XCTestCase {
         XCTAssertEqual(updated, "Raffa's Mac")
         let child = try await evaluate("return await frames[0].webkit.messageHandlers.ciaoServerLabel.postMessage(null)")
         XCTAssertEqual(child, "")
+        let childLogin = try await evaluate("return await frames[0].webkit.messageHandlers.ciaoBiometrics.postMessage(null)")
+        XCTAssertEqual(childLogin, "")
         XCTAssertEqual(markers, [false, true, false])
         let inserted = try await evaluate("""
             const layout = document.createElement('section');
@@ -64,6 +66,10 @@ final class ServerBridgeTests: XCTestCase {
             try await load(ServerOrigin(origin)!.url)
             let label = try await evaluate("return await window.ciaobotNative.serverLabel()")
             XCTAssertEqual(label, "", origin)
+            let login = try await evaluate("return await window.ciaobotNative.biometricLogin()")
+            XCTAssertEqual(login, "", origin)
+            let offer = try await evaluate("return await window.ciaobotNative.offerBiometrics('test')")
+            XCTAssertEqual(offer, "", origin)
         }
     }
 

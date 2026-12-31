@@ -3,7 +3,7 @@ import { mount } from '@vue/test-utils'
 import { expect, it } from 'vitest'
 import ChatVoiceButtons from '../ChatVoiceButtons.vue'
 
-it('keeps dictation and hands-free voice separate and respects availability', async () => {
+it('keeps dictation and voice mode separate and respects availability', async () => {
   const wrapper = mount(ChatVoiceButtons, { props: { available: false } })
   const dictate = wrapper.get('[aria-label="Dictate"]')
   const start = wrapper.get('[aria-label="Start voice mode"]')
@@ -17,4 +17,7 @@ it('keeps dictation and hands-free voice separate and respects availability', as
   await start.trigger('click')
   expect(wrapper.emitted('dictate')).toEqual([[]])
   expect(wrapper.emitted('start')).toEqual([[]])
+  await wrapper.setProps({ canStartVoice: false })
+  expect(wrapper.find('[aria-label="Start voice mode"]').exists()).toBe(false)
+  expect(wrapper.find('[aria-label="Dictate"]').exists()).toBe(true)
 })

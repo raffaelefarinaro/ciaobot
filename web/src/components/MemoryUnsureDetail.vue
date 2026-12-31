@@ -56,7 +56,7 @@
 
     <div v-if="!item.checked && discussionOnly && context !== undefined" class="mud-context">
       <label :for="`${titleId}-context`">{{ t('Add context (optional)') }}</label>
-      <p :id="`${titleId}-context-hint`">{{ t('Discuss opens a draft with your comment.') }}</p>
+      <p :id="`${titleId}-context-hint`">{{ t('Discuss sends your comment with the finding.') }}</p>
       <DictationField :key="item.id" @recording="emit('recording', $event)">
         <textarea
           :id="`${titleId}-context`"

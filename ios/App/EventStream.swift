@@ -9,6 +9,7 @@ enum ChatEvent: Equatable {
     case chatRead(String)
     /// A task board changed (`tasks_changed`); the workspace's display name.
     case tasksChanged(workspace: String)
+    case serverHealthAlert(eventID: String, title: String, body: String)
     case ignored
 
     static func decode(_ data: Data) -> ChatEvent? {
@@ -37,6 +38,12 @@ enum ChatEvent: Equatable {
             guard let id = chatID() else { return nil }
             return .resultReady(chatID: id, title: text("title", 512), snippet: text("snippet", 2048),
                                 workspace: text("workspace", 256), memoryPass: flag("memory_pass"), quietLoopRun: flag("quiet_loop_run"), eventID: object["event_id"] as? String)
+        case "server_health_alert":
+            guard let rawID = object["event_id"] as? String,
+                  let rawTitle = object["title"] as? String,
+                  let rawBody = object["body"] as? String,
+                  let alert = ServerHealthAlertRules.payload(eventID: rawID, title: rawTitle, body: rawBody) else { return .ignored }
+            return .serverHealthAlert(eventID: alert.eventID, title: alert.title, body: alert.body)
         default: return .ignored
         }
     }

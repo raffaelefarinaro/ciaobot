@@ -3,6 +3,7 @@ import { ref } from 'vue'
 import { api } from '../lib/api'
 import type { ActionResult } from '../lib/types'
 import { clearSharedContent } from '../lib/sharedContent'
+import { biometricBridge } from '../lib/pwaPlatform'
 
 /**
  * A post-login destination, or null when it is not this app's internal path.
@@ -41,6 +42,15 @@ export const useAuthStore = defineStore('auth', () => {
     // One origin per browser: the session cookie this call sets is the whole
     // result, so the app is a reload away from signed-in.
     await api.post<ActionResult>('/api/auth', { token })
+    try {
+      await biometricBridge()?.offerBiometrics?.(token)
+    } catch {
+      // Enrollment is optional. The session is already valid.
+    }
+    leaveLogin()
+  }
+
+  function leaveLogin() {
     authenticated.value = true
     const params = new URLSearchParams(window.location.search)
     const shared = params.get('shared')
@@ -56,7 +66,7 @@ export const useAuthStore = defineStore('auth', () => {
     }
     authenticated.value = false
     await clearSharedContent().catch(() => {})
-    window.location.assign('/login')
+    window.location.assign(biometricBridge()?.biometricLogin ? '/login?signedOut=1' : '/login')
   }
 
   async function check() {
@@ -70,5 +80,5 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
-  return { authenticated, login, logout, check }
+  return { authenticated, login, logout, check, leaveLogin }
 })

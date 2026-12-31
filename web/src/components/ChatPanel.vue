@@ -201,36 +201,14 @@
       >
         <h2 :id="domId('chat-empty-title')">{{ t('Automation run failed') }}</h2>
         <p class="chat-empty-context">{{ chat.last_error }}</p>
-        <router-link :to="`/schedules/${chat.schedule_id}`" class="chat-empty-knowledge">
+        <router-link :to="`/schedules/${chat.schedule_id}`" class="chat-empty-automation">
           {{ t('Open automation') }}
         </router-link>
       </section>
-      <section
-        v-else-if="!blockingHistoryLoad && transcriptEmpty && !inputText.trim()"
-        class="chat-empty-state"
-        :aria-labelledby="domId('chat-empty-title')"
-      >
-        <h2 :id="domId('chat-empty-title')">{{ t('Start with a request') }}</h2>
-        <p class="chat-empty-context">
-          {{ project?.name
-            ? t("This chat gets {project}'s context.").replace('{project}', () => project!.name)
-            : t("This chat gets the project's context.") }}
-          <button
-            type="button"
-            class="chat-empty-knowledge"
-            @click="openProjectKnowledge"
-          >{{ t('See what Ciao knows') }}</button>
-        </p>
-        <div class="chat-empty-starters" :aria-label="t('Suggested first requests')">
-          <button
-            v-for="starter in starterPrompts"
-            :key="starter"
-            type="button"
-            class="chat-empty-starter"
-            @click="useStarterPrompt(starter)"
-          >{{ starter }}</button>
-        </div>
-      </section>
+      <p
+        v-else-if="!blockingHistoryLoad && transcriptEmpty && !inputText.trim() && !replyPending && !hasRunningWork"
+        class="chat-empty-state chat-empty-hint"
+      >{{ t('Start with a request') }}</p>
       <!-- Settled turns render inside ChatTranscriptTurns so a streamed chunk or
            the live turn's clock tick, which re-render ChatPanel, skip them. -->
       <ChatTranscriptTurns v-if="!blockingHistoryLoad" :items="renderItems">
@@ -246,6 +224,7 @@
           :outputs-open="Boolean(openOutputs[i])"
           :outputs-id="domId(`outputs-${i}`)"
           :open="Boolean(openTraces[traceKeys[i]])"
+          :working-preview="foldingTrace?.key === item.key ? foldingTrace.preview : undefined"
           :thinking-expanded="thinkingExpanded"
           :render-markdown="renderMarkdown"
           :render-activity-line="renderActivityLine"
@@ -288,7 +267,7 @@
         <!-- User message -->
         <div v-else-if="item.kind === 'user'" class="message-wrap user">
           <div class="message-row">
-            <div class="message user" :data-msg-id="item.msg.timestamp ? `msg-${item.msg.timestamp}` : `msg-user-${i}`" :data-msg-index="i" data-msg-role="user">
+            <div class="message user" @vue:mounted="onUserBubbleMounted(item.msg, $event.el)" :data-send-id="item.msg.send_id" :data-turn-index="item.msg.turn_index" :data-msg-id="item.msg.timestamp ? `msg-${item.msg.timestamp}` : `msg-user-${i}`" :data-msg-index="i" data-msg-role="user">
               <div class="message-content">
                 <!-- Sent images stay chips, as they were in the composer: a
                      thumbnail plus the "Image N" the prompt refers to. Click
@@ -301,7 +280,7 @@
                     class="message-image-link"
                     :aria-label="t('Open image {n}').replace('{n}', String(ii + 1))"
                     :title="t('Open image')"
-                    @click="openMessageImage(img)"
+                    @click="openMessageImage(img, $event)"
                   >
                     <img :src="img.startsWith('data:') ? img : `/api/images/${img}`" alt="" aria-hidden="true" class="message-image" />
                     <span class="message-image-label">Image {{ ii + 1 }}</span>
@@ -313,7 +292,7 @@
                     <span class="message-file-name">{{ f.name }}</span>
                   </li>
                 </ul>
-                <div v-html="renderUserMessage(userText(item.msg.content))"></div>
+                <div class="message-body" v-html="renderUserMessage(userText(item.msg.content))"></div>
               </div>
               <!-- An automation's tick, not something the reader typed.
                    Without this the two are indistinguishable in the
@@ -525,7 +504,7 @@
           </InjectedPromptCard>
         </div>
         <details
-          v-else-if="item.kind === 'system' && keptReply.test(item.msg.content)"
+          v-else-if="item.kind === 'system' && (keptReply.test(item.msg.content) || modelSwitchFailed.test(item.msg.content))"
           class="message reply-warning"
           :data-msg-id="item.msg.timestamp ? `msg-${item.msg.timestamp}` : `msg-sys-${i}`"
           :data-msg-index="i" data-msg-role="system"
@@ -533,7 +512,7 @@
           <summary>
             <AppIcon name="warning" :size="16" />
             <span>
-              <strong>{{ t('Reply kept') }}</strong>
+              <strong>{{ modelSwitchFailed.test(item.msg.content) ? t('Could not switch model') : t('Reply kept') }}</strong>
               <span>{{ replyWarningText(item.msg.content) }}</span>
             </span>
             <AppIcon name="chevron" :size="14" />
@@ -755,10 +734,14 @@
       </div>
       </ChatLiveTurn>
       <!-- Share Working's row so a wake changes the status in place. -->
-      <div v-else-if="hasRunningWork" class="background-activity" role="status">
+      <div v-else-if="hasRunningWork || replyPending" class="background-activity" role="status">
         <span v-if="runningWork.agents.length">
           <ActivityGlyph kind="working" />
           {{ runningWork.agents.length === 1 ? t('1 subagent running') : t('{n} subagents running').replace('{n}', String(runningWork.agents.length)) }}
+        </span>
+        <span v-else-if="replyPending">
+          <ActivityGlyph kind="working" />
+          {{ t('Reply pending') }}
         </span>
         <span v-if="backgroundShells">
           <ActivityGlyph kind="run" />
@@ -768,10 +751,25 @@
 
       <ChatStalledTurn v-if="store.chatStalled(chat.chat_id) || restartingStalled" :key="`stalled-${chat.chat_id}`" :chat-id="chat.chat_id" @busy="restartingStalled = $event" />
 
+      <div v-if="replyChoices.length" class="question-options reply-choices" role="group" :aria-label="t('Suggested replies')">
+        <div v-for="choice in replyChoices" :key="`${choice.revision}:${choice.index}`" class="reply-choice">
+          <button type="button" class="question-option" :aria-keyshortcuts="choice.key"
+            :title="t('Send')" @click="useReply(choice, false)">
+            <span class="question-option-main">
+              <span class="question-option-key" aria-hidden="true">{{ choice.key }}</span>
+              <span class="question-option-text">
+                <span class="question-option-label" :class="{ command: choice.description }">{{ choice.text }}</span>
+                <span v-if="choice.description" class="question-option-desc">{{ choice.description }}</span>
+              </span>
+              <span class="reply-send">{{ t('Send') }}</span>
+            </span>
+          </button>
+          <button type="button" class="reply-edit" :title="t('Edit')" :aria-label="`${t('Edit')}: ${choice.text}`"
+            @click="useReply(choice, true)"><AppIcon name="edit" /></button>
+        </div>
+      </div>
       <ArchiveSuggestion
-        v-if="chat.archive_suggested && !blockingHistoryLoad && !view.isStreaming && !hasRunningWork
-          && !hasMessageOrRecording && !uploadsInFlight && !reviewImages && !view.currentQueued.length
-          && renderItems.at(-1)?.kind === 'assistant'"
+        v-else-if="chat.archive_suggested && afterAnswer"
         :key="chat.chat_id" :chat="chat" />
       <div ref="scrollAnchor"></div>
 
@@ -797,25 +795,26 @@
         ref="commentComposeDraftRef"
         :anchor="commentDraft && draftAnchor ? draftAnchor : null"
         v-model="composeText"
-        :images="commentDraftImages"
+        v-model:images="commentDraftImages"
+        v-model:image-names="commentDraftImageNames"
+        :chat-id="props.chatId || null"
         @cancel="cancelChatComment"
         @save="saveChatComment"
-        @upload="handleDraftImageUpload"
-        @remove-image="removeDraftImage"
       />
       <!-- Same popover, editing an existing comment. Anchored to the chip that
            opened it rather than to a selection, since the text it annotates may
            be scrolled out of view. -->
       <CommentComposePopover
         v-if="editingChatCommentId && chipEditAnchor"
+        :key="editingChatCommentId"
         ref="commentComposeEditRef"
         :anchor="editingChatCommentId ? chipEditAnchor : null"
         v-model="editingChatCommentText"
-        :images="editingChatCommentImages"
+        v-model:images="editingChatCommentImages"
+        v-model:image-names="editingChatCommentImageNames"
+        :chat-id="props.chatId || null"
         @cancel="cancelEditChatComment"
         @save="editingChatCommentId && saveEditChatComment(editingChatCommentId)"
-        @upload="editingChatCommentId && handleEditImageUpload($event, editingChatCommentId)"
-        @remove-image="removeEditImage"
       />
       <!-- Read popover for a comment highlight. Owns its own state so hovering
            a highlight doesn't re-render the transcript; see the component. -->
@@ -977,7 +976,7 @@
          strip below. -->
     <div v-if="pendingApprovals.length" class="permission-requests">
       <div
-        v-for="p in visibleApprovals"
+        v-for="(p, pi) in visibleApprovals"
         :key="p.request_id"
         class="permission-card"
       >
@@ -1002,16 +1001,16 @@
         <div class="permission-actions">
           <button
             class="btn-deny"
-            :aria-keyshortcuts="permissionShortcut('deny') || undefined"
+            :aria-keyshortcuts="permissionShortcut('deny', pi) || undefined"
              :disabled="permissionSubmittingFor(p.request_id, p.session_id)"
             @click="store.respondPermission(chat.chat_id, p.request_id, false, 'User denied', p.session_id || '')"
-          ><span v-if="permissionShortcut('deny')" class="permission-key" aria-hidden="true">{{ permissionShortcut('deny') }}</span>{{ t('Deny') }}</button>
+          ><span v-if="permissionShortcut('deny', pi)" class="permission-key" aria-hidden="true">{{ permissionShortcut('deny', pi) }}</span>{{ t('Deny') }}</button>
           <button
             class="btn-approve"
-            :aria-keyshortcuts="permissionShortcut('approve') || undefined"
+            :aria-keyshortcuts="permissionShortcut('approve', pi) || undefined"
              :disabled="permissionSubmittingFor(p.request_id, p.session_id)"
             @click="store.respondPermission(chat.chat_id, p.request_id, true, '', p.session_id || '')"
-          ><span v-if="permissionShortcut('approve')" class="permission-key" aria-hidden="true">{{ permissionShortcut('approve') }}</span>{{ t('Approve') }}</button>
+          ><span v-if="permissionShortcut('approve', pi)" class="permission-key" aria-hidden="true">{{ permissionShortcut('approve', pi) }}</span>{{ t('Approve') }}</button>
         </div>
         <div v-if="permissionErrorFor(p.request_id, p.session_id)" class="question-card-error">{{ permissionErrorFor(p.request_id, p.session_id) }}</div>
       </div>
@@ -1020,7 +1019,7 @@
     <!-- Needs-you cards: generic actions this chat is waiting on the user for.
          Kept above the queue and composer, keyed by action id so a replaced
          action becomes a new card. MCP recovery remains in Chat details. -->
-    <NeedsYouStack :chat-id="chat.chat_id" :actions="needsYouActions" />
+    <NeedsYouStack v-if="needsYouActions.length" :chat-id="chat.chat_id" :actions="needsYouActions" :numbered-id="numberedRequest?.id" />
 
     <div v-for="draft in store.unsentFor(chat.chat_id)" :key="draft.send_id" class="queued-chip">
       <div class="queued-body">
@@ -1148,7 +1147,7 @@
         <!-- Sits where the composer was, in the composer's shape, so the
              footer keeps its place and the way forward reads as the next step. -->
         <div class="archived-notice">
-          <ListenControls v-if="voice.playing" :paused="voice.readingPaused" :can-pause="voice.canPauseReading"
+          <ListenControls v-if="voice.inlinePlayback" :paused="voice.readingPaused" :can-pause="voice.canPauseReading"
             @toggle="voice.toggleReading" @stop="voice.interrupt" />
           <p class="archived-notice-text">{{ t('This chat is archived.') }}</p>
           <div class="archived-notice-actions">
@@ -1174,16 +1173,15 @@
         <ComposerSurface
           :class="{
             'composer-surface--question': questionCardVisible,
-            'composer-surface--voice': voiceDockOpen,
             'voice-dock': voiceDockOpen,
           }"
           :role="voiceDockOpen ? 'group' : undefined"
           :aria-label="voiceDockOpen ? (voice.phase === 'dictating' ? t('Dictation') : t('Voice mode')) : undefined"
         >
-          <ListenControls v-if="voice.playing" :paused="voice.readingPaused" :can-pause="voice.canPauseReading"
+          <ListenControls v-if="voice.inlinePlayback" :paused="voice.readingPaused" :can-pause="voice.canPauseReading"
             @toggle="voice.toggleReading" @stop="voice.interrupt" />
           <div v-if="voice.inline && voice.preparing" class="dictation-preparing" role="status">{{ t('Preparing dictation…') }}</div>
-          <DictationWave v-else-if="voice.inline" :levels="voice.levels.mic" />
+          <DictationWave v-else-if="voice.inlineRecording" :levels="voice.levels.mic" />
           <ImageReferenceReview v-if="reviewImages" :disabled="uploadsInFlight" @confirm="reviewImages = false" />
           <!-- Staged attachments. Images, chat comments and file comments share one
                lifecycle (staged here, sent with the next message, cleared on send),
@@ -1260,10 +1258,10 @@
             v-model="inputText"
             v-live-ink="liveInk"
             class="chat-input"
-            :placeholder="voice.inline && !voice.preparing ? t('Dictating…') : inputPlaceholder"
+            :placeholder="voice.inlineRecording ? t('Dictating…') : inputPlaceholder"
             rows="1"
-            @compositionstart="startComposition"
-            @compositionend.capture="finishComposition"
+            @compositionstart="composing = true; startComposition()"
+            @compositionend.capture="composing = false; finishComposition()"
             @keydown="handleKeydown"
             @input="handleInput"
             @paste="handlePaste"
@@ -1278,7 +1276,7 @@
               'composer-bar--compact': compactComposerBar,
             }"
             ref="composerBarEl"
-            tabindex="-1"
+            :tabindex="touchKeyboard() ? undefined : -1"
             role="group"
             :aria-label="t('Message composer')"
           >
@@ -1303,7 +1301,6 @@
                 @dictate="handleComposerDictate"
                 @start-voice="voice.start()"
                 :in-voice="voiceDockOpen"
-                @voice-settings="voiceSettingsOpen = true"
               />
               <DropdownMenuTrigger as-child>
                 <button
@@ -1436,7 +1433,9 @@
                 :dictating="voice.inline"
                 :cancel-only="voice.preparing"
                 :available="!voiceState.loading && !voice.micBusy"
+                :can-start-voice="voice.voiceModeAvailable"
                 @dictate="voice.inline ? voice.submit() : startDictation()"
+                :paused="voice.dictationPaused" @resume="voice.resumeDictation"
                 @cancel="voice.requestEnd"
                 @start="voice.start()"
               />
@@ -1447,6 +1446,7 @@
                 :disabled="!showStopAction && !canSend"
                 :title="primaryActionTitle"
                 :aria-label="primaryActionLabel"
+                @mousedown="keepKeyboardForSend"
                 @click="primaryAction"
               >
                 <svg v-if="showStopAction" class="stop-icon" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" /></svg>
@@ -1459,37 +1459,18 @@
         <ChatVoiceDock
           v-if="voiceDockOpen"
           :mac="voice.supportsManual ? voice : undefined"
-          @hands-free="voice.handsFree = !voice.handsFree"
-          @hold="voice.hold"
-          v-model:follow="voice.follow"
-          v-model:language="voice.language"
-          v-model:output="voice.output"
-          :editing="voice.editing"
-          :reviewing="voice.reviewing"
-          :follow-up="voice.followUp"
-          @follow-up="voice.dictateFollowUp"
-          v-model:rate="voice.rate"
           :phase="voice.phase"
           :levels="voice.levels"
           :caption="voice.caption"
-          :countdown="voice.countdown"
           :marking="voice.marking || (view.isStreaming && isNearBottom)"
-          :compact="compactComposerBar"
-          v-model:settings="voiceSettingsOpen"
           :muted="voice.muted"
-          :sound="voice.sound"
-          embedded
           :text-target="voiceTextTarget"
           :actions-target="voiceActionsTarget"
-          @edit="voice.edit"
-          @update:caption="voice.updateTranscript"
-          @resume="voice.resumeDictation"
+          @hold="voice.hold"
+          @follow-up="voice.dictateFollowUp"
           @mute="voice.mute"
-          @sound="voice.toggleSound"
           @end="voice.requestEnd"
-          @send="voice.sendDictation"
           @submit="voice.submit"
-          @extend="voice.extend"
           @interrupt="voice.interrupt"
         />
       </template>
@@ -1587,7 +1568,7 @@
       </div>
       <!-- What the agent is given. The project also lives here on wide panes;
            the header only names it when this rail is hidden. -->
-      <div ref="railContextEl" class="chat-rail-agent-context cd-block" tabindex="-1">
+      <div class="chat-rail-agent-context cd-block">
         <AgentContextSection
           :project="project"
           :context-pct="contextPct"
@@ -1598,7 +1579,6 @@
           :context-size="contextUsage.size"
           :compacting="compacting"
           :compact-disabled="compactDisabled"
-          :reveal-key="contextRevealKey"
           @open-file="openInspectorFile"
           @compact="compactContext"
         />
@@ -1626,12 +1606,12 @@
           @click="railShowAll.tools = !railShowAll.tools"
         >{{ railShowAll.tools ? t('Show fewer') : t('Show all {n}').replace('{n}', String(railTools.length)) }}</button>
       </section>
-      <section class="cd-section cd-block chat-rail-files" :aria-labelledby="domId('chat-rail-files')">
+      <section v-if="railFiles.length" class="cd-section cd-block chat-rail-files" :aria-labelledby="domId('chat-rail-files')">
         <div class="cd-head">
           <h3 :id="domId('chat-rail-files')" class="cd-heading">{{ t('Files') }}</h3>
-          <span v-if="railFiles.length" class="cd-count">{{ railFiles.length }}</span>
+          <span class="cd-count">{{ railFiles.length }}</span>
         </div>
-        <div v-if="railFiles.length" class="cd-rows">
+        <div class="cd-rows">
           <ChatOutputRow
             v-for="file in shownFiles"
             :key="file.file_path"
@@ -1647,7 +1627,6 @@
           :aria-expanded="railShowAll.files"
           @click="railShowAll.files = !railShowAll.files"
         >{{ railShowAll.files ? t('Show fewer') : t('Show all {n}').replace('{n}', String(railFiles.length)) }}</button>
-        <p v-else-if="!railFiles.length" class="cd-empty">{{ t('None yet.') }}</p>
       </section>
     </aside>
     </div>
@@ -1659,6 +1638,8 @@
 import { readHistory, type HistoryPage, type ChatEvent } from '../lib/agUi'
 import { t } from '../i18n'
 import { ref, computed, defineAsyncComponent, h, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
+import { captureSendLift, takeHomeLift } from '../lib/sendLift'
+import { playSendLift } from '../lib/playSendLift'
 import { useRouter } from 'vue-router'
 import { useQuickActions } from '../composables/useQuickActions'
 import { useResizeObserver } from '@vueuse/core'
@@ -1670,6 +1651,7 @@ import { isLandingLandmarkFocus } from '../lib/landingFocus'
 import { isApplePlatform } from '../lib/platform'
 import { useKeyboardSettings } from '../composables/useKeyboardSettings'
 import { memoryPassChatId, memoryPassSource } from '../lib/memoryPass'
+import { isCareChat } from '../lib/automationWorkspace'
 import { useFileViewerStore } from '../stores/fileViewer'
 import { useTerminalStore } from '../stores/terminal'
 import AgentContextSection from './AgentContextSection.vue'
@@ -1719,13 +1701,14 @@ import { inCodeMode } from '../lib/repo'
 import DictationField from './DictationField.vue'
 import DictationWave from './DictationWave.vue'
 import { useComposerDictation } from '../composables/useComposerDictation'
+import { useWindowVoice } from '../composables/useWindowVoice'
 import { vLiveInk } from '../lib/liveInk'
 import { markChatRailArrival, takeChatRailArrival, useChatRail } from '../composables/useChatRail'
 import { chatDetailsClosed, rememberChatDetails } from '../lib/chatDetailsPref'
 import { useChatView } from '../composables/useChatView'
 import { useFileMentions, type FileMentionContext } from '../composables/useFileMentions'
 import BrowserTerminalButton from './BrowserTerminalButton.vue'
-import NeedsYouStack from './NeedsYouStack.vue'
+import { chunkError } from './chunkError'
 import { actionCopy } from '../lib/chatActions'
 import ModelSelector from './ModelSelector.vue'
 import ComposerModelPicker from './ComposerModelPicker.vue'
@@ -1798,6 +1781,12 @@ import { useChatComposer } from '../composables/useChatComposer'
 import ChatCommentPopover from './ChatCommentPopover.vue'
 import SlashCommandPicker from './SlashCommandPicker.vue'
 import { handleAppLinkClick } from '../lib/appLinks'
+
+// Load the stack and its cards together so reveal runs against mounted controls.
+const NeedsYouStack = defineAsyncComponent({
+  loader: () => import('./NeedsYouStack.vue'),
+  errorComponent: chunkError('Needs you'),
+})
 
 // Only chats opened from a task need the handover disclosure. The original
 // message stays readable if the optional chunk is unavailable.
@@ -1913,7 +1902,16 @@ const emit = defineEmits<{
   'pane-unmounted': [pane: { chatId: string; instance: symbol; beside: boolean }]
 }>()
 const paneInstance = Symbol('chat-pane')
-const riseOwned = computed(() => !props.beside && props.riseForInstance === paneInstance)
+const homeArrival = ref(false)
+const riseOwned = computed(() => !homeArrival.value && !props.beside && props.riseForInstance === paneInstance)
+function onUserBubbleMounted(message: ChatMessage, bubble: unknown) {
+  if (props.beside || !(bubble instanceof HTMLElement)) return
+  const lift = takeHomeLift(message)
+  if (!lift) return
+  // The panel rise transforms the whole coordinate system under the copy.
+  homeArrival.value = true
+  nextTick(() => { if (!bubble.isConnected || !playSendLift(lift, bubble)) homeArrival.value = false })
+}
 const paneIdentity = () => ({ chatId: props.chatId, instance: paneInstance, beside: !!props.beside })
 onMounted(() => emit('pane-mounted', paneIdentity()))
 onBeforeUnmount(() => emit('pane-unmounted', paneIdentity()))
@@ -1948,7 +1946,7 @@ const composer = useChatComposer({
 // Native dictation writes into this composer; only its final result lands in
 // composer.draft, whose changes are saved synchronously. Its voice session
 // connects below, once the state it watches exists.
-const composerDictation = useComposerDictation(composer.input, composer.draft)
+const composerDictation = useComposerDictation(composer.input, composer.draft, useWindowVoice)
 const { inputText, liveInk, startDictation, startComposition, finishComposition, confirmDictationExit } = composerDictation
 const inputEl = composer.input
 const dragOver = composer.dragOver
@@ -1964,27 +1962,15 @@ function onPanelDragOver(e: DragEvent): void {
   // Only a drag that carries files shows the zones; a dragged chat row or
   // text selection does not.
   if (!dragHasFiles(e.dataTransfer?.types)) return
-  dragOver.value = true
+  handleNativeFileDragEnter()
   hoverZone.value = dropZoneUnder(e)
 }
-function onPanelDragLeave(): void {
-  dragOver.value = false
-  hoverZone.value = null
+function onPanelDragLeave(e: DragEvent): void {
+  if (e.relatedTarget instanceof Node && panelEl.value?.contains(e.relatedTarget)) return
+  handleNativeFileDragLeave()
 }
 function onPanelDrop(e: DragEvent): void {
   void handleDrop(e, dropZoneUnder(e))
-}
-const starterPrompts = [
-  'Review the latest project notes and flag what needs a decision',
-  'Turn the current research into a concise briefing',
-]
-
-async function useStarterPrompt(prompt: string) {
-  if (inputText.value.trim()) return
-  inputText.value = prompt
-  await nextTick()
-  autoResize()
-  inputEl.value?.focus()
 }
 const {
   autoResize,
@@ -2097,22 +2083,32 @@ const needsYouActions = computed(() => {
   return (store.chatActions[current.chat_id] ?? []).filter(a => actionCopy(a) !== null)
 })
 
-// A needs-you card that holds the focus and goes away hands it to the
-// composer.
+// WebKit can focus a tabindex="-1" group when a tapped button disappears.
+// On touch, leave the toolbar itself unfocusable. If a keyboard user loses
+// a focused card, land on a real control without opening the soft keyboard.
+function restoreComposerFocus(held: HTMLElement): void {
+  const touch = touchKeyboard()
+  if (touch && !held.querySelector(':focus-visible') && !held.matches(':focus-visible')) return
+  void nextTick(() => {
+    if (touch) {
+      composerBarEl.value?.querySelector<HTMLElement>('button:enabled')?.focus({ preventScroll: true })
+    } else if (window.innerWidth >= COMPOSER_FOCUS_MIN_WIDTH) {
+      inputEl.value?.focus({ preventScroll: true })
+    } else {
+      composerBarEl.value?.focus({ preventScroll: true })
+    }
+  })
+}
+
 watch(
   () => needsYouActions.value.map(a => a.id),
   (ids) => {
     const held = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('.needs-you-card')
     if (!held || ids.includes(held.dataset.actionId ?? '')) return
-    void nextTick(focusComposerAfterCard)
+    restoreComposerFocus(held)
   },
   { flush: 'pre' },
 )
-
-function focusComposerAfterCard(): void {
-  if (window.innerWidth >= COMPOSER_FOCUS_MIN_WIDTH) inputEl.value?.focus({ preventScroll: true })
-  else composerBarEl.value?.focus()
-}
 
 const archivePostprocess = computed(() => store.chatPostprocess(chat.value.chat_id))
 // The memory pass this chat spawned, recorded on its own postprocess record.
@@ -2147,7 +2143,7 @@ const memoryPassOrigin = computed<{ chatId: string; title: string } | null>(() =
  * description `build_prompt` writes; anything else renders as typed.
  */
 const taskHandover = computed<{ msg: ChatMessage; handover: TaskHandover } | null>(() => {
-  if (chat.value.helper?.kind !== 'task_delegation') return null
+  if (chat.value.helper?.kind !== 'task_delegation' || chat.value.helper.existing_chat) return null
   const msg = view.activeMessages.find(m => m.role === 'user')
   if (!msg) return null
   const handover = parseTaskHandover(msg.content)
@@ -2201,11 +2197,8 @@ watch(
   (ids) => {
     const held = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('.queued-chip')
     const id = held?.dataset.queueId
-    if (!id || ids.includes(id)) return
-    void nextTick(() => {
-      if (window.innerWidth >= COMPOSER_FOCUS_MIN_WIDTH) inputEl.value?.focus({ preventScroll: true })
-      else composerBarEl.value?.focus()
-    })
+    if (!held || !id || ids.includes(id)) return
+    restoreComposerFocus(held)
   },
   { flush: 'pre' },
 )
@@ -2513,6 +2506,8 @@ function compactContext() {
 // whenever something runs, streaming or not, so a background shell keeps its place.
 const runningWork = computed(() => (props.chatId ? composerRunningWork(store, props.chatId) : NO_RUNNING_WORK))
 const backgroundShells = computed(() => props.chatId ? store.chatRunningShells(props.chatId) : 0)
+// The engine can still owe a reply between the last child and the follow-up turn.
+const replyPending = computed(() => !!props.chatId && store.chatReplyPending(props.chatId))
 const hasRunningWork = computed(() => runningWork.value.agents.length > 0 || backgroundShells.value > 0)
 
 watch(
@@ -2538,7 +2533,6 @@ const panelEl = ref<HTMLElement | null>(null)
 const chatColumnEl = ref<HTMLElement | null>(null)
 const questionCardEl = ref<HTMLElement | null>(null)
 const railEl = ref<HTMLElement | null>(null)
-const railContextEl = ref<HTMLElement | null>(null)
 const railRepoEl = ref<HTMLElement | null>(null)
 const isWidePane = ref(false)
 // Chat details steps aside while a file is pinned: the tile is the window on
@@ -2551,7 +2545,8 @@ const railOpen = ref(!props.filePinned && !chatDetailsClosed())
 const railShown = computed(() => isWidePane.value && railOpen.value)
 const drawerShown = computed(() => !isWidePane.value && inspectorOpen.value)
 const needsArtifactIndex = computed(() => railShown.value || drawerShown.value || view.activeMessages.some(m =>
-  m.tool_name === '_filecard' && !!managedArtifactId(m.file_path || m.content)))
+  (m.tool_name === '_filecard' && !!managedArtifactId(m.file_path || m.content))
+  || (m.role === 'assistant' && /\b[a-f0-9]{32}\b/.test(m.content))))
 watch([outputIndex, needsArtifactIndex], ([index, needed]) => {
   if (needed) void index?.load(true)
 }, { immediate: true })
@@ -2582,33 +2577,24 @@ const railHideButton = ref<HTMLButtonElement | null>(null)
  * drops on a trigger that just unmounted. The drawer's focus trap places it,
  * so the named section has to be its initial focus rather than a later move.
  */
-type DetailsTarget = 'close' | 'context' | 'repo'
+type DetailsTarget = 'close' | 'repo'
 const detailsTarget = ref<DetailsTarget>('close')
 const detailsFocusEl = computed<HTMLElement | null>(() => {
-  if (detailsTarget.value === 'context') return railContextEl.value ?? railHideButton.value
   if (detailsTarget.value === 'repo') return railRepoEl.value ?? railHideButton.value
   return railHideButton.value
 })
-// Bumped when a caller points at the agent context, so its Always loaded
-// disclosure opens instead of focusing a closed summary.
-const contextRevealKey = ref(0)
 function showDetails(target: DetailsTarget = 'close') {
   detailsTarget.value = target
-  // The rail may not be mounted yet (narrow drawer, or a wide rail that
-  // starts closed), and its watch is lazy: bump the key once it exists.
-  const reveal = () => { if (target === 'context') contextRevealKey.value += 1 }
   if (!isWidePane.value) {
     // The trap hands focus back to whatever held it on open: make that the
     // trigger, so Escape returns there and not to wherever the click came from.
     inspectorTrigger.value?.focus()
     inspectorOpen.value = true
-    void nextTick(reveal)
     return
   }
   railOpen.value = true
   rememberChatDetails(true)
   void nextTick(() => {
-    reveal()
     const el = detailsFocusEl.value
     el?.focus()
     if (el && target !== 'close') el.scrollIntoView({ block: 'nearest' })
@@ -2622,9 +2608,6 @@ function closeDetails() {
 }
 function toggleWorkDetails() {
   showDetails('close')
-}
-function openProjectKnowledge() {
-  showDetails('context')
 }
 useModalFocus(railEl, drawerShown, {
   initialFocus: detailsFocusEl,
@@ -2698,6 +2681,19 @@ const forkLoadingKey = ref<string | null>(null)
 const commentComposeDraftRef = ref<InstanceType<typeof CommentComposePopover> | null>(null)
 const commentComposeEditRef = ref<InstanceType<typeof CommentComposePopover> | null>(null)
 const isNearBottom = ref(true)
+watch(() => store.lastQueueStart, start => {
+  if (!start || start.chatId !== props.chatId || props.inactive || !isNearBottom.value) return
+  const row = panelEl.value?.querySelector<HTMLElement>(`[data-queue-id="${CSS.escape(start.entryId)}"]`)
+  const lift = row && captureSendLift(row)
+  if (!lift) return
+  // Capture before Vue removes the queue chip. Let the transcript's normal
+  // scroll anchoring settle before measuring the new bubble.
+  requestAnimationFrame(() => {
+    if (start.chatId !== props.chatId || !isNearBottom.value || props.inactive) return
+    const bubble = messagesEl.value?.querySelector<HTMLElement>(`.message.user[data-turn-index="${start.turnIndex}"]`)
+    if (bubble) playSendLift(lift, bubble)
+  })
+})
 let messagesResizeObserver: ResizeObserver | null = null
 const showScrollBtn = computed(() => Boolean(messagesEl.value && view.activeMessages.length > 0 && !isNearBottom.value))
 const showModelPicker = ref(false)
@@ -2774,7 +2770,8 @@ const mentionAgents = ref<MentionAgent[]>([])
 const mentionChats = computed<MentionChat[]>(() => {
   const activeProjects = new Map(store.projects.map(item => [item.project_id, item]))
   return store.chats
-    .filter(chatItem => !chatItem.archived && chatItem.local !== false && activeProjects.has(chatItem.project_id))
+    .filter(chatItem => !chatItem.archived && chatItem.local !== false
+      && !isCareChat(chatItem) && activeProjects.has(chatItem.project_id))
     .map(chatItem => ({
       chat_id: chatItem.chat_id,
       title: chatItem.title,
@@ -3282,8 +3279,9 @@ function questionOptionShortcut(qi: number, oi: number): string {
 // 1 and 2 approve/deny the first pending permission card, matching the
 // question-picker digits. Keys are shown on the buttons so the hint can never
 // claim a key that does nothing; the badge is drawn from the same function.
-function permissionShortcut(action: 'approve' | 'deny'): string {
-  if (!pendingApprovals.value.length) return ''
+function permissionShortcut(action: 'approve' | 'deny', index: number): string {
+  if (index || !pendingApprovals.value.length) return ''
+  if (questionCardVisible.value && activeQuestions.value[0].options[action === 'approve' ? 1 : 0]) return ''
   return action === 'approve' ? '2' : '1'
 }
 
@@ -3640,7 +3638,7 @@ const inputPlaceholder = computed(() => {
   if (comments) return comments === 1
     ? t('Reply — 1 comment will be sent with it')
     : t('Reply — {n} comments will be sent with it').replace('{n}', String(comments))
-  if (view.isStreaming) return t('Reply — it is queued until Ciaobot finishes')
+  if (view.isStreaming) return t('Reply and queue')
   return t('Reply to Ciaobot')
 })
 const keyboard = useKeyboardSettings()
@@ -3665,7 +3663,9 @@ const editingChatCommentId = ref<string | null>(null)
 const editingChatCommentText = ref('')
 const chipEditAnchor = ref<{ top: number; left: number } | null>(null)
 const commentDraftImages = ref<string[]>([])
+const commentDraftImageNames = ref<string[]>([])
 const editingChatCommentImages = ref<string[]>([])
+const editingChatCommentImageNames = ref<string[]>([])
 const composeText = computed({
   get: () => commentDraft.value?.text ?? '',
   set: (v: string) => {
@@ -3771,6 +3771,20 @@ function onChatScrollReanchor(): void {
   }
 }
 
+function clipSelectionToContent(range: Range, contentEl: HTMLElement): Range | null {
+  if (!range.intersectsNode(contentEl)) return null
+  const bounds = document.createRange()
+  bounds.selectNodeContents(contentEl)
+  const clipped = range.cloneRange()
+  if (clipped.compareBoundaryPoints(Range.START_TO_START, bounds) < 0) {
+    clipped.setStart(bounds.startContainer, bounds.startOffset)
+  }
+  if (clipped.compareBoundaryPoints(Range.END_TO_END, bounds) > 0) {
+    clipped.setEnd(bounds.endContainer, bounds.endOffset)
+  }
+  return clipped
+}
+
 function onChatSelectionChange(): void {
   if (commentDraft.value) return
   const sel = window.getSelection()
@@ -3804,7 +3818,16 @@ function onChatSelectionChange(): void {
     selectionAnchor.value = null
     return
   }
-  const text = cleanCommentSelection(sel.toString().trim())
+  const contentEl = (bubble.querySelector('.message-content') || bubble) as HTMLElement
+  // A drag that crosses the reply's footer (Outputs, action buttons, meta) is
+  // still a quote of the reply text only, not its controls.
+  const clipped = clipSelectionToContent(range, contentEl)
+  if (!clipped) {
+    lastChatSelectionRange = null
+    selectionAnchor.value = null
+    return
+  }
+  const text = cleanCommentSelection(clipped.toString().trim())
   if (!text) {
     lastChatSelectionRange = null
     selectionAnchor.value = null
@@ -3812,16 +3835,15 @@ function onChatSelectionChange(): void {
   }
   lastChatSelectionText = text
   lastChatSelectionBubble = bubble
-  lastChatSelectionRange = range.cloneRange()
+  lastChatSelectionRange = clipped
 
-  const contentEl = (bubble.querySelector('.message-content') || bubble) as HTMLElement
   lastChatSelectionMsgId = bubble.dataset.msgId
   lastChatSelectionMsgIndex = bubble.dataset.msgIndex ? parseInt(bubble.dataset.msgIndex, 10) : undefined
   lastChatSelectionMsgRole = bubble.dataset.msgRole
-  lastChatSelectionOccurrenceIndex = computeOccurrenceIndex(contentEl, range, text)
-  lastChatSelectionParagraphIndex = computeParagraphIndex(contentEl, range)
+  lastChatSelectionOccurrenceIndex = computeOccurrenceIndex(contentEl, clipped, text)
+  lastChatSelectionParagraphIndex = computeParagraphIndex(contentEl, clipped)
 
-  updateChatSelectionAnchorFromRange(range)
+  updateChatSelectionAnchorFromRange(clipped)
 }
 
 function openCommentForSelection(initialText = ''): void {
@@ -3830,6 +3852,7 @@ function openCommentForSelection(initialText = ''): void {
   followSelection({ top: selectionAnchor.value.top, left: selectionAnchor.value.left }, lastChatSelectionRange, lastChatSelectionBubble)
   draftBubbleEl = lastChatSelectionBubble
   commentDraftImages.value = []
+  commentDraftImageNames.value = []
   commentDraft.value = {
     selection: lastChatSelectionText,
     text: initialText,
@@ -3849,6 +3872,7 @@ function cancelChatComment(): void {
   commentDraft.value = null
   draftAnchor.value = null
   commentDraftImages.value = []
+  commentDraftImageNames.value = []
   draftBubbleEl = null
   lastChatSelectionText = ''
   lastChatSelectionBubble = null
@@ -3870,6 +3894,7 @@ function saveChatComment(): void {
     selection: draft.selection,
     comment: note,
     images: commentDraftImages.value.length ? commentDraftImages.value : undefined,
+    imageNames: commentDraftImageNames.value,
     messageId: draft.messageId,
     messageIndex: draft.messageIndex,
     messageRole: draft.messageRole,
@@ -3881,6 +3906,7 @@ function saveChatComment(): void {
   commentDraft.value = null
   draftAnchor.value = null
   commentDraftImages.value = []
+  commentDraftImageNames.value = []
   lastChatSelectionText = ''
   lastChatSelectionBubble = null
   lastChatSelectionRange = null
@@ -3892,87 +3918,35 @@ function saveChatComment(): void {
   nextTick(() => applyHighlights())
 }
 
-async function addDraftImages(files: File[]): Promise<void> {
-  const chatId = props.chatId
-  if (!chatId || !files.length) return
-  try {
-    const refs = await store.uploadImageRefs(chatId, files)
-    commentDraftImages.value.push(...refs)
-  } catch (err) {
-    console.error('Comment image upload failed:', err)
-  }
-}
-
-async function handleDraftImageUpload(e: Event): Promise<void> {
-  const input = e.target as HTMLInputElement
-  if (!input.files?.length) return
-  await addDraftImages(Array.from(input.files))
-  input.value = ''
-}
-
 // Selecting transcript text and typing (or pasting) opens the
 // composer directly, so the "Comment" pill is a hint rather than a required
 // click.
 useTypeToComment({
-  isActive: () => !!selectionAnchor.value && !commentDraft.value,
+  draft: () => commentDraft.value,
+  popover: () => commentComposeDraftRef.value,
+  isActive: () => !!selectionAnchor.value && !commentDraft.value && !editingChatCommentId.value,
   open: (initialText: string) => openCommentForSelection(initialText),
-  addImages: (files: File[]) => addDraftImages(files),
 })
 
-function removeDraftImage(index: number): void {
-  commentDraftImages.value.splice(index, 1)
-}
-
 // ── Edit / remove pending chat comments from the sidebar ─────────────
-function startEditChatComment(c: { id: string; selection: string; comment: string; images?: string[] }): void {
+function startEditChatComment(c: { id: string; selection: string; comment: string; images?: string[]; imageNames?: string[] }): void {
   editingChatCommentId.value = c.id
   editingChatCommentText.value = c.comment
   editingChatCommentImages.value = c.images ? [...c.images] : []
+  editingChatCommentImageNames.value = editingChatCommentImages.value.map((_, i) => c.imageNames?.[i] ?? '')
 }
 function cancelEditChatComment(): void {
   editingChatCommentId.value = null
   editingChatCommentText.value = ''
   editingChatCommentImages.value = []
+  editingChatCommentImageNames.value = []
   chipEditAnchor.value = null
 }
 function saveEditChatComment(id: string): void {
   const text = editingChatCommentText.value.trim()
   if (!text) return
-  store.updatePendingChatComment(id, text)
-  // Sync images: remove existing ones that are gone, add new ones
-  const existing = view.pendingChatComments.find(c => c.id === id)
-  const existingImages = existing?.images || []
-  const nextImages = editingChatCommentImages.value
-  for (const img of existingImages) {
-    if (!nextImages.includes(img)) store.removePendingChatCommentImage(id, img)
-  }
-  for (const img of nextImages) {
-    if (!existingImages.includes(img)) store.addPendingChatCommentImage(id, img)
-  }
+  store.updatePendingChatComment(id, text, editingChatCommentImages.value, editingChatCommentImageNames.value)
   cancelEditChatComment()
-}
-
-async function handleEditImageUpload(e: Event, id: string): Promise<void> {
-  const input = e.target as HTMLInputElement
-  if (!input.files?.length) return
-  const chatId = props.chatId
-  if (!chatId) return
-  try {
-    const refs = await store.uploadImageRefs(chatId, Array.from(input.files))
-    for (const ref of refs) {
-      store.addPendingChatCommentImage(id, ref)
-    }
-    // Refresh local edit state from store
-    const c = view.pendingChatComments.find(x => x.id === id)
-    if (c?.images) editingChatCommentImages.value = [...c.images]
-  } catch (err) {
-    console.error('Comment image upload failed:', err)
-  }
-  input.value = ''
-}
-
-function removeEditImage(index: number): void {
-  editingChatCommentImages.value.splice(index, 1)
 }
 
 function deleteChatComment(id: string): void {
@@ -4217,7 +4191,7 @@ function cancelStartupFocus(event?: Event): void {
 function focusComposerOnOpen(): void {
   if (props.inactive) return
   if (window.innerWidth < COMPOSER_FOCUS_MIN_WIDTH) return
-  if (questionCardVisible.value || pendingApprovals.value.length) return
+  if (questionCardVisible.value || pendingApprovals.value.length || numberedRequest.value || replyChoices.value.length) return
   focusComposer()
 }
 
@@ -4233,8 +4207,19 @@ function focusComposer(): void {
 
 // Only the pane with the keyboard imports a native desktop drop.
 const onNativeDragEnter = () => { if (!props.inactive) handleNativeFileDragEnter() }
-const onNativeDragLeave = () => { if (!props.inactive) handleNativeFileDragLeave() }
 const onNativeDrop = (e: Event) => { if (!props.inactive) handleNativeFileDrop(e) }
+
+// Finder owns dragend for external drags. If WebKit misses dragleave too,
+// ordinary input resuming signals that the drag has finished. Let a panel
+// drop read the hovered zone before the event bubbles to the window.
+watch(dragOver, (visible, _, onCleanup) => {
+  if (!visible) return
+  const events = ['dragend', 'drop', 'blur', 'pointermove', 'pointerdown', 'keydown']
+  for (const event of events) window.addEventListener(event, handleNativeFileDragLeave)
+  onCleanup(() => {
+    for (const event of events) window.removeEventListener(event, handleNativeFileDragLeave)
+  })
+})
 
 let modelsSeq = 0
 const modelsRefreshing = ref(false)
@@ -4289,7 +4274,7 @@ onMounted(async () => {
     document.addEventListener(event, cancelStartupFocus, true)
   }
   window.addEventListener('ciao:native-file-drag-enter', onNativeDragEnter)
-  window.addEventListener('ciao:native-file-drag-leave', onNativeDragLeave)
+  window.addEventListener('ciao:native-file-drag-leave', handleNativeFileDragLeave)
   window.addEventListener('ciao:native-file-drop', onNativeDrop)
   window.addEventListener('pointerup', releaseReaderPointer)
   window.addEventListener('pointercancel', releaseReaderPointer)
@@ -4319,7 +4304,7 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   cancelStartupFocus()
   window.removeEventListener('ciao:native-file-drag-enter', onNativeDragEnter)
-  window.removeEventListener('ciao:native-file-drag-leave', onNativeDragLeave)
+  window.removeEventListener('ciao:native-file-drag-leave', handleNativeFileDragLeave)
   window.removeEventListener('ciao:native-file-drop', onNativeDrop)
   commentPopover.value?.clearPendingClose()
   if (typeof document !== 'undefined') {
@@ -4344,6 +4329,11 @@ function notifyChatFocused(chatId: string | undefined) {
 watch(() => chat.value?.chat_id, (id) => notifyChatFocused(id))
 
 const knownFilePaths = computed(() => touchedFiles.value.map(f => f.file_path))
+// Use the same managed entries as Files, including older chats without a
+// save card. Keep the cache key stable through unrelated transcript updates.
+const artifactPathsKey = computed(() => JSON.stringify(railFiles.value.flatMap(row =>
+  row.artifactId ? [[row.artifactId, row.file_path]] : [])))
+const artifactPaths = computed(() => new Map<string, string>(JSON.parse(artifactPathsKey.value)))
 
 // The conversations the @-mention picker offers are the conversations this
 // reader can open. Use that same set for message references so a reference
@@ -4382,6 +4372,7 @@ const userMdCache = new Map<string, string>()
 // rendering has its own cache, keyed by the identity of the target map.
 const assistantMdCache = new Map<string, string>()
 let assistantCacheTargets: FileMentionTargets | null = null
+let assistantCacheArtifacts: FileMentionTargets | null = null
 const MAX_MD_CACHE_SIZE = 500
 // Bumped on every cache clear and read by each renderer before its lookup: a
 // cache hit reads nothing else reactive, so without it a component that drew
@@ -4422,14 +4413,18 @@ function renderAssistantMarkdown(text: string): string {
   void mdCacheEpoch.value
   // Read before the cache lookup so a confirmed target re-renders the text.
   const targets = fileMentions.targets.value
-  if (targets !== assistantCacheTargets) {
+  const artifacts = artifactPaths.value
+  if (targets !== assistantCacheTargets || artifacts !== assistantCacheArtifacts) {
     assistantMdCache.clear()
     assistantCacheTargets = targets
+    assistantCacheArtifacts = artifacts
   }
   const cached = assistantMdCache.get(text)
   if (cached !== undefined) return cached
 
-  const rendered = renderSafeMarkdown(text, knownFilePaths.value, knownChatLinks.value, { openLocal: true, chatId: props.chatId, fileMentionTargets: targets })
+  const rendered = renderSafeMarkdown(text, knownFilePaths.value, knownChatLinks.value, {
+    openLocal: true, chatId: props.chatId, fileMentionTargets: targets, artifactPaths: artifacts,
+  })
   if (assistantMdCache.size >= MAX_MD_CACHE_SIZE) {
     const firstKey = assistantMdCache.keys().next().value
     if (firstKey !== undefined) assistantMdCache.delete(firstKey)
@@ -4790,12 +4785,13 @@ function openFileCard(filePath: string): void {
 
 /** A message attachment is served at `/api/images/<ref>`, outside the
  *  workspace sandbox, so the viewer opens the URL rather than a path. */
-function openMessageImage(ref: string): void {
+function openMessageImage(ref: string, event?: MouseEvent): void {
   const data = ref.startsWith('data:')
   fileViewer.openImageUrl(
     data ? ref : `/api/images/${ref}`,
     data ? 'image' : ref,
     chat.value?.chat_id || '',
+    event?.currentTarget instanceof HTMLElement ? event.currentTarget : null,
   )
 }
 
@@ -5032,6 +5028,7 @@ const voiceModeBlocked = computed(() =>
 const composerActionBlocked = computed(() => reviewImages.value || voiceModeBlocked.value || uploadsInFlight.value)
 let voiceAttachmentFailed = false
 const voiceState = {
+  get archived() { return !!chat.value?.archived },
   get active() { return !props.inactive && !!chat.value },
   // Staged attachments ride on the spoken message; only typed text is an
   // unsent draft that keeps voice mode from opening or sending over it.
@@ -5046,6 +5043,18 @@ const voiceState = {
   // Read outside rendering, so the row is on the page.
   replyBody: (key: string) => messagesEl.value?.querySelector(`[data-voice-key="${key}"]`)
     ?.closest('.message-row')?.querySelector('.message-content'),
+  revealReading(range: Range) {
+    const root = messagesEl.value
+    if (!root || !root.contains(range.startContainer)) return
+    const rect = range.getBoundingClientRect()
+    const top = root.scrollTop + rect.top - root.getBoundingClientRect().top -
+      Math.max(0, (root.clientHeight - rect.height) / 2)
+    // Keep a history refresh from following the tail past the spoken words.
+    isNearBottom.value = false
+    root.scrollTop = top
+    lastScrollTop = root.scrollTop
+    checkScroll()
+  },
   get update() {
     if (!view.isStreaming) return ''
     const step = view.currentTimeline[liveCommittedIndex.value]
@@ -5055,6 +5064,7 @@ const voiceState = {
 const voice = composerDictation.connect({
   key: props.chatId,
   state: voiceState,
+  liftOnSend: true,
   resize: () => autoResize(),
   focus: () => focusComposer(),
   send: text => {
@@ -5077,9 +5087,6 @@ watch(voiceDockOpen, open => { if (!open) voiceAttachmentFailed = false }, { flu
 const router = useRouter()
 const composerOptionsBtn = ref<HTMLButtonElement | null>(null)
 const compactComposerBar = ref(false)
-const voiceSettingsOpen = ref(false)
-/** Below this, voice mode keeps the model, attach and voice settings in the options menu. */
-const VOICE_ROW_MIN = 560
 const chatLoops = computed(() => (chat.value?.archived
   ? []
   : loopsForChat(taskStore.schedules, chat.value?.chat_id || '')))
@@ -5091,7 +5098,7 @@ const loopMenuLabel = computed(() => {
 })
 const modelMenuDetail = computed(() => [chipModelLabel.value, chipThinkingLabel.value]
   .filter(Boolean).join(' · ') || chipProviderLabel.value || t('Loading model…'))
-const showStartVoiceMenu = computed(() => showVoiceButtons.value && !hasMessageText.value
+const showStartVoiceMenu = computed(() => showVoiceButtons.value && voice.voiceModeAvailable && !hasMessageText.value
   && !view.isStreaming && !voice.inline && !voice.preparing)
 const hiddenComposerState = computed(() => chatLoops.value.length > 0
   || runningWork.value.agents.length > 0 || runningWork.value.shells.length > 0
@@ -5169,11 +5176,7 @@ function fullComposerBarFits(bar: HTMLElement): boolean {
 function syncComposerBarFit() {
   const bar = composerBarEl.value
   if (!bar || showModelPicker.value) return
-  // Voice mode is one row with its status, so the width of the whole composer
-  // decides, not the bar's own.
-  const next = voiceDockOpen.value
-    ? (bar.parentElement?.clientWidth || VOICE_ROW_MIN) < VOICE_ROW_MIN
-    : !fullComposerBarFits(bar)
+  const next = !fullComposerBarFits(bar)
   if (compactComposerBar.value !== next) compactComposerBar.value = next
 }
 
@@ -5201,7 +5204,7 @@ onMounted(() => {
 onBeforeUnmount(() => { composerBarObserver?.disconnect() })
 watch([
   inputText, hasComposerContent, showStopAction, showVoiceButtons,
-  () => voice.inline, () => voice.preparing, voiceDockOpen,
+  () => voice.inline, () => voice.preparing, () => voice.dictationPaused, voiceDockOpen,
   () => activeModelId.value, chipModelLabel, chipProviderLabel, chipThinkingLabel, loopMenuLabel,
   () => runningWork.value.agents.length, () => runningWork.value.shells.length,
   () => chatLoops.value.length, questionCardVisible,
@@ -5257,6 +5260,8 @@ watch(
 
 // Force-scroll to bottom when switching to a different chat.
 watch(() => props.chatId, () => {
+  if (commentDraft.value) cancelChatComment()
+  if (editingChatCommentId.value) cancelEditChatComment()
   isNearBottom.value = true
   resetLiveTraceState()
   openTraces.value = {}
@@ -5277,16 +5282,33 @@ watch(() => view.isStreaming, (streaming) => {
   if (streaming) resetLiveTraceState()
 })
 
+function finishedTraceIndex() {
+  const items = renderItems.value
+  for (let i = items.length - 1; i >= 0; i--) {
+    if (items[i].kind === 'user') break
+    if (items[i].kind === 'trace') return i
+  }
+  return -1
+}
+
+// Only the first patch replacing Working can hand its visible text to a
+// newly mounted disclosure. A history refresh must never replay the fold.
+const foldingTrace = ref<{ key: string; preview: string }>()
+function foldWorkingRow() {
+  if (!isNearBottom.value || blockingHistoryLoad.value ||
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return
+  const live = messagesEl.value?.querySelector('.trace-block.live .live-preview')
+  if (!live) return
+  const idx = finishedTraceIndex()
+  const answer = renderItems.value[idx + 1]
+  if (idx < 0 || answer?.kind !== 'assistant' || answer.msg.is_error || openTraces.value[traceKeys.value[idx]]) return
+  foldingTrace.value = { key: renderItems.value[idx].key, preview: live.textContent ?? '' }
+  nextTick(() => { foldingTrace.value = undefined })
+}
+
 // Hold the finished turn's trace open until the reader returns to the bottom.
 function holdTraceOpen() {
-  let lastUser = -1
-  let traceIdx = -1
-  renderItems.value.forEach((item, idx) => {
-    if (item.kind === 'user') lastUser = idx
-  })
-  renderItems.value.forEach((item, idx) => {
-    if (item.kind === 'trace' && idx > lastUser) traceIdx = idx
-  })
+  const traceIdx = finishedTraceIndex()
   if (traceIdx < 0) return
   checkScroll()
   const key = traceKeys.value[traceIdx]
@@ -5347,6 +5369,7 @@ watch(
       nextTick(holdTraceOpen)
       return
     }
+    if (wasStreaming && !streaming) foldWorkingRow()
     nextTick(() => {
       stickToBottomIfNeeded()
       checkScroll()
@@ -5484,8 +5507,70 @@ function handleInputFocus() {
   }
 }
 
+const composing = ref(false)
+const afterAnswer = computed(() => !blockingHistoryLoad.value && !view.isStreaming && !hasRunningWork.value
+  && !inputText.value && !composing.value && !hasMessageOrRecording.value && !voice.open && !voice.preparing
+  && !uploadsInFlight.value && !reviewImages.value && !view.currentQueued.length
+  && renderItems.value.at(-1)?.kind === 'assistant')
+const numberedRequest = computed(() => !questionCardVisible.value && !pendingApprovals.value.length
+  ? needsYouActions.value.find(a => a.kind === 'request_input' && a.state === 'open' && a.input?.fields[0]?.choices?.length)
+  : undefined)
+const sentRevision = ref<string>()
+let editingSuggestion = false
+watch(inputText, text => { if (!text) editingSuggestion = false }, { flush: 'sync' })
+const replyChoices = computed(() => {
+  const current = chat.value
+  const set = current?.reply_suggestions
+  if (!set?.revision || set.revision === sentRevision.value || !afterAnswer.value || current.archived
+    || modeWritePending.value || store.chatNeedsYou(current.chat_id) || activeCapabilityQuestions.value.length
+    || activeQuestions.value.length || pendingApprovals.value.length || store.pendingQueueTakes[current.chat_id]?.length
+    || commentDraft.value || editingChatCommentId.value || !set.items.length || set.items.length > 3) return []
+  return set.items.map((item, index) => ({
+    revision: set.revision, index, key: String(index + 1),
+    text: 'reply' in item ? item.reply : `/${item.command}`,
+    description: 'description' in item ? item.description : '',
+  }))
+})
+type ReplyChoice = typeof replyChoices.value[number]
+function useReply(choice: ReplyChoice, edit: boolean) {
+  // A poll may have replaced the choices before Vue has patched the buttons.
+  if (replyChoices.value[choice.index] !== choice) return
+  if (edit) {
+    editingSuggestion = true
+    inputText.value = choice.text
+    focusComposer() // Keep the iOS focus request inside this tap.
+    nextTick(() => { autoResize(); focusComposer() })
+  } else if (send(false, choice)) {
+    sentRevision.value = choice.revision
+  }
+}
+
+// ChatLayout has already offered this digit to native questions and permissions.
+// Activate the rendered control so a stale revision can't send a newer choice.
+function handleChoiceShortcut(e: KeyboardEvent): boolean {
+  if (e.repeat || !/^[1-9]$/.test(e.key)) return false
+  const selector = numberedRequest.value ? '.input-request input' : '.reply-choices button'
+  const control = panelEl.value?.querySelector<HTMLElement>(`${selector}[aria-keyshortcuts="${e.key}"]:enabled`)
+  if (!control) return false
+  if (!numberedRequest.value) {
+    const bounds = messagesEl.value?.getBoundingClientRect()
+    const row = control.getBoundingClientRect()
+    if (!bounds || row.top < bounds.top || row.bottom > bounds.bottom) return false
+  }
+  control.click()
+  return true
+}
+
+// Blurring on touch can move the composer under the finger before click.
+// Keep activation on click so a cancelled drag never submits the draft.
+function keepKeyboardForSend(event: MouseEvent) {
+  if (touchKeyboard() && !showStopAction.value && document.activeElement === inputEl.value) {
+    event.preventDefault()
+  }
+}
+
 /** `spoken`: voice mode sends it and reads the reply aloud. */
-function send(spoken = false) {
+function send(spoken = false, choice?: ReplyChoice) {
   if (chat.value.archived) return
   if (modeWritePending.value) return
   if (uploadsInFlight.value || reviewImages.value) return
@@ -5493,11 +5578,11 @@ function send(spoken = false) {
     voice.sendDictation()
     return
   }
-  const text = trimPrompt(inputText.value)
+  const text = choice?.text ?? trimPrompt(inputText.value)
   const hasAttachments = view.pendingImages.length > 0 || view.pendingFiles.length > 0
     || view.pendingComments.length > 0 || view.pendingChatComments.length > 0
   if (!text && !hasAttachments) return
-  if (text) recordSentPrompt(chat.value.chat_id, inputText.value)
+  if (text) recordSentPrompt(chat.value.chat_id, choice?.text ?? inputText.value)
   // Always "queue": when a response is in flight the backend buffers and
   // flushes on turn end; for a fresh turn this starts it.
   let sendText = text
@@ -5512,12 +5597,20 @@ function send(spoken = false) {
   const chatId = chat.value.chat_id
   const clear = () => composer.clearDraft(chatId)
   const corrections = composerDictation.corrections()
-  const sent = spoken || corrections.length
-    ? store.sendMessage(chatId, sendText, undefined, clear, corrections, spoken)
+  const previous = view.activeMessages.at(-1)
+  const lift = !choice && !spoken && !view.isStreaming && inputEl.value && !view.pendingComments.length
+    && !view.pendingChatComments.length ? captureSendLift(inputEl.value) : undefined
+  const interaction = choice
+    ? { reply_suggestion_revision: choice.revision, reply_suggestion_index: choice.index }
+    : hasAttachments ? undefined : editingSuggestion ? 'edited' : 'typed'
+  const sent = interaction || corrections.length || spoken
+    ? store.sendMessage(chatId, sendText, undefined, clear, corrections.length ? corrections : undefined, spoken, interaction)
     : store.sendMessage(chatId, sendText, undefined, clear)
   // If the send was deferred (chat WS is down), keep the text in the composer
   // and draft so the user doesn't lose it when the page updates/reloads.
   if (!sent) return
+  const added = view.activeMessages.at(-1)
+  const sendId = added !== previous && added?.role === 'user' ? added.send_id : undefined
   nativeHaptic('send')
   composerDictation.clearCorrections()
   // Sending implies following the reply: jump to the bottom even if the
@@ -5529,6 +5622,10 @@ function send(spoken = false) {
     autoResize()
     nextTick(() => {
       scrollToBottom()
+      if (lift && sendId && props.chatId === chatId) {
+        const bubble = messagesEl.value?.querySelector<HTMLElement>(`[data-send-id="${CSS.escape(sendId)}"]`)
+        if (bubble) playSendLift(lift, bubble)
+      }
       requestAnimationFrame(() => scrollToBottom())
     })
   })
@@ -5548,8 +5645,11 @@ function isErrorMsg(content: string): boolean {
 // Match the engine's _after_answer_warning on live and stored system rows.
 // A generic warning doesn't guarantee that the answer was retained.
 const keptReply = /^Warning: ([\w.-]+|the agent) reported an error after the answer had finished streaming\. The answer is kept\.(?: |$)/
+// ACP can continue the turn after a failed model change: the set failed or the
+// agent does not offer the model. Never offer resend here.
+const modelSwitchFailed = /^([\w.-]+) (?:could not set model|does not offer the model '[^\n]*')\.$/
 function replyWarningText(content: string): string {
-  const id = keptReply.exec(content)![1]
+  const id = (modelSwitchFailed.exec(content) ?? keptReply.exec(content))![1]
   if (id === 'the agent') return t('The agent reported an error')
   const name = BUCKET_DEFS.value.find(item => item.key === id)?.label
     ?? (id === 'opencode' ? 'OpenCode' : id[0].toUpperCase() + id.slice(1))
@@ -6287,29 +6387,27 @@ async function archiveAfterTaskDone() {
 
 const { archiveChatWithTaskCheck } = useArchiveChat()
 async function doArchive() {
+  const target = chat.value
+  if (!target || target.archived || store.isArchiving(target.chat_id)) return
   // With the title rail on, archiving moves to the next chat in its order (the
   // previous one at the end), sliding in like a swipe, rather than going Home.
   const next = titleRailOn.value && !props.beside ? (titleRail.neighbours.value.next ?? titleRail.neighbours.value.previous) : null
   if (next) markChatRailArrival(next === titleRail.neighbours.value.next ? 1 : -1)
   try {
-    if (!await archiveChatWithTaskCheck(chat.value, { next: next ?? undefined })) { if (next) markChatRailArrival(0); return }
+    if (!await archiveChatWithTaskCheck(target, { next: next ?? undefined })) { if (next) markChatRailArrival(0); return }
   } catch {
     // archiveChat already reconnected the sockets and raised an error toast.
     // Keep the pane open so the still-live chat stays reachable.
     return
   }
   // Notify ChatLayout so it closes the chat pane, unless the next chat took its place.
-  if (!next) emit('close')
+  if (!next && props.chatId === target.chat_id) emit('close')
 }
 
 const taskSignals = useTaskSignalsStore()
 
 // Other origins can open this section without needing the task completion form.
-const taskOriginShown = computed(() => {
-  const current = chat.value
-  const delegated = current.helper?.kind === 'task_delegation' && !!current.helper.task_id
-  return delegated || !!taskSignals.taskForChat(current) || taskSignals.linkedTasksForChat(current).length > 0
-})
+const taskOriginShown = computed(() => taskSignals.isTaskChat(chat.value))
 const originShown = computed(() =>
   chatSchedules.value.length > 0 || !!memoryPassOrigin.value || !!chat.value.unsure_discussion || taskOriginShown.value,
 )
@@ -6367,7 +6465,7 @@ function archiveActiveChat() {
 // Expose app-level shortcuts to the layout, which owns the global keydown.
 defineExpose({
   openTerminal, openWorkspaceFolder, showDetails, confirmDictationExit, toggleModelPicker,
-  archiveActiveChat, handleQuestionShortcut, handlePermissionShortcut, handleSendShortcut,
+  archiveActiveChat, handleQuestionShortcut, handlePermissionShortcut, handleChoiceShortcut, handleSendShortcut,
   selectAdjacentChat, openRecentChats, focusComposer, renameChat, permissionModes,
   selectPermissionMode, pickerModelSections, selectModel,
 })
@@ -6461,6 +6559,14 @@ onMounted(() => {
 :global(::highlight(ciao-listen)) {
   background-color: color-mix(in srgb, var(--accent) 28%, transparent);
   color: var(--fg);
+}
+
+:global(::highlight(ciao-listen-preview)) {
+  background-color: color-mix(in srgb, var(--accent) 15%, transparent);
+}
+
+.message-content.listen-target {
+  cursor: pointer;
 }
 
 .background-activity {
@@ -6703,11 +6809,6 @@ onMounted(() => {
   outline-offset: 4px;
   border-radius: var(--radius-xs);
 }
-.chat-rail-agent-context:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 4px;
-  border-radius: var(--radius-xs);
-}
 
 /* Scroll-to-bottom float button — centered inside .chat-with-sidebar
    (which ends at the top of the composer) so bottom:12px stays 12px
@@ -6855,7 +6956,7 @@ onMounted(() => {
   line-height: 1.5;
 }
 
-.chat-empty-knowledge {
+.chat-empty-automation {
   padding: 0;
   border: 0;
   background: none;
@@ -6865,49 +6966,23 @@ onMounted(() => {
 }
 
 @media (pointer: coarse) {
-  .chat-empty-knowledge {
+  .chat-empty-automation {
     display: inline-flex;
     align-items: center;
     min-height: var(--touch);
   }
 }
 
-.chat-empty-knowledge:hover {
+.chat-empty-automation:hover {
   text-decoration: underline;
   text-underline-offset: 3px;
 }
 
-/* Suggestions as hairline rows, not a cloud of pills. */
-.chat-empty-starters {
-  display: flex;
-  flex-direction: column;
-  margin-top: var(--space-4);
-  border-top: 1px solid var(--border);
-}
-
-.chat-empty-starter {
-  display: block;
-  width: 100%;
-  min-height: var(--touch);
-  padding: 12px 2px;
-  border: 0;
-  border-bottom: 1px solid var(--border);
-  background: none;
-  color: var(--fg);
-  font: inherit;
+.chat-empty-hint {
+  max-width: none;
+  text-align: center;
+  color: var(--fg2);
   font-size: var(--text-base);
-  text-align: left;
-  cursor: pointer;
-}
-
-.chat-empty-starter:hover {
-  color: var(--accent);
-}
-
-.chat-empty-starter:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-  border-radius: var(--radius-xs);
 }
 
 /* Geometry copied from .message.user / .message.assistant deliberately: the
@@ -7177,11 +7252,11 @@ onMounted(() => {
   transition: opacity 0.15s;
 }
 .message-wrap:hover .message-actions > :is(.message-action-btn, .message-meta),
-.message-wrap:focus-within .message-actions > :is(.message-action-btn, .message-meta) {
+.message-wrap:has(:focus-visible) .message-actions > :is(.message-action-btn, .message-meta) {
   opacity: 1;
 }
 .message-wrap:hover .message-actions > .message-action-btn:disabled,
-.message-wrap:focus-within .message-actions > .message-action-btn:disabled {
+.message-wrap:has(:focus-visible) .message-actions > .message-action-btn:disabled {
   opacity: 0.6;
 }
 @media (hover: none) {
@@ -7236,7 +7311,6 @@ onMounted(() => {
 }
 .message-wrap .message-actions > .message-action-btn.voice-playing {
   color: var(--accent);
-  opacity: 1;
 }
 
 /* Touch: the row keeps its 28px visual but each button grows a 44px hit
@@ -7858,31 +7932,9 @@ onMounted(() => {
      reserve ~34px for the home indicator, which iOS already reserves. */
   padding: 4px 0 16px;
 }
-/* Conversational voice shares the text composer shell, model chip and attach
-   control. Close, status, tools and the microphone share one row. Live words
-   and the transcript editor take a full line above it, as typed text does. */
-.composer-surface--voice {
-  margin-block-start: 20px;
-  position: relative;
-  container: voice / inline-size;
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto auto;
-  grid-auto-flow: row dense;
-  align-items: center;
-}
-.composer-surface--voice > * { grid-column: 1 / -1; }
-.composer-surface--voice :deep(.voice-text) { grid-column: 2; }
-.composer-surface--voice :deep(.voice-text--stacked) { grid-column: 1 / -1; }
-.composer-surface--voice :deep(.end) { grid-column: 1; }
-.composer-surface--voice :deep(.voice-settings) { grid-column: 3; }
-.composer-surface .composer-bar--voice.input-actions {
-  grid-column: 4;
-  flex-wrap: nowrap;
-  container-type: normal;
-  column-gap: 2px;
-  padding: 0;
-  border-top: 0;
-}
+/* Voice mode is the normal chat composer: a text-sized status field above the
+   same toolbar, with the model, attach and other controls in their usual place. */
+.composer-surface.voice-dock { position: relative; }
 .voice-text-target,
 .voice-actions-target { display: contents; }
 /* Extra actions (recording, background work, attachments with secondary
@@ -7891,7 +7943,7 @@ onMounted(() => {
   --bar-button: 36px;
   row-gap: 2px;
 }
-.input-actions:has(.composer-activity-segs, .recording, .voice-start.image-btn) {
+.input-actions:has(.composer-activity-segs, .voice-start.image-btn), .input-actions.composer-bar--dictating {
   flex-wrap: wrap;
   justify-content: flex-end;
 }
@@ -7981,7 +8033,10 @@ onMounted(() => {
 }
 .composer-bar--voice .composer-kbd { display: none; }
 /* Voice mode parks focus here for Space and Enter. The bar itself is not a control. */
-.composer-bar--voice:focus-visible { outline: none; }
+.composer-bar:focus { outline: none; }
+.composer-bar:not(.composer-bar--voice):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.composer-surface .send-btn.is-stop { background: var(--bg3); color: var(--fg); }
+.composer-surface .send-btn.is-stop:hover { background: color-mix(in srgb, var(--error) 22%, var(--bg3)); }
 
 /* Compact composer: only when the full control row does not fit on one line,
    keep the primary action and move the other controls into one options menu. */
@@ -8255,6 +8310,22 @@ onMounted(() => {
 .question-form-card > .question-card-header,
 .question-form-card > .question-card-actions { flex-shrink: 0; }
 :global(:root.keyboard-open .question-form-card) { max-height: calc(var(--app-h) * 0.6); }
+/* Leave room for scaled, multiline options above a growing draft in landscape.
+   Keep the header's touch target clear of the scrolling options. */
+@media (max-height: 500px) and (min-width: 769px) {
+  .question-form-card {
+    padding-block: 10px var(--space-1);
+    row-gap: var(--space-1);
+  }
+  @media (pointer: coarse) {
+    .question-form-card .question-card-dismiss { margin-bottom: calc(-1 * var(--space-1)); }
+  }
+  .question-form-card .question-option {
+    padding-block: var(--space-1);
+    line-height: 1.3;
+  }
+  .question-form-card .question-option-desc { line-height: 1.3; }
+}
 /* A short pane (a phone in landscape) cannot hold an open question card and
    the two-row composer (#2774). While the question waits, the composer folds
    to one row: the prompt and the send/stop action. The model picker, attach
@@ -8345,24 +8416,28 @@ onMounted(() => {
   flex-direction: column;
   gap: 4px;
 }
+.question-option, :deep(.input-request .input-choice) {
+  min-width: 0;
+  min-height: 44px;
+  overflow-wrap: anywhere;
+  padding: var(--space-2);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  color: var(--fg);
+  font: var(--text-base)/1.4 var(--font);
+  cursor: pointer;
+}
 .question-option {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: 2px;
   text-align: left;
-  padding: 8px 10px;
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  cursor: pointer;
-  font-family: var(--font);
-  font-size: 13px;
-  color: var(--fg);
   transition: background 120ms var(--ease), border-color 120ms var(--ease);
 }
-.question-option:hover { background: var(--bg2); }
-.question-option.selected {
+.question-option:hover, :deep(.input-request .input-choice:hover) { background: var(--bg2); }
+.question-option.selected, :deep(.input-request .input-choice:has(:checked)) {
   background: var(--bg2);
   border-color: var(--accent);
   box-shadow: inset 2px 0 0 var(--accent);
@@ -8381,7 +8456,7 @@ onMounted(() => {
 }
 /* Keyboard chip: low-emphasis on purpose so it reads as a hint next to the
    label rather than as numbering the model wrote. */
-.question-option-key {
+.question-option-key, :deep(.input-request .question-option-key) {
   flex: none;
   min-width: 18px;
   padding: 1px 5px;
@@ -8400,7 +8475,19 @@ onMounted(() => {
   border-color: var(--accent);
 }
 .question-option-label { font-weight: 600; }
-.question-option-desc { font-size: 12px; color: var(--fg2); line-height: 1.3; }
+.question-option-desc { font-size: var(--text-sm); color: var(--fg2); line-height: 1.4; }
+.reply-choices { flex: none; min-width: 0; margin-block: var(--space-3); }
+.reply-choice { display: grid; grid-template-columns: minmax(0, 1fr) 44px; gap: var(--space-1); }
+.reply-choice .question-option { justify-content: center; }
+.reply-choice .question-option-main { width: 100%; flex-wrap: wrap; }
+.reply-choice .question-option-text { flex: 1 1 8rem; min-width: 0; white-space: pre-wrap; }
+.reply-choice .command { font-family: var(--font-mono); }
+.reply-send { margin-inline-start: auto; color: var(--accent); font-weight: 600; }
+.reply-edit {
+  display: grid; place-items: center; align-self: center; min-height: 44px;
+  color: var(--fg2); background: none; border: 0; border-radius: var(--radius); cursor: pointer;
+}
+.reply-edit:hover { color: var(--fg); background: var(--bg2); }
 .question-other {
   width: 100%;
   padding: 6px 8px;
@@ -8817,6 +8904,9 @@ onMounted(() => {
 .chat-more { display: none; }
 .current-chat-name { padding: var(--space-2); overflow-wrap: anywhere; }
 .current-chat-name div { color: var(--fg2); font-size: var(--text-sm); }
+@media (max-width: 767px) {
+  .current-chat-name { display: none; }
+}
 @media (min-width: 768px) {
   @container chat-pane (width < 386px) {
     .chat-panel :deep(.pane-header) { padding-inline: var(--space-2); column-gap: 2px; }

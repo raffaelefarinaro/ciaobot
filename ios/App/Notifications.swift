@@ -52,6 +52,7 @@ enum Notifications {
     static var enabled: Bool { preference.enabled }
     static let resultCategory = "CIAOBOT_RESULT"
     static let needsYouCategory = "CIAOBOT_NEEDS_YOU"
+    static let serverHealthCategory = "CIAOBOT_SERVER_HEALTH"
     static let replyAction = "CIAOBOT_REPLY"
     static let openAction = "CIAOBOT_OPEN"
 
@@ -125,6 +126,38 @@ enum Notifications {
         UNUserNotificationCenter.current().add(request)
     }
 
+    @discardableResult
+    static func postHealthAlert(server: Server, eventID: String, title: String, body: String,
+                                preference: NotificationPreference = NotificationPreference(defaults: .standard),
+                                dedup: ServerHealthAlertDedup = .shared,
+                                deliver: ((UNNotificationRequest) -> Void)? = nil) -> Bool {
+        guard preference.enabled,
+              let clean = ServerHealthAlertRules.payload(eventID: eventID, title: title, body: body) else { return false }
+        guard dedup.claim(serverID: server.id, eventID: clean.eventID) else { return false }
+        let content = UNMutableNotificationContent()
+        content.title = clean.title
+        content.subtitle = server.label
+        content.body = clean.body
+        content.sound = .default
+        content.categoryIdentifier = serverHealthCategory
+        content.threadIdentifier = "\(server.id.uuidString)/server-health"
+        content.userInfo = ["server": server.id.uuidString, "event_id": clean.eventID]
+        let request = UNNotificationRequest(identifier: "\(server.id.uuidString)/server-health/\(clean.eventID)",
+                                            content: content, trigger: nil)
+        if let deliver { deliver(request) } else { UNUserNotificationCenter.current().add(request) }
+        return true
+    }
+
+    @discardableResult
+    static func postHealthAlert(_ response: ServerAlerts, server: Server,
+                                preference: NotificationPreference = NotificationPreference(defaults: .standard),
+                                dedup: ServerHealthAlertDedup = .shared,
+                                deliver: ((UNNotificationRequest) -> Void)? = nil) -> Bool {
+        guard response.enabled, response.available, let latest = response.latest else { return false }
+        return postHealthAlert(server: server, eventID: latest.eventID, title: latest.title, body: latest.body,
+                               preference: preference, dedup: dedup, deliver: deliver)
+    }
+
     static func clear(server: UUID, chatID: String) {
         UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ["\(server.uuidString)/\(chatID)"])
     }
@@ -185,6 +218,7 @@ final class NotificationCenterDelegate: NSObject, UNUserNotificationCenterDelega
             // A pending question has its own form in the chat, so the banner
             // opens it rather than sending a prompt that would not answer it.
             UNNotificationCategory(identifier: Notifications.needsYouCategory, actions: [open], intentIdentifiers: []),
+            UNNotificationCategory(identifier: Notifications.serverHealthCategory, actions: [], intentIdentifiers: []),
         ])
     }
 
@@ -224,10 +258,23 @@ final class NotificationCenterDelegate: NSObject, UNUserNotificationCenterDelega
 
     @MainActor
     private func handle(_ response: UNNotificationResponse) async {
+        let content = response.notification.request.content
+        guard let route = NotificationRoute(category: content.categoryIdentifier, userInfo: content.userInfo) else { return }
+        switch route {
+        case .serverHealth(let serverID):
+            guard response.actionIdentifier == UNNotificationDefaultActionIdentifier,
+                  ServerStore.shared.server(id: serverID) != nil else { return }
+            AppModel.shared.handle(DeepLink.advancedSettings(server: serverID).url)
+            return
+        case .chat(let serverID, let chatID):
+            await handleChat(response, serverID: serverID, chatID: chatID)
+        }
+    }
+
+    @MainActor
+    private func handleChat(_ response: UNNotificationResponse, serverID: UUID, chatID: String) async {
         let info = response.notification.request.content.userInfo
-        guard let serverID = (info["server"] as? String).flatMap(UUID.init(uuidString:)),
-              let chatID = info["chat"] as? String, ChatSummary.isValidID(chatID),
-              let server = ServerStore.shared.server(id: serverID) else { return }
+        guard let server = ServerStore.shared.server(id: serverID) else { return }
         if response.actionIdentifier == Notifications.replyAction,
            let text = (response as? UNTextInputNotificationResponse)?.userText.trimmingCharacters(in: .whitespacesAndNewlines),
            !text.isEmpty {
@@ -244,5 +291,20 @@ final class NotificationCenterDelegate: NSObject, UNUserNotificationCenterDelega
             return
         }
         AppModel.shared.handle(DeepLink.chat(server: serverID, chatID: chatID).url)
+    }
+}
+
+enum NotificationRoute: Equatable {
+    case chat(server: UUID, chatID: String)
+    case serverHealth(server: UUID)
+
+    init?(category: String?, userInfo: [AnyHashable: Any]) {
+        guard let server = (userInfo["server"] as? String).flatMap(UUID.init(uuidString:)) else { return nil }
+        if category == Notifications.serverHealthCategory {
+            self = .serverHealth(server: server)
+            return
+        }
+        guard let chatID = userInfo["chat"] as? String, ChatSummary.isValidID(chatID) else { return nil }
+        self = .chat(server: server, chatID: chatID)
     }
 }

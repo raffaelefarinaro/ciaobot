@@ -407,7 +407,8 @@ function onInteractOutside(event: Event): void {
   const target = (original?.target ?? event.target) as Node | null
   if (!target) return
   const element = target instanceof Element ? target : target.parentElement
-  if (!target.isConnected || element?.closest('[data-model-picker-menu]')) event.preventDefault()
+  // Keep the backdrop mounted through click so the tap cannot reach the page.
+  if (!target.isConnected || element?.closest('[data-model-picker-menu], .model-selector__backdrop')) event.preventDefault()
 }
 
 function onEscapeKeyDown(event: KeyboardEvent): void {
@@ -481,6 +482,13 @@ onMounted(() => {
         </button>
       </PopoverTrigger>
 
+      <div
+        v-if="mobileSheet && popoverVisible"
+        class="model-selector__backdrop"
+        aria-hidden="true"
+        @pointerdown.prevent
+        @click.stop="close()"
+      />
       <PopoverContent
         v-if="popoverVisible"
         as-child
@@ -645,6 +653,7 @@ onMounted(() => {
 .model-selector--triggerless .model-selector__popover {
   pointer-events: auto;
 }
+.model-selector__backdrop { display: none; }
 
 .model-selector__trigger {
   display: flex;
@@ -1068,14 +1077,15 @@ onMounted(() => {
   .model-selector--mobile-sheet :deep([data-reka-popper-content-wrapper]) {
     bottom: 0 !important;
     height: auto !important;
+    z-index: 300 !important;
     pointer-events: none;
   }
-  .model-selector--mobile-sheet :deep([data-reka-popper-content-wrapper])::before {
+  .model-selector__backdrop {
+    display: block;
     position: fixed;
-    z-index: 0;
-    inset: 0 calc(-12px - var(--safe-right)) 0 calc(-12px - var(--safe-left));
+    z-index: 299;
+    inset: 0;
     background: color-mix(in srgb, var(--bg) 66%, transparent);
-    content: '';
     pointer-events: auto;
   }
   .model-selector--mobile-sheet .model-selector__popover {

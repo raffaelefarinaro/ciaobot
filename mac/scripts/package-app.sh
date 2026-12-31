@@ -344,6 +344,8 @@ partial=
 
 cat <<EOF
 Packaged $identifier $version ($build_number), ad-hoc signed.
+This build omits Mac widgets and the Share extension. Installing it over a
+Developer ID build removes these features. Use the signed release for widget testing.
 Architecture: $architectures (this is a thin build, not a universal binary).
 
   app:      $bundle

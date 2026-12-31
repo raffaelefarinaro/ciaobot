@@ -230,7 +230,7 @@ test('mixed pins and the Home draft share the single sidebar without folding', a
   const menu = page.getByRole('menu')
   const actions = menu.getByRole('menuitem')
   await dots.first().click()
-  await expect(actions).toHaveText(['Open chat', 'Move down', 'Remove from Home'])
+  await expect(actions).toHaveText(['Manage', 'Move down', 'Remove from Home'])
   await page.keyboard.press('Escape')
   await expect(dots.first()).toBeFocused()
   await page.mouse.move(0, 0)
@@ -326,7 +326,6 @@ for (const success of [true, false]) {
   test(`late save ${success ? 'success' : 'failure'} leaves a reopened Home picker alone`, async ({ page }, info) => {
     await isolate(page, `art-late-${info.workerIndex}-${success}`)
     await page.addInitScript(() => {
-      localStorage.setItem('ciao.artifacts.list', 'true')
       localStorage.setItem('ciao-setup-card-dismissed', '1')
     })
     const artifacts = ['Budget', 'Orders'].map(title => ({

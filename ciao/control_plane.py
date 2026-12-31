@@ -99,6 +99,7 @@ from ciao.task_attempts import (
     HANDOFF_ATTEMPTS,
     MAX_INSTRUCTIONS_CHARS,
     RESUMABLE_STATES,
+    UNREPORTED_DETAIL,
     PreviousAttempt,
     TaskAttempt,
     TaskAttemptError,
@@ -430,6 +431,7 @@ _TASK_ERROR_CODES: dict[str, tuple[str, bool]] = {
 _ATTEMPT_ERROR_CODES: dict[str, tuple[str, bool]] = {
     "not_found": ("task_attempt_not_found", False),
     "invalid_attempt": ("task_invalid", False),
+    "owner_conflict": ("task_owner_conflict", False),
     "read_failed": ("task_read_failed", True),
 }
 
@@ -582,6 +584,14 @@ def _task_row_with_attempt(
     payload["attempt_outcome"] = current.outcome if current is not None else ""
     payload["attempt_summary"] = current.summary if current is not None else ""
     payload["attempt_detail"] = current.detail if current is not None else ""
+    # Unfinished, but nobody asked the user for anything: clients must not call
+    # this waiting on them, unlike the other ways to settle ``needs_you``.
+    payload["attempt_unreported"] = (
+        current is not None
+        and current.state == "needs_you"
+        and not current.outcome
+        and current.detail == UNREPORTED_DETAIL
+    )
     payload["live_attempt_id"] = live.attempt_id if live is not None else ""
     return payload
 
@@ -1256,12 +1266,18 @@ class CiaoControlPlane:
 
     @staticmethod
     def _safe_relative(root: Path, relative_path: str, *, must_exist: bool = False) -> Path:
-        raw = Path(relative_path)
-        if raw.is_absolute() or "\x00" in relative_path:
-            raise ControlPlaneError("invalid_path", "Use a relative path inside the active root.")
-        target = (root / raw).resolve()
+        """``relative_path`` resolved under ``root``, or a refusal.
+
+        An absolute path is accepted when it resolves inside ``root``: agents
+        hold absolute paths from their own file tools, and containment is what
+        the check protects, not the spelling.
+        """
+        if "\x00" in relative_path:
+            raise ControlPlaneError("invalid_path", "The path contains a null character.")
+        target = (root / relative_path).resolve()
         if not target.is_relative_to(root.resolve()):
-            raise ControlPlaneError("path_forbidden", "The path resolves outside the active root.")
+            raise ControlPlaneError(
+                "path_forbidden", f"The path resolves outside the workspace folder {root}. Use a file inside it.")
         if must_exist and not target.exists():
             raise ControlPlaneError("file_not_found", f"'{relative_path}' was not found.")
         return target
@@ -1353,8 +1369,9 @@ class CiaoControlPlane:
     ) -> dict[str, Any]:
         """Usage statistics for the caller's workspace (``ciao stats``).
 
-        The same payload ``GET /api/stats`` returns, scoped to the principal's
-        workspace. Registry facts are copied here on the event loop; the file
+        The payload ``GET /api/stats`` returns, scoped to the principal's
+        workspace, with ``daily_messages`` cut to the range: the full year the
+        Usage page's heatmap draws is mostly zeros and ~4k tokens to an agent. Registry facts are copied here on the event loop; the file
         reads run in a worker thread.
         """
         from ciao import usage_stats as stats
@@ -1369,6 +1386,7 @@ class CiaoControlPlane:
         data: dict[str, Any] = await asyncio.to_thread(
             stats.compute_usage_stats, sources, range_days
         )
+        data["daily_messages"] = data["daily_messages"][-range_days:]
         return _ok(data)
 
     def memory_status(self, principal: AgentPrincipal) -> dict[str, Any]:
@@ -2478,6 +2496,8 @@ class CiaoControlPlane:
     def chat_new_session(self, principal: AgentPrincipal, chat_id: str) -> dict[str, Any]:
         target = self._chat(principal, chat_id)
         self._require_mode_ceiling(principal, target)
+        if getattr(target, "helper", {}).get("existing_chat"):
+            raise ControlPlaneError("task_owner_conflict", "Release the task before starting a fresh session.")
         chat_id = str(target.chat_id)
         if chat_id == principal.chat_id:
             return self._defer_until_chat_idle(
@@ -2598,6 +2618,84 @@ class CiaoControlPlane:
         require_idle_target()
         return archive()
 
+    async def classify_interaction(
+        self, principal: AgentPrincipal, workflow: str, situation: str, candidates: list[str],
+        workspace_guard: Callable[[], contextlib.AbstractContextManager[None]],
+    ) -> dict[str, Any]:
+        from ciao.interaction_learning import CATEGORIES, generic_label, recommend
+        from ciao.web.commands import resolve_reply_items, validate_reply_items
+
+        workflow, situation = generic_label(workflow), generic_label(situation)
+        if not (workflow or situation) or (candidates and not situation):
+            raise ControlPlaneError("invalid_action", "Use 2–5 generic hyphenated categories from: "
+                                    + " ".join(sorted(CATEGORIES)))
+        if candidates:
+            validate_reply_items([{"command": name} for name in candidates])
+        with workspace_guard():
+            chat = self.pcm.get_chat(principal.chat_id)
+            stream = self.pcm._broker.get(principal.chat_id)
+            if (chat is None or stream is None or stream.execution is None or stream.background
+                    or stream.foreground_origin or stream.has_pending or stream.user_stopped
+                    or not self._person_typed_turn(principal) or self._unattended_turn(principal)
+                    or not self.pcm.reply_candidate(chat) or stream.interaction_annotation is not None):
+                raise ControlPlaneError("chat_busy", "Interaction unavailable.")
+            if stream.interaction_history is not chat.interactions:
+                return _ok({"recorded": False, "suggestion_pending": False})
+            scope = self.pcm.picker_scope(chat)
+            if scope is None:
+                raise ControlPlaneError("chat_busy", "Interaction unavailable.")
+            execution, generation = stream.execution, chat.archive_activity_generation
+            histories = [
+                (c.chat_id, c.interactions) for c in self.pcm._chats.values()
+                if c is not chat and c.project_id == chat.project_id and c.interactions
+                and not c.schedule_id and not c.helper and not c.forked_from_chat_id
+            ] if candidates and not stream.reply_suggestions and not stream.archive_suggestion else []
+        resolved = []
+        if histories:
+            winner = await asyncio.to_thread(recommend, histories, [scope.workspace_lifetime, scope.project_id],
+                                             situation, {"/" + name for name in candidates})
+            if winner:
+                with contextlib.suppress(OSError, ValueError):
+                    resolved = await resolve_reply_items(scope, [{"command": winner[1:]}])
+        with workspace_guard():
+            if (self.pcm.get_chat(principal.chat_id) is not chat or self.pcm._broker.get(principal.chat_id) is not stream
+                    or stream.execution != execution or stream.user_stopped or stream.has_pending
+                    or stream.interaction_history is not chat.interactions or stream.interaction_annotation is not None
+                    or chat.archive_activity_generation != generation or self.pcm.picker_scope(chat) != scope
+                    or not self.pcm.reply_candidate(chat)):
+                raise ControlPlaneError("chat_busy", "Chat changed.")
+            stream.interaction_annotation = (execution, generation, workflow, situation)
+            if resolved and not stream.reply_suggestions and not stream.archive_suggestion:
+                stream.reply_suggestions = (execution, generation, scope, resolved)
+            return _ok({"annotation_pending": True, "suggestion_pending": bool(stream.reply_suggestions)})
+
+    async def suggest_replies(
+        self, principal: AgentPrincipal, items: list[dict[str, Any]],
+        workspace_guard: Callable[[], contextlib.AbstractContextManager[None]],
+    ) -> dict[str, Any]:
+        from ciao.web.commands import resolve_reply_items, validate_reply_items
+
+        with workspace_guard():
+            chat = self.pcm.get_chat(principal.chat_id)
+            stream = self.pcm._broker.get(principal.chat_id)
+            if (chat is None or stream is None or stream.execution is None
+                    or stream.background or stream.foreground_origin or stream.has_pending
+                    or not self._person_typed_turn(principal) or self._unattended_turn(principal)
+                    or not self.pcm.reply_candidate(chat)):
+                raise ControlPlaneError("chat_busy", "Replies unavailable.")
+            scope = self.pcm.picker_scope(chat)
+            if scope is None:
+                raise ControlPlaneError("chat_busy", "Replies unavailable.")
+            execution, generation = stream.execution, chat.archive_activity_generation
+        resolved = await resolve_reply_items(scope, validate_reply_items(items))
+        with workspace_guard():
+            if (self.pcm._broker.get(principal.chat_id) is not stream or stream.execution != execution
+                    or chat.archive_activity_generation != generation or self.pcm.picker_scope(chat) != scope
+                    or not self.pcm.reply_candidate(chat)):
+                raise ControlPlaneError("chat_busy", "Chat changed.")
+            stream.reply_suggestions = (execution, generation, scope, resolved)
+        return _ok({"chat_id": principal.chat_id, "suggestion_pending": True})
+
     def suggest_archive(
         self, principal: AgentPrincipal, *, dismiss: bool = False, permanent: bool = False,
     ) -> dict[str, Any]:
@@ -2620,6 +2718,11 @@ class CiaoControlPlane:
             self.pcm.dismiss_archive_suggestion(chat)
             stream.archive_suggestion = None
             return _ok({"chat_id": principal.chat_id, "archive_suggestion_dismissed": True})
+        if self.pcm.archive_offer_ruled_out(chat):
+            raise ControlPlaneError(
+                "archive_suggestion_unavailable",
+                "Archive suggestions are off for this chat: it has images or was started by automation. Do not retry.",
+            )
         if not self.pcm.archive_candidate(chat, during_turn=True):
             raise ControlPlaneError("chat_busy", "This chat cannot receive an archive suggestion.")
         stream.archive_suggestion = (stream.execution, chat.archive_activity_generation)
@@ -2807,15 +2910,18 @@ class CiaoControlPlane:
             waiting=lambda: self.pcm._broker.get(target_id) is stream,
         )
 
-    async def chat_stop(self, principal: AgentPrincipal, chat_id: str) -> dict[str, Any]:
-        target = self._chat(principal, chat_id)
-        chat_id = str(target.chat_id)
+    def _require_agent_stop(self, principal: AgentPrincipal, target: Any) -> None:
         self._require_mode_ceiling(principal, target)
-        if chat_id == principal.chat_id:
+        if target.chat_id == principal.chat_id:
             raise ControlPlaneError(
                 "self_stop_forbidden",
                 "The current turn cannot stop itself through MCP; use the PWA stop control.",
             )
+
+    async def chat_stop(self, principal: AgentPrincipal, chat_id: str) -> dict[str, Any]:
+        target = self._chat(principal, chat_id)
+        chat_id = str(target.chat_id)
+        self._require_agent_stop(principal, target)
         return _ok({"chat_id": chat_id, "stopped": await self.pcm.stop_chat(chat_id)})
 
     # ---- tasks -----------------------------------------------------------
@@ -3318,34 +3424,96 @@ class CiaoControlPlane:
         expected_revision: str,
         chat_id: str,
         remove: bool = False,
+        actor: Actor = "user",
     ) -> dict[str, Any]:
-        """Record that a chat worked on the task, or unlink it. Not a delegation.
-
-        A linked chat has no lifecycle meaning: it never completes, moves or
-        assigns the task, and it never touches ``chat_id``/``attempt_id``. It may
-        add progress notes (:meth:`workspace_task_add_update`). Linking requires
-        the chat to exist in this workspace; unlinking does not, so a deleted
-        chat can still be removed from the list.
-        """
+        """Delegate to an existing conversation without sending or queuing a prompt."""
         clean = str(task_id or "").strip()
         chat = str(chat_id or "").strip()
         if not chat:
             raise ControlPlaneError("invalid_task", "a chat id is required")
-        if not remove:
-            found = self.pcm.get_chat(chat)
-            project = self.pcm.get_project(found.project_id) if found is not None else None
-            if found is None or project is None or project.workspace != workspace:
-                raise ControlPlaneError("chat_not_found", f"Chat '{chat}' was not found.")
-        written = self._task_call(
-            workspace,
-            lambda store: store.set_linked_chats(
-                clean,
-                expected_revision=expected_revision,
-                add="" if remove else chat,
-                remove=chat if remove else "",
-            ),
+        document = self._task_call(workspace, lambda store: store.get(clean))
+        record = document.record
+        if document.revision != expected_revision.strip():
+            raise ControlPlaneError("task_revision_conflict", "The task changed. Refresh it first.", retryable=True)
+        if remove:
+            if record.chat_id == chat:
+                raise ControlPlaneError("invalid_action", "Use detach to release the owning attempt.")
+            written = self._task_call(workspace, lambda store: store.set_linked_chats(
+                clean, expected_revision=document.revision, remove=chat,
+            ))
+            return self._task_with_attempt(workspace, written, include_body=True)
+        found = self.pcm.get_chat(chat)
+        project = self.pcm.get_project(found.project_id) if found is not None else None
+        if found is None or project is None or project.workspace != workspace:
+            raise ControlPlaneError("chat_not_found", f"Chat '{chat}' was not found.")
+        if record.status == "done":
+            raise ControlPlaneError("invalid_task", "Move the task out of Done before linking a chat.")
+        if found.archived:
+            raise ControlPlaneError("attempt_chat_archived", "Choose an active chat.")
+        live = self._attempt_live(workspace, clean)
+        if live and live.chat_id == chat and record.attempt_id == live.attempt_id and record.chat_id == chat:
+            return self._task_with_attempt(workspace, document, include_body=True)
+        if live or record.attempt_id or record.chat_id:
+            raise ControlPlaneError("task_owner_conflict", "Release the current attempt before linking another chat.")
+        if getattr(found, "helper", None) or getattr(project, "is_system", False) or getattr(project, "kind", ""):
+            raise ControlPlaneError("task_owner_conflict", "Choose an ordinary chat without another assignment.")
+        stream = self.pcm.get_active_stream(chat)
+        prior = self._attempt_current(workspace, clean) if actor == "agent" else None
+        started = self._attempt_call(workspace, lambda store: store.start(
+            task_id=clean, task_revision=document.revision, chat_id=chat,
+            state="running" if stream is not None else "needs_you",
+            provider=getattr(found, "provider", ""), model=getattr(found, "model", ""),
+            agent_released=bool(prior and prior.agent_released),
+            existing_chat=True,
+        ))
+        if not started.created:
+            raise ControlPlaneError("task_owner_conflict", "Another attempt now owns this task.")
+        attempt = started.attempt
+        helper = task_delegation_helper(
+            task_id=clean, task_revision=document.revision, attempt_id=attempt.attempt_id,
         )
+        helper["existing_chat"] = True
+        try:
+            self.pcm.set_task_owner(chat, helper, expected={})
+            written = self._task_call(workspace, lambda store: store.link(
+                clean, expected_revision=document.revision, chat_id=chat, attempt_id=attempt.attempt_id,
+            ))
+        except Exception as exc:
+            self._clear_existing_owner(chat, attempt.attempt_id)
+            self._attempt_call(workspace, lambda store: store.finish(attempt.attempt_id, "interrupted"))
+            if isinstance(exc, ControlPlaneError):
+                raise
+            raise ControlPlaneError("task_owner_conflict", "Could not assign this chat.") from exc
+        try:
+            self._attempt_call(workspace, lambda store: store.bind_revision(attempt.attempt_id, written.revision))
+        except ControlPlaneError:
+            self._settle_interrupted(workspace, attempt.attempt_id, "Could not bind the task revision.")
+            raise
+        if stream is not None and not self._watch_turn(workspace, attempt.attempt_id, clean, chat, stream):
+            self._settle_interrupted(workspace, attempt.attempt_id, "Could not observe the active turn.")
+        logged = self._record_log(workspace, attempt.attempt_id)
+        if logged is not None:
+            written = logged[0]
         return self._task_with_attempt(workspace, written, include_body=True)
+
+    def _clear_existing_owner(self, chat_id: str, attempt_id: str) -> None:
+        """Release only this attempt's stamp, on the chat manager's own loop."""
+        if self._loop is not None and self._loop.is_running():
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                loop = None
+            if loop is not self._loop:
+                self._loop.call_soon_threadsafe(self._clear_existing_owner, chat_id, attempt_id)
+                return
+        chat = self.pcm.get_chat(chat_id)
+        helper = getattr(chat, "helper", None) or {}
+        if helper.get("existing_chat") is not True or helper.get("attempt_id") != attempt_id:
+            return
+        try:
+            self.pcm.set_task_owner(chat_id, {}, expected=helper)
+        except Exception:
+            logger.exception("Could not clear task ownership for %s", chat_id)
 
     def workspace_task_edit_update(
         self,
@@ -3661,7 +3829,10 @@ class CiaoControlPlane:
             attempt_id=attempt.attempt_id,
             attempt_state=attempt.state,
         )
-        self._archive_approved_task_chat(attempt)
+        if attempt.existing_chat:
+            self._clear_existing_owner(attempt.chat_id, attempt.attempt_id)
+        else:
+            self._archive_approved_task_chat(attempt)
         return self._task_with_attempt(workspace, done, include_body=True)
 
     def _archive_approved_task_chat(self, attempt: TaskAttempt) -> None:
@@ -3671,8 +3842,27 @@ class CiaoControlPlane:
                 chat = self.pcm.get_chat(attempt.chat_id)
                 if chat is None or chat.archived:
                     return
+                def still_owned() -> bool:
+                    helper = chat.helper
+                    return (
+                        self.pcm.get_chat(attempt.chat_id) is chat
+                        and not chat.archived
+                        and helper.get("kind") == "task_delegation"
+                        and helper.get("task_id") == attempt.task_id
+                        and helper.get("attempt_id") == attempt.attempt_id
+                        and not helper.get("existing_chat")
+                    )
+
+                @contextlib.contextmanager
+                def guard() -> Iterator[None]:
+                    if not still_owned():
+                        raise ControlPlaneError("task_owner_conflict", "The original conversation has changed.")
+                    yield
+
+                if not still_owned():
+                    return
                 project = self.pcm.get_project(chat.project_id)
-                outcome = await self.pcm.archive_chat(attempt.chat_id)
+                outcome = await self.pcm.archive_chat(attempt.chat_id, commit_guard=guard)
                 if outcome is not None:
                     await self.pcm.run_archive_postprocess(
                         attempt.chat_id, outcome, chat, project
@@ -3839,6 +4029,17 @@ class CiaoControlPlane:
         self._record_task_decision(
             workspace, kind="delete", task=_task_payload(document), actor=actor, reason=note
         )
+        chat_id, attempt_id = document.record.chat_id, document.record.attempt_id
+        if chat_id and attempt_id:
+            try:
+                attempt = self._attempt_call(workspace, lambda store: store.get(attempt_id))
+                if attempt.existing_chat and attempt.task_id == clean and attempt.chat_id == chat_id:
+                    if attempt.is_live:
+                        self._release_attempt(workspace, attempt_id)
+
+                    self._clear_existing_owner(chat_id, attempt_id)
+            except ControlPlaneError:
+                logger.exception("Could not resolve ownership for deleted task %s", clean)
         return {"id": clean, "deleted": True}
 
     # ---- delegation (#1033, child B5 of #973) -------------------------
@@ -4192,6 +4393,8 @@ class CiaoControlPlane:
             workspace,
             lambda store: store.bind_revision(attempt.attempt_id, linked.revision),
         )
+        if record.attempt_id and record.chat_id:
+            self._clear_existing_owner(record.chat_id, record.attempt_id)
         stream, refusal = self._launch_turn(chat.chat_id, prompt, origin="task_delegation", turn=turn)
         if stream is not None:
             self._note_updates_seen(workspace, attempt.attempt_id, document.body)
@@ -4781,7 +4984,7 @@ class CiaoControlPlane:
         elif live.outcome in ("blocked", "needs_input"):
             state, detail = "needs_you", ""
         else:
-            state, detail = "needs_you", "the turn ended without a report from the agent"
+            state, detail = "needs_you", UNREPORTED_DETAIL
         try:
             settled = self._attempt_call(
                 workspace,
@@ -5316,6 +5519,7 @@ class CiaoControlPlane:
             freed = self._release_attempt(workspace, attempt.attempt_id)
             if freed is not None:
                 settled = freed
+        self._clear_existing_owner(attempt.chat_id, attempt.attempt_id)
         released_task = self._task_with_attempt(workspace, document)
         if was_review:
             self._record_task_decision(
@@ -5373,11 +5577,14 @@ class CiaoControlPlane:
         workspace = self._workspace(principal)
         verb = str(action or "").strip()
         turn = self._agent_turn(principal) if verb in ("resume", "retry") else _PERSON_TURN
-        if verb == "resume":
+        if verb in ("resume", "stop", "detach"):
             attempt = self._attempt_call(workspace, lambda store: store.get(attempt_id))
             chat = self.pcm.get_chat(attempt.chat_id) if attempt is not None else None
             if chat is not None:
-                self._require_mode_ceiling(principal, chat)
+                if verb != "resume" and attempt.state == "running":
+                    self._require_agent_stop(principal, self._chat(principal, attempt.chat_id))
+                else:
+                    self._require_mode_ceiling(principal, chat)
         return _ok(
             await self.workspace_task_attempt_action(
                 workspace,
@@ -5480,7 +5687,7 @@ class CiaoControlPlane:
         chat_id: str | None = None,
         remove: bool = False,
     ) -> dict[str, Any]:
-        """Link a chat (default: this one) to a task, or unlink it. Not a delegation."""
+        """Assign the task to a chat (default: this one), without starting a turn."""
         workspace = self._workspace(principal)
         try:
             resolved = self._chat_id(principal, chat_id)
@@ -5489,6 +5696,8 @@ class CiaoControlPlane:
             if not (remove and chat_id and exc.code == "chat_not_found"):
                 raise
             resolved = str(chat_id).strip()
+        if not remove:
+            self._require_mode_ceiling(principal, self._chat(principal, resolved))
         return _ok(
             self.workspace_task_link_chat(
                 workspace,
@@ -5496,6 +5705,7 @@ class CiaoControlPlane:
                 expected_revision=expected_revision,
                 chat_id=resolved,
                 remove=remove,
+                actor="agent",
             )
         )
 

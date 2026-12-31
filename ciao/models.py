@@ -151,10 +151,6 @@ class AgentRequest:
     # and opencode. Which models are reachable is the provider's own business.
     provider: str = "claude"
     resume_session: str | None = None
-    # Fork the resumed provider session into a new durable session before the
-    # turn. Used when a provider session is busy or an explicit branch is
-    # requested; false preserves ordinary resume semantics.
-    fork_session: bool = False
     images: list[ImageAttachment] = field(default_factory=list)
     extra_env: dict[str, str] = field(default_factory=dict)
     managed_mcp: ManagedMcpAttachment | None = None
@@ -274,6 +270,9 @@ class ToolUseEvent(StreamEvent):
     """
 
     tool_name: str = ""
+    # The name telemetry records, when ``tool_name`` may be a title quoting the
+    # call's arguments. Empty means ``tool_name`` is safe to record.
+    telemetry_name: str = ""
     tool_input: str = ""  # summarized input (e.g. file path, command)
     tool_use_id: str | None = None
     parent_tool_use_id: str | None = None
@@ -550,6 +549,8 @@ class ResultEvent(StreamEvent):
     # segment; an empty string is an explicit "no answer block" (#2139).
     # Internal normalized metadata: ``event_to_json`` does not publish it.
     final_text: str | None = None
+    # Internal only: the final top-level segment requested no notification.
+    silent: bool = False
     # OpenCode only: the "background runs finished" notice for the shells that
     # woke this execution. Recorded with the wake turn; never serialised.
     wake_notice: str = ""

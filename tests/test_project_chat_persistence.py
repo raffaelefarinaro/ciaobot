@@ -663,7 +663,7 @@ def test_a_same_size_in_place_edit_with_restored_mtime_is_still_merged(tmp_path:
     before = path.stat()
     text = path.read_text(encoding="utf-8")
     # Same length, same inode, mtime put back: only ctime can tell.
-    edited = text.replace('"title": "theirs"', '"title": "THEIRS"')
+    edited = text.replace('"title":"theirs"', '"title":"THEIRS"')
     assert len(edited) == len(text) and edited != text
     with path.open("r+", encoding="utf-8") as handle:
         handle.write(edited)
@@ -703,3 +703,53 @@ def test_live_values_mutated_after_a_save_do_not_leak_into_the_next_merge(tmp_pa
     chats = _persisted_chats(tmp_path)
     assert chats[chat.chat_id]["previous_session_ids"] == ["one", "two", "three"]
     assert chats[other.chat_id]["title"] == "external"
+
+
+def test_registry_audit_compaction_keeps_every_last_status(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Folding old lines must not change what recovery learns from the log."""
+    from ciao.web import project_chats
+
+    manager = _make_manager(tmp_path)
+    project = manager.create_project("Audited", workspace="work")
+    kept = manager.create_chat(project.project_id, title="Kept")
+    gone = manager.create_chat(project.project_id, title="Gone")
+    assert manager.delete_chat(gone.chat_id)
+    before = manager._audited_chat_statuses()
+    # One damaged line must neither block compaction nor hide the others.
+    with (tmp_path / ".runtime" / "web_projects.audit.jsonl").open("ab") as handle:
+        handle.write(b'{"chats": \xff}\n')
+    assert manager._audited_chat_statuses() == before
+    monkeypatch.setattr(project_chats, "_REGISTRY_AUDIT_MAX_BYTES", 2000)
+    monkeypatch.setattr(project_chats, "_REGISTRY_AUDIT_KEEP_LINES", 2)
+    for n in range(60):
+        kept.last_snippet = f"turn {n}"
+        manager._save()
+
+    audit_path = tmp_path / ".runtime" / "web_projects.audit.jsonl"
+    events = [json.loads(line) for line in audit_path.read_text(encoding="utf-8").splitlines()]
+    assert events[0]["reason"] == "audit_compacted"
+    assert len(events) < 20
+    assert events[-1]["revision"] == json.loads(manager._path.read_text())["revision"]
+    assert manager._audited_chat_statuses() == before
+    assert before[kept.chat_id] == "present" and before[gone.chat_id] == "deleted"
+    assert project.project_id in events[0]["projects"]["added"]
+    assert [p.name for p in audit_path.parent.glob(f".{audit_path.name}.*")] == []
+
+
+def test_a_failed_audit_compaction_keeps_the_log_and_the_save(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ciao.web import project_chats
+
+    manager = _make_manager(tmp_path)
+    chat = manager.create_chat(manager.create_project("Audited", workspace="work").project_id)
+    monkeypatch.setattr(project_chats, "_REGISTRY_AUDIT_MAX_BYTES", 1)
+    monkeypatch.setattr(project_chats, "_audit_statuses", lambda *_: (_ for _ in ()).throw(OSError("disk")))
+    audit_path = tmp_path / ".runtime" / "web_projects.audit.jsonl"
+    size = audit_path.stat().st_size
+    chat.last_snippet = "saved"
+    manager._save()
+    assert audit_path.stat().st_size > size
+    assert json.loads(manager._path.read_text())["chats"][chat.chat_id]["last_snippet"] == "saved"

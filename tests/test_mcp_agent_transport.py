@@ -239,7 +239,8 @@ async def test_sdk_archive_another_chat(tmp_path, monkeypatch, case):
 
 
 @pytest.mark.parametrize("case", ["success", "error", "stopped", "queue_removed", "automation", "refusal",
-                                  "opt_out", "later_opt_out", "temporary", "broken_schedule"])
+                                  "opt_out", "later_opt_out", "temporary", "broken_schedule", "mode_change", "plan",
+                                  "learned", "pinned", "unsure"])
 async def test_sdk_archive_suggestion(tmp_path, monkeypatch, case):
     from ciao.models import ResultEvent
     from ciao.schedules import ScheduleStore
@@ -263,6 +264,10 @@ async def test_sdk_archive_suggestion(tmp_path, monkeypatch, case):
     monkeypatch.setattr(TaskBoardStore, "list", read_board)
     config.persist_workspace_registry()
     project, chat = _chat(pcm)
+    if case == "pinned":
+        chat.pinned_file_path = str(tmp_path / "proposal.md")
+    elif case == "unsure":
+        chat.unsure_discussion = True
     other = pcm.create_chat(project.project_id, title="Untouched")
     service = pcm._mcp_service
     plane = CiaoControlPlane(config, project_chat_manager=pcm, schedule_manager=None)
@@ -288,7 +293,9 @@ async def test_sdk_archive_suggestion(tmp_path, monkeypatch, case):
 
         monkeypatch.setattr(pcm, "stream_chat", provider_turn)
         unattended = case == "automation"
-        stream = pcm.start_stream(chat.chat_id, prompt, unattended=unattended)
+        stream = pcm.start_stream(chat.chat_id, prompt, unattended=unattended,
+                                  send_id="sample" if case == "learned" else "",
+                                  _interaction_source="typed" if case == "learned" else "")
         try:
             await asyncio.wait_for(entered.wait(), 5)
             assert await flags() == (False, False)
@@ -306,10 +313,36 @@ async def test_sdk_archive_suggestion(tmp_path, monkeypatch, case):
                             return result.structuredContent or {}
 
                         dismiss = "dismiss_archive_suggestion"
-                        for action in ("suggest_archive", dismiss):
+                        for action in ("suggest_archive", "suggest_replies", dismiss):
                             with pytest.raises(McpError, match="Tool request rejected"):
                                 await call(action, chat_id=other.chat_id)
-                        if permanent:
+                        if case == "learned":
+                            import time
+                            from ciao.web.commands import Command
+
+                            monkeypatch.setattr("ciao.web.commands.list_picker_entries", lambda *_: (
+                                [Command("inspect", "Read-only inspection", "", "project", "")], []))
+                            now = int(time.time())
+                            for n in range(26):
+                                previous = pcm.create_chat(project.project_id, title="Separate chat")
+                                previous.interactions = {
+                                    "scope": [pcm.picker_scope(chat).workspace_lifetime, project.project_id],
+                                    "events": [
+                                        [now - 100 + n, "proposal", "typed", "other", ""],
+                                        [now - 50 + n, "at:patch-ready", "typed", "/inspect", ""],
+                                    ],
+                                }
+                            assert not (await call("interaction", workflow="private-address")).get("ok")
+                            result = await call("interaction", workflow="prepare-patch",
+                                                situation="patch-ready", candidates=["inspect"])
+                            assert result["data"]["suggestion_pending"], result
+                            assert not chat.reply_suggestions
+                            assert not (await call("interaction", workflow="overwrite-label")).get("ok")
+                        elif case == "plan":
+                            pcm.update_chat(chat.chat_id, mode="plan")
+                            result = await call("suggest_replies", items=[{"reply": "Show the tests"}])
+                            assert result["error"]["code"] == "plan_mode_read_only"
+                        elif permanent:
                             assert not stream.previous_archive_suggestion
                             assert not (await call(dismiss)).get("ok")
                             assert (await call(dismiss, permanent=True))["data"]["archive_suggestion_dismissed"]
@@ -327,10 +360,33 @@ async def test_sdk_archive_suggestion(tmp_path, monkeypatch, case):
                                 assert not (await call(dismiss, permanent=True)).get("ok")
                             result = await call("suggest_archive")
                             assert result["ok"] is (not unattended), result
+                            choices = [{"reply": "Show the tests"}]
+                            if case == "success":
+                                from ciao.web.commands import Command
+
+                                def picker(root, provider, repo):
+                                    assert root == config.agent_root(project.workspace)
+                                    assert provider == chat.provider and repo == (project.repo_path or "")
+                                    return [Command("review", "Inspect changes", "", "project", "private")], []
+
+                                monkeypatch.setattr("ciao.web.commands.list_picker_entries", picker)
+                                choices.append({"command": "review"})
+                            replies = await call("suggest_replies", items=choices)
+                            assert replies["ok"] is (not unattended), replies
+                            assert chat.reply_suggestions is None
+                            if case == "success":
+                                for invalid in ([], [{"reply": "Yes", "label": "No"}], [{"reply": "/run"}],
+                                                [{"command": "foreign"}],
+                                                [{"command": "review", "description": "untrusted"}]):
+                                    assert not (await call("suggest_replies", items=invalid)).get("ok")
                         assert await flags() == (False, False)
                         if case == "queue_removed":
                             assert pcm.queue_message(chat.chat_id, "Wait", entry_id="wait")
                             assert pcm.remove_queue(chat.chat_id, "wait")
+                        if case == "mode_change":
+                            initial = chat.mode
+                            pcm.update_chat(chat.chat_id, mode="plan")
+                            pcm.update_chat(chat.chat_id, mode=initial)
         finally:
             service.registry.end_execution(token)
             finish.set()
@@ -350,10 +406,27 @@ async def test_sdk_archive_suggestion(tmp_path, monkeypatch, case):
             assert chat.archive_suggestion_dismissed
             return
         await run("Finish the work")
-        offered = case in {"success", "refusal", "later_opt_out"}
+        if case == "learned":
+            assert chat.reply_suggestions["items"] == [{"command": "inspect", "description": "Read-only inspection"}]
+            assert chat.interactions["next"] == "at:patch-ready"
+            assert chat.interactions["events"][0][3] == "intent:prepare-patch"
+            assert "interactions" not in chat.to_dict()
+            return
+        if case in {"success", "refusal", "later_opt_out", "broken_schedule", "pinned", "unsure"}:
+            expected = [{"reply": "Show the tests"}]
+            if case == "success":
+                expected.append({"command": "review", "description": "Inspect changes"})
+            assert chat.reply_suggestions["items"] == expected
+            assert _make_manager(tmp_path).get_chat(chat.chat_id).reply_suggestions == chat.reply_suggestions
+        else:
+            assert chat.reply_suggestions is None
+        offered = case in {"success", "refusal", "later_opt_out", "pinned", "unsure"}
         if offered:
             assert scans and owner not in scans
         assert (await flags())[0] is offered
+        if case in {"pinned", "unsure"}:
+            await run("One more thing", skip=True)
+            assert await flags() == (False, False)
         if case == "later_opt_out":
             await run("One more thing", skip=True)
             await run("Never ask me to archive this chat again", permanent=True)
@@ -700,12 +773,11 @@ async def test_progress_write_serializes_with_attempt_settlement(tmp_path, monke
         plane.task_add_update(principal, task["id"], expected_revision=current["revision"],
                               text="After settlement")
     assert denied.value.code == "task_report_not_holder"
-    linked = plane.workspace_task_link_chat(
-        "personal", task["id"], expected_revision=current["revision"],
-        chat_id=delegated["chat_id"],
+    linked = plane._task_store("personal").set_linked_chats(
+        task["id"], expected_revision=current["revision"], add=delegated["chat_id"],
     )
     result = plane.task_add_update(
-        principal, task["id"], expected_revision=linked["revision"], text="Linked note",
+        principal, task["id"], expected_revision=linked.revision, text="Linked note",
     )
     assert result["ok"]
     await _end_turns(pcm)
@@ -834,12 +906,11 @@ async def test_mcp_progress_respects_revision_and_ownership(tmp_path) -> None:
     _register_agent_chat(pcm)
     pcm.chats["chat-agent"].provider = "claude"
     linked_task = _create(plane, title="Linked chat progress")
-    linked = plane.workspace_task_link_chat(
-        "personal", linked_task["id"], expected_revision=linked_task["revision"],
-        chat_id="chat-agent",
+    linked = plane._task_store("personal").set_linked_chats(
+        linked_task["id"], expected_revision=linked_task["revision"], add="chat-agent",
     )
     moved = plane.workspace_task_update(
-        "personal", linked_task["id"], expected_revision=linked["revision"],
+        "personal", linked_task["id"], expected_revision=linked.revision,
         changes={"status": "in_progress"}, actor="user",
     )
     linked_args = {"task_id": linked_task["id"], "expected_revision": moved["revision"],
@@ -1595,6 +1666,75 @@ async def test_managed_memory_refuses_ineligible_turns(managed_memory_turn, stat
     }))[1]
     assert result["error"]["code"] == error
     assert guide.read_text() == original
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool", ["execute", "ciaobot_artifact"])
+async def test_managed_artifact_cards_live_and_replayed(managed_memory_turn, tmp_path, tool):
+    from ciao.providers.acp.agents import OPENCODE
+    from ciao.providers.acp.permissions import PermissionBroker
+    from ciao.providers.acp.session import AcpSession, SessionJournal
+    from ciao.web.chat_broker import event_to_json
+    from ciao.web.conversation_events import Conversation
+    from ciao.web.conversation_log import _display_events
+    from ciao.web.routes_api import _collapsed_run
+    from ciao.web.transcript_service import _render_acp_journal
+
+    service, chat, project, stream, _ = managed_memory_turn
+    chat.provider = "opencode"
+    stream.managed_mcp = service.attachment_for_chat(chat, project)
+    token = stream.managed_mcp.bearer
+    assert service.registry.mark_discovered(token)
+    assert service.registry.begin_execution(token, unattended=False)
+    journal = SessionJournal(tmp_path / "session.jsonl")
+    session = AcpSession(SimpleNamespace(alive=True, agent_capabilities={}), OPENCODE,
+                         session_id="s", config_options=[], journal=journal,
+                         broker=PermissionBroker(lambda _: None), managed=True)
+    session._begin_prompt("go")
+    service.registry.watch_artifacts(token, session.artifact_saved)
+    dispatcher = AgentDispatcher(service)
+
+    # One opaque execute can perform several writes before returning any result.
+    if tool == "execute":
+        session.on_update({"sessionUpdate": "tool_call", "toolCallId": "wrapper", "name": tool})
+
+    async def save(action, **args):
+        if tool != "execute":
+            session.on_update({"sessionUpdate": "tool_call", "toolCallId": action, "name": tool,
+                               "rawInput": {"action": action}})
+        _, result = await dispatcher.dispatch(token, "artifact_" + action, args)
+        assert result["ok"], result
+        if tool != "execute":
+            session.on_update({"sessionUpdate": "tool_call_update", "toolCallId": action,
+                               "status": "completed", "rawOutput": {"output": json.dumps(result)}})
+        return result["data"]
+
+    item = await save("create", title="Sales", html="<p>private</p>")
+    target = {"artifact_id": item["id"], "expected_revision": item["revision"], "html": "new"}
+    await save("publish", **target)
+    assert not (await dispatcher.dispatch(token, "artifact_publish", target))[1]["ok"]
+    if tool == "execute":
+        session.on_update({"sessionUpdate": "tool_call_update", "toolCallId": "wrapper",
+                           "status": "completed", "rawOutput": {"output": "done"}})
+    service.registry.end_execution(token)
+    service.registry.artifact_saved(token, "stale", "Wrong turn", "created")
+    conversation = Conversation(chat.chat_id, "run")
+    events = []
+    while not session._queue.empty():
+        events.extend(conversation.publish(event_to_json(session._queue.get_nowait())))
+    events.extend(conversation.publish({"type": "result", "text": "Done"}))
+    compact = _collapsed_run(_display_events(chat.chat_id, events, tmp_path / "log"), chat.chat_id, 0)
+    for stream_events in (events, compact):
+        saves = [e for e in stream_events if e["type"] == "TOOL_CALL_RESULT" and e.get("ciao", {}).get("artifact")]
+        assert len({e["toolCallId"] for e in saves}) == 2
+        assert [e["ciao"]["artifact"] for e in saves] == [
+            {"id": item["id"], "action": verb, "title": "Sales"} for verb in ("created", "edited")]
+    records = [json.loads(line) for line in journal.path.read_text().splitlines()]
+    history = SimpleNamespace(turn_index_base=0, user_turn_images={}, user_turn_timings={},
+                              user_turn_unattended={}, user_turn_origin={})
+    rows = _render_acp_journal(records, history, start_user_idx=0, workspace_root=None, agent_root=None)
+    assert [(r["action"], r["file_path"]) for r in rows if r.get("tool_name") == "_filecard"] == [
+        (verb, f"{item['folder']}/index.html") for verb in ("created", "edited")]
 
 
 @pytest.mark.asyncio

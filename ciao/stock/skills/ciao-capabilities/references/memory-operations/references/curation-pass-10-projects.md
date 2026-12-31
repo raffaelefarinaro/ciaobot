@@ -33,7 +33,7 @@ PLAN
    The engine moves the text word for word, keeps a copy of the originals and refuses a plan that would lose a line. When it says the note changed, run the outline again, once. While `done` is false, repeat steps 3 and 4, at most 3 outlines per run; the rest waits for the next run.
 5. From the last output, write one `needs you` item per kind in `ask`, naming the project and saying how many more:
    - `also_completed`: the project is in both the active and the completed folder. Ask whether it is finished or active again.
-   - `two_main_notes`: two files both read as the main note. Ask which one to keep.
+   - `two_main_notes`: two files both read as the main note. Ask whether to keep `<folder>.md`, keep `README.md` or keep both, and end the item with: "Answer in a chat, which applies it with `ciao project-notes keep`." Never run `keep` or `keep-both` in this step. How a chat applies the answer: [Two main notes](writing.md#two-main-notes).
    - `no_main_note`, `empty_folder`: an active project has no note. Ask whether it is still needed.
    - `marked_completed`, and a name in `completed_marked_active`: the note's status and its folder disagree. Ask which is right.
    - `linked_file`: a project file is a link to somewhere else, so it was left alone. A `note:`, not an item.

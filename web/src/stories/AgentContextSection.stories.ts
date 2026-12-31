@@ -7,7 +7,7 @@ import { connectedOwnerStory, seedInbox } from './notificationInboxFixture'
 const prompt = (respond: () => Response | Promise<never>) => ({ fixture: { routes: [route('GET', '/api/system-prompt', respond)] } })
 const meta = {
   id: 'agent-context-section', title: 'Chat/AgentContextSection', component: AgentContextSection,
-  args: { project: null, contextPct: 42, compacting: false, compactDisabled: false, revealKey: 1 },
+  args: { project: null, contextPct: 42, compacting: false, compactDisabled: false },
   parameters: prompt(() => json({ text: 'Synthetic system prompt' })),
 } satisfies Meta<typeof AgentContextSection>
 export default meta

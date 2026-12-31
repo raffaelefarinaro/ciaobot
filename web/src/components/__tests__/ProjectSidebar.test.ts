@@ -32,17 +32,17 @@ function delegatedTask(overrides: Partial<Task> = {}): Task {
   } as Task
 }
 
-async function mountSidebar() {
+async function mountSidebar(realTransitions = false, path = '/') {
   const router = createRouter({
     history: createMemoryHistory(),
-    routes: [{ path: '/', component: { template: '<div />' } }],
+    routes: [{ path: '/', component: { template: '<div />' } }, { path: '/chat/:chatId', component: { template: '<div />' } }],
   })
-  await router.push('/')
+  await router.push(path)
   await router.isReady()
   return mount(ProjectSidebar, {
     attachTo: document.body,
     props: { collapsed: false, mode: 'chat' },
-    global: { plugins: [router] },
+    global: { plugins: [router], stubs: realTransitions ? { TransitionGroup: false } : {} },
   })
 }
 
@@ -82,7 +82,75 @@ describe('ProjectSidebar chat actions', () => {
   afterEach(() => {
     document.body.innerHTML = ''
     vi.restoreAllMocks()
+    vi.unstubAllGlobals()
   })
+
+  it('lets an opening chat load its messages before the sidebar counts', async () => {
+    const reads: string[] = []
+    vi.spyOn(api, 'get').mockImplementation(async (path: string) => { reads.push(path); return {} as never })
+    const side = () => reads.filter(path => /memory\/|housekeeping|workspace-health/.test(path))
+    const store = useProjectStore()
+    store.activeWorkspace = 'personal'
+    store.activeChatId = chatId
+    let answer!: (value: unknown) => void
+    vi.mocked(api.get).mockImplementationOnce(() => new Promise(resolve => { answer = resolve }) as never)
+    const opening = store.loadMessages(chatId)
+    const wrapper = await mountSidebar(false, `/chat/${chatId}`)
+    store.bootstrapped = true
+    await flushPromises()
+    expect(side()).toEqual([])
+    answer([])
+    await opening
+    await flushPromises()
+    expect(side().some(path => path.includes('/memory/unsure'))).toBe(true)
+    expect(side()).toContain('/api/housekeeping')
+    wrapper.unmount()
+  })
+
+  it.each(['archive', 'rollback', 'reduced', 'move', 'delete'] as const)(
+    'reserves the collapsing row only for archive motion: %s',
+    async scenario => {
+      const store = useProjectStore()
+      store.chats.push({ ...store.chats[0], chat_id: 'following', title: 'Following' })
+      const wrapper = await mountSidebar(true)
+      const row = wrapper.get<HTMLElement>(`[data-chat-id="${chatId}"]`).element
+      const following = wrapper.get('[data-chat-id="following"]').element
+      let finish!: () => void
+      const finished = new Promise<void>(resolve => { finish = resolve })
+      const animate = vi.fn(() => ({ finished }))
+      Object.defineProperty(row, 'animate', { value: animate })
+      Object.defineProperty(row, 'offsetHeight', { value: 36 })
+      vi.stubGlobal('matchMedia', () => ({ matches: scenario === 'reduced' }))
+
+      if (scenario === 'delete') store.chats.shift()
+      else if (scenario === 'move') store.chats[0].project_id = 'other'
+      else store.chats[0].archived = true
+      await nextTick()
+
+      if (scenario === 'archive' || scenario === 'rollback') {
+        expect(row.inert).toBe(true)
+        expect(row.nextElementSibling).toBe(following)
+        expect(animate).toHaveBeenCalledWith([
+          expect.objectContaining({ height: '36px', opacity: 1 }),
+          expect.objectContaining({ height: '36px', opacity: .15 }),
+          expect.objectContaining({ height: '0px', opacity: 0, transform: 'translateX(-10px)' }),
+        ], expect.objectContaining({ duration: 210 }))
+        if (scenario === 'rollback') {
+          store.chats[0].archived = false
+          await nextTick()
+          expect(wrapper.findAll(`[data-chat-id="${chatId}"]`)).toHaveLength(1)
+        }
+        finish()
+        await flushPromises()
+      } else {
+        expect(animate).not.toHaveBeenCalled()
+      }
+      expect(row.isConnected).toBe(false)
+      expect(following.isConnected).toBe(true)
+      expect(wrapper.find(`[data-chat-id="${chatId}"]`).exists()).toBe(scenario === 'rollback')
+      wrapper.unmount()
+    },
+  )
 
   it('uses the workspace accent for Delete chat while still requiring confirmation', async () => {
     const store = useProjectStore()
@@ -203,6 +271,10 @@ describe('ProjectSidebar chat actions', () => {
     // A subtle number from a data attribute, not a dot or a pill.
     expect(chatsLink.attributes('data-count')).toBe('1')
     expect(chatsLink.attributes('aria-label')).toBe('Home — 1 chat needs attention')
+    store.chats[0].schedule_id = 'system-memory-curation@personal'
+    store.chats[0].last_error = 'Care failed'
+    await nextTick()
+    expect(chatsLink.attributes('data-count')).toBeUndefined()
 
     wrapper.unmount()
   })
@@ -1579,7 +1651,10 @@ describe('ProjectSidebar accessible context menus', () => {
       await flushPromises()
       Array.from(document.body.querySelectorAll<HTMLButtonElement>('[data-reka-menu-content] button'))
         .find(button => button.textContent?.trim() === 'Rename')!.click()
-      await vi.waitFor(() => expect(wrapper.find('.edit-input ~ .field-mic button').exists()).toBe(true))
+      // FieldMicrophone is a lazy component; wait for its module, including on a cold build.
+      await flushPromises()
+      await vi.dynamicImportSettled()
+      expect(wrapper.find('.edit-input ~ .field-mic button').exists()).toBe(true)
       const input = wrapper.get<HTMLInputElement>('.edit-input')
       input.element.focus()
       input.element.select()

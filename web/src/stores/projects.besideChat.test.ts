@@ -219,7 +219,34 @@ describe('second-chat socket lifecycle', () => {
   })
 })
 
-describe('a failed archive restores the second chat', () => {
+describe('archive rollback', () => {
+  it('undo returns from the title rail neighbour without archiving', async () => {
+    const store = seed()
+    store.projects = [{ ...project, workspace: store.activeWorkspace }]
+    const { router } = await import('../router')
+    const archive = store.beginArchive('chat-a', { next: 'chat-b' })!
+    await vi.waitFor(() => expect(store.activeChatId).toBe('chat-b'))
+    router.currentRoute.value.params.chatId = 'chat-b'
+    try {
+      await archive.undo()
+      expect(store.activeChatId).toBe('chat-a')
+      expect(store.chatById('chat-a')?.archived).toBe(false)
+      expect(apiPost.mock.calls.some(([url]) => String(url).endsWith('/archive'))).toBe(false)
+    } finally {
+      delete router.currentRoute.value.params.chatId
+    }
+  })
+
+  it('undo never replaces a newly attached second chat', async () => {
+    const store = seed()
+    await store.attachBesideChat('chat-b')
+    const archive = store.beginArchive('chat-b')!
+    await store.attachBesideChat('chat-c')
+    await archive.undo()
+    expect(store.besideChatId).toBe('chat-c')
+    expect(store.chatById('chat-b')?.archived).toBe(false)
+  })
+
   it('re-attaches the second chat with a fresh socket when the archive POST fails', async () => {
     const store = seed()
     await store.attachBesideChat('chat-b')

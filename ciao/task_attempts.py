@@ -121,6 +121,9 @@ of what this module branches on rather than this set alone.
 SETTLED_STATES = frozenset(ATTEMPT_STATES) - LIVE_STATES
 """States that are history. A new attempt may be started against the task."""
 
+UNREPORTED_DETAIL = "the turn ended without a report from the agent"
+"""The engine's note on a turn that ended normally with no agent report."""
+
 RESUMABLE_STATES = frozenset({"failed", "interrupted", "stopped"})
 """Settled states a ``resume`` may continue in the same chat.
 
@@ -266,6 +269,9 @@ class TaskAttempt:
     #: rows written before they were recorded.
     provider: str = ""
     model: str = ""
+    # Approval may archive a chat created for this attempt only. Keep this on
+    # the attempt even if the chat is deleted or loses its helper metadata.
+    existing_chat: bool = False
 
     @property
     def is_live(self) -> bool:
@@ -839,6 +845,7 @@ class TaskAttemptStore:
         agent_released: bool = False,
         provider: str = "",
         model: str = "",
+        existing_chat: bool = False,
     ) -> AttemptStart:
         """Begin one attempt, or hand back the live one this task already has.
 
@@ -882,6 +889,8 @@ class TaskAttemptStore:
             )
             if live is not None:
                 return records
+            if existing_chat and any(row.chat_id == clean_chat and row.is_live for row in records.values()):
+                raise TaskAttemptError("owner_conflict", "This chat already owns another task.")
             attempt = TaskAttempt(
                 attempt_id=minted_id,
                 task_id=clean_task,
@@ -894,6 +903,7 @@ class TaskAttemptStore:
                 agent_released=agent_released,
                 provider=_runtime_value(provider),
                 model=_runtime_value(model),
+                existing_chat=existing_chat,
             )
             records[attempt.attempt_id] = attempt
             minted.append(attempt.attempt_id)
@@ -1209,6 +1219,7 @@ def _encode(record: TaskAttempt) -> dict[str, Any]:
         "agent_released": record.agent_released,
         "provider": record.provider,
         "model": record.model,
+        "existing_chat": record.existing_chat,
     }
 
 
@@ -1288,6 +1299,7 @@ def _decode_entry(attempt_id: Any, entry: Any, *, path_name: str) -> TaskAttempt
         # Absent on older rows: a retry of one reads its chat instead.
         provider=_runtime_value(entry.get("provider")),
         model=_runtime_value(entry.get("model")),
+        existing_chat=entry.get("existing_chat") is True,
     )
 
 

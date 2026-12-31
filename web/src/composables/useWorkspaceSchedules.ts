@@ -10,7 +10,8 @@ export function useWorkspaceSchedules(artifactId?: () => string): ComputedRef<Sc
   const taskStore = useTaskStore()
   return computed(() => {
     const target = artifactId?.()
-    return taskStore.schedules.filter(s => (!target || s.artifact_id === target)
+    return taskStore.schedules.filter(s => !taskStore.pendingScheduleDeletes.has(s.schedule_id)
+      && (!target || s.artifact_id === target)
       && scheduleInWorkspace(s, store.activeWorkspace, store.chats, store.projects))
   })
 }

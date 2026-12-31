@@ -5,6 +5,50 @@ import { boot, COMPOSER, isolate, seedInbox } from '../support/app'
 // service worker registered. This journey needs only the HTTP and WS fixture.
 test.use({ serviceWorkers: 'block' })
 
+for (const reducedMotion of ['no-preference', 'reduce'] as const) {
+  test(`sidebar archive closes the row gap (${reducedMotion})`, async ({ page }, info) => {
+    await isolate(page, `sidebar-archive-${info.testId}`)
+    await page.setViewportSize({ width: 1280, height: 844 })
+    await page.emulateMedia({ reducedMotion })
+    await seedInbox(page, { chats: {
+      'alpha-chat-1': { last_activity_at: '2026-01-02T10:00:00Z' },
+      'alpha-chat-2': { project_id: 'alpha-general', last_activity_at: '2026-01-02T09:00:00Z' },
+    } })
+    await page.route('/api/chats/alpha-chat-1/archive', route => route.fulfill({ json: { ok: true } }))
+    await boot(page, '/chat/alpha-chat-1', COMPOSER)
+    const row = page.locator('.chat-list [data-chat-id="alpha-chat-1"]')
+    const next = page.locator('.chat-list [data-chat-id="alpha-chat-2"]')
+    await expect(row).toBeVisible()
+    await expect(next).toBeVisible()
+    const before = await next.evaluate(el => el.getBoundingClientRect().top)
+    const observed = await row.evaluateHandle(el => {
+      const frames: number[] = []
+      const observer = new MutationObserver(() => {
+        const animation = el.getAnimations().find(a => a.effect?.getTiming().duration === 210)
+        if (!animation || frames.length) return
+        animation.currentTime = 0
+        frames.push(el.getBoundingClientRect().height)
+        animation.currentTime = 95
+        frames.push(el.getBoundingClientRect().height)
+        observer.disconnect()
+      })
+      observer.observe(el, { attributes: true })
+      return frames
+    })
+    await page.getByRole('button', { name: 'Archive chat', exact: true }).click()
+    await expect(page.locator('.toast').getByRole('button', { name: 'Undo' })).toBeVisible()
+    await expect(row).toHaveCount(0)
+    await expect(next).toBeVisible()
+    const frames = await observed.jsonValue()
+    expect(frames).toHaveLength(reducedMotion === 'reduce' ? 0 : 2)
+    if (frames.length) {
+      expect(frames[1]).toBeGreaterThan(0)
+      expect(frames[1]).toBeLessThan(frames[0])
+    }
+    expect(await next.evaluate(el => el.getBoundingClientRect().top)).toBeLessThan(before)
+  })
+}
+
 // Exercise the real chat → Home route transition on both sides of the POST.
 for (const timing of ['delayed', 'immediate'] as const) {
   test(`Home acknowledges a manual archive (${timing} response)`, async ({ page }, info) => {
@@ -24,7 +68,7 @@ for (const timing of ['delayed', 'immediate'] as const) {
     await boot(page, '/chat/alpha-chat-1', COMPOSER)
     await page.getByRole('button', { name: 'Archive chat', exact: true }).click()
     const post = page.waitForRequest(req => req.method() === 'POST' && req.url().endsWith(endpoint))
-    await page.getByRole('dialog', { name: 'Archive chat' }).getByRole('button', { name: 'Archive', exact: true }).click()
+    await page.locator('.toast').filter({ hasText: 'Undo' }).getByRole('button', { name: 'Dismiss' }).click()
     await post
     const glance = page.getByRole('region', { name: 'At a glance' })
     const glanceToggle = glance.getByRole('button', { name: 'At a glance', exact: true })
@@ -49,3 +93,28 @@ for (const timing of ['delayed', 'immediate'] as const) {
     await expect(footer).toBeInViewport()
   })
 }
+
+test('the Undo toast stays one row tall with full touch targets on a phone', async ({ page }, info) => {
+  await isolate(page, `undo-toast-${info.testId}`)
+  await page.setViewportSize({ width: 320, height: 700 })
+  await seedInbox(page, { chats: { 'alpha-chat-1': { title: 'A long chat title that cannot fit on a phone in one line' } } })
+  await boot(page, '/chat/alpha-chat-1', COMPOSER)
+  const archive = page.getByRole('button', { name: 'Archive chat', exact: true })
+  const tapped = (await archive.boundingBox())!
+  await archive.click()
+  const toast = page.locator('.toast')
+  // A repeated tap on Archive must not reach the toast.
+  expect((await toast.boundingBox())!.y).toBeGreaterThanOrEqual(tapped.y + tapped.height)
+  const text = (await toast.locator('.toast-body').boundingBox())!
+  const undo = (await toast.getByRole('button', { name: 'Undo' }).boundingBox())!
+  const close = (await toast.getByRole('button', { name: 'Dismiss' }).boundingBox())!
+  // Layout can land a hair under a whole pixel.
+  for (const box of [undo, close]) {
+    expect(box.width).toBeGreaterThan(43.9)
+    expect(box.height).toBeGreaterThan(43.9)
+  }
+  expect(text.x + text.width).toBeLessThanOrEqual(undo.x)
+  expect(undo.x + undo.width).toBeLessThanOrEqual(close.x)
+  expect((await toast.boundingBox())!.height).toBeLessThan(110)
+  await page.screenshot({ path: info.outputPath('undo-toast.png') })
+})

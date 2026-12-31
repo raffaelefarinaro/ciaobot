@@ -7,7 +7,7 @@ test.describe('native New chat', () => {
   test.beforeEach(async ({ page }, info) => {
     await isolate(page, `native-new-chat-${info.workerIndex}`)
     await page.addInitScript(() => {
-      Object.assign(window, { webkit: { messageHandlers: { ciaoVoice: { postMessage() {} } } } })
+      Object.assign(window, { ciaoManualVoice: true, webkit: { messageHandlers: { ciaoVoice: { postMessage() {} } } } })
     })
   })
 
@@ -69,7 +69,10 @@ for (const width of [320, 360]) {
       await isolate(page, `chat-composer-chips-${width}`)
       await page.addInitScript(() => {
         const w = window as unknown as { webkit: unknown }
-        w.webkit = { messageHandlers: { ciaoVoice: { postMessage: () => {} } } }
+        Object.assign(w, { ciaoManualVoice: true })
+        w.webkit = { messageHandlers: { ciaoVoice: { postMessage: ({ op, id }: { op: string; id: string }) => {
+          if (op === 'listen') setTimeout(() => window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id, type: 'recording' } })), 0)
+        } } } }
       })
       await boot(page, '/chat/alpha-chat-1', COMPOSER)
       await expect(page.locator('.messages')).toHaveAttribute('aria-busy', 'false')
@@ -105,34 +108,28 @@ for (const width of [320, 360]) {
       await bar.getByRole('button', { name: 'Cancel', exact: true }).click()
 
       await bar.getByRole('button', { name: 'Start voice mode' }).click()
-      await expect(page.getByText('Listening…', { exact: true })).toBeVisible()
       const dock = page.locator('.voice-dock')
+      const field = dock.locator('.voice-text .chat-input')
+      await expect(field).toBeVisible()
+      await expect(field.locator('.status')).toHaveText('Listening…')
+      await expect(field).toHaveClass(/chat-input/)
       expect((await dock.locator('.waves').boundingBox())!.y + (await dock.locator('.waves').boundingBox())!.height)
         .toBeLessThanOrEqual((await dock.boundingBox())!.y + 1)
-      // One row: close, status, options and Send. Model, attach and the voice
-      // settings wait in the options menu, still mounted for the draft.
-      const middle = async (locator: ReturnType<typeof page.locator>) => {
-        const box = (await locator.boundingBox())!
-        return box.y + box.height / 2
-      }
       const close = dock.getByLabel('End voice mode')
       const send = bar.getByLabel('Send', { exact: true })
-      const options = bar.getByRole('button', { name: 'Composer options' })
-      for (const control of [close, send]) {
-        await expect(control).toBeInViewport({ ratio: 1 })
-        expect(Math.abs(await middle(control) - await middle(options))).toBeLessThanOrEqual(1)
-      }
-      expect((await dock.boundingBox())!.height).toBeLessThan(80)
-      await expect(bar.getByLabel('Mute', { exact: true })).toHaveCount(0)
+      for (const control of [close, send]) await expect(control).toBeInViewport({ ratio: 1 })
       expect(await originalModel!.evaluate(element => element.isConnected)).toBe(true)
       expect(await originalAttach!.evaluate(element => element.isConnected)).toBe(true)
-      await options.click()
-      await expect(page.getByRole('menuitem', { name: /Model/ })).toBeVisible()
-      await expect(page.getByRole('menuitem', { name: /Attach files/ })).toBeVisible()
-      await page.getByRole('menuitem', { name: 'Voice settings' }).click()
-      await expect(page.getByRole('dialog', { name: 'Voice' })).toBeVisible()
-      await page.getByRole('button', { name: 'Done' }).click()
-      await expect(page.getByRole('dialog', { name: 'Voice' })).toBeHidden()
+      const options = bar.getByRole('button', { name: 'Composer options' })
+      if (await options.count()) {
+        await options.click()
+        await expect(page.getByRole('menuitem', { name: /Model/ })).toBeVisible()
+        await expect(page.getByRole('menuitem', { name: /Attach files/ })).toBeVisible()
+        await expect(page.getByRole('menuitem', { name: 'Voice settings' })).toHaveCount(0)
+        await page.keyboard.press('Escape')
+      }
+      await expect(page.getByRole('button', { name: 'Voice settings' })).toHaveCount(0)
+      await expect(page.getByRole('dialog', { name: 'Voice' })).toHaveCount(0)
       for (const control of await bar.locator('button:visible').all()) {
         await expect(control).toBeInViewport({ ratio: 1 })
         expect((await control.boundingBox())!.height).toBeGreaterThanOrEqual(TOUCH_FLOOR)

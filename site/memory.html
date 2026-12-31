@@ -35,7 +35,7 @@
         <a href="memory.html" aria-current="page">Memory</a>
         <a href="features.html">Features</a>
         <a href="releases.html">What’s new</a>
-        <a href="ios.html">iPhone app</a>
+        <a href="mobile.html">Mobile app</a>
         <a href="https://github.com/raffaelefarinaro/ciaobot">GitHub</a>
       </nav>
       <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch colour theme"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10 3a7 7 0 0 1 0 14z" fill="currentColor"/></svg></button>
@@ -59,7 +59,7 @@
 
     <section id="loop" aria-labelledby="loop-h">
       <h2 id="loop-h">The loop, on one page</h2>
-      <p>Eligible chat archives, task completions and project closures can leave evidence in <strong>Memory → Queue → Captured activity</strong>. Capturing evidence does not create a note or add a question to Unsure. You can review it, draft a statement worth keeping, or discard it.</p>
+      <p>Eligible chat archives, task completions and project closures can leave evidence in <strong>Memory → Captured activity</strong>. Capturing evidence does not create a note or add a question to Unsure. You can review it, draft a statement worth keeping, or discard it.</p>
       <div class="home-map">
         <svg class="diagram" viewBox="0 0 1100 330" overflow="visible" role="img" aria-labelledby="loop-title-m loop-desc-m">
           <title id="loop-title-m">The memory loop</title>
@@ -126,10 +126,11 @@
 
     <section id="control" aria-labelledby="control-h">
       <h2 id="control-h">Memory Queue</h2>
+      <p>Open <strong>Memory → Queue</strong> to see questions, Unsure findings and proposals together. Expand a row to review it. The count includes only items waiting for a decision.</p>
       <ul>
         <li><strong>Unsure.</strong> The existing <code>Workspace/Unsure.md</code> list is read in place. Approve a supported item, dismiss it, or skip it. The next Care run handles eligible lines you ticked. An unanswered question is not a fact to save.</li>
         <li><strong>Proposals.</strong> Review suggested changes, such as skill or workspace-guide edits, and check their evidence before deciding.</li>
-        <li><strong>Captured activity.</strong> Review evidence from eligible chats, tasks and projects. <strong>Draft in chat</strong> opens an unsent request using your existing provider; sending attaches the evidence. <strong>Draft proposal</strong> stages a statement you choose. To save an approved statement as a new note, confirm the note separately on the Ciaobot host.</li>
+        <li><strong>Captured activity.</strong> Open this separate section in the Memory sidebar to review evidence from eligible chats, tasks and projects. <strong>Draft in chat</strong> opens an unsent request using your existing provider; sending attaches the evidence. <strong>Draft proposal</strong> stages a statement you choose. To save an approved statement as a new note, confirm the note separately on the Ciaobot host.</li>
         <li><strong>Linked evidence.</strong> <strong>Read linked evidence</strong> opens a read-only excerpt in Queue while the linked revision is still available. The excerpt does not go to a provider chat or create a note.</li>
         <li><strong>The undo log.</strong> Before a line in a note or in core memory is replaced or removed, the original is copied to <code>Workspace/Memory-Consolidations.md</code>, so it can be put back even without a backup.</li>
         <li><strong>Git history.</strong> When Git backup is configured, changes that reached a backup commit can be recovered from history.</li>

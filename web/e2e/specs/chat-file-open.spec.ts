@@ -5,6 +5,28 @@ import { gzipSync } from 'node:zlib'
 import { boot, COMPOSER, horizontalOverflow, isolate } from '../support/app'
 
 for (const mobile of [false, true]) {
+  test(`published artifact links fit on ${mobile ? 'mobile' : 'desktop'}`, async ({ page }, info) => {
+    await isolate(page, `published-${info.workerIndex}-${mobile}`)
+    await page.setViewportSize(mobile ? { width: 390, height: 844 } : { width: 1280, height: 900 })
+    const id = 'a1b2c3d4'.repeat(4)
+    await page.route('**/api/artifacts?workspace=alpha', route => route.fulfill({ json: {
+      artifacts: [{ id, title: 'Weekly status', origin_chat_id: 'alpha-chat-1', archived: false }],
+    } }))
+    await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: snapshot([
+      { role: 'user', content: 'Check my report', turn_index: 0 },
+      { role: 'assistant', content: `Artifact id: \`${id}\` (published).\n\nChecked \`index.html\` and \`data.json\`.`, turn_index: 0 },
+    ]) }))
+    await boot(page, '/chat/alpha-chat-1', COMPOSER)
+    const reply = page.locator('.message-content').filter({ hasText: 'Artifact id:' })
+    const link = reply.getByRole('link', { name: id })
+    await expect(link).toHaveAttribute('data-file-path', `Artifacts/active/${id}/index.html`)
+    await expect(reply.getByRole('link', { name: 'data.json' })).toHaveAttribute('data-file-path', `Artifacts/active/${id}/data.json`)
+    await link.focus()
+    await expect(link).toBeFocused()
+    expect((await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
+    await reply.screenshot({ path: info.outputPath('published.png') })
+  })
+
   test(`chat-relative file opens on ${mobile ? 'mobile' : 'desktop with a failed pin'}`, async ({ page }, testInfo) => {
     await isolate(page, `chat-file-${testInfo.workerIndex}-${mobile}`)
     await page.setViewportSize(mobile ? { width: 390, height: 844 } : { width: 1280, height: 900 })
@@ -190,6 +212,7 @@ test('a direct chat stays below the cost of also loading Home', async ({ page },
   expect([...assets].some(path => path.includes('SubagentCard-'))).toBe(false)
   expect([...assets].some(path => path.includes('ScheduleCard-'))).toBe(false)
   expect([...assets].some(path => path.includes('ListenControls-'))).toBe(false)
+  expect([...assets].some(path => path.includes('/NeedsYouStack-'))).toBe(false)
   expect([...assets].some(path => path.includes('ChatVoiceDock-'))).toBe(false)
   expect([...assets].some(path => path.includes('ArchiveSuggestion'))).toBe(false)
   expect([...assets].some(path => path.includes('ArchiveTaskDialog'))).toBe(false)
@@ -289,7 +312,15 @@ test('Home loads chat and file code only when the user needs it', async ({ page 
   // its cards and restart code are lazy. Node 26.15.1: 313,167 on 8289ad39e,
   // 313,482 with it (+315). CI measured 313,852 on that base, so the budget
   // moves to 315,000.
-  checkBundleBudget('Home', compressedHomeBytes, 315_000)
+  // Shared swipe handling, scoped search triggers and Undo add 2,038 bytes
+  // on Node 26.15.1 (318,246 on 9848eee18 vs 320,284; Linux CI: 321,339).
+  // The search dialog, archive review and touch menu load on demand. Add
+  // only the measured feature cost, keeping the existing overage visible.
+  // Long-press row actions, deferred send progress and pending reply status:
+  // Node 24.22.1 measured 323,299 on e5f40b848 and 323,793 combined (+494).
+  // #4295: the shared drag timeout and late-release protection bring Home
+  // to 323,982 compressed bytes on Node 22. Allow 200 bytes for this change.
+  checkBundleBudget('Home', compressedHomeBytes, 317_794)
   await page.screenshot({ path: testInfo.outputPath('home.png'), fullPage: true })
 
   await page.getByRole('button', { name: /^Notifications,/ }).first().click()

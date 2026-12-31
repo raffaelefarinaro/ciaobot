@@ -100,13 +100,15 @@ flowchart LR
   Stop, a newer send or a change of session or workspace.
 - Operation telemetry is appended to `.runtime/mcp_tool_calls.jsonl` with
   `surface: "mcp"`; provider tool selection is appended to
-  `.runtime/agent_tool_calls.jsonl`. Neither file records arguments. A provider
+  `.runtime/agent_tool_calls.jsonl`, one row per tool call. Neither file records
+  arguments. A provider
   row carries `control_surface: "mcp"` for `mcp__ciaobot__*`, and `"cli"` when a
   shell call's command starts with `ciao ` (after whitespace, `cd <dir> &&` hops
   or `NAME=value` assignments); other rows omit the key. The archive's per-turn
   `### Tools` section lists each call's input size and error flag, not its input.
 - `mcp_tool_calls.jsonl` is size-capped like the job-run log: past ~2 MB it is
-  trimmed to the newest 2000 records. Telemetry is best-effort: a failed write
+  trimmed to the newest 2000 records. `agent_tool_calls.jsonl` is trimmed to the
+  newest 20,000 past 8 MB. Telemetry is best-effort: a failed write
   never fails the tool call.
 
 ## Permission model
@@ -165,6 +167,17 @@ terminal without a chat token.
 Managed MCP discovery exposes thirteen tools. For the eleven below, pass `action`
 alongside its fields, e.g. `task {action:'get', task_id:'…'}`. `request_input`
 and `file_surface` take their own arguments without an action.
+
+`request_input` returns a pending receipt. The answer arrives in a later turn
+and cannot grant permission. Headless Claude's `AskUserQuestion` also resumes
+on a later turn, so the Claude ACP adapter adds it to `disallowedTools` for
+attended normal, auto and bypass chats with a managed grant registry and form
+completion hook. Plan mode, compaction, unattended requests and workspace
+denials of the server or `request_input` keep the original tool policy.
+Explicit workspace denies always stand. The decision uses the managed catalog
+and request policy at session setup; it cannot detect later CLI-side failures.
+Codex, OpenCode and Antigravity have no equivalent per-tool filter in their
+ACP adapters. Their native question, plan and approval flows remain unchanged.
 
 | Tool | Actions |
 | --- | --- |

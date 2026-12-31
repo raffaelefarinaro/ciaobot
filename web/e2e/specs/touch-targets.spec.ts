@@ -29,10 +29,10 @@ const MAIN_SURFACES: Array<[string, string]> = [
   ['/automations', '.schedule-panel .page-tag'],
   ['/automations/loops', '.schedule-panel #ov-loops-title'],
   ['/automations/webhooks', '.schedule-panel #wh-section-title'],
-  ['/memory/map', '.mm-toolbar-stale'],
+  ['/memory/map', '.mm-toolbar'],
   ['/memory/categories', '.cat-h'],
-  ['/memory/unsure', '.rq-link'],
-  ['/memory/skills', '[data-skills-empty]'],
+  ['/memory/queue', '.mq-list .rq-list-empty'],
+  ['/memory/activity', '.managed-queue[aria-busy="false"]'],
   ['/memory/changes', '.mch-empty'],
   ['/project/alpha-general', '.project-view .chat-list .chat-row'],
   ['/schedules/alpha-daily-brief', '.text-link'],
@@ -462,6 +462,11 @@ test.describe('touch targets', () => {
       const found = await measure(page)
       expect(found.total, `no controls measured on ${route}`).toBeGreaterThan(0)
       for (const f of found.bad) small.push(`${route}: ${f}`)
+      if (route === '/memory/map') {
+        await page.getByRole('button', { name: 'Graph', exact: true }).click()
+        await expect(page.locator('.mm-toolbar-stale')).toBeVisible()
+        for (const f of (await measure(page)).bad) small.push(`${route} Graph: ${f}`)
+      }
     }
     expect(small, `controls under ${TOUCH_MIN}px:\n${small.join('\n')}`).toEqual([])
   })
@@ -469,7 +474,7 @@ test.describe('touch targets', () => {
   test('every control in the empty chat view is at least 44×44 on touch', async ({ page }) => {
     await boot(page)
     await page.click(BOOTED)
-    await expect(page.locator('.chat-empty-knowledge')).toBeVisible()
+    await expect(page.locator('.chat-empty-hint')).toBeVisible()
     const found = await measure(page)
     expect(found.total, 'no controls measured in chat').toBeGreaterThan(0)
     expect(found.bad, `controls under ${TOUCH_MIN}px:\n${found.bad.join('\n')}`).toEqual([])

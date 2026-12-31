@@ -4,10 +4,10 @@
 # usage: scripts/promote-release.sh --tag vX.Y.Z [--repo OWNER/NAME]
 #
 # release-on-main creates every version release as a pre-release that is not
-# latest, because the signed DMG is attached by hand after publish.yml. This is
+# latest, because the signed DMGs are attached by hand after publish.yml. This is
 # the one step that makes it latest. It refuses unless the release is a
 # published pre-release that already holds what a download page needs: the
-# stamped install.sh, the engine wheel and Ciaobot-<version>.dmg (plus the signed
+# stamped install.sh, the engine wheel and both Mac DMGs (plus the signed
 # 1.x engine manifest and its .sig on 2.0.0). It changes
 # nothing else: no tag, no upload, no feed.
 set -eu
@@ -97,13 +97,13 @@ assets=$(gh_repo release view "$tag" --json assets --jq '.assets[].name') \
 # and its signature from releases/latest, so promoting it without them would
 # strand 1.x engines.
 LEGACY_MANIFEST_VERSION=2.0.0
-wanted="install.sh ciaobot-$version-py3-none-any.whl Ciaobot-$version.dmg"
+wanted="install.sh ciaobot-$version-py3-none-any.whl Ciaobot-$version.dmg Sparkle-$version.dmg"
 if [ "$version" = "$LEGACY_MANIFEST_VERSION" ]; then
     wanted="$wanted ciaobot-engine-manifest.json ciaobot-engine-manifest.json.sig"
 fi
 for want in $wanted; do
     printf '%s\n' "$assets" | grep -Fxq "$want" \
-        || die "$tag has no $want; wait for publish.yml and attach the DMG first"
+        || die "$tag has no $want; wait for publish.yml and attach both DMGs first"
 done
 
 gh_repo release edit "$tag" --prerelease=false --latest \

@@ -15,6 +15,8 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import { flushPromises, mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import MemoryMapView from '../MemoryMapView.vue'
+import { skillFixtureList } from '../../stories/skillsFixture'
+import { unsureFixtureList } from '../../stories/unsureFixture'
 import { useMemoryMapStore } from '../../stores/memoryMap'
 import { useProjectStore } from '../../stores/projects'
 import { fitCameraFor, stepSimulation } from '../../lib/graphLayout'
@@ -120,7 +122,8 @@ describe('MemoryMapView keyboard and touch access', () => {
     })
     const wrapper = await mountView()
     await nextTick()
-    const skeleton = wrapper.get('.skeleton.skeleton--graph')
+    const skeleton = wrapper.get('.skeleton.skeleton--custom')
+    expect(skeleton.find('.graph .clusters').exists()).toBe(true)
     expect(skeleton.attributes('role')).toBe('status')
     expect(skeleton.attributes('aria-label')).toBe('Loading vault graph')
     expect(wrapper.find('.mm-canvas-wrap').exists()).toBe(false)
@@ -138,9 +141,10 @@ describe('MemoryMapView keyboard and touch access', () => {
     })
     const wrapper = await mountView()
     await flushPromises()
-    expect(wrapper.find('.mm-canvas-wrap').exists()).toBe(true)
+    expect(wrapper.findComponent({ name: 'MemoryTopicExplorer' }).exists()).toBe(true)
+    expect(wrapper.find('.mm-canvas-wrap').exists()).toBe(false)
     expect(apiGet).toHaveBeenCalledWith('/api/vault/shared-brain-graph?workspace=personal', expect.any(AbortSignal))
-    expect(wrapper.get('[aria-label="View"]').findAll('button').map(button => button.text())).toEqual(['Graph', 'List'])
+    expect(wrapper.get('[aria-label="View"]').findAll('button').map(button => button.text())).toEqual(['Topics', 'Graph', 'List'])
     expect(wrapper.find('.mm-brain-notice').exists()).toBe(false)
     wrapper.unmount()
   })
@@ -239,7 +243,44 @@ describe('MemoryMapView keyboard and touch access', () => {
     }
   }
 
+  it('opens Topics with real citations only and uses the read-only shared inspector', async () => {
+    apiGet.mockImplementation(async (url: string) => url.includes('shared-brain-graph') ? sharedPayload() : graphPayload())
+    const wrapper = await mountView()
+    await flushPromises()
+    const explorer = wrapper.getComponent({ name: 'MemoryTopicExplorer' })
+    expect(explorer.props('citations')).toEqual(sharedPayload().citations.slice(0, 2))
+    expect(explorer.props('brains')).toHaveLength(4)
+    explorer.vm.$emit('open', 'studio-note')
+    await nextTick()
+    expect(useMemoryMapStore().selectedId).toBe('studio-note')
+    expect(wrapper.text()).toContain('Read-only')
+    expect(wrapper.findComponent(PinnedFilePanelStub).exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('retries a failed scan, distinguishes filtering from empty, and restores all topics', async () => {
+    apiGet.mockImplementation(async (url: string) => {
+      if (url.includes('shared-brain-graph')) return { workspace: 'personal', brains: [], citations: [], connections: [] }
+      throw new Error('offline')
+    })
+    const wrapper = await mountView()
+    await flushPromises()
+    expect(wrapper.get('.mm-empty').text()).toContain('offline')
+    apiGet.mockResolvedValueOnce(graphPayload())
+    await wrapper.get('.mm-empty button').trigger('click')
+    await flushPromises()
+    const mm = useMemoryMapStore()
+    mm.search = 'no-match'
+    await nextTick()
+    expect(wrapper.get('.mm-empty').text()).toContain('No notes match')
+    await wrapper.get('.mm-empty button').trigger('click')
+    expect(mm.visibleNodes).toHaveLength(2)
+    expect(wrapper.findComponent({ name: 'MemoryTopicExplorer' }).exists()).toBe(true)
+    wrapper.unmount()
+  })
+
   it('mounts all sources on the same canvas and lists only note-level relationships', async () => {
+    useMemoryMapStore().mapView = 'graph'
     apiGet.mockImplementation((url: string) => Promise.resolve(url.includes('/api/vault/shared-brain-graph') ? sharedPayload() : graphPayload()))
     const wrapper = await mountView()
     await flushPromises()
@@ -249,7 +290,7 @@ describe('MemoryMapView keyboard and touch access', () => {
     expect(wrapper.get('.mm-canvas-note').text()).toContain('Note citation')
     expect(wrapper.find('select[aria-label*="Citation"]').exists()).toBe(false)
 
-    await wrapper.get('[aria-label="View"] button:nth-child(2)').trigger('click')
+    await wrapper.get('[aria-label="View"] button:last-child').trigger('click')
     const details = wrapper.get<HTMLDetailsElement>('.mm-map-relationships')
     details.element.open = true
     await details.trigger('toggle')
@@ -299,7 +340,7 @@ describe('MemoryMapView keyboard and touch access', () => {
     finishPersonal(sharedPayload())
     await flushPromises()
     expect(apiGet).toHaveBeenCalledWith('/api/vault/shared-brain-graph?workspace=other', expect.any(AbortSignal))
-    expect(wrapper.get('.mm-canvas-note').text()).not.toContain('Note citation')
+    expect(wrapper.findComponent({ name: 'MemoryTopicExplorer' }).props('citations')).toEqual([])
     expect(useMemoryMapStore().visibleSharedNodes).toEqual([])
     wrapper.unmount()
   })
@@ -432,6 +473,7 @@ describe('MemoryMapView keyboard and touch access', () => {
   })
 
   it('restores an attached graph before consuming same-route file focus from List', async () => {
+    useMemoryMapStore().mapView = 'graph'
     HTMLCanvasElement.prototype.getContext = vi.fn(() => ({})) as never
     const wrapper = await mountView()
     await flushPromises()
@@ -471,6 +513,7 @@ describe('MemoryMapView keyboard and touch access', () => {
    * zero-sized canvas, so it stays at the origin with DEFAULT_SCALE (0.55); a
    * node at world (x, 0) therefore lands at screen x * 0.55. */
   async function mountGraph() {
+    useMemoryMapStore().mapView = 'graph'
     const wrapper = await mountView()
     await flushPromises()
     const mm = useMemoryMapStore()
@@ -892,6 +935,9 @@ describe('MemoryMapView sections', () => {
     apiGet.mockReset()
     apiPost.mockReset()
     apiGet.mockImplementation((url: string) => {
+      if (url.startsWith('/api/memory/managed-queue')) return Promise.resolve({ workspace: 'personal', questions: [], captures: [], proposals: [] })
+      if (url.startsWith('/api/memory/unsure')) return Promise.resolve(unsureFixtureList('personal', []))
+      if (url.startsWith('/api/memory/proposals')) return Promise.resolve(skillFixtureList('personal', []))
       if (url.includes('/api/vault/graph')) return Promise.resolve(graphPayload())
       if (url.startsWith('/api/memory/entity-types')) {
         return Promise.resolve({
@@ -930,30 +976,62 @@ describe('MemoryMapView sections', () => {
     return { wrapper, mm: useMemoryMapStore() }
   }
 
-  it('composes the two workspace-scoped review panels without activating both shortcut handlers', async () => {
+  it('shows both sources in one queue and expands one row at a time', async () => {
     const base = apiGet.getMockImplementation()!
     apiGet.mockImplementation((url: string) => {
-      if (url.startsWith('/api/memory/unsure')) return Promise.resolve({ workspace: 'personal', found: true, path: '', items: [], counts: { waiting: 0, ticked: 0 } })
-      if (url.startsWith('/api/memory/proposals')) return Promise.resolve({ workspace: 'personal', found: true, items: [], counts: { waiting: 0 }, skipped: 0, truncated: false })
+      if (url.startsWith('/api/memory/unsure')) return Promise.resolve(unsureFixtureList('personal'))
+      if (url.startsWith('/api/memory/proposals')) return Promise.resolve(skillFixtureList('personal'))
       return base(url)
     })
     const { wrapper } = await mountSection('queue')
     expect(wrapper.get('.pane-header').text()).toContain('Memory · Queue')
-    expect(wrapper.get('.mu').isVisible()).toBe(true)
-    expect(wrapper.get('.msk').isVisible()).toBe(false)
-    const selector = wrapper.get('.mm-queue-switch button:nth-child(2)')
+    expect(wrapper.get('[data-queue-count]').text()).toBe('15')
+    expect(wrapper.get('[data-unsure-row]').attributes('aria-expanded')).toBe('true')
+    const selector = wrapper.get('[data-skills-row]')
+    expect(selector.isVisible()).toBe(true)
     await selector.trigger('keydown', { key: 'a' })
     expect(apiPost).not.toHaveBeenCalled()
     await selector.trigger('click')
     await flushPromises()
-    expect(wrapper.router.currentRoute.value.query.section).toBe('skills')
-    expect(wrapper.get('.mu').isVisible()).toBe(false)
-    expect(wrapper.get('.msk').isVisible()).toBe(true)
+    expect(wrapper.router.currentRoute.value.fullPath).toBe('/memory/queue')
+    expect(wrapper.findAll('.rq-row[aria-expanded="true"]')).toHaveLength(1)
+    expect(selector.attributes('aria-expanded')).toBe('true')
+    expect(wrapper.get('.pd-change-count').text()).toBe('+2 −1')
     expect(apiGet).toHaveBeenCalledWith('/api/memory/unsure?workspace=personal')
     expect(apiGet).toHaveBeenCalledWith('/api/memory/proposals?workspace=personal')
-    await wrapper.router.back()
+    await selector.trigger('click')
+    expect(wrapper.findAll('.rq-row[aria-expanded="true"]')).toHaveLength(0)
+    wrapper.unmount()
+  })
+
+  it('moves keyboard focus to the expanded proposal after skipping the last finding', async () => {
+    const base = apiGet.getMockImplementation()!
+    apiGet.mockImplementation((url: string) => {
+      if (url.startsWith('/api/memory/unsure')) return Promise.resolve(unsureFixtureList('personal', unsureFixtureList('personal').items.slice(0, 1)))
+      if (url.startsWith('/api/memory/proposals')) return Promise.resolve(skillFixtureList('personal'))
+      return base(url)
+    })
+    const { wrapper } = await mountSection('queue')
+    const finding = wrapper.get<HTMLButtonElement>('[data-unsure-row]')
+    finding.element.focus()
+    await finding.trigger('keydown', { key: 's' })
     await flushPromises()
-    expect(wrapper.get('.mu').isVisible()).toBe(true)
+    expect(document.activeElement).toBe(wrapper.get('[data-skills-row][aria-expanded="true"]').element)
+    wrapper.unmount()
+  })
+
+  it('never shows an empty queue during a delayed or incomplete proposal read', async () => {
+    const base = apiGet.getMockImplementation()!
+    let resolve!: (value: unknown) => void
+    const pending = new Promise(done => { resolve = done })
+    apiGet.mockImplementation((url: string) => url.startsWith('/api/memory/proposals') ? pending : base(url))
+    const { wrapper } = await mountSection('queue')
+    expect(wrapper.find('.rq-skeleton').exists()).toBe(true)
+    expect(wrapper.text()).not.toContain('Nothing else is waiting.')
+    resolve({ ...skillFixtureList('personal', []), truncated: true })
+    await flushPromises()
+    expect(wrapper.get('[data-queue-count]').text()).toBe('—')
+    expect(wrapper.text()).not.toContain('Nothing else is waiting.')
     wrapper.unmount()
   })
 
@@ -989,10 +1067,8 @@ describe('MemoryMapView sections', () => {
     await panel.get('.mu-group-title').trigger('click')
     expect(panel.findAll('.rq-row-title').map(t => t.text())).toEqual(['Do you prefer tea?', 'Ada is a client.'])
     expect(panel.text()).toContain('Previously checked')
-    // The rail: how it works, with the counts, and the Always loaded window.
-    const rail = wrapper.get('.mm-review-rail')
-    expect(rail.findAll('.docked-window').length).toBe(2)
-    expect(rail.get('.unsure-rail').text()).toContain('Open findings1')
+    expect(wrapper.get('.mq-budget summary').text()).toBe('Always loaded')
+    expect(wrapper.find('.mm-review-rail').exists()).toBe(false)
     wrapper.unmount()
   })
 
@@ -1002,12 +1078,12 @@ describe('MemoryMapView sections', () => {
       ? Promise.resolve({ workspace: 'personal', path: 'memory-vault/personal/Workspace/Unsure.md', found: false, items: [], counts: { waiting: 0, ticked: 0 } })
       : base(url)))
     const { wrapper } = await mountSection('unsure')
-    expect(wrapper.get('.mu').text()).toContain('Nothing is waiting. Care adds a line here only when it is not sure enough to write something down.')
+    expect(wrapper.get('.rq-list-empty').text()).toBe('Nothing else is waiting.')
     expect(wrapper.find('.rq-row').exists()).toBe(false)
     wrapper.unmount()
   })
 
-  it('shows the file proposals in Queue with no rail', async () => {
+  it('opens the only proposal on the default Queue when Unsure is empty', async () => {
     const base = apiGet.getMockImplementation()!
     apiGet.mockImplementation((url: string) => (url.startsWith('/api/memory/proposals')
       ? Promise.resolve({
@@ -1019,7 +1095,10 @@ describe('MemoryMapView sections', () => {
         }],
       })
       : base(url)))
-    const { wrapper, mm } = await mountSection('skills')
+    const { wrapper, mm } = await mountSection('queue')
+    expect(wrapper.get('[data-queue-count]').text()).toBe('1')
+    expect(wrapper.get('[data-skills-row]').attributes('aria-expanded')).toBe('true')
+    expect(wrapper.text()).not.toContain('Nothing else is waiting.')
     expect(mm.section).toBe('queue')
     expect(wrapper.get('.pane-header').text()).toContain('Memory · Queue')
     expect(apiGet).toHaveBeenCalledWith('/api/memory/proposals?workspace=personal')
@@ -1068,7 +1147,7 @@ describe('MemoryMapView sections', () => {
     wrapper.unmount()
   })
 
-  it('keeps only the always-loaded budget on the Unsure rail', async () => {
+  it('loads the Always loaded budget only when expanded below Queue', async () => {
     const guide = '# Guide\n\n<!-- ciao:memory:start -->\nPrefers short briefs\n<!-- ciao:memory:end -->\n'
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
       const path = new URL(String(input), 'http://localhost').searchParams.get('path')
@@ -1085,9 +1164,10 @@ describe('MemoryMapView sections', () => {
       },
     )
     const { wrapper } = await mountSection('unsure')
+    const rail = wrapper.get('.mq-budget')
+    expect(rail.find('.guide-budget').exists()).toBe(false)
+    await rail.trigger('toggle')
     await flushPromises()
-
-    const rail = wrapper.get('.mm-review-rail')
     // The vault's numbers live on the map's toolbar now.
     expect(rail.find('.rail-kv').exists()).toBe(false)
     expect(rail.get('.guide-budget-path').text()).toBe('personal/AGENTS.md')
@@ -1108,6 +1188,7 @@ describe('MemoryMapView sections', () => {
 describe('MemoryMapView stale notes', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
+    useMemoryMapStore().mapView = 'graph'
     apiGet.mockReset()
     apiGet.mockImplementation((url: string) => {
       if (url.includes('/api/vault/graph')) return Promise.resolve(staleNotePayload())

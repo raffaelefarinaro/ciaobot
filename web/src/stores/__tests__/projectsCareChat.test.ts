@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { useProjectStore } from '../projects'
 import { isCareChat } from '../../lib/automationWorkspace'
+import { isRecentChat } from '../../lib/recentChats'
 
 const old = '2026-11-20T10:00:00+00:00'
 const fresh = '2026-11-27T10:00:00+00:00'
@@ -23,6 +24,18 @@ function seed(careId = 'system-memory-curation@personal') {
 
 describe('Workspace care chat and the attention counts', () => {
   beforeEach(() => setActivePinia(createPinia()))
+
+  it.each(['system-memory-curation', 'system-memory-curation@personal'])('keeps %s directly accessible but out of conversations', id => {
+    const store = seed(id)
+    store.chats[1].title = 'Workspace care'
+    store.streaming = { care: true }
+    expect(store.projectChats('p').map(c => c.chat_id)).toEqual(['routine'])
+    expect(store.activeChatsAll.map(c => c.chat_id)).toEqual(['routine'])
+    expect(store.recentChats.map(c => c.chat_id)).toEqual(['routine'])
+    expect(store.chats.filter(isRecentChat).map(c => c.chat_id)).toEqual(['routine'])
+    expect(store.workspaceIsStreaming('personal')).toBe(false)
+    expect(store.projectFor('care')?.project_id).toBe('p')
+  })
 
   it('recognises the bare and the per-workspace care schedule id only', () => {
     expect(isCareChat({ schedule_id: 'system-memory-curation' })).toBe(true)

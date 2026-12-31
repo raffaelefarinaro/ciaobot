@@ -94,6 +94,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The in-window Settings bridge. Created here so the connected main window
     /// can be handed it before the menu-bar controller exists.
     let appSettings = AppSettingsBridge()
+    /// Reports native settings to this Mac's bundled engine and executes the
+    /// bounded remote administration actions. Nil in test launches.
+    private var managementReporter: MacManagementReporter?
     /// The views that use the connection's store: the main window's and the
     /// New Chat panel's. Forget waits for all of them.
     let sessionViews = SessionViewTracker()
@@ -624,6 +627,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             )
             appSettings.bindDeviceSettings(nativeMenu)
+            let reporter = MacManagementReporter(context: session, bridge: appSettings)
+            self.managementReporter = reporter
+            reporter.start()
             shortcut?.start()
             controller = nativeMenu
         }
@@ -649,6 +655,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         newChatShortcut = nil
         quickPanel?.tearDown()
         quickPanel = nil
+        managementReporter?.stop()
+        managementReporter = nil
         menuBar?.stop()
         menuBar = nil
     }

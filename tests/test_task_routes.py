@@ -147,6 +147,10 @@ class _Pcm:
     def get_chat(self, chat_id: str):
         return self.chats.get(chat_id)
 
+    def set_task_owner(self, chat_id, helper, *, expected):
+        assert self.chats[chat_id].helper == expected
+        self.chats[chat_id].helper = helper
+
     def get_active_stream(self, _chat_id: str):
         return None
 
@@ -1763,11 +1767,10 @@ async def test_an_unavailable_control_plane_is_a_503_on_delegation(
     assert response.json()["error"]["code"] == "unavailable"
 
 
-def test_link_chat_route_links_and_unlinks(world) -> None:
-    """`POST /api/tasks/{id}/chats` records a linked chat and removes it again (#1334)."""
+def test_link_chat_route_assigns_without_launch_and_remove_cannot_release(world) -> None:
     client, cookies, _config, pcm = world
     pcm.chats["chat-user"] = SimpleNamespace(
-        chat_id="chat-user", project_id="project-home", title="Working chat", archived=False
+        chat_id="chat-user", project_id="project-home", title="Working chat", archived=False, helper={}
     )
     created = _create(client, cookies, title="Linked from a chat")
 
@@ -1781,8 +1784,13 @@ def test_link_chat_route_links_and_unlinks(world) -> None:
         cookies=cookies,
     )
     assert linked.status_code == 200, linked.text
-    assert linked.json()["task"]["linked_chats"] == ["chat-user"]
-    assert linked.json()["task"]["status"] == created["status"]
+    task = linked.json()["task"]
+    assert task["linked_chats"] == []
+    assert task["chat_id"] == "chat-user"
+    assert task["attempt_id"] == pcm.chats["chat-user"].helper["attempt_id"]
+    assert task["attempt_state"] == "needs_you"
+    assert task["status"] == "in_progress"
+    assert not pcm.start_stream_calls and not pcm.create_chat_calls
 
     unlinked = client.post(
         f"/api/tasks/{created['id']}/chats",
@@ -1794,8 +1802,8 @@ def test_link_chat_route_links_and_unlinks(world) -> None:
         },
         cookies=cookies,
     )
-    assert unlinked.status_code == 200, unlinked.text
-    assert unlinked.json()["task"]["linked_chats"] == []
+    assert unlinked.status_code == 400, unlinked.text
+    assert unlinked.json()["error"]["code"] == "invalid_action"
 
 
 def test_progress_note_routes_add_and_reword_a_note_at_the_read_revision(world) -> None:

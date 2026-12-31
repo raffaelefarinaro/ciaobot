@@ -1,6 +1,55 @@
 import { expect, test } from '@playwright/test'
 import { boot, COMPOSER, horizontalOverflow, isolate } from '../support/app'
 
+test('phone list searches open in context and return focus to the trigger', async ({ page }, info) => {
+  await isolate(page, `list-search-${info.workerIndex}`)
+  await page.setViewportSize({ width: 360, height: 800 })
+  await page.route('**/api/artifacts?workspace=alpha', route => route.fulfill({ json: { artifacts: [] } }))
+  for (const [path, label, scope] of [
+    ['/', '.home-list-search', 'Chats'],
+    ['/artifacts', '.filters button[aria-label="Search artifacts"]', 'Artifacts'],
+    ['/schedules', 'button[aria-label="Search automations"]', 'Automations'],
+  ]) {
+    await boot(page, path, label)
+    const trigger = page.locator(label).first()
+    await trigger.focus()
+    await trigger.press('Enter')
+    const dialog = page.locator('.chat-search')
+    await expect(dialog.getByRole('button', { pressed: true })).toHaveText(scope)
+    await expect(dialog.getByRole('combobox')).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(trigger).toBeFocused()
+    await page.keyboard.press('Control+k')
+    await expect(dialog.getByRole('button', { pressed: true })).toHaveText('Chats')
+    await expect(dialog.getByRole('combobox')).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(trigger).toBeFocused()
+  }
+})
+
+test('the same query moves from chat to artifacts and opens a matching automation', async ({ page }, info) => {
+  await isolate(page, `search-sections-${info.workerIndex}`)
+  await page.route('**/api/chats/search', route => route.fulfill({
+    json: { items: [], next_cursor: null, skipped_large_transcripts: false },
+  }))
+  await page.route('**/api/artifacts?workspace=alpha', route => route.fulfill({
+    json: { artifacts: [{ id: 'weekly', title: 'Weekly sales', summary: 'Totals', schedules: [] }] },
+  }))
+  await boot(page)
+  await page.getByRole('searchbox', { name: 'Quick actions' }).click()
+  const dialog = page.locator('.chat-search')
+  const input = dialog.getByRole('combobox')
+  await input.fill('weekly')
+  await dialog.getByRole('button', { name: 'Artifacts', exact: true }).click()
+  await expect(dialog.getByRole('option')).toContainText('Weekly sales')
+  await dialog.getByRole('button', { name: 'Automations', exact: true }).click()
+  await expect(input).toHaveValue('weekly')
+  await expect(dialog.getByRole('option')).toContainText('Weekly review')
+  await input.press('ArrowDown')
+  await input.press('Enter')
+  await expect(page).toHaveURL(/\/schedules\/alpha-weekly-review$/)
+})
+
 test('an empty chat search opens an editable unsent search draft', async ({ page }, info) => {
   await isolate(page, `chat-search-draft-${info.workerIndex}`)
   const searchChunks: string[] = []
@@ -88,9 +137,17 @@ for (const width of [390, 195]) {
     await dialog.getByRole('combobox').fill('launch')
     const ask = dialog.getByRole('button', { name: 'Ask Ciaobot to look' })
     await expect(ask).toBeVisible()
+    await page.evaluate(() => {
+      Object.defineProperty(visualViewport, 'height', { configurable: true, value: 480 })
+      visualViewport!.dispatchEvent(new Event('resize'))
+    })
+    await expect(page.locator('html')).toHaveClass(/keyboard-open/)
+    const bounds = await dialog.boundingBox()
+    expect(Math.abs(bounds!.y + bounds!.height / 2 - 240)).toBeLessThan(2)
+    await page.screenshot({ path: info.outputPath('search-keyboard.png') })
     const close = dialog.getByRole('button', { name: 'Close' })
     const clear = dialog.getByRole('button', { name: 'Clear search' })
-    for (const control of [close, clear]) {
+    for (const control of [close, clear, ...await dialog.locator('.search-scopes button').all()]) {
       const box = await control.boundingBox()
       expect(box!.width).toBeGreaterThanOrEqual(44)
       expect(box!.height).toBeGreaterThanOrEqual(44)

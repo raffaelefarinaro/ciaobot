@@ -313,7 +313,7 @@ def _front_matter(text: str) -> dict[str, Any]:
 
 
 def read_skill_suggestions(vault_root: Path) -> list[dict[str, Any]]:
-    """Skill-edit proposals in `Workspace/Proposals/`, as entries. Never raises.
+    """Skill, command and preference proposals as reviewable entries. Never raises.
 
     `cites_care_report` is true when the proposal's evidence lists the care
     report: the run that wrote it says so there.
@@ -331,15 +331,17 @@ def read_skill_suggestions(vault_root: Path) -> list[dict[str, Any]]:
         if status != "ok":
             continue
         fields = _front_matter(raw.decode("utf-8", errors="replace"))
-        if fields.get("type") != "skill-edit":
+        kind = {"skill-edit": "skill-suggestion", "command-edit": "command-suggestion",
+                "interaction-preference": "preference-suggestion"}.get(str(fields.get("type")))
+        if not kind:
             continue
         target = str(fields.get("target") or "")
         status_field = fields.get("status")
         found.append({
             "id": f"p-{_entry_id('proposal', name)}",
             "date": _as_date(str(fields.get("created") or "")[:MAX_TARGET_CHARS]),
-            "kind": "skill-suggestion",
-            "area": "skills",
+            "kind": kind,
+            "area": "memory" if kind == "preference-suggestion" else "skills",
             "target": target if _SKILL_NAME.fullmatch(target) else "",
             "title": _clip(fields.get("title"), 200),
             "status": status_field if status_field in _PROPOSAL_STATUSES else "",
@@ -500,13 +502,13 @@ def build_feed(
         "lines_changed": len(week_lines),
         "memory_lines": sum(1 for e in week_lines if e["region"]),
         "note_lines": sum(1 for e in week_lines if not e["region"]),
-        "skill_suggestions": sum(1 for p in proposals if in_week(p["date"])),
+        "skill_suggestions": sum(1 for p in proposals if p["kind"] == "skill-suggestion" and in_week(p["date"])),
         "chats_processed": sum(1 for c in passes if in_week(c["date"])),
     }
     today_counts = {
         "date": iso_today,
         "lines_changed": sum(1 for e in undo if e["date"] == iso_today),
-        "skill_suggestions": sum(1 for p in proposals if p["date"] == iso_today),
+        "skill_suggestions": sum(1 for p in proposals if p["kind"] == "skill-suggestion" and p["date"] == iso_today),
         "chats_processed": sum(1 for c in passes if c["date"] == iso_today),
     }
     care_run = None

@@ -8,6 +8,12 @@ from pathlib import Path
 # in PWA_API.md → Agent recipes. Each entry needs a one-line reason so future
 # contributors can decide whether their new route really belongs here.
 BROWSER_OR_INTERNAL_ROUTES: dict[str, str] = {
+    "/api/mac/management": "signed-in owner controls for the connected Mac",
+    "/api/mac/management/native": "host-only native companion heartbeat and action results",
+    "/api/server/alerts": "owner opt-in to device notifications from Server settings",
+    "/api/local/server-recovery/backup": "explicit owner confirmation and private backup password",
+    "/api/local/server-recovery/restore": "owner selects an encrypted archive and confirms separate recovery",
+    "/api/package/linux-update": "operator confirmation or opt-in from Settings; never an agent deployment",
     "/api/artifacts": "The signed-in viewer imports files; agents use the managed artifact tool.",
     "/api/artifacts/{artifact_id}": "Home placement, archive and deletion are operator decisions.",
     "/api/artifacts/{artifact_id}/restore": "Only the operator can roll back a published revision.",
@@ -45,6 +51,9 @@ BROWSER_OR_INTERNAL_ROUTES: dict[str, str] = {
         "no file content/action or agent surface"
     ),
     "/api/auth": "browser login flow; the recipe's auth step covers this",
+    "/api/auth/biometric/register": "native enrollment with the user's current password",
+    "/api/auth/biometric/login": "native sign-in with a biometric-protected secret",
+    "/api/auth/biometric/revoke": "native removal with a device-held revoke-only secret",
     "/api/auth/host-sign-in": (
         "browser login page 'Sign in on this computer'; loopback-only, opens a one-time "
         "sign-in tab on the host, returns no credential"

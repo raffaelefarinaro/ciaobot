@@ -518,7 +518,7 @@ final class ChatActivityModel: ObservableObject, ChatActivityProviding {
         case .tasksChanged(let workspace):
             tasksChanged.send(workspace)
 
-        case .chatRead, .ignored:
+        case .chatRead, .serverHealthAlert, .ignored:
             break
         }
     }

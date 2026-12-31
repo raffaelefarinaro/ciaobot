@@ -7,7 +7,8 @@ import WebKit
 /// stream per server while the app is active.
 @MainActor
 final class AppModel: ObservableObject {
-    static let shared = AppModel()
+    static let shared = AppModel(lock: .shared)
+    private let lock: AppLock
 
     @Published private(set) var servers: [Server] = []
     @Published var selectedID: UUID? {
@@ -45,6 +46,9 @@ final class AppModel: ObservableObject {
     private let store = ServerStore.shared
     private var streams: [UUID: EventStream] = [:]
     @Published private(set) var working: [UUID: Set<String>] = [:]
+    /// Advances when a socket event changes `working`, so a REST refresh that
+    /// began before that event preserves the newer live state.
+    private var workingGeneration: [UUID: Int] = [:]
     private var isActive = false
     /// The scene is `active` right now. Unlike `isActive`, which keeps the
     /// event streams through `inactive`, this is whether the person can see
@@ -83,7 +87,8 @@ final class AppModel: ObservableObject {
         }
     }
 
-    init() {
+    init(lock: AppLock) {
+        self.lock = lock
         reload()
         #if DEBUG
         // Simulator checks: `-CiaobotDebugServer http://localhost:18600` saves a
@@ -185,7 +190,7 @@ final class AppModel: ObservableObject {
         let server = store.add(origin)
         reload()
         select(server.id)
-        WidgetReloads.request(QuickAction.widgetKind)
+        WidgetReloads.request(QuickAction.widgetKind, UsageGlance.kind)
         Haptic.success.play()
         return server
     }
@@ -195,7 +200,7 @@ final class AppModel: ObservableObject {
         selectedID = id
         store.selectedID = id
         if let language = reportedLanguages[id] { languageReported(language, by: id) }
-        WidgetReloads.request(QuickAction.widgetKind)
+        WidgetReloads.request(QuickAction.widgetKind, UsageGlance.kind)
         visibleChatID = nil
         Haptic.selection.play()
     }
@@ -211,7 +216,7 @@ final class AppModel: ObservableObject {
         guard NativeLanguage.report(body) else { return }
         language = NativeLanguage.current
         NotificationCenterDelegate.registerCategories()
-        WidgetReloads.request(WidgetSnapshot.kind, TaskGlance.kind, QuickAction.widgetKind)
+        WidgetReloads.request(WidgetSnapshot.kind, TaskGlance.kind, UsageGlance.kind, QuickAction.widgetKind)
     }
 
     func rename(_ id: UUID, to label: String) {
@@ -220,11 +225,12 @@ final class AppModel: ObservableObject {
            page.url.map(server.origin.matches) == true {
             WebViewPool.notifyServerRename(in: page)
         }
-        WidgetReloads.request(QuickAction.widgetKind)
+        WidgetReloads.request(QuickAction.widgetKind, UsageGlance.kind)
         reload()
     }
 
     func remove(_ id: UUID) {
+        if let server = store.server(id: id) { BiometricLogin.disable(server) }
         streams[id]?.stop()
         streams[id] = nil
         webViews.discard(id)
@@ -235,7 +241,7 @@ final class AppModel: ObservableObject {
         reportedLanguages[id] = nil
         pageState[id] = nil
         reload()
-        WidgetReloads.request(WidgetSnapshot.kind, TaskGlance.kind, QuickAction.widgetKind)
+        WidgetReloads.request(WidgetSnapshot.kind, TaskGlance.kind, UsageGlance.kind, QuickAction.widgetKind)
     }
 
     func move(from source: IndexSet, to destination: Int) {
@@ -247,6 +253,10 @@ final class AppModel: ObservableObject {
 
     func handle(_ url: URL) {
         guard let link = DeepLink(url: url) else { return }
+        lock.whenUnlocked { [weak self] in self?.open(link) }
+    }
+
+    private func open(_ link: DeepLink) {
         webViews.cancelQuickAction()
         switch link {
         case .open: break
@@ -261,10 +271,21 @@ final class AppModel: ObservableObject {
             guard servers.contains(where: { $0.id == server }) else { return }
             select(server)
             webViews.navigate(server, path: "/chat/\(chatID)")
+        case .advancedSettings(let server):
+            guard servers.contains(where: { $0.id == server }) else { return }
+            select(server)
+            webViews.navigate(server, path: DeepLink.advancedSettingsPath)
         }
     }
 
     func start(_ action: QuickAction, server: UUID?, deadline: ContinuousClock.Instant) {
+        lock.whenUnlocked { [weak self] in
+            guard ContinuousClock.now < deadline else { return }
+            self?.launch(action, server: server, deadline: deadline)
+        }
+    }
+
+    private func launch(_ action: QuickAction, server: UUID?, deadline: ContinuousClock.Instant) {
         webViews.stopVoice()
         guard let target = store.linkTarget(server) else { return }
         showingAddServer = false
@@ -282,6 +303,7 @@ final class AppModel: ObservableObject {
             SessionVault.save(session, serverID: serverID)
             if changed {
                 restartStream(serverID)
+                WidgetReloads.request(UsageGlance.kind)
                 Task { await refreshFeed(serverID) }
                 Notifications.requestAuthorizationIfNeeded()
             }
@@ -290,7 +312,7 @@ final class AppModel: ObservableObject {
             SessionVault.remove(serverID: serverID)
             streams[serverID]?.stop()
             streams[serverID] = nil
-            WidgetReloads.request(WidgetSnapshot.kind, TaskGlance.kind)
+            WidgetReloads.request(WidgetSnapshot.kind, TaskGlance.kind, UsageGlance.kind)
         }
     }
 
@@ -302,7 +324,7 @@ final class AppModel: ObservableObject {
             sceneIsActive: sceneIsActive,
             selectedServer: selected?.id,
             pageIsReady: selected.map { pageState[$0.id] == .ready } ?? false,
-            pageIsCovered: showingServers || showingAddServer
+            pageIsCovered: !lock.allowsActions || showingServers || showingAddServer
         )
     }
 
@@ -315,7 +337,12 @@ final class AppModel: ObservableObject {
             isActive = true
             endBackgroundTask()
             servers.forEach { startStream($0.id) }
-            Task { for server in servers { await refreshFeed(server.id) } }
+            Task {
+                for server in servers {
+                    await refreshFeed(server.id)
+                    await refreshServerAlerts(server.id)
+                }
+            }
             // Coming back to a page whose server went away meanwhile: show why,
             // rather than a page that no longer answers.
             if let server = selected, pageState[server.id] == .ready {
@@ -355,7 +382,14 @@ final class AppModel: ObservableObject {
         guard streams[id] == nil, let server = servers.first(where: { $0.id == id }),
               SessionVault.session(serverID: id) != nil else { return }
         let stream = EventStream(server: server)
-        stream.onStatus = { [weak self] status in self?.streamStatus[id] = status }
+        stream.onStatus = { [weak self] status in
+            guard let self else { return }
+            let previous = self.streamStatus[id]
+            self.streamStatus[id] = status
+            if status == .live, previous != .live {
+                Task { await self.refreshServerAlerts(id) }
+            }
+        }
         stream.onEvent = { [weak self] event in self?.handle(event, from: server) }
         streams[id] = stream
         stream.start()
@@ -367,30 +401,40 @@ final class AppModel: ObservableObject {
         if isActive { startStream(id) }
     }
 
+    private func setWorking(_ next: Set<String>, for serverID: UUID) {
+        if (working[serverID] ?? []) != next {
+            working[serverID] = next
+            workingGeneration[serverID, default: 0] += 1
+        }
+        WidgetSnapshot.updateWorking(next, serverID: serverID)
+        WidgetReloads.request(WidgetSnapshot.kind)
+    }
+
     private func handle(_ event: ChatEvent, from server: Server) {
         switch event {
         case .snapshot(let active):
             if selected?.id == server.id, let visibleChatID, active.contains(visibleChatID) {
                 reviewCandidate.reset()
             }
-            working[server.id] = active
-            WidgetSnapshot.updateWorking(active, serverID: server.id)
-            WidgetReloads.request(WidgetSnapshot.kind)
+            setWorking(active, for: server.id)
         case .streamingStarted(let chatID):
             if selected?.id == server.id {
                 reviewTask?.cancel()
                 if chatID == visibleChatID { reviewCandidate.reset() }
             }
             ciaoLog.notice("Turn started in \(chatID, privacy: .public); visible \(self.visibleChatID ?? "none", privacy: .public)")
-            working[server.id, default: []].insert(chatID)
-            WidgetSnapshot.updateWorking(working[server.id] ?? [], serverID: server.id)
-            WidgetReloads.request(WidgetSnapshot.kind)
+            var next = working[server.id] ?? []
+            next.insert(chatID)
+            setWorking(next, for: server.id)
         case .streamingDone(let chatID):
-            working[server.id]?.remove(chatID)
-            WidgetSnapshot.updateWorking(working[server.id] ?? [], serverID: server.id)
+            var next = working[server.id] ?? []
+            next.remove(chatID)
+            setWorking(next, for: server.id)
             Task { await refreshFeed(server.id) }
         case .resultReady(let chatID, let title, let snippet, let workspace, let memoryPass, let quietLoopRun, let eventID):
-            working[server.id]?.remove(chatID)
+            var next = working[server.id] ?? []
+            next.remove(chatID)
+            setWorking(next, for: server.id)
             let reply = selected?.id == server.id && chatID == visibleChatID ? reviewCandidate.reset() : nil
             Task {
                 let feed = await refreshFeed(server.id)
@@ -417,22 +461,41 @@ final class AppModel: ObservableObject {
             // The engine says which board changed; every Tasks widget reloads
             // and re-reads its own workspace, as the tray does on the Mac.
             WidgetReloads.request(TaskGlance.kind)
+        case .serverHealthAlert(let eventID, let title, let body):
+            Notifications.postHealthAlert(server: server, eventID: eventID, title: title, body: body)
         case .ignored: break
         }
     }
 
     @discardableResult
+    func refreshServerAlerts(_ id: UUID) async -> Bool {
+        guard let server = servers.first(where: { $0.id == id }),
+              let response = try? await CiaoClient(server: server).serverAlerts() else { return false }
+        return Notifications.postHealthAlert(response, server: server)
+    }
+
+    @discardableResult
     func refreshFeed(_ id: UUID) async -> ChatFeed? {
         guard let server = servers.first(where: { $0.id == id }) else { return nil }
+        let previous = WidgetSnapshot.load(serverID: id)
+        let generation = workingGeneration[id] ?? 0
         do {
             let feed = try await CiaoClient(server: server).chatFeed()
+            let streamChanged = (workingGeneration[id] ?? 0) != generation
+            let snapshot = WidgetSnapshot.applyFeedRefresh(
+                feed,
+                serverID: id,
+                expectedWorkingRevision: previous?.workingRevision,
+                preservingWorking: streamChanged ? (working[id] ?? []) : nil,
+                now: Date()
+            )
+            working[id] = snapshot.working
             feeds[id] = feed
-            WidgetSnapshot.store(.init(feed: feed, working: working[id] ?? [], updatedAt: Date()), serverID: id)
             WidgetReloads.request(WidgetSnapshot.kind)
             if id == selected?.id { Notifications.setBadge(feed.attentionCount) }
             return feed
         } catch {
-            if case CiaoClientError.signedOut = error { WidgetReloads.request(WidgetSnapshot.kind) }
+            if case CiaoClientError.signedOut = error { WidgetReloads.request(WidgetSnapshot.kind, UsageGlance.kind) }
             return nil
         }
     }

@@ -46,7 +46,15 @@
           <CareGlyph :kind="glyph" :size="18" />
           <span>{{ summaryTitle }}</span>
         </h3>
-        <p class="mc-summary-meta">{{ summaryMeta }}</p>
+        <div class="mc-changes">
+          <p class="mc-summary-meta">{{ summaryMeta }}</p>
+          <button
+            v-if="report.schedule?.last_run_chat_id"
+            type="button"
+            class="mc-link mc-run-chat"
+            @click="store.openChatFromDeepLink(report.schedule.last_run_chat_id)"
+          >{{ t('Open run chat') }}</button>
+        </div>
         <!-- One segment per step, in the report's order. The words above say the
              same thing, so the bar is decoration for assistive tech. -->
         <div v-if="report.steps.length" class="mc-progress" aria-hidden="true">

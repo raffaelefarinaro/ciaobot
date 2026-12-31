@@ -17,6 +17,22 @@ describe('isCompactedStatus', () => {
 })
 
 describe('latestContextUsage', () => {
+  it('rejects over-limit readings in history and live updates before rounding', () => {
+    for (const usage of [
+      { context_pct: '172%' },
+      { contextUsed: '100001', contextSize: '100000' },
+      { context_used: '100001', context_size: '100000', context_pct: '100.0%' },
+    ]) {
+      expect(latestContextUsage([{ role: 'assistant', usage }]).pct).toBeNull()
+      expect(latestContextUsage([], { usage, at: '2026-11-28T10:05:00Z' }).pct).toBeNull()
+    }
+  })
+
+  it('uses valid counts when the percentage is impossible and accepts a full window', () => {
+    expect(latestContextUsage([assistant({ ...acpUsage, context_pct: '172%' })]).pct).toBe(2.5)
+    expect(latestContextUsage([assistant({ context_used: '100', context_size: '100' })]).pct).toBe(100)
+  })
+
   it('derives occupancy from provider counts, including zero, never from billing totals', () => {
     expect(latestContextUsage([assistant({ context_used: '24992', context_size: '1000000' })]).pct).toBe(2.5)
     expect(latestContextUsage([assistant({ contextUsed: '0', contextSize: '200000' })]).pct).toBe(0)

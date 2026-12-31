@@ -352,6 +352,17 @@ describe('ProjectView layout', () => {
     expect(rows['Working']).toBe('1')
   })
 
+  it('keeps the pending reply visible and counted between turns', async () => {
+    const store = seed()
+    vi.spyOn(store, 'chatReplyPending').mockImplementation(id => id === 'chat-read')
+    const wrapper = await mountView()
+    const pending = wrapper.findAll('.chat-row-sub').find(node => node.text() === 'Reply pending')
+    expect(pending?.classes()).not.toContain('sr-only')
+    await wrapper.get('[data-tab="details"]').trigger('click')
+    const working = wrapper.findAll('.project-rail .rail-kv').find(row => row.get('span').text() === 'Working')
+    expect(working?.get('strong').text()).toBe('1')
+  })
+
   it('gives each chat row a status line from the same signals as Home', async () => {
     const store = seed()
     store.projectStreaming = { 'chat-read': true }

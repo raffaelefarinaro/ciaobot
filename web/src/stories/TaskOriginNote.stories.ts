@@ -54,10 +54,10 @@ const reviewTask = sheetTask({
 })
 
 /** The chat this task was delegated to. `attemptId` may name an older attempt. */
-function delegated(attemptId = originAttempt): OriginChat {
+function delegated(attemptId = originAttempt, existing = false): OriginChat {
   return {
     chat_id: originChat,
-    helper: { kind: 'task_delegation', task_id: 'sb-origin-task', task_revision: runningTask.revision, attempt_id: attemptId },
+    helper: { kind: 'task_delegation', task_id: 'sb-origin-task', task_revision: runningTask.revision, attempt_id: attemptId, existing_chat: existing },
   }
 }
 
@@ -128,7 +128,7 @@ export const Running: Story = {
 }
 
 export const ReviewReady: Story = {
-  render: () => h(origin('review ready', delegated(), [reviewTask])),
+  render: () => h(origin('review ready', delegated(originAttempt, true), [reviewTask])),
   play: async ({ canvasElement }) => {
     await settlePeek(canvasElement)
     const status = await waitFor(() => {
@@ -141,6 +141,9 @@ export const ReviewReady: Story = {
     expect(approve.getAttribute('aria-label')).toBe('Approve the result of Synthetic origin task and mark it done')
     // A result waiting for review is approved, not marked done over.
     expect([...canvasElement.querySelectorAll('button')].some((button) => button.textContent?.trim() === 'Mark done…')).toBe(false)
+    await userEvent.click(approve)
+    await waitFor(() => expect(canvasElement.querySelector('.task-origin-conseq')?.textContent).toBe('Marks the task done and keeps this chat open.'))
+    await userEvent.click(buttonNamed(canvasElement, 'Cancel'))
   },
 }
 

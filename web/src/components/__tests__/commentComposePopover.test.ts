@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { enableAutoUnmount, mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { effectScope, nextTick } from 'vue'
 import { useCommentDraftAnchor } from '../../composables/useCommentDraftAnchor'
@@ -35,12 +35,14 @@ function composeTop(): number {
   return parseFloat(el.style.top)
 }
 
-function mountCompose(props: { anchor?: { top: number; left: number } | null; modelValue?: string; images?: string[]; inline?: boolean } = {}) {
+function mountCompose(props: { anchor?: { top: number; left: number } | null; modelValue?: string; images?: string[]; imageNames?: string[]; inline?: boolean } = {}) {
   return mount(CommentComposePopover, {
     props: {
       anchor: props.anchor === undefined ? { top: 40, left: 80 } : props.anchor,
       modelValue: props.modelValue ?? '',
       images: props.images ?? [],
+      imageNames: props.imageNames,
+      chatId: 'chat',
       inline: props.inline ?? false,
     },
     attachTo: document.body,
@@ -56,6 +58,62 @@ function composeEl(): HTMLElement | null {
 }
 
 describe('CommentComposePopover', () => {
+  it('consumes a file drop, blocks shortcut save and ignores cancelled results', async () => {
+    let finish!: (refs: string[]) => void
+    const upload = new Promise<string[]>(resolve => { finish = resolve })
+    const spy = vi.spyOn(useProjectStore(), 'uploadImageRefs').mockReturnValue(upload)
+    const wrapper = mountCompose({ inline: true, modelValue: 'draft' })
+    const file = new File(['img'], 'example.png', { type: 'image/png' })
+    const box = wrapper.get('.compose')
+    const dataTransfer = { files: [file], types: ['Files'] }
+    await box.trigger('dragover', { dataTransfer })
+    expect(box.text()).toContain('Drop images here')
+    await box.trigger('drop', { dataTransfer })
+    expect(spy).toHaveBeenCalledWith('chat', [file])
+    expect(box.text()).toContain('Uploading…')
+    await box.trigger('keydown', { key: 'Enter', metaKey: true })
+    expect(wrapper.emitted('save')).toBeUndefined()
+    await box.trigger('keydown', { key: 'Escape' })
+    finish(['ref'])
+    await flushPromises()
+    expect(wrapper.emitted('update:images')).toBeUndefined()
+    expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+  })
+
+  it('retries only a failed paste and keeps plain paste native', async () => {
+    const spy = vi.spyOn(useProjectStore(), 'uploadImageRefs')
+      .mockResolvedValueOnce([]).mockResolvedValueOnce(['ref'])
+    const wrapper = mountCompose({ inline: true, modelValue: 'a b' })
+    await nextTick()
+    const input = wrapper.get('textarea')
+    input.element.setSelectionRange(1, 1)
+    await input.trigger('paste', { clipboardData: { files: [] } })
+    expect(spy).not.toHaveBeenCalled()
+    const file = new File(['img'], 'example.png', { type: 'image/png' })
+    await input.trigger('paste', { clipboardData: { files: [file] } })
+    await flushPromises()
+    expect(wrapper.text()).toContain('Upload failed: example.png')
+    await wrapper.get('.compose-failure button').trigger('click')
+    await flushPromises()
+    expect(spy).toHaveBeenCalledTimes(2)
+    expect(wrapper.emitted('update:images')).toEqual([[['ref']]])
+    expect(wrapper.emitted('update:modelValue')).toEqual([['a [image: example.png] b']])
+  })
+
+  it('removes the reference with its thumbnail or a partial text deletion', async () => {
+    for (const removeButton of [true, false]) {
+      const wrapper = mountCompose({ inline: true, modelValue: 'a[image: x.png]b', images: ['legacy', 'ref'], imageNames: ['', 'x.png'] })
+      if (removeButton) await wrapper.get('[aria-label="Remove x.png"]').trigger('click')
+      else {
+        const input = wrapper.get('textarea')
+        input.element.setRangeText('', 14, 15, 'start')
+        await input.trigger('input')
+      }
+      expect(wrapper.emitted('update:images')).toEqual([[['legacy']]])
+      expect(wrapper.emitted('update:modelValue')).toEqual([['ab']])
+      wrapper.unmount()
+    }
+  })
   beforeEach(() => {
     setViewportHeight(FULL_HEIGHT)
     vi.unstubAllGlobals()
@@ -143,6 +201,7 @@ describe('CommentComposePopover', () => {
   })
 
   it('dictates into the selected text and waits for final speech before adding a comment', async () => {
+    vi.stubGlobal('ciaoBackgroundVoice', true)
     vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} unobserve() {} })
     const postMessage = vi.fn()
     vi.stubGlobal('webkit', { messageHandlers: { ciaoVoice: { postMessage } } })
@@ -173,6 +232,14 @@ describe('CommentComposePopover', () => {
     window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id, type: 'level', mic: 1 } }))
     await nextTick()
     expect(wave()).not.toBe(quiet)
+    speech('paused', '')
+    await nextTick()
+    expect(composeEl()!.querySelector('.waves, .speech-caret, .recording')).toBeNull()
+    expect(composeEl()!.querySelector('[aria-label="Resume"]')).toBeTruthy()
+    expect(composeEl()!.querySelector('[aria-label="Stop dictation"]')).toBeTruthy()
+    speech('resumed', '')
+    await nextTick()
+    expect(composeEl()!.querySelector('.speech-caret')).toBeTruthy()
     expect(composeEl()!.querySelector('.voice-start')).toBeNull()
     composeEl()!.querySelector<HTMLButtonElement>('.primary')!.click()
     expect(wrapper.emitted('save')).toBeUndefined()

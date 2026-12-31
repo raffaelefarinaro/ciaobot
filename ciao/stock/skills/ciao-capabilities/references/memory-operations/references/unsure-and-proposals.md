@@ -1,6 +1,6 @@
 # The Unsure list and proposal files
 
-New eligible archive, task and closure evidence goes to Memory → Queue for human review. Approval alone does not edit the vault; the host browser must separately confirm the exact note to create. Workspace Care continues maintaining existing memory and honoring existing Unsure decisions. For those unattended edits, a replaced or removed line goes to the undo log first; an attended edit in a chat needs no entry (`../guide.md`).
+Review eligible archive, task and project closure evidence in **Memory → Captured activity**. Managed proposals and questions awaiting a decision also appear in **Memory → Queue**. Approval alone does not edit the vault; the host browser must separately confirm the exact note to create. Workspace Care continues maintaining existing memory and honoring existing Unsure decisions. For those unattended edits, a replaced or removed line goes to the undo log first; an attended edit in a chat needs no entry (`../guide.md`).
 
 ## Admission gate
 
@@ -64,7 +64,7 @@ A worked example, one line of each shape:
 
 ## Proposal files
 
-A skill edit, a guide edit, an upstream GitHub issue or a note retirement is never made or filed by you unattended. When asked for one (or when a care run finds one worth making), write a proposal file: `<vault>/Workspace/Proposals/<slug>.md`, a lowercase slug such as `tighten-memory-skill.md`.
+Never apply a proposal unattended. When asked for one (or when a care run finds one worth making), write a proposal file: `<vault>/Workspace/Proposals/<slug>.md`, a lowercase slug such as `tighten-memory-skill.md`.
 
 ```
 ---
@@ -84,7 +84,9 @@ status: draft
 Longer explanation in Markdown: context, alternatives, risks.
 ```
 
-- `type` is `skill-edit`, `upstream-issue`, `guide-edit`, `note-retire` or `automation`. `target` is the skill's name, the repository as `owner/name`, a path relative to the workspace (for example `AGENTS.md`), the note's vault path ending in `.md`, or a stable lowercase project-and-purpose slug like `atlas-weekly-funnel` for an automation.
+- `skill-edit` and `command-edit` cover creation and improvement. `target` is the bare name, without a slash or extension. Show the exact change as a unified diff in `proposed_change: |`. In an attended chat, validate the open file and compare both inventories again. Apply only the approved change to workspace-owned `skills/<target>/SKILL.md` or `commands/<target>.md`. Stop if sources changed or a new name is taken. Never edit mirrors, shared or packaged files, or execute the proposed workflow. Verify the result and run `ciao sync-skills` before marking applied.
+- `interaction-preference` uses a stable lowercase scope-and-purpose slug such as `reviews-summary-first`. In the attended review show the exact instruction, scope and destination. Wait for separate explicit consent to save it. Check for duplicates and conflicts. Use managed `memory` (`add` or `replace`, region `profile` for communication style or `memory` for cross-project preferences) with the agreed wording. Never broaden scope or bypass a refusal. Verify the entry and `memory {action:'status'}` before marking applied. A review request alone leaves the file open.
+- For `upstream-issue`, `guide-edit`, `note-retire` or `automation`, `target` is the repository as `owner/name`, a path relative to the workspace (for example `AGENTS.md`), the note's vault path ending in `.md`, or a stable lowercase project-and-purpose slug like `atlas-weekly-funnel` for an automation.
 - An automation proposal is a review request only. In an attended chat, verify the target and existing schedules, then use `schedule {action:'draft'}` for a new routine or prompt change. Share its review link. A draft is not activation. Changes to a live routine, including pause and retirement, require separate explicit authorization. Mark applied only after verifying the actual change.
 - `evidence` is a list of links, note paths or chat ids that a person can open. A claim with no evidence is not a proposal.
 - `status` is `draft`, `ready`, `applied` or `rejected`. Write `draft` or `ready`; a person (or you, when asked) sets the other two after acting.

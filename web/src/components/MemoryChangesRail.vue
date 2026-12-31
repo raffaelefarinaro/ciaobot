@@ -37,7 +37,7 @@
     </template>
     <SkeletonLoader v-else :label="t('Loading learning summary')" variant="custom">
       <span class="sk-line sk-line--sub" style="width: 88px" />
-      <div v-for="n in 8" :key="n" class="docked-fact">
+      <div v-for="n in 14" :key="n" class="docked-fact">
         <span class="sk-line sk-line--sub" style="width: 120px" />
         <span class="sk-line" style="width: 22px" />
       </div>
@@ -69,6 +69,12 @@ const learningRows = computed(() => {
     { label: t('Skill edits proposed'), value: summary.skill_proposed },
     { label: t('Skill edits applied'), value: summary.skill_applied },
     { label: t('Skill edits rejected'), value: summary.skill_rejected },
+    { label: t('Command edits proposed'), value: summary.command_proposed },
+    { label: t('Command edits applied'), value: summary.command_applied },
+    { label: t('Command edits rejected'), value: summary.command_rejected },
+    { label: t('Preferences proposed'), value: summary.preference_proposed },
+    { label: t('Preferences applied'), value: summary.preference_applied },
+    { label: t('Preferences rejected'), value: summary.preference_rejected },
     { label: t('Automations proposed'), value: summary.automation_proposed },
     { label: t('Automation changes applied'), value: summary.automation_applied },
     { label: t('Automations dismissed'), value: summary.automation_dismissed },

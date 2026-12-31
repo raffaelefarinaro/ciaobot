@@ -408,6 +408,11 @@ def test_tool_call_survives_a_telemetry_write_failure(tmp_path: Path) -> None:
     assert result["envelope"]["ok"] is True
 
 
+def test_new_refusals_tell_the_agent_what_to_do_instead() -> None:
+    assert "inside the workspace" in mcp_server.safe_mcp_error("path_forbidden")["message"]
+    assert "Do not retry" in mcp_server.safe_mcp_error("archive_suggestion_unavailable")["message"]
+
+
 def test_telemetry_write_tolerates_an_unserialisable_record(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -416,7 +421,7 @@ def test_telemetry_write_tolerates_an_unserialisable_record(
     def exploding_dumps(*_args: Any, **_kwargs: Any) -> str:
         raise TypeError("not serialisable")
 
-    monkeypatch.setattr(mcp_server.json, "dumps", exploding_dumps)
+    monkeypatch.setattr("ciao.jsonio.json.dumps", exploding_dumps)
 
     # No exception escapes: telemetry is best-effort, the caller is not.
     service._record_tool_call(

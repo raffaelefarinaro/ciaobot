@@ -128,11 +128,14 @@ final class QuickPanelBridge {
     /// The page's open panel opened (true) or finished (false). Native, never
     /// from a page message.
     let filePicker: @MainActor (Bool) -> Void
+    let showSource: @MainActor () -> Void
 
     init(receive: @escaping @MainActor (QuickPanelMessage) -> Void,
-         filePicker: @escaping @MainActor (Bool) -> Void = { _ in }) {
+         filePicker: @escaping @MainActor (Bool) -> Void = { _ in },
+         showSource: @escaping @MainActor () -> Void = {}) {
         self.receive = receive
         self.filePicker = filePicker
+        self.showSource = showSource
     }
 }
 
@@ -150,8 +153,7 @@ protocol QuickPanelPage: AnyObject {
     func load()
     /// Dispatches `ciaobot-quick-show` on a committed `/quick` document.
     func notifyShown()
-    /// Ends the page's native dictation, if any, and tells the page.
-    func stopVoice()
+    func hideVoice(lostFocus: Bool)
     /// Releases the view: the coordinator, delegates and handlers are dropped.
     func tearDown()
 }
@@ -238,8 +240,8 @@ final class QuickPanelWebPage: QuickPanelPage {
         webView.evaluateJavaScript("window.dispatchEvent(new Event('ciaobot-quick-show'))", in: nil, in: .page) { _ in }
     }
 
-    func stopVoice() {
-        coordinator?.stopVoice(VoiceBridge.panelClosedText)
+    func hideVoice(lostFocus: Bool) {
+        coordinator?.hidePanelVoice(lostFocus: lostFocus)
     }
 
     func tearDown() {
@@ -604,6 +606,9 @@ final class QuickPanelController {
         }, filePicker: { [weak self] open in
             guard let self, self.pageGeneration == generation else { return }
             self.pickerChanged(open: open)
+        }, showSource: { [weak self] in
+            guard let self, self.pageGeneration == generation else { return }
+            self.show()
         })
         let page = pages.makePage(origin: origin, store: store, tlsIdentity: session.tlsIdentity, bridge: bridge,
                                   onLoadFailure: { [weak self] in
@@ -634,11 +639,11 @@ final class QuickPanelController {
     }
 
     /// Orders the panel out only; the page, its draft and any pending send stay.
-    /// An open picker is ended first, or its sheet would be orphaned, and
-    /// dictation stops: the microphone never outlives the visible panel.
-    func hide() {
+    /// An explicit close ends voice. A focus change leaves standalone
+    /// dictation with its floating controls and the same draft.
+    func hide(lostFocus: Bool = false) {
         endPicker()
-        page?.stopVoice()
+        page?.hideVoice(lostFocus: lostFocus)
         host?.dismiss()
     }
 
@@ -658,7 +663,7 @@ final class QuickPanelController {
         let host = makeHost()
         host.onResignKey = { [weak self] in
             guard let self, !self.pickerOpen else { return }
-            self.hide()
+            self.hide(lostFocus: true)
         }
         host.onCancel = { [weak self] in
             guard let self, self.state != .page else { return }
@@ -769,7 +774,7 @@ final class QuickPanelController {
         // clicked another app meanwhile, hide as a resign-key would.
         _ = scheduler.schedule(after: 0) { [weak self] in
             guard let self, !self.pickerOpen, self.isVisible, self.host?.isKey == false else { return }
-            self.hide()
+            self.hide(lostFocus: true)
         }
     }
 

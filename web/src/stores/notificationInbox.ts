@@ -99,7 +99,7 @@ export const useNotificationInboxStore = defineStore('notificationInbox', () => 
       projects.projects.filter((p) => p.workspace === workspace).map((p) => p.project_id),
     )
     const out: ChatCandidate[] = []
-    for (const chat of projects.activeChatsAll) {
+    for (const chat of projects.notificationChats) {
       if (!inWorkspace.has(chat.project_id)) continue
       const id = chat.chat_id
       const needsInput = projects.chatNeedsInput(id)

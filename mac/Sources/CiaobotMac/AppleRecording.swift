@@ -1,10 +1,8 @@
 import AVFoundation
 import CiaobotWidgetData
-import os
 import Speech
 
 protocol RecordingInput {
-    var isVoiceProcessingEnabled: Bool { get }
     func install(format: AVAudioFormat?, block: @escaping @Sendable (AVAudioPCMBuffer) -> Void) throws
 }
 
@@ -97,21 +95,6 @@ final class AppleRecording: VoiceRecording {
     private var generation = 0
     private var recognition: SFSpeechRecognitionTask?
     private var analyzer: LiveSpeechAnalyzer?
-    private var shared = false
-
-    // A reply can reuse prior permission, never request it. The playback graph
-    // supplies the echo reference; refuse to monitor without voice processing.
-    init?(language: String, playback: AVAudioEngine, result: @escaping NativeVoice.RecognitionCallback) {
-        let locale = language == "auto" ? Locale.current : Locale(identifier: language)
-        guard playback.inputNode.isVoiceProcessingEnabled,
-              playback.inputNode.outputFormat(forBus: 0).sampleRate > 0,
-              playback.inputNode.outputFormat(forBus: 0).channelCount > 0 else { return nil }
-        self.result = result
-        shared = true
-        work = Task { [weak self] in
-            await self?.start(locale, engine: playback)
-        }
-    }
 
     init(language: String, result: @escaping NativeVoice.RecognitionCallback) {
         self.result = result
@@ -150,7 +133,8 @@ final class AppleRecording: VoiceRecording {
         return request
     }
 
-    private func start(_ locale: Locale, engine: AVAudioEngine = AVAudioEngine()) async {
+    private func start(_ locale: Locale) async {
+        let engine = AVAudioEngine()
         guard !Task.isCancelled else { return }
         let live = await LiveSpeechAnalyzer.start(locale: locale) { [weak self] event in
             switch event {
@@ -189,20 +173,12 @@ final class AppleRecording: VoiceRecording {
             try Self.installTap(input, append: { [audio] in audio.append($0) }, result: result)
             self.engine = engine
             rearm(after: nil)
-            if shared {
-                input.isVoiceProcessingInputMuted = false
-            } else {
-                try engine.start()
-                result(.recording)
-            }
+            try engine.start()
+            result(.recording)
         } catch {
             cancel()
             result(.error(tr("Could not start the microphone.")))
             return
-        }
-        work = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(60)) } catch { return }
-            self?.result(.limit)
         }
     }
 
@@ -227,43 +203,11 @@ final class AppleRecording: VoiceRecording {
     nonisolated static func installTap(_ input: RecordingInput,
                                        append: @escaping @Sendable (AVAudioPCMBuffer) -> Void,
                                        result: @escaping NativeVoice.RecognitionCallback) throws {
-        // A non-nil format attempts SetFormat on the already running playback
-        // unit. Keep its native bus and isolate speech from the delivered PCM.
-        let duplex = input.isVoiceProcessingEnabled
-        let failed = OSAllocatedUnfairLock(initialState: false)
         try input.install(format: nil) { captured in
-            guard captured.frameLength > 0, !failed.withLock({ $0 }) else { return }
-            let buffer: AVAudioPCMBuffer
-            if duplex && captured.format.channelCount > 1 {
-                // Assume channel 0 is near-end speech. Apple doesn't specify the
-                // order; downmixing risks including playback in barge-in.
-                guard captured.format.commonFormat == .pcmFormatFloat32,
-                      let source = captured.floatChannelData?[0],
-                      let mono = AVAudioFormat(standardFormatWithSampleRate: captured.format.sampleRate, channels: 1),
-                      let speech = AVAudioPCMBuffer(pcmFormat: mono, frameCapacity: captured.frameLength),
-                      let destination = speech.floatChannelData?[0] else {
-                    // More callbacks can arrive before the main actor removes the tap.
-                    let first = failed.withLock { failed in
-                        defer { failed = true }
-                        return !failed
-                    }
-                    if first {
-                        DispatchQueue.main.async {
-                            result(.error(tr("Could not extract microphone audio for voice monitoring.")))
-                        }
-                    }
-                    return
-                }
-                speech.frameLength = captured.frameLength
-                let stride = captured.stride
-                for i in 0..<Int(captured.frameLength) { destination[i] = source[i * stride] }
-                buffer = speech
-            } else {
-                buffer = captured
-            }
-            append(buffer)
-            let level = VoiceMeter.level(buffer)
-            let seconds = Double(buffer.frameLength) / buffer.format.sampleRate
+            guard captured.frameLength > 0 else { return }
+            append(captured)
+            let level = VoiceMeter.level(captured)
+            let seconds = Double(captured.frameLength) / captured.format.sampleRate
             DispatchQueue.main.async { result(.level(level, seconds)) }
         }
     }
@@ -271,8 +215,7 @@ final class AppleRecording: VoiceRecording {
     private func endAudio() {
         work?.cancel()
         work = nil
-        if shared { engine?.inputNode.isVoiceProcessingInputMuted = true }
-        else { engine?.stop() }
+        engine?.stop()
         engine?.inputNode.removeTap(onBus: 0)
         engine = nil
         audio.replace(with: nil)

@@ -93,6 +93,22 @@ export function isIosClient(): boolean {
   return native?.platform === 'ios'
 }
 
+interface BiometricBridge {
+  biometricLogin?: (labelOnly?: boolean) => Promise<string>
+  offerBiometrics?: (password: string) => Promise<void>
+}
+
+export function biometricBridge(): BiometricBridge | undefined {
+  if (!isIosClient()) return
+  return (window as Window & { ciaobotNative?: BiometricBridge }).ciaobotNative
+}
+
+/** Shared mobile bridge features. Voice and notifications have separate probes. */
+export function isNativeMobileClient(): boolean {
+  const native = (globalThis as { ciaobotNative?: { platform?: unknown } }).ciaobotNative
+  return native?.platform === 'ios' || native?.platform === 'android'
+}
+
 /** send: a message left. success: something you asked for happened (confirm,
  *  archive). warning/error: needs you / failed. selection: a button tick.
  *  tap: a notice appeared on screen. */
@@ -104,7 +120,7 @@ export type NativeHaptic = 'send' | 'success' | 'warning' | 'selection' | 'error
 const HAPTIC_SETTLE_MS = 350
 let lastHaptic: { kind: NativeHaptic, at: number } | null = null
 
-/** Ask the iOS app for a haptic; a no-op everywhere else. */
+/** Ask the native app for a haptic when supported. */
 export function nativeHaptic(kind: NativeHaptic): void {
   const native = (globalThis as { ciaobotNative?: { haptic?: (kind: string) => void } }).ciaobotNative
   if (!native?.haptic) return
@@ -120,12 +136,12 @@ export function resetNativeHapticForTest(): void { lastHaptic = null }
 
 const TAPPABLE = 'button, [role="button"], [role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="tab"], [role="switch"], [role="option"], input[type="checkbox"], input[type="radio"]'
 
-/** In the iOS app, every button press gets a light selection tick. Handlers
+/** In the mobile apps, every button press gets a light selection tick. Handlers
  *  that ask for their own haptic (send, confirm, archive) run first, and the
  *  settle window keeps the tick from doubling them. Opt out with
  *  `data-haptic="none"`. */
 export function installTapHaptics(doc: Document = document): void {
-  if (!isIosClient()) return
+  if (!isNativeMobileClient()) return
   doc.addEventListener('click', (event) => {
     const target = (event.target as Element | null)?.closest?.(TAPPABLE)
     if (!target || target.closest('[data-haptic="none"]')) return
@@ -134,7 +150,7 @@ export function installTapHaptics(doc: Document = document): void {
   })
 }
 
-/** What the iOS app says about the server this page belongs to, for the
+/** What the mobile app says about the server this page belongs to, for the
  *  header's server chip. The app sets `window.__ciaobotServer` before the page
  *  runs and fires `ciaobot-native-server` when it changes. */
 export interface NativeServer {
@@ -152,9 +168,9 @@ export const NATIVE_SERVER_EVENT = 'ciaobot-native-server'
 
 const NATIVE_STATUSES = new Set(['live', 'connecting', 'offline', 'signedOut'])
 
-/** The iOS app's server, validated; null outside the app or when malformed. */
+/** The mobile app's server, validated; null outside the app or when malformed. */
 export function nativeServer(): NativeServer | null {
-  if (!isIosClient()) return null
+  if (!isNativeMobileClient()) return null
   const raw = (globalThis as { __ciaobotServer?: unknown }).__ciaobotServer
   if (!raw || typeof raw !== 'object') return null
   const s = raw as Record<string, unknown>
@@ -172,7 +188,7 @@ export function nativeServer(): NativeServer | null {
 
 export function hasNativeServerSwitcher(): boolean {
   const native = (globalThis as { ciaobotNative?: { switchServer?: unknown } }).ciaobotNative
-  return isIosClient() && typeof native?.switchServer === 'function'
+  return isNativeMobileClient() && typeof native?.switchServer === 'function'
 }
 
 export async function nativeServerLabel(): Promise<string> {
@@ -185,7 +201,7 @@ export async function nativeServerLabel(): Promise<string> {
   }
 }
 
-/** Ask the iOS app to open its server switcher; a no-op everywhere else. */
+/** Ask the mobile app to open its server switcher when supported. */
 export function openNativeServerSwitcher(): void {
   const native = (globalThis as { ciaobotNative?: { switchServer?: () => void } }).ciaobotNative
   try { native?.switchServer?.() } catch { /* the bridge is optional */ }

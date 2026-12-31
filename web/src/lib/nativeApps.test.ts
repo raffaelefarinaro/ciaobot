@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { IOS_APP_STORE_URL, MAC_DOWNLOAD_URL, nativeAppForDevice } from './nativeApps'
+import { ANDROID_APP_GROUP_URL, ANDROID_PLAY_TEST_URL, IOS_APP_STORE_URL, MAC_DOWNLOAD_URL, nativeAppForDevice } from './nativeApps'
 
 const UA = {
   iphone: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
@@ -32,7 +32,7 @@ describe('nativeAppForDevice', () => {
     ['an iPad in desktop browsing mode', UA.macSafari, 5, 'ios'],
     ['Safari on a Mac', UA.macSafari, 0, 'mac'],
     ['Chrome on a Mac', UA.macChrome, 0, 'mac'],
-    ['Android', UA.android, 5, null],
+    ['Android', UA.android, 5, 'android'],
     ['Windows', UA.windows, 0, null],
     ['Linux', UA.linux, 0, null],
   ])('offers the right native app on %s', (_name, ua, touch, expected) => {
@@ -41,8 +41,10 @@ describe('nativeAppForDevice', () => {
     expect(nativeAppForDevice()).toBe(expected)
   })
 
-  it('links the App Store listing and the latest Mac release', () => {
+  it('links the App Store listing, Android closed test and latest Mac release', () => {
     expect(IOS_APP_STORE_URL).toBe('https://apps.apple.com/app/id6843299756')
+    expect(ANDROID_APP_GROUP_URL).toBe('https://groups.google.com/g/ciaobot-android-app-testers')
+    expect(ANDROID_PLAY_TEST_URL).toBe('https://play.google.com/apps/testing/com.raffaelefarinaro.ciaobot')
     expect(MAC_DOWNLOAD_URL).toBe('https://github.com/raffaelefarinaro/ciaobot/releases/latest')
   })
 })

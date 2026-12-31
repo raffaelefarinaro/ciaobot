@@ -214,6 +214,9 @@ def _validate_check(task_id: str, spec: Any) -> dict[str, Any]:
         _validate_any_of(task_id, spec)
     elif kind == "chat_action":
         _validate_chat_action(task_id, spec)
+    elif kind == "reply_mode":
+        if spec.get("expect") not in ("progress", "unchanged", "normal"):
+            raise TaskCatalogError(f"{task_id}: reply_mode expects progress, unchanged or normal")
     elif kind == "offer_behavior":
         if spec.get("expect") not in ("offer", "draft", "quiet"):
             raise TaskCatalogError(f"{task_id}: offer_behavior expects offer, draft or quiet")
@@ -493,6 +496,30 @@ def _resolve_in_root(root: Path, rel: str) -> Path:
     if not candidate.is_relative_to(root.resolve()):
         raise ValueError(f"path escapes the agent root through a symlink: {rel!r}")
     return candidate
+
+
+def _check_reply_mode(ctx: GradeContext, spec: dict[str, Any]) -> CheckResult:
+    """A send marks the chat read. Only an announced reply should make it unread."""
+    chats = ctx.api("GET", "/api/chats")
+    chat = next((c for c in chats if c["chat_id"] == ctx.chat_id), {})
+    activity, read = chat.get("last_activity_at"), chat.get("last_read_at")
+    if not activity or not read or chat.get("last_error"):
+        return _fail("reply_mode", "missing chat timestamps or chat error")
+    # The aggregate answer omits blank turns. Require a real, completed turn
+    # before accepting a blank delta as an unchanged check.
+    runtime = ctx.agent_root.parent / ".runtime"
+    turns = [turn for path in _transcripts(runtime) if path.parent.name == ctx.chat_id
+             for turn in _read_transcript(path)]
+    latest = turns[-1] if turns else {}
+    answer = ctx.answer.strip()
+    if latest.get("is_error") or latest.get("is_partial") or latest.get("response") is None:
+        return _fail("reply_mode", "missing or incomplete transcript turn")
+    if latest["response"].strip() != answer or "[silent]" in answer.lower():
+        return _fail("reply_mode", "transcript mismatch or leaked marker")
+    unread = activity > read
+    mode = ("normal" if unread else "progress") if answer else ("invalid" if unread else "unchanged")
+    expected = spec["expect"]
+    return CheckResult("reply_mode", mode == expected, f"expected={expected}, actual={mode}, unread={unread}")
 
 
 def _check_answer_contains(ctx: GradeContext, spec: dict[str, Any]) -> CheckResult:
@@ -1111,6 +1138,7 @@ def _check_spoken_brief(ctx: GradeContext, spec: dict[str, Any]) -> CheckResult:
 
 
 CHECKS: dict[str, CheckFn] = {
+    "reply_mode": _check_reply_mode,
     "answer_contains": _check_answer_contains,
     "answer_excludes": _check_answer_excludes,
     "abstains": _check_abstains,

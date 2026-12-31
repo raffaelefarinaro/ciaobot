@@ -77,7 +77,7 @@ describe('startFileDiscussion', () => {
     const store = makeStore({ fileComments: { 'note.md': [{ text: 'private' }] } })
     await startFileDiscussion(asStore(store), { path: 'note.md', seed: 'recommend?', careKey: 'k' })
     expect(store.createChat).toHaveBeenCalledWith('p-personal', 'Discuss note.md', undefined, undefined,
-      expect.objectContaining({ careKey: 'k', deferOpen: true, manualApproval: true }))
+      { careKey: 'k', deferOpen: true, shouldOpen: undefined })
     expect(store.pinFile).toHaveBeenCalledWith('c1', '/install/note.md')
     expect(store.activeChatId).toBe('c1')
     expect(readChatDraft('c1')).toBe('')
@@ -120,11 +120,42 @@ describe('startFileDiscussion', () => {
     expect(readChatDraft('c1')).toBe('my question')
   })
 
-  it('opens an already linked discussion without replacing its pin', async () => {
+  it('sends the proposal alone only after the guarded route commits', async () => {
+    const store = makeStore({ fileComments: { 'note.md': [{ text: 'private' }] } })
+    const navigate = vi.fn(async () => {
+      expect(store.pinFile).toHaveBeenCalledOnce()
+      expect(store.sendMessage).not.toHaveBeenCalled()
+      store.activeChatId = 'c1'
+      return true
+    })
+    await startFileDiscussion(asStore(store), { path: 'note.md', seed: 'approve', sendNow: navigate })
+    expect(navigate).toHaveBeenCalledWith('c1')
+    expect(store.sendMessage).toHaveBeenCalledExactlyOnceWith('c1', 'approve', {
+      composed: 'approve', fileComments: [], chatComments: [],
+    })
+    expect(readChatDraft('c1')).toBe('')
+  })
+
+  it('keeps a proposal unsent if the route refuses navigation', async () => {
+    const store = makeStore()
+    await startFileDiscussion(asStore(store), { path: 'note.md', seed: 'approve', sendNow: async () => false })
+    expect(store.sendMessage).not.toHaveBeenCalled()
+    expect(readChatDraft('c1')).toBe('approve')
+  })
+
+  it('sends a new finding once without seeding the composer', async () => {
+    const store = makeStore()
+    await startFileDiscussion(asStore(store), { path: 'Unsure.md', seed: 'settle', unsureItemId: 'finding', sendNow: true })
+    expect(store.sendMessage).toHaveBeenCalledOnce()
+    expect(readChatDraft('c1')).toBe('')
+  })
+
+  it('opens an already linked discussion without replacing its pin or resending', async () => {
     const store = makeStore({ createChat: vi.fn().mockResolvedValue({ chat_id: 'existing', discussion_reused: true }) })
     const stillCurrent = () => true
-    await startFileDiscussion(asStore(store), { path: 'work/Unsure.md', seed: 'draft', unsureItemId: 'finding', stillCurrent })
-    expect(store.createChat).toHaveBeenCalledWith('p-personal', 'Discuss Unsure.md', 'draft', undefined,
+    await startFileDiscussion(asStore(store), { path: 'work/Unsure.md', seed: 'draft', unsureItemId: 'finding', stillCurrent, sendNow: true })
+    expect(store.sendMessage).not.toHaveBeenCalled()
+    expect(store.createChat).toHaveBeenCalledWith('p-personal', 'Discuss Unsure.md', undefined, undefined,
       { unsureItemId: 'finding', deferOpen: true, shouldOpen: stillCurrent })
     expect(store.pinFile).not.toHaveBeenCalled()
     expect(store.switchChat).toHaveBeenCalledWith('existing', { shouldOpen: stillCurrent })

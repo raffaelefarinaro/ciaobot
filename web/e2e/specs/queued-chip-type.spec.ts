@@ -140,6 +140,48 @@ test('Send now targets one message and Send all now targets the whole queue', as
   expect(requests).toEqual([['second'], ['first', 'second']])
 })
 
+for (const mode of ['automatic', 'manual', 'reduce'] as const) {
+  test(`queue lift follows only the entry that starts (${mode})`, async ({ page }, info) => {
+    await isolate(page, `queue-lift-${info.testId}`)
+    await page.emulateMedia({ reducedMotion: mode === 'reduce' ? 'reduce' : 'no-preference' })
+    await boot(page, `/chat/${CHAT_ID}`, COMPOSER)
+    const send = (name: string, value: object) => page.request.post('/__fixture__/chat-frame', {
+      data: { chat_id: CHAT_ID, frames: [{ type: 'CUSTOM', name, value }] },
+    })
+    const text = 'Take the early train'
+    const queue = ['one', 'two'].map(id => ({ id, text: mode === 'manual' && id === 'one' ? 'Wait here' : text, waiting: true }))
+    await send('ciao.queue_state', { queue })
+    await expect(page.locator('.queued-chip')).toHaveCount(2)
+    await page.locator(COMPOSER).fill('Keep my draft')
+    const lifts = await page.locator('.chat-panel').evaluateHandle(panel => {
+      const origins: number[] = []
+      new MutationObserver(records => {
+        for (const record of records) for (const node of record.addedNodes) {
+          if (!(node instanceof HTMLElement) || !node.matches('.send-lift')) continue
+          const body = node.querySelector<HTMLElement>('.message-body')!
+          body.getAnimations()[0].currentTime = 0
+          origins.push(body.getBoundingClientRect().top)
+        }
+      }).observe(panel, { childList: true })
+      return origins
+    })
+    const second = page.locator('[data-queue-id="two"] .queued-text')
+    const origin = await second.evaluate(el => el.getBoundingClientRect().top)
+    if (mode === 'manual') await page.locator('[data-queue-id="two"] .queued-send-now').click()
+    await send('ciao.user_echo', { text, entry_id: mode === 'manual' ? undefined : 'two', turn_index: 33, sent_at: '2026-01-01T11:00:00Z' })
+    await expect(second).toHaveCount(0)
+    await expect(page.locator('.messages .message.user').last()).toContainText(text)
+    await expect(page.locator('[data-queue-id="one"]')).toBeVisible()
+    await send('ciao.queue_state', { queue: [] })
+    await expect(page.locator('.queued-chip')).toHaveCount(0)
+    await expect(page.locator(COMPOSER)).toHaveValue('Keep my draft')
+    await expect(page.locator('.send-lift')).toHaveCount(0)
+    const paths = await lifts.jsonValue()
+    expect(paths).toHaveLength(mode === 'reduce' ? 0 : 1)
+    if (paths.length) expect(Math.abs(paths[0] - origin)).toBeLessThan(2)
+  })
+}
+
 test('a queued message keeps readable controls on a phone', async ({ page }, testInfo) => {
   await isolate(page, `queued-type-live-${testInfo.workerIndex}`)
   const sentFrames: unknown[] = []
@@ -253,7 +295,11 @@ for (const width of [320, 1280]) {
       await page.keyboard.press('End')
       await page.keyboard.press('Enter')
       await expect(rows.locator('.queued-text')).toHaveText(['Second'])
-      await expect(page.locator(width === 320 ? '.composer-bar' : COMPOSER)).toBeFocused()
+      if (width === 320) {
+        await expect(page.locator('.composer-bar button:focus-visible')).toHaveCount(1)
+      } else {
+        await expect(page.locator(COMPOSER)).toBeFocused()
+      }
     })
   })
 }

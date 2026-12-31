@@ -9,18 +9,20 @@
       <div v-for="row in rows" :key="row.key" class="rail-kv">
         <dt>{{ t(row.label) }}</dt>
         <dd>
+          <span v-if="row.avg !== null" class="home-today-avg">{{ t('avg') }} {{ formatAverage(row.avg) }}</span>
+          <AppIcon v-if="row.direction" name="arrow" :size="15" class="comparison" :class="row.direction" />
           <span v-if="loading" class="sk-line home-today-count" aria-hidden="true"></span>
           <strong v-else>{{ formatCount(row.value) }}</strong>
-          <span v-if="row.avg !== null" class="home-today-avg">{{ t('avg') }} {{ formatAverage(row.avg) }}</span>
         </dd>
       </div>
     </dl>
-    <p class="sr-only">{{ t('Averages over the last 30 days.') }}</p>
+    <p v-if="rows.some(row => row.avg !== null)" class="average-period">{{ t('Averages over the last 30 days.') }}</p>
   </section>
 </template>
 
 <script setup lang="ts">
 import { t } from '@/i18n'
+import AppIcon from './AppIcon.vue'
 import { computed, watch } from 'vue'
 import { formatAverage, formatCount } from '../lib/usageToday'
 import { useHomeTodayStatsStore } from '../stores/homeTodayStats'
@@ -54,7 +56,15 @@ const ROWS = [
 
 const rows = computed(() => {
   const t = entry.value?.today
-  return ROWS.map(([key, label]) => ({ key, label, value: t?.[key] ?? null, avg: t?.[`avg_${key}_30d`] ?? null }))
+  return ROWS.map(([key, label]) => {
+    const value = t?.[key] ?? null
+    const avg = t?.[`avg_${key}_30d`] ?? null
+    // Compare at display precision so identical numbers never show a rise or fall.
+    const direction = value === null || avg === null ? null
+      : formatCount(value) === formatAverage(avg) ? 'level'
+      : value > avg ? 'above' : 'below'
+    return { key, label, value, avg, direction }
+  })
 })
 </script>
 
@@ -65,46 +75,48 @@ const rows = computed(() => {
   align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
-  margin-bottom: 10px;
 }
 .home-today-head .rail-title { margin: 0; }
 .home-today-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  min-width: var(--touch);
+  min-height: var(--touch);
   color: var(--fg2);
-  font-size: var(--text-sm);
   font-weight: 500;
   text-decoration: underline;
-  text-decoration-color: var(--border-strong);
   text-underline-offset: 3px;
 }
-.home-today-link:hover { color: var(--accent); text-decoration-color: currentColor; }
-.home-today-link:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-  border-radius: var(--radius-xs);
+.home-today-link:hover { color: var(--accent); }
+.home-today-list {
+  margin: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
+  column-gap: var(--space-1);
 }
-.home-today-list { margin: 0; }
-.home-today-list dt { font-weight: 400; }
+.home-today-list .rail-kv,
 .home-today-list dd {
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
+  display: grid;
+  grid-template-columns: subgrid;
+  grid-column: 1 / -1;
+  align-items: center;
+  column-gap: inherit;
+}
+.home-today-list dt { font-weight: 400; overflow-wrap: anywhere; }
+.home-today-list dd {
+  grid-column: 2 / -1;
+  justify-items: end;
+  font-variant-numeric: tabular-nums;
   margin: 0;
 }
-.home-today-list strong { font-variant-numeric: tabular-nums; }
+.home-today-list strong, .home-today-count { grid-column: 3; }
 .home-today-count { width: 3ch; }
-.home-today-avg {
-  order: -1;
-  color: var(--fg3);
+.above { transform: rotate(-45deg); }
+.below { transform: rotate(45deg); }
+.average-period { margin: var(--space-2) 0 0; }
+.home-today-avg, .average-period {
+  color: var(--fg2);
   font-size: var(--text-xs);
-  font-variant-numeric: tabular-nums;
-}
-@media (pointer: coarse) {
-  .home-today-link {
-    display: inline-flex;
-    align-items: center;
-    justify-content: flex-end;
-    min-width: var(--touch);
-    min-height: var(--touch);
-  }
 }
 </style>

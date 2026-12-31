@@ -1,8 +1,6 @@
 """Package status, changelog and update web API routes (``/api/package/*``).
 
-They are the PWA's window onto the package release installed here. The engine
-never updates itself through a route: the Ciaobot for Mac app owns that on
-macOS, and the installer owns it on Linux (see ``docs/LINUX.md``).
+The Linux supervisor owns cutover; the Mac app owns macOS updates.
 """
 
 from __future__ import annotations
@@ -23,9 +21,38 @@ from ciao.package_version import (
 async def package_status_endpoint(request: Request) -> JSONResponse:
     """Return installed package version and best-effort update status."""
     fetcher = getattr(request.app.state, "package_status_fetcher", None)
-    if callable(fetcher):
-        return JSONResponse(await asyncio.to_thread(fetcher))
-    return JSONResponse(await asyncio.to_thread(package_status))
+    status = await asyncio.to_thread(fetcher if callable(fetcher) else package_status)
+    updates = getattr(request.app.state, "linux_updates", None)
+    if updates is not None:
+        status = {**status, "linux_update": updates.status()}
+    return JSONResponse(status, headers={"Cache-Control": "no-store"})
+
+
+async def linux_update_endpoint(request: Request) -> JSONResponse:
+    """Only accept a release confirmation or an explicit automatic-update preference."""
+    updates = getattr(request.app.state, "linux_updates", None)
+    if updates is None:
+        return JSONResponse({"error": "Linux updates unavailable"}, status_code=409)
+    try:
+        body = await request.json()
+    except ValueError:
+        return JSONResponse({"error": "Invalid JSON"}, status_code=400)
+    if isinstance(body, dict) and len(body) == 1:
+        if isinstance(body.get("automatic"), bool):
+            # The supervisor may already be switching versions. A stale
+            # Settings screen must not acknowledge a cancellation now.
+            if updates.status()["phase"] == "restarting":
+                return JSONResponse({"error": "Restart already in progress. Try again after reconnecting."}, status_code=409)
+            try:
+                updates.configure(body["automatic"])
+            except (OSError, RuntimeError):
+                return JSONResponse({"error": "Could not save update preference"}, status_code=503)
+            return JSONResponse(updates.status())
+        if isinstance(body.get("version"), str):
+            if not await updates.start(body["version"]):
+                return JSONResponse({"error": "Update unavailable or already running"}, status_code=409)
+            return JSONResponse(updates.status(), status_code=202)
+    return JSONResponse({"error": "Expected a version or automatic preference"}, status_code=400)
 
 
 async def package_changelog_endpoint(request: Request) -> JSONResponse:

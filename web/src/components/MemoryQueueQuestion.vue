@@ -1,7 +1,11 @@
+<script lang="ts">
+export type QuestionDraft = { choice: string; comment: string; error: string; busy: boolean }
+</script>
+
 <script setup lang="ts">
 import { t } from '../i18n'
 import DictationField from './DictationField.vue'
-import { computed, ref, useId } from 'vue'
+import { computed, reactive, ref, toRefs, useId } from 'vue'
 
 interface Answer {
   choiceId: string
@@ -13,6 +17,8 @@ const props = withDefaults(defineProps<{
   choices?: { id: string; label: string }[]
   sources?: { path: string; label: string }[]
   titleId?: string
+  drafts?: Map<string, QuestionDraft>
+  draftKey?: string
   answer?: Answer
   sourceChanged?: boolean
   submit: (answer: Answer) => Promise<void>
@@ -20,10 +26,12 @@ const props = withDefaults(defineProps<{
 }>(), { choices: () => [], sources: () => [] })
 const emit = defineEmits<{ openSource: [path: string] }>()
 const id = useId()
-const choice = ref('')
-const comment = ref('')
-const busy = ref(false)
-const error = ref('')
+// The panel owns these drafts for its lifetime. Reopening a row also
+// restores an in-flight send, so it cannot be submitted a second time.
+const draft = (props.draftKey && props.drafts?.get(props.draftKey))
+  || reactive({ choice: '', comment: '', error: '', busy: false })
+if (props.draftKey && !props.answer) props.drafts?.set(props.draftKey, draft)
+const { choice, comment, busy, error } = toRefs(draft)
 const sent = ref<Answer>()
 const openingChat = ref(false)
 const recorded = computed(() => props.answer ?? sent.value)
@@ -39,6 +47,10 @@ async function send() {
   try {
     await props.submit(answer)
     sent.value = answer
+    choice.value = ''
+    comment.value = ''
+    error.value = ''
+    if (props.draftKey) props.drafts?.delete(props.draftKey)
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : t('Try again. Your answer is still here.')
   } finally {
@@ -53,7 +65,7 @@ async function openDiscussion() {
   try {
     await props.discuss()
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : t('Could not open the chat draft.')
+    error.value = cause instanceof Error ? cause.message : t('Could not start discussion')
   } finally {
     openingChat.value = false
   }
@@ -81,7 +93,7 @@ async function openDiscussion() {
       <p>{{ t('No memory change was approved.') }}</p>
       <div v-if="discuss">
         <button type="button" class="rq-link queue-question__discuss" :disabled="openingChat" @click="openDiscussion">
-          {{ openingChat ? t('Opening draft…') : t('Discuss answer in chat') }}
+          {{ openingChat ? t('Opening chat…') : t('Discuss answer in chat') }}
         </button>
       </div>
       <p v-if="error" role="alert" class="queue-question__error">{{ error }}</p>

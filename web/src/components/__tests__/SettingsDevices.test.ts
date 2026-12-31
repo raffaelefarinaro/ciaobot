@@ -13,7 +13,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import SettingsDevices from '../settings/SettingsDevices.vue'
 import { api } from '../../lib/api'
 import { writeClipboard } from '../../lib/codeCopy'
-import { IOS_APP_STORE_URL } from '../../lib/nativeApps'
+import { ANDROID_APP_GROUP_URL, IOS_APP_STORE_URL } from '../../lib/nativeApps'
 
 const trusted = { url: 'https://mini.tail1.ts.net/', kind: 'trusted' as const, source: 'tailscale' as const, secure: true, loopback: false }
 const otherTrusted = { url: 'https://ciao.example.com/', kind: 'trusted' as const, secure: true, loopback: false }
@@ -60,13 +60,17 @@ describe('SettingsDevices with an HTTPS address', () => {
     wrapper.unmount()
   })
 
-  it('links the App Store in a new tab', async () => {
+  it('links the App Store and Android closed test in new tabs', async () => {
     const wrapper = await mountPanel()
     const store = wrapper.get('.devices-store')
+    const android = wrapper.get('.devices-store-android')
 
     expect(store.attributes('href')).toBe(IOS_APP_STORE_URL)
     expect(store.attributes('target')).toBe('_blank')
     expect(store.attributes('rel')).toBe('noopener noreferrer')
+    expect(android.attributes('href')).toBe(ANDROID_APP_GROUP_URL)
+    expect(android.attributes('target')).toBe('_blank')
+    expect(android.attributes('rel')).toBe('noopener noreferrer')
     wrapper.unmount()
   })
 

@@ -29,6 +29,28 @@ test.describe('automation title rail, phone', () => {
     await isolate(page, `automation-rail-phone-${testInfo.workerIndex}`)
   })
 
+  test('swiping a routine pauses or queues deletion without following its link', async ({ page }, info) => {
+    await boot(page, '/schedules', '.overview-body a.ov-item')
+    const row = page.locator('.overview-body a[href="/schedules/alpha-daily-brief"]')
+    const swipe = async (x: number) => {
+      await row.scrollIntoViewIfNeeded()
+      const box = (await row.boundingBox())!
+      await touchDrag(page, { x: box.x + box.width / 2, y: box.y + box.height / 2 }, { x, y: 0 })
+      await expect(page).toHaveURL(/\/schedules$/)
+    }
+    const undo = page.getByRole('button', { name: 'Undo', exact: true })
+    await swipe(105)
+    await expect(undo).toBeVisible()
+    await page.screenshot({ path: info.outputPath('automation-undo.png') })
+    await expect(row.locator('.automation-tag')).toHaveText('paused')
+    await undo.click()
+    await expect(row.locator('.automation-tag')).toHaveCount(0)
+    await swipe(-105)
+    await expect(row).toHaveCount(0)
+    await undo.click()
+    await expect(row).toBeVisible()
+  })
+
   test('a touch swipe moves between automations; a pull down on the title closes to the list', async ({ page }) => {
     await boot(page, '/schedules/alpha-daily-brief', CURRENT)
     await expect(page.locator(CURRENT)).toContainText('Daily project briefing')
@@ -150,7 +172,19 @@ test.describe('automation title rail, desktop', () => {
     await expect(page.locator(CURRENT)).toBeFocused()
   })
 
-  test('Option+arrows do nothing with the actions menu or a confirm open, or while a card is being edited', async ({ page }) => {
+  test('Delete returns to the list with Undo and no confirmation', async ({ page }) => {
+    await boot(page, '/schedules/alpha-weekly-review', CURRENT)
+    await page.getByRole('button', { name: 'More automation actions' }).click()
+    await page.getByRole('menuitem', { name: 'Delete automation' }).click()
+    await expect(page).toHaveURL(/\/schedules$/)
+    await expect(page.getByRole('dialog', { name: 'Delete automation' })).toHaveCount(0)
+    const row = page.locator('.overview-body a[href="/schedules/alpha-weekly-review"]')
+    await expect(row).toHaveCount(0)
+    await page.getByRole('button', { name: 'Undo', exact: true }).click()
+    await expect(row).toBeVisible()
+  })
+
+  test('Option+arrows do nothing with the actions menu open or while a card is being edited', async ({ page }) => {
     await boot(page, '/schedules/alpha-weekly-review', CURRENT)
     const stays = async () => {
       await page.waitForTimeout(400)
@@ -159,18 +193,11 @@ test.describe('automation title rail, desktop', () => {
 
     // The ⋯ menu.
     await page.getByRole('button', { name: 'More automation actions' }).click()
-    await expect(page.getByRole('menuitem', { name: 'Delete automation…' })).toBeVisible()
+    await expect(page.getByRole('menuitem', { name: 'Delete automation' })).toBeVisible()
     await page.keyboard.press('Alt+ArrowRight')
     await stays()
 
-    // The delete confirm: stepping away under it would delete the wrong automation.
-    await page.getByRole('menuitem', { name: 'Delete automation…' }).click()
-    const confirm = page.getByRole('dialog', { name: 'Delete automation' })
-    await expect(confirm).toBeVisible()
-    await page.keyboard.press('Alt+ArrowRight')
-    await stays()
-    await confirm.getByRole('button', { name: 'Cancel' }).click()
-    await expect(confirm).toHaveCount(0)
+    await page.keyboard.press('Escape')
 
     // A card's textarea: the draft survives and the automation stays.
     await page.locator('.prompt-actions').getByRole('button', { name: 'Edit' }).click()

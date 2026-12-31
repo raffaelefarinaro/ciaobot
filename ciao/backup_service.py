@@ -605,6 +605,11 @@ class BackupService:
 
     # ── the run ─────────────────────────────────────────────────────────────
 
+    @property
+    def running(self) -> bool:
+        """The update coordinator must let any in-flight Git operation finish."""
+        return self._running
+
     def _admission_refuses(self) -> bool:
         """True while a restart drain holds admission closed."""
         if self._admission_closed is None:
@@ -635,6 +640,11 @@ class BackupService:
                 reason="a server update is pending; retry after the restart",
             )
         async with self._lock:
+            if self._admission_refuses():
+                return self._status(
+                    STATE_DEFERRED,
+                    reason="a server update is pending; retry after the restart",
+                )
             self._running = True
             self._run_extra = {}
             try:

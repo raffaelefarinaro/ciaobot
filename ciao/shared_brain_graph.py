@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 import stat
+import threading
 import unicodedata
+from concurrent.futures import Future
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from itertools import islice
@@ -21,6 +24,13 @@ from ciao import shared_brain, vault_index
 from ciao.config import CiaoConfig, SharedBrainLink, WorkspaceConfig
 from ciao.fts_search import ConnectedRegistration, ConnectedWorkspaceChanged
 from ciao.os_support import folder_io
+
+logger = logging.getLogger(__name__)
+
+# The chat turn asks for this on the event loop, so it bounds the stall there.
+CHAT_FOLDER_TIMEOUT_S = 1.0
+_stalled_folders: set[str] = set()
+_stalled_folders_lock = threading.Lock()
 
 MAX_SHARED_NOTES = 96
 MAX_OWN_NOTES = 192
@@ -520,6 +530,56 @@ def chat_folder_available(link: SharedBrainLink) -> bool:
             return True
     except (OSError, ValueError):
         return False
+
+
+def _chat_folder_state(config: CiaoConfig, link: SharedBrainLink) -> tuple[bool, str]:
+    if shared_brain.link_problem(config, link) or not chat_folder_available(link):
+        return False, ""
+    fetched = shared_brain.fetched_at(link.path) if link.kind == "git" else None
+    return True, (fetched or "")[:10]
+
+
+def chat_folder_state(config: CiaoConfig, link: SharedBrainLink) -> tuple[bool, str]:
+    """(available, last fetch date) for one link, within ``CHAT_FOLDER_TIMEOUT_S``.
+
+    Opening a folder can block for as long as macOS waits on a privacy prompt,
+    or a cloud or network volume stops answering, and an open cannot be
+    cancelled. The check runs on its own daemon thread. A folder that missed
+    the limit reads as unavailable at once until that thread returns, so it
+    costs one short wait and one thread, never a frozen engine.
+    """
+    key = link.path
+    with _stalled_folders_lock:
+        if key in _stalled_folders:
+            return False, ""
+    future: Future[tuple[bool, str]] = Future()
+
+    def check() -> None:
+        try:
+            result = _chat_folder_state(config, link)
+        except BaseException as exc:  # noqa: BLE001 - re-raised by the caller's result()
+            outcome: tuple[tuple[bool, str] | None, BaseException | None] = (None, exc)
+        else:
+            outcome = (result, None)
+        with _stalled_folders_lock:
+            _stalled_folders.discard(key)
+            if outcome[1] is not None:
+                future.set_exception(outcome[1])
+            elif outcome[0] is not None:
+                future.set_result(outcome[0])
+
+    threading.Thread(target=check, name="shared-brain-check", daemon=True).start()
+    try:
+        return future.result(CHAT_FOLDER_TIMEOUT_S)
+    except TimeoutError:
+        with _stalled_folders_lock:
+            if not future.done():
+                _stalled_folders.add(key)
+        logger.warning(
+            "Shared brain %r did not open within %.0f s and is unavailable for now. "
+            "On macOS, check for an unanswered permission prompt.", link.name, CHAT_FOLDER_TIMEOUT_S,
+        )
+        return False, ""
 
 
 def _scan(

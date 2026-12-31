@@ -136,28 +136,27 @@ describe('file comments', () => {
   test('editing updates both copies', () => {
     const { a } = make()
     const id = a.addPendingComment({ path: 'a.md', selection: 's', comment: 'first' })
-    a.updateFileComment('a.md', id, 'second')
+    a.updateFileComment('a.md', id, 'second', [])
     expect(a.fileCommentsFor('a.md')[0].comment).toBe('second')
     expect(a.pendingComments.value[0].comment).toBe('second')
   })
 
   test('images sync from the durable copy to the pending one', () => {
-    const { a } = make()
-    const id = a.addPendingComment({ path: 'a.md', selection: 's', comment: 'c' })
-    a.addFileCommentImage('a.md', id, 'img1')
-    expect(a.pendingComments.value[0].images).toEqual(['img1'])
-    a.addFileCommentImage('a.md', id, 'img1')
-    expect(a.fileCommentsFor('a.md')[0].images).toEqual(['img1'])
-    a.removeFileCommentImage('a.md', id, 'img1')
+    const { a, activeChatId } = make()
+    const id = a.addPendingComment({ path: 'a.md', selection: 's', comment: 'c', images: ['img1'] })
+    activeChatId.value = 'c2'
+    a.updateFileComment('a.md', id, 'c', ['img2', 'img1'])
+    expect(a.pendingCommentsFor('c1')[0].images).toEqual(['img2', 'img1'])
+    expect(a.pendingComments.value).toEqual([])
+    expect(a.fileCommentsFor('a.md')[0].images).toEqual(['img2', 'img1'])
+    a.updateFileComment('a.md', id, 'c', [])
     expect(a.fileCommentsFor('a.md')[0].images).toBeUndefined()
-    expect(a.pendingComments.value[0].images).toBeUndefined()
+    expect(a.pendingCommentsFor('c1')[0].images).toBeUndefined()
   })
 
   test('unknown paths and ids are ignored', () => {
     const { a } = make()
-    a.updateFileComment('nope.md', 'x', 'c')
-    a.addFileCommentImage('nope.md', 'x', 'i')
-    a.removeFileCommentImage('nope.md', 'x', 'i')
+    a.updateFileComment('nope.md', 'x', 'c', ['i'])
     a.removeFileComment('nope.md', 'x')
     expect(a.pendingComments.value).toEqual([])
   })
@@ -168,11 +167,10 @@ describe('chat comments', () => {
     const { a } = make()
     const id = a.addPendingChatComment('c1', { selection: 'quoted', comment: 'note' })
     expect(a.pendingChatComments.value).toHaveLength(1)
-    a.updatePendingChatComment(id, 'edited')
+    a.updatePendingChatComment(id, 'edited', ['i1'])
     expect(a.pendingChatComments.value[0].comment).toBe('edited')
-    a.addPendingChatCommentImage(id, 'i1')
     expect(a.pendingChatComments.value[0].images).toEqual(['i1'])
-    a.removePendingChatCommentImage(id, 'i1')
+    a.updatePendingChatComment(id, 'edited', [])
     expect(a.pendingChatComments.value[0].images).toBeUndefined()
     a.removePendingChatComment(id)
     expect(a.pendingChatComments.value).toEqual([])
@@ -181,8 +179,7 @@ describe('chat comments', () => {
   test('edits a staged chat comment in a chat that is not active', () => {
     const { a } = make('c1')
     const id = a.addPendingChatComment('c2', { selection: 's', comment: 'c' })
-    a.updatePendingChatComment(id, 'edited')
-    a.addPendingChatCommentImage(id, 'i.png')
+    a.updatePendingChatComment(id, 'edited', ['i.png'])
     expect(a.pendingChatCommentsFor('c2')[0]).toMatchObject({ comment: 'edited', images: ['i.png'] })
     expect(a.pendingChatCommentsFor('c1')).toEqual([])
     a.removePendingChatComment(id)
@@ -402,10 +399,34 @@ describe('prepare and consume', () => {
   test('image refs are the union of staged images and comment images', () => {
     const { a } = make()
     a.addPendingImageRefs('c1', ['shot.png'])
-    const id = a.addPendingComment({ path: 'a.md', selection: 's', comment: 'c' })
-    a.addFileCommentImage('a.md', id, 'shot.png')
+    a.addPendingComment({ path: 'a.md', selection: 's', comment: 'c', images: ['shot.png'] })
     a.addPendingChatComment('c1', { selection: 's', comment: 'c', images: ['other.png'] })
     expect(a.prepareMessage('c1', 'go').imageRefs?.sort()).toEqual(['other.png', 'shot.png'])
+  })
+
+  test('maps edited filenames to the sent refs after legacy images without staging loose copies', () => {
+    const { a } = make()
+    a.addPendingImageRefs('c1', ['loose'])
+    const file = a.addPendingComment({
+      path: 'a.html', artifactSelector: '#title', selection: 'title',
+      comment: '[image: shot.png]', images: ['legacy', 'old'],
+    })
+    a.updateFileComment('a.html', file, '[image: shot (2).png] before [image: shot.png] literal [image: fake.png]',
+      ['legacy', 'new', 'old'], ['', 'shot (2).png', 'shot.png'])
+    const chat = a.addPendingChatComment('c1', { selection: 'reply', comment: 'note' })
+    a.updatePendingChatComment(chat, 'see [image: screen.png] literal [image: fake.png]', ['chat-ref'], ['screen.png'])
+    expect(a.pendingImagesFor('c1')).toEqual(['loose'])
+    const restored = make().a
+    restored.restoreFromStorage()
+    expect(restored.fileCommentsFor('a.html')[0]?.imageNames).toEqual(['', 'shot (2).png', 'shot.png'])
+    const message = restored.prepareMessage('c1', '')
+    expect(message.imageRefs).toEqual(['loose', 'legacy', 'new', 'old', 'chat-ref'])
+    expect(message.composed).toContain('Attachment [Image 2]: legacy')
+    expect(message.composed).toContain('Attachment [Image 3] (shot (2).png): new')
+    expect(message.composed).toContain('Attachment [Image 4] (shot.png): old')
+    expect(message.composed).toContain('Attachment [Image 5] (screen.png): chat-ref')
+    restored.consumePreparedAttachments('c1', message)
+    expect(restored.prepareMessage('c1', '').imageRefs).toBeUndefined()
   })
 
   test('consuming clears the buckets and the sent durable comments', () => {

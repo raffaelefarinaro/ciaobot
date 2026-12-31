@@ -469,7 +469,12 @@ a:not(.btn-small, .btn-primary, .btn-chip, .btn-icon, .confirm-action):hover {
   cursor: pointer;
   transition: background 120ms var(--ease), transform 120ms var(--ease);
 }
-.btn-icon:hover { background: var(--bg3); }
+/* Touch WebViews latch :hover onto the last tapped control; only devices with
+   a real hover should paint the hover fill. Keyboard focus and press feedback
+   stay available on every device. */
+@media (hover: hover) {
+  .btn-icon:hover { background: var(--bg3); }
+}
 .btn-icon:active { transform: scale(0.94); background: var(--bg2); }
 .btn-icon[aria-pressed="true"] { background: var(--bg3); border-color: var(--border); }
 
@@ -813,6 +818,10 @@ input:focus, textarea:focus, select:focus {
 }
 
 /* Visually-hidden helper for icon-only button labels */
+/* The row already shows the title. Keep the matching detail heading as the
+   accessible name of its region without printing it twice. */
+.mq-list article .mq-detail :is(.mud-title, .pd-title, .msk-withheld-title, .queue-question > h4),
+.mq-list article .mq-detail > .managed-queue-text,
 .sr-only {
   position: absolute;
   width: 1px; height: 1px;

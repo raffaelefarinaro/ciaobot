@@ -30,21 +30,31 @@ enum BackgroundRefresh {
         var seen = Set(defaults.stringArray(forKey: seenKey) ?? [])
         var current = Set<String>()
         for server in ServerStore.shared.servers {
-            guard let feed = try? await CiaoClient(server: server).chatFeed() else { continue }
+            let client = CiaoClient(server: server)
             let previous = WidgetSnapshot.load(serverID: server.id)
-            WidgetSnapshot.store(.init(feed: feed, working: previous?.working ?? [], updatedAt: Date()), serverID: server.id)
-            for chat in feed.chats where chat.needsInput || chat.unread {
-                let key = "\(server.id.uuidString)/\(chat.chatID)/\(chat.lastActivityAt)"
-                current.insert(key)
-                if !seen.contains(key) {
-                    await Notifications.postResult(server: server, chatID: chat.chatID, title: chat.title,
-                                             snippet: chat.needsInput ? tr("Ciaobot is waiting for your answer.") : tr("New result."),
-                                             workspace: chat.workspace, needsYou: chat.needsInput)
+            if let feed = try? await client.chatFeed() {
+                WidgetSnapshot.applyFeedRefresh(
+                    feed,
+                    serverID: server.id,
+                    expectedWorkingRevision: previous?.workingRevision,
+                    now: Date()
+                )
+                for chat in feed.chats where chat.needsInput || chat.unread {
+                    let key = "\(server.id.uuidString)/\(chat.chatID)/\(chat.lastActivityAt)"
+                    current.insert(key)
+                    if !seen.contains(key) {
+                        await Notifications.postResult(server: server, chatID: chat.chatID, title: chat.title,
+                                                 snippet: chat.needsInput ? tr("Ciaobot is waiting for your answer.") : tr("New result."),
+                                                 workspace: chat.workspace, needsYou: chat.needsInput)
+                    }
                 }
+            }
+            if let alerts = try? await client.serverAlerts() {
+                await Notifications.postHealthAlert(alerts, server: server)
             }
         }
         seen = current
         defaults.set(Array(seen), forKey: seenKey)
-        await MainActor.run { WidgetReloads.reloadNow(WidgetSnapshot.kind, TaskGlance.kind) }
+        await MainActor.run { WidgetReloads.reloadNow(WidgetSnapshot.kind, TaskGlance.kind, UsageGlance.kind) }
     }
 }

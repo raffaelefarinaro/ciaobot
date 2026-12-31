@@ -14,7 +14,7 @@ const html = `<!doctype html>
 <h1>Trip planner</h1><p>Nightly budget: $<output>42</output></p>
 <label>Destination<input></label>
 <button onclick="window.ciao.setContext({budget:42})">Share budget</button>
-<button onclick="window.ciao.send('Find hotels',{budget:42})">Find hotels</button>
+<button onclick="window.ciao.send('Find hotels',{budget:42,options:Array.from({length:24},(_,i)=>'Hotel '+(i+1))})">Find hotels</button>
 <script>
 window.ciao.onUpdate(data => document.querySelector('output').value = data.budget)
 const destination = document.querySelector('input')
@@ -102,15 +102,18 @@ for (const phone of [false, true]) {
 
       await frame.getByRole('button', { name: 'Find hotels' }).click()
       await expect(draft).toHaveValue(/^Find hotels[\s\S]*"budget":\s*42/)
+      await expect(draft).toBeFocused()
+      expect(await draft.evaluate(el => el.scrollHeight > el.clientHeight && el.scrollTop === 0)).toBe(true)
       const edited = (await draft.inputValue()).replace('Find hotels', 'Find hotels near the station')
       await draft.focus()
       await draft.evaluate((el: HTMLTextAreaElement) => {
         const end = el.value.indexOf('\n')
         el.setSelectionRange(end, end)
       })
-      await page.keyboard.insertText(' near the station')
+      await page.keyboard.insertText(' near')
+      await page.keyboard.insertText(' the station')
       await expect(draft).toHaveValue(edited)
-      for (const control of [draft, cancel, send]) {
+      for (const control of [draft, review.locator('select'), cancel, send]) {
         await expect(control).toBeInViewport({ ratio: 1 })
         if (phone) {
           const box = (await control.boundingBox())!

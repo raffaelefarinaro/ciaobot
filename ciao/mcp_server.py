@@ -12,7 +12,6 @@ from pydantic import StrictBool, StrictInt
 import contextlib
 import functools
 import inspect
-import json
 import logging
 import secrets
 import threading
@@ -37,6 +36,7 @@ from ciao.control_plane import (
     MAX_CREATES_PER_RUN,
     MAX_TURN_STARTS_PER_RUN,
 )
+from ciao.jsonio import append_capped_jsonl
 from ciao.memory_queue_question import QuestionChoice, QuestionId, QuestionSource
 from ciao.models import ManagedMcpAttachment
 from ciao.schedules import DEFAULT_TIMEZONE
@@ -108,6 +108,8 @@ def safe_mcp_error(code: str, retryable: bool = False) -> dict[str, Any]:
         "brain_git_conflict": "Overlapping edits need human review. Preserve both versions and discuss the conflict.",
         "brain_local_commits": "This checkout has commits that are not on the remote. Ask the person to push or reconcile them, then retry.",
         "brain_push_unconfirmed": "Push not confirmed. Check upstream before retrying; the note may already be there.",
+        "path_forbidden": "That path is outside this workspace. Use a file inside the workspace folder.",
+        "archive_suggestion_unavailable": "This chat can never receive an archive suggestion. Do not retry.",
         "managed_write_forbidden": "Use the Ciaobot app for this action; managed MCP cannot perform it.",
         "task_delete_requires_user": "Deletion requires a direct request naming one exact title, task ID or internal task link. Omit permanent for review.",
         "task_title_not_unique": "Cannot verify one exact task title. Ask the user to identify the task by its internal link.",
@@ -140,6 +142,7 @@ class _Session:
     execution_active: bool = False
     unattended: bool = True
     note_generation: int = 0
+    on_artifact: Callable[[str, str, str], None] | None = field(default=None, repr=False)
 
 
 class AgentSessionRegistry:
@@ -436,6 +439,22 @@ class AgentSessionRegistry:
             item = self._by_token.get(token)
             return bool(item and item.expires_at > int(time.time())
                         and item.execution_active)
+
+    def watch_artifacts(self, token: str, callback: Callable[[str, str, str], None]) -> None:
+        """Subscribe only the owning execution, never the process's reusable credential."""
+        with self._lock:
+            if self.execution_active(token):
+                self._by_token[token].on_artifact = callback
+
+    def artifact_saved(self, token: str, key: str, title: str, action: str) -> None:
+        with self._lock:
+            callback = self._by_token[token].on_artifact if self.execution_active(token) else None
+        if callback is not None:
+            try:
+                callback(key, title, action)
+            except Exception:
+                # A display failure must not turn a committed save into a retry.
+                logger.exception("Could not publish the managed artifact card")
 
     def _current_execution(self, token: str, principal: AgentPrincipal, *, unattended: bool) -> bool:
         with self._lock:
@@ -1160,7 +1179,9 @@ async def _op_chat_needs_action(
     - command: {command, note?}. A shell command you cannot run yourself
       (sudo, an interactive login, a GUI prompt). For an executable CLI,
       invoke its path directly with arguments; avoid an extra interpreter
-      or a compound command. The card types it into
+      or a compound command. Distinct commands have separate cards. For
+      dependent steps, verify the first result before requesting the next.
+      The card types it into
       this chat's terminal without pressing Enter. At most 4096 bytes, no
       control characters except newline/tab. Never a secret: use placeholders.
       `status: dismissed` means the user already declined this command.
@@ -1242,6 +1263,41 @@ async def _op_chat_follow_up(service: CiaoMcpService) -> dict[str, Any]:
         "chat_follow_up", lambda cp, p: cp.request_managed_chat_archive(p, after_background=True, follow_up=True),
         mutating=True, managed_write=True,
     )
+
+
+async def _op_chat_interaction(
+    service: CiaoMcpService, workflow: str = "", situation: str = "", candidates: list[str] | None = None,
+) -> dict[str, Any]:
+    """Classify a reusable human request or optional decision point in this chat.
+
+    workflow: generic verb-object for the current request. situation: state at the
+    END of the response, before the next decision. Use 2-5 lowercase English
+    words joined by hyphens, no names, identifiers or private facts. Skip sensitive
+    topics. candidates: up to three appropriate registered command names without
+    slash. Strong independent history may offer one; never sends or executes.
+    """
+    def classify(cp: CiaoControlPlane, p: AgentPrincipal) -> Any:
+        access = get_access_token()
+        assert access is not None
+        return cp.classify_interaction(p, workflow, situation, candidates or [],
+                                       lambda: service._workspace_guard(p, access.token, verify_turn=True))
+
+    return await service._invoke("chat_interaction", classify, mutating=True, managed_write=True)
+
+
+async def _op_chat_suggest_replies(service: CiaoMcpService, items: list[dict[str, Any]]) -> dict[str, Any]:
+    """Offer optional next messages only when helpful in this interactive chat.
+
+    items: 1–3 distinct objects, each {reply: exact plain text up to 120 characters}
+    or {command: registered slash picker name without slash or arguments}. No labels
+    or descriptions. For needed information prefer request_input when available.
+    """
+    def suggest(cp: CiaoControlPlane, p: AgentPrincipal) -> Any:
+        access = get_access_token()
+        assert access is not None
+        return cp.suggest_replies(p, items, lambda: service._workspace_guard(p, access.token, verify_turn=True))
+
+    return await service._invoke("chat_suggest_replies", suggest, mutating=True, managed_write=True)
 
 
 async def _op_chat_suggest_archive(service: CiaoMcpService) -> dict[str, Any]:
@@ -1796,12 +1852,12 @@ async def _op_task_add_update(service: CiaoMcpService, task_id: str,
 async def _op_task_link_chat(service: CiaoMcpService, task_id: str,
                              expected_revision: str, chat_id: str = "",
                              remove: bool = False) -> dict[str, Any]:
-    """Record that a chat worked on a task, or unlink it with `remove`. Not a
-    delegation: it does not complete, move or assign the task.
+    """Delegate a task to an existing chat without starting or queuing a turn.
 
     chat_id: id or exact title; empty for this chat. Pass the
-    `expected_revision` you just read. A linked chat may add progress notes
-    with action=add_update.
+    `expected_revision` you just read. The owning chat should report its outcome
+    with action=report before ending its turn. The user approves Done. Use detach
+    to release ownership; remove only removes older reference links.
     """
     return await service._invoke(
         "task_link_chat",
@@ -2054,6 +2110,8 @@ OPERATIONS: tuple[Operation, ...] = (
     Operation("chat_handover", _WRITE, _op_chat_handover.__doc__ or "", _op_chat_handover),
     Operation("chat_reload", _WRITE, _op_chat_reload.__doc__ or "", _op_chat_reload),
     Operation("chat_follow_up", _WRITE, _op_chat_follow_up.__doc__ or "", _op_chat_follow_up),
+    Operation("chat_suggest_replies", _WRITE, _op_chat_suggest_replies.__doc__ or "", _op_chat_suggest_replies),
+    Operation("chat_interaction", _WRITE, _op_chat_interaction.__doc__ or "", _op_chat_interaction),
     Operation("chat_suggest_archive", _WRITE, _op_chat_suggest_archive.__doc__ or "", _op_chat_suggest_archive),
     Operation("chat_dismiss_archive_suggestion", _WRITE, _op_chat_dismiss_archive_suggestion.__doc__ or "",
               _op_chat_dismiss_archive_suggestion),
@@ -2149,23 +2207,6 @@ class CiaoMcpService:
         return ManagedMcpAttachment(
             self.mcp_url, principal.token_id, token, self.registry, workspace_lifetime=lifetime,
         )
-
-    def _trim_telemetry_if_large(self) -> None:
-        """Drop the oldest records once the log passes the size cap."""
-        try:
-            if self._telemetry_path.stat().st_size < TELEMETRY_MAX_BYTES:
-                return
-        except OSError:
-            return
-        try:
-            with self._telemetry_path.open("r", encoding="utf-8", errors="replace") as handle:
-                lines = handle.readlines()
-            if len(lines) <= TELEMETRY_KEEP_LINES:
-                return
-            kept = lines[-TELEMETRY_KEEP_LINES:]
-            self._telemetry_path.write_text("".join(kept), encoding="utf-8", newline="")
-        except OSError:
-            logger.debug("Failed to trim the MCP telemetry log", exc_info=True)
 
     def _principal(self) -> AgentPrincipal:
         access = get_access_token()
@@ -2370,6 +2411,12 @@ class CiaoMcpService:
                             error.get("retryable") is True,
                         )}
                     return {"ok": False, "error": safe_mcp_error("internal_error")}
+                if name in {"artifact_create", "artifact_publish"} and value.get("ok") is True:
+                    assert access is not None
+                    data = value["data"]
+                    self.registry.artifact_saved(
+                        access.token, data["id"], data["title"], "created" if name == "artifact_create" else "edited",
+                    )
                 return value
             return {"ok": True, "data": value}
         except ControlPlaneError as exc:
@@ -2437,9 +2484,8 @@ class CiaoMcpService:
         # runtime directory, or a value that will not serialise must not
         # turn a successful tool call into a failed one.
         try:
-            self._telemetry_path.parent.mkdir(parents=True, exist_ok=True)
-            self._trim_telemetry_if_large()
-            with self._telemetry_path.open("a", encoding="utf-8", newline="") as handle:
-                handle.write(json.dumps(record, sort_keys=True) + "\n")
+            append_capped_jsonl(
+                self._telemetry_path, record, max_bytes=TELEMETRY_MAX_BYTES, keep_lines=TELEMETRY_KEEP_LINES,
+            )
         except (OSError, TypeError, ValueError):
             logger.debug("Failed to record MCP tool telemetry", exc_info=True)

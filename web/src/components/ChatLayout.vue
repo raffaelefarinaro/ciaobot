@@ -1,5 +1,5 @@
 <template>
-  <div class="chat-layout" data-ios-home-switcher :class="{ 'sidebar-open': !sidebarCollapsed }">
+  <div class="chat-layout" data-ios-home-switcher data-native-home-switcher :class="{ 'sidebar-open': !sidebarCollapsed }">
     <ProjectSidebar
       ref="projectSidebarRef"
       v-model:quick-open="quickOpen"
@@ -49,9 +49,11 @@
           'chat-body--window': besideInTile,
         }"
         :style="chatColumnStyle"
-        @pointerdown.capture="focusPane('main')"
-        @focusin="focusPane('main')"
+        @pointerdown.capture="focusMainPane"
+        @focusin="focusMainPane"
       >
+        <ListenMiniPlayer v-if="miniPlayer" :title="sourceTitle" :paused="miniPlayer.paused"
+          @show="miniPlayer.show()" @toggle="miniPlayer.toggle()" @stop="voiceSource?.stop()" />
         <!-- Behind an item being pulled down by its title: where letting go leads. -->
         <div v-if="pullY > 0" class="chat-pull-home" :style="{ opacity: String(Math.min(1, pullY / PULL_CLOSE_PX)) }" aria-hidden="true">
           <svg v-if="pullTarget === 'schedule'" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"><rect x="3" y="3" width="18" height="18" /><polyline points="12 8 12 12 15 14" /></svg>
@@ -212,9 +214,11 @@
 <script setup lang="ts">
 import { t } from '../i18n'
 import { automationsPageFor, automationsPagePath, isAutomationsPath } from '../lib/automationsNav'
-import { computed, defineAsyncComponent, h, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, defineAsyncComponent, h, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from 'vue'
+import { showVoiceSource, voiceSource } from '../lib/voiceSource'
 import { useRoute, useRouter, type RouteLocationNormalized } from 'vue-router'
 import { useProjectStore } from '../stores/projects'
+import { takeHomeLift } from '../lib/sendLift'
 import { terminalPanelWanted } from '../lib/terminalPanel'
 import { readBesideChat, writeBesideChat } from '../lib/chatSplit'
 import { isRecentChat, rememberOpenedChat } from '../lib/recentChats'
@@ -332,6 +336,15 @@ import { useAppearanceSettings } from '../composables/useAppearanceSettings'
 import { displayBinding, effectiveBinding, isAppleProfile, currentShortcutProfile, isMacAppProfile, matchesConfiguredShortcut, type ShortcutId } from '../lib/keyboardShortcuts'
 
 const store = useProjectStore()
+const ListenMiniPlayer = defineAsyncComponent(() => import('./ListenMiniPlayer.vue'))
+const miniPlayer = computed(() => voiceSource.value?.player)
+const sourceTitle = computed(() => store.chats.find(chat => chat.chat_id === voiceSource.value?.chatId)?.title
+  || miniPlayer.value?.title || t('Chat'))
+function focusMainPane(event: Event) {
+  // On iPad, using playback controls must not switch the keyboard between panes.
+  if (event.target instanceof Element && event.target.closest('.listen-mini-player')) return
+  void focusPane('main')
+}
 useReleaseNotes(() => store.serverRestarting ? null : store.packageStatus)
 const fileViewer = useFileViewerStore()
 const fileViewerMounted = ref(fileViewer.isOpen)
@@ -953,6 +966,13 @@ async function closeBeside(): Promise<void> {
   setBeside('')
   void nextTick(() => chatPanelRef.value?.focusComposer?.())
 }
+provide(showVoiceSource, id => {
+  if (besideInTile.value && id === besideChat.value?.chat_id) void focusPane('beside', true)
+  else if (besideInTile.value && id === activePinKey.value) void focusPane('main', true)
+  else void store.switchChat(id)
+})
+onBeforeUnmount(() => voiceSource.value?.stop())
+
 async function focusPane(pane: 'main' | 'beside', moveFocus = false): Promise<void> {
   if (!besideInTile.value) return
   if (focusedPane.value !== pane) {
@@ -1277,6 +1297,8 @@ function refuseChatNavigation(to: RouteLocationNormalized, fromPath: string): vo
   // Only the ordinary chat route (`/chat/<id>`) names a chat target; a subagent route under it does not.
   const targetChatId = /^\/chat\/([^/]+)$/.exec(to.path)?.[1] ?? ''
   if (!targetChatId || targetChatId !== store.activeChatId) return
+  const first = store.messagesFor(targetChatId)[0]
+  if (first) takeHomeLift(first)
   const pending = pendingRise.value
   // routeEpoch is kept with the origin path: any route edge bumps it, so "still at the origin"
   // means no edge since arming, while a return to the same path after an edge does not match.
@@ -1430,8 +1452,15 @@ function onUnreservedKeydown(e: KeyboardEvent) {
   const canNavigateByKey = viewShortcutsActive.value && !e.defaultPrevented
     && !document.querySelector('[data-dismissable-layer]')
   const promptDigit = nativeMacShortcuts ? /^Digit[1-9]$/.test(e.code) : workspaceSlot !== undefined
+  // A held key must not activate a second choice or switch workspaces after
+  // the first keydown has removed the prompt.
+  if (canNavigateByKey && bare && !editing && promptDigit && e.repeat) {
+    e.preventDefault()
+    return
+  }
   if (canNavigateByKey && bare && !editing && promptDigit
-    && (focusedPanel.value?.handleQuestionShortcut?.(e) || focusedPanel.value?.handlePermissionShortcut?.(e))) {
+    && (focusedPanel.value?.handleQuestionShortcut?.(e) || focusedPanel.value?.handlePermissionShortcut?.(e)
+      || focusedPanel.value?.handleChoiceShortcut?.(e))) {
     e.preventDefault()
     return
   }
@@ -1728,15 +1757,15 @@ const commands = computed(() => {
         id: 'model:' + section.key + ':' + value, label: section.modelLabels?.[value] ?? value,
         group: section.label, run: () => panel.selectModel(value, section.key),
       })))
-    if (models?.length) more('modelPicker', 'Change model', 'This chat', { choices: models }, 'modelPicker')
-    if (panel.permissionModes?.length) more('permission', 'Change permission mode', 'This chat', {
+    if (!chat.archived && models?.length) more('modelPicker', 'Change model', 'This chat', { choices: models }, 'modelPicker')
+    if (!chat.archived && panel.permissionModes?.length) more('permission', 'Change permission mode', 'This chat', {
       choices: panel.permissionModes.map(mode => ({
         id: 'permission:' + mode, label: modeLabel(mode), group: t('Permission mode'),
         run: () => panel.selectPermissionMode(mode),
       })),
     })
     more('rename', 'Rename', 'This chat', { text: true, initial: chat.title, submit: value => panel.renameChat(value) })
-    const targets = chatActions.moveTargets(chat)
+    const targets = chat.archived ? [] : chatActions.moveTargets(chat)
     if (targets.length) more('move', 'Move to project', 'This chat', {
       choices: targets.map(p => ({ id: 'move:' + p.project_id, label: p.name, group: t('Projects'),
         run: () => chatActions.moveChat(chat.chat_id, p.project_id) })),
@@ -2097,6 +2126,8 @@ onBeforeUnmount(() => {
   container-type: inline-size;
   container-name: chat-pane;
 }
+/* The player already cleared the status bar above this pane. */
+.chat-body > .listen-mini-player ~ * { --safe-top: 0px; }
 /* While the slot is on screen the chat column is the split's left half: it
    keeps the shared ratio, and the split's own container queries answer to
    it — the same box the file panel's split used to measure. */

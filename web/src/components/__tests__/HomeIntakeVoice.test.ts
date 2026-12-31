@@ -16,7 +16,10 @@ vi.mock('../../lib/newChat', async () => ({
 }))
 
 const postMessage = vi.fn()
-const native = () => vi.stubGlobal('webkit', { messageHandlers: { ciaoVoice: { postMessage } } })
+const native = () => {
+  vi.stubGlobal('ciaoManualVoice', true)
+  vi.stubGlobal('webkit', { messageHandlers: { ciaoVoice: { postMessage } } })
+}
 const voiceEvent = (detail: Record<string, unknown>) => window.dispatchEvent(new CustomEvent('ciao-voice', { detail }))
 const listenId = () => postMessage.mock.calls.map(([message]) => message as { op: string; id: string })
   .filter(message => message.op === 'listen').at(-1)!.id
@@ -41,6 +44,90 @@ async function setup(variant: 'home' | 'quick' = 'home') {
 }
 
 describe('HomeIntake voice controls', () => {
+  it.each(['finish', 'edit', 'hide', 'switch', 'send again'])('reveals only the final before sending: %s', async action => {
+    native()
+    const { wrapper, prompt, bar, sendMessage, store } = await setup()
+    const field = prompt().element
+    let finish!: () => void
+    let cancel!: () => void
+    const finished = new Promise<void>((resolve, reject) => { finish = resolve; cancel = reject })
+    const reveal = vi.fn(() => {
+      expect(field.value).toBe('Final words.')
+      return { finished, cancel }
+    })
+    Object.defineProperty(field, 'animate', { value: reveal })
+    await bar().get('[aria-label="Dictate"]').trigger('click')
+    const id = listenId()
+    voiceEvent({ id, type: 'partial', text: 'wrong' })
+    await wrapper.get('form').trigger('submit')
+    voiceEvent({ id, type: 'final', text: 'Final words.' })
+    await flushPromises()
+    expect(reveal).toHaveBeenCalledOnce()
+    expect(sendMessage).not.toHaveBeenCalled()
+    if (action === 'edit') {
+      await prompt().setValue('Revised')
+      await prompt().setValue('Final words.')
+    }
+    if (action === 'hide') window.dispatchEvent(new Event('pagehide'))
+    if (action === 'switch') {
+      store.activeWorkspace = 'other'
+      store.activeWorkspace = 'personal'
+    }
+    if (action === 'send again') await wrapper.get('form').trigger('submit')
+    finish()
+    await flushPromises()
+    if (action === 'edit' || action === 'hide' || action === 'switch') {
+      expect(sendMessage).not.toHaveBeenCalled()
+      expect(field.value).toBe('Final words.')
+    } else {
+      expect(sendMessage).toHaveBeenCalledTimes(1)
+      expect(sendMessage).toHaveBeenCalledWith('voice-chat', 'Final words.', undefined, undefined, undefined, false, 'typed')
+    }
+    wrapper.unmount()
+  })
+
+  it('keeps quick dictation across blur and resumes the same paused recording on click', async ({ onTestFinished }) => {
+    native()
+    vi.stubGlobal('ciaoBackgroundVoice', true)
+    const { wrapper, prompt, bar, newChatInProject } = await setup('quick')
+    onTestFinished(() => wrapper.unmount())
+    const hidden = vi.spyOn(document, 'hidden', 'get')
+    onTestFinished(() => hidden.mockRestore())
+    await prompt().setValue('Call Sam')
+    prompt().element.focus()
+    prompt().element.setSelectionRange(5, 8)
+    await bar().get('[aria-label="Dictate"]').trigger('click')
+    const id = listenId()
+    window.dispatchEvent(new Event('blur'))
+    hidden.mockReturnValue(true)
+    document.dispatchEvent(new Event('visibilitychange'))
+    voiceEvent({ id, type: 'paused' })
+    await nextTick()
+    hidden.mockReturnValue(false)
+    document.dispatchEvent(new Event('visibilitychange'))
+    window.dispatchEvent(new Event('focus'))
+    await nextTick()
+    expect(postMessage).toHaveBeenCalledTimes(1)
+    expect(bar().find('[aria-label="Stop dictation"]').exists()).toBe(true)
+    expect(wrapper.find('.waves, .speech-caret, .dictate.recording').exists()).toBe(false)
+    expect(prompt().attributes('placeholder')).not.toBe('Dictating…')
+    await bar().get('[aria-label="Resume"]').trigger('click')
+    expect(postMessage).toHaveBeenLastCalledWith({ op: 'resume', id })
+    voiceEvent({ id, type: 'resumed' })
+    await nextTick()
+    expect(bar().find('[aria-label="Resume"]').exists()).toBe(false)
+    expect(prompt().attributes('placeholder')).toBe('Dictating…')
+    expect(bar().find('[aria-label="Stop dictation"]').exists()).toBe(true)
+    hidden.mockReturnValue(true)
+    document.dispatchEvent(new Event('visibilitychange'))
+    await nextTick()
+    voiceEvent({ id, type: 'finishDraft' })
+    voiceEvent({ id, type: 'final', text: 'Alex' })
+    await flushPromises()
+    expect(prompt().element.value).toBe('Call Alex')
+    expect(newChatInProject).not.toHaveBeenCalled()
+  })
+
   it('shows preparation only for the current take, with Cancel available and Send held until recording', async () => {
     native()
     vi.stubGlobal('__CIAOBOT_DESKTOP__', true)
@@ -306,7 +393,7 @@ describe('HomeIntake voice controls', () => {
     voiceEvent({ id, type: 'final', text: 'Draft the launch note' })
     await flushPromises()
     expect(newChatInProject).toHaveBeenCalledWith('general')
-    expect(sendMessage).toHaveBeenCalledWith('voice-chat', 'Draft the launch note')
+    expect(sendMessage).toHaveBeenCalledWith('voice-chat', 'Draft the launch note', undefined, undefined, undefined, false, 'typed')
     expect(prompt().element.value).toBe('')
     wrapper.unmount()
   })

@@ -79,7 +79,7 @@
         />
       </div>
       <div v-if="voiceControls?.preparing" class="dictation-preparing" role="status">{{ t('Preparing dictation…') }}</div>
-      <DictationWave v-else-if="voiceControls?.inline" :levels="voiceControls.levels" />
+      <DictationWave v-else-if="voiceControls?.inlineRecording" :levels="voiceControls.levels" />
       <label class="sr-only" for="home-intake-prompt">{{ t('Ask Ciao to do something') }}</label>
       <textarea
         id="home-intake-prompt"
@@ -88,7 +88,7 @@
         class="chat-input"
         rows="1"
         autocomplete="off"
-        :placeholder="voiceControls?.inline && !voiceControls.preparing ? t('Dictating…') : t('Describe a task or ask a question')"
+        :placeholder="voiceControls?.inlineRecording ? t('Dictating…') : t('Describe a task or ask a question')"
         :disabled="starting"
         @compositionstart="voiceControls?.startComposition()"
         @compositionend.capture="voiceControls?.finishComposition()"
@@ -214,6 +214,7 @@ interface HomeDraft {
   selectedModel: NewChatRuntime | null
   starting: boolean
   preparing?: Promise<void>
+  creating?: { projectId: string; known: Set<string> }
   progress: ReturnType<typeof draftProgress>
   quickRetry: QuickRetry | null
 }
@@ -236,6 +237,7 @@ function homeDraftFor(store: ReturnType<typeof useProjectStore>, workspace: stri
   if (!draft) {
     draft = reactive({ prompt: '', slots: [], staged: [], attachmentSequence: 0, preferredProjectId: '', selectedModel: null, starting: false, quickRetry: null, progress: draftProgress() })
     drafts.set(workspace, draft)
+    store.trackHomeUpload(draft)
   }
   return draft
 }
@@ -243,6 +245,7 @@ function homeDraftFor(store: ReturnType<typeof useProjectStore>, workspace: stri
 
 <script setup lang="ts">
 import { t } from '@/i18n'
+import { captureSendLift, rememberHomeLift } from '../lib/sendLift'
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, toRefs, watch } from 'vue'
 import { useProjectStore, type NewChatRuntime } from '../stores/projects'
 import { useTaskStore } from '../stores/tasks'
@@ -257,7 +260,6 @@ import { chosenRuntimeFor, newChatModelView } from '../lib/newChatModel'
 import { isImageUpload, readDesktopPaths, splitDropNames, trimPrompt } from '../lib/chatAttachments'
 import { writeChatDraft } from '../lib/chatDrafts'
 import { dragHasFiles, type NativeDropGrant } from '../lib/nativeDrop'
-import ImageReferenceReview from './ImageReferenceReview.vue'
 import { reconcileImageRefs, composerInsertion, draftImages, reserveImageRefs, resizeComposerInput, useComposerFileInputs, useComposerUploads, type ImageReservations } from '../composables/useComposerInputs'
 import { useKeyboardSettings } from '../composables/useKeyboardSettings'
 import { useSlashCommands } from '../composables/useSlashCommands'
@@ -271,6 +273,7 @@ const SlashCommandPicker = defineAsyncComponent(() => import('./SlashCommandPick
 const ComposerAttachmentChip = defineAsyncComponent(() => import('./ComposerAttachmentChip.vue'))
 const ComposerDropOverlay = defineAsyncComponent(() => import('./ComposerDropOverlay.vue'))
 const ComposerImageChip = defineAsyncComponent(() => import('./ComposerImageChip.vue'))
+const ImageReferenceReview = defineAsyncComponent(() => import('./ImageReferenceReview.vue'))
 // Dictate and Start voice mode exist only with the native voice bridge
 // (Ciaobot for Mac and iPhone), so only there is their code fetched.
 const HomeIntakeVoice = defineAsyncComponent(() => import('./HomeIntakeVoice.vue'))
@@ -511,7 +514,7 @@ function removeStaged(id: number): void {
 
 function onDragOver(event: DragEvent): void {
   if (starting.value || !dragHasFiles(event.dataTransfer?.types)) return
-  dragOver.value = true
+  composer.handleNativeFileDragEnter()
   hoverZone.value = dropOverlay.value?.zoneAt(event) ?? null
 }
 
@@ -569,17 +572,20 @@ function beginInPlace(): (grant: NativeDropGrant) => Promise<void> {
     if (result.notice) store.pushToast(result.notice)
   }
 }
+const dropListeners = [
+  ['ciao:native-file-drag-enter', composer.handleNativeFileDragEnter],
+  ['ciao:native-file-drop', composer.handleNativeFileDrop],
+  ['ciao:native-file-drag-leave', composer.handleNativeFileDragLeave],
+  ['dragend', composer.handleNativeFileDragLeave],
+  ['blur', composer.handleNativeFileDragLeave],
+] as const
 onMounted(() => {
   // The chip names the workspace default's concrete model, which only the
   // catalog knows, so read it now: the chip then reads the same open or
   // closed instead of growing on the first open.
   if (tasks.modelWorkspaceEligible && !tasks.models && !tasks.modelLoading) void tasks.fetchModels()
   resizeComposerInput(promptEl.value)
-  window.addEventListener('ciao:native-file-drag-enter', composer.handleNativeFileDragEnter)
-  window.addEventListener('ciao:native-file-drag-leave', composer.handleNativeFileDragLeave)
-  window.addEventListener('ciao:native-file-drop', composer.handleNativeFileDrop)
-  window.addEventListener('dragend', composer.handleNativeFileDragLeave)
-  window.addEventListener('blur', composer.handleNativeFileDragLeave)
+  for (const [event, handler] of dropListeners) window.addEventListener(event, handler)
   const params = new URLSearchParams(window.location.search)
   const id = params.get('shared')
   if (id) {
@@ -632,11 +638,7 @@ async function discardSharedContent(): Promise<void> {
 }
 onBeforeUnmount(() => {
   mounted = false
-  window.removeEventListener('ciao:native-file-drag-enter', composer.handleNativeFileDragEnter)
-  window.removeEventListener('ciao:native-file-drag-leave', composer.handleNativeFileDragLeave)
-  window.removeEventListener('ciao:native-file-drop', composer.handleNativeFileDrop)
-  window.removeEventListener('dragend', composer.handleNativeFileDragLeave)
-  window.removeEventListener('blur', composer.handleNativeFileDragLeave)
+  for (const [event, handler] of dropListeners) window.removeEventListener(event, handler)
 })
 
 /** Serialize additions per workspace draft. Send joins the same promise,
@@ -656,13 +658,18 @@ function prepareAttachments(projectId = defaultProject.value?.project_id): void 
       target.quickRetry = retry = null
     }
     if (!retry) {
-      const chat = await store.createChat(projectId, undefined, undefined, runtime, { deferOpen: true })
-      if (!target.staged.length) {
-        void store.discardEmptyChat(chat.chat_id)
-        return
+      target.creating = { projectId, known: new Set(store.chats.map(c => c.chat_id)) }
+      try {
+        const chat = await store.createChat(projectId, undefined, undefined, runtime, { deferOpen: true })
+        if (!target.staged.length) {
+          void store.discardEmptyChat(chat.chat_id)
+          return
+        }
+        target.quickRetry = { chatId: chat.chat_id, projectId, runtimeKey, uploaded: {} }
+        retry = target.quickRetry
+      } finally {
+        target.creating = undefined
       }
-      target.quickRetry = { chatId: chat.chat_id, projectId, runtimeKey, uploaded: {} }
-      retry = target.quickRetry
     }
     const { prepareDraftItems } = await import('../lib/quickSend')
     if (target.quickRetry !== retry) return
@@ -842,6 +849,8 @@ async function startWork(options: { workspace?: string; projectId?: string; reme
       return
     }
 
+    const lift = !options.voice && promptEl.value && promptEl.value.value === text
+      ? captureSendLift(promptEl.value) : undefined
     if (items.length) {
       const project = store.projects.find(project => project.project_id === projectId)
       if (project?.workspace !== workspace) return
@@ -854,7 +863,7 @@ async function startWork(options: { workspace?: string; projectId?: string; reme
       store.addPendingFiles(chatId, uploads.flatMap(upload => upload.files))
       submitted.quickRetry = null
       submitted.staged = submitted.staged.filter(item => !items.includes(item))
-      if (!attached || !stillHere() || !sendFirst(chatId, message)) {
+      if (!attached || !stillHere() || !sendFirst(chatId, message, lift)) {
         // The recovery tray contains only successes. Remove missing numbers
         // from the end so the remaining references still name the right image.
         const images = draftImages(items)
@@ -870,7 +879,7 @@ async function startWork(options: { workspace?: string; projectId?: string; reme
         : await store.newChatInProject(projectId)
       if (!chat) return
       if (options.voice) armVoiceMode(chat.chat_id)
-      if (message && !sendFirst(chat.chat_id, message)) return
+      if (message && !sendFirst(chat.chat_id, message, lift, 'typed')) return
     }
 
     if (submitted.prompt === text) submitted.prompt = ''
@@ -891,12 +900,19 @@ async function startWork(options: { workspace?: string; projectId?: string; reme
 }
 
 /** Send the first message with any spelling corrections dictation heard in it. */
-function sendFirst(chatId: string, message: string): boolean {
+function sendFirst(chatId: string, message: string, lift: ReturnType<typeof captureSendLift>, source?: 'typed'): boolean {
   const corrections = voiceControls.value?.corrections() ?? []
-  const sent = corrections.length
-    ? store.sendMessage(chatId, message, undefined, undefined, corrections)
+  const previous = lift && store.messagesFor(chatId).at(-1)
+  const sent = source || corrections.length
+    ? store.sendMessage(chatId, message, undefined, undefined, corrections.length ? corrections : undefined, false, source)
     : store.sendMessage(chatId, message)
   if (sent) voiceControls.value?.clearCorrections()
+  if (sent && lift) {
+    const added = store.messagesFor(chatId).at(-1)
+    if (added && added !== previous && added.role === 'user') {
+      rememberHomeLift(added, lift, () => store.activeChatId === chatId)
+    }
+  }
   return sent
 }
 
@@ -936,6 +952,13 @@ defineExpose({
   cursor: pointer;
 }
 .remove-drop:hover { background: var(--bg3); }
+/* Fit translated hints at large type without changing draft autosizing. */
+#home-intake-prompt:placeholder-shown { field-sizing: content; }
+@supports not (field-sizing: content) {
+  @media (max-width: 400px) {
+    #home-intake-prompt:placeholder-shown { min-height: calc(2lh + 24px); }
+  }
+}
 .home-intake-share {
   display: flex;
   flex-wrap: wrap;

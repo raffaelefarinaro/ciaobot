@@ -9,12 +9,62 @@ capability that only wikilinks had.
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
 import pytest
 
 from ciao import vault_index as vi
+
+
+def test_review_filters_before_ranking_and_counts_each_note_once():
+    entries = [
+        vi.Entry(Path(f"memory-vault/work/Workspace/{i}.md"), "Private", "note",
+                 tags=[f"noise-{j}" for j in range(20)])
+        for i in range(20)
+    ]
+    for i in range(5):
+        entries.append(vi.Entry(Path(f"Projects/brief-{i}.md"), "Ignored", "note" if i < 4 else "project",
+                                tags=["brief", "BRIEF", "synonym", "unsafe\ntext"]))
+    assert vi.category_review(entries) == [{
+        "term": "brief", "count": 5, "types": [("note", 4), ("project", 1)],
+        "examples": ["Projects/brief-0.md", "Projects/brief-4.md", "Projects/brief-1.md"],
+    }]
+
+
+def test_review_keeps_workspaces_separate_and_caps_results():
+    entries = [vi.Entry(Path(f"{i}.md"), "", "note", tags=["brief"], workspace=str(i % 2))
+               for i in range(8)]
+    assert vi.category_review(entries) == []
+    groups = [vi.Entry(Path(f"Series{i}/{j}.md"), "", "journal")
+              for i in range(15) for j in range(6)]
+    assert len(vi.category_review(groups)) == 12
+    assert vi.category_review(groups) == vi.category_review(reversed(groups))
+    mixed = [vi.Entry(Path(f"Batch{i}/{j}.md"), "", "note" if j % 2 else "project")
+             for i in range(15) for j in range(6)]
+    rows = vi.category_review(mixed + groups)
+    assert len(rows) == 12
+    assert sum(row["term"].startswith("series") for row in rows) == 3
+
+
+def test_review_uses_refresh_rows_and_preserves_normal_write(tmp_path, capsys):
+    from ciao.cli import build_parser
+
+    for i in range(5):
+        _write(tmp_path / "Projects" / f"guide-{i}.md", "---\ntype: note\n---\n# Example\n")
+    args = ["--vault-root", str(tmp_path), "--write"]
+    assert vi.main(args) == 0
+    assert capsys.readouterr().out == ""
+    parsed = build_parser().parse_args(["vault-index", *args, "--format", "category-review"])
+    assert parsed.func(parsed) == 0
+    output = capsys.readouterr()
+    assert "wrote" in output.err
+    row, = json.loads(output.out)
+    assert row["term"] == "guide" and row["count"] == 5
+    assert row["examples"][0] == "Projects/guide-0.md"
+    assert vi.main([*args, "--format", "category-review", "--workspace", "unrelated"]) == 0
+    assert json.loads(capsys.readouterr().out) == []
 
 
 def _write(path: Path, body: str) -> None:
@@ -1105,7 +1155,8 @@ def test_connected_cli_indexes_outside_folder_and_reads_snapshot_when_offline(tm
     monkeypatch.setenv("CIAO_RUNTIME_ROOT", str(runtime))
     monkeypatch.setenv("CIAO_ACTIVE_WORKSPACE", "personal")
     (root / "Topic.md").write_text("# Read the original\n")
-    assert vi.main(["--vault-root", str(root), "--write"]) == 0
+    assert vi.main(["--vault-root", str(root), "--write", "--format", "category-review"]) == 0
+    assert json.loads(capsys.readouterr().out) == []
     assert list(root.iterdir()) == [root / "Topic.md"]
     from argparse import Namespace
     from ciao.cli import _vault_search_command

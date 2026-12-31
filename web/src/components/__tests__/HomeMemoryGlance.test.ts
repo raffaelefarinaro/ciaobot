@@ -10,6 +10,7 @@ import { changesFeed, emptyChangesFeed } from '../../lib/changesFeedFixture'
 import type { ChangesFeed } from '../../lib/changesFeed'
 import type { UnsureList } from '../../lib/unsureList'
 import { useChangesStore } from '../../stores/changes'
+import { useHomeQueueStore } from '../../stores/homeQueue'
 import { useProjectStore } from '../../stores/projects'
 import { useUnsureStore } from '../../stores/unsure'
 
@@ -132,13 +133,13 @@ describe('HomeMemoryGlance', () => {
     wrapper.unmount()
   })
 
-  it('opens the first populated section and skips zero counts', async () => {
+  it('opens the unified Queue for file proposals and skips zero counts', async () => {
     serve(0, emptyChangesFeed, 'personal', 3, 2)
     const wrapper = mountGlance()
     await flushPromises()
     const links = wrapper.findAllComponents(RouterLinkStub)
     expect(links).toHaveLength(1)
-    expect(links[0].props('to')).toBe('/memory/queue?section=skills')
+    expect(links[0].props('to')).toBe('/memory/queue')
     expect(links[0].attributes('aria-label')).toBe('Memory Queue. 3 proposals.')
     expect(wrapper.text()).not.toContain('captured')
     expect(links[0].text()).not.toContain('Unsure')
@@ -171,6 +172,53 @@ describe('HomeMemoryGlance', () => {
         '/api/memory/managed-queue?workspace=personal&summary=1&after=50',
       ])
     }
+    wrapper.unmount()
+  })
+
+  it('limits background scans, shares a pending read with Home and restores the limit on unmount', async () => {
+    const url = '/api/memory/managed-queue?workspace=personal&summary=1'
+    const queue = useHomeQueueStore()
+    const requests: string[] = []
+    get.mockImplementation(async path => {
+      if (!path.startsWith(url)) return new Promise<never>(() => {})
+      requests.push(path)
+      const offset = Number(new URLSearchParams(path.split('?')[1]).get('after'))
+      return { workspace: 'personal', questions: [], actionable_proposals: offset === 3 ? 1 : 0,
+        next_after: offset < 3 ? String(offset + 1) : null }
+    })
+    const read = queue.refresh('personal')
+    const wrapper = mountGlance()
+    await read
+    expect(requests).toEqual([url, `${url}&after=1`, `${url}&after=2`, `${url}&after=3`])
+    expect(queue.verifiedWaiting).toBe(1)
+    expect(queue.incomplete).toBe(false)
+    wrapper.unmount()
+    requests.length = 0
+    await queue.refresh('personal')
+    expect(requests).toEqual([url, `${url}&after=1`, `${url}&after=2`])
+    expect(queue.verifiedWaiting).toBe(0)
+    expect(queue.incomplete).toBe(true)
+  })
+
+  it('resumes a capped summary if Home mounts while question pagination is pending', async () => {
+    const url = '/api/memory/managed-queue?workspace=personal&summary=1'
+    const questions = deferred<{ workspace: string; questions: never[] }>()
+    get.mockImplementation(async path => {
+      if (!path.startsWith(url)) return new Promise<never>(() => {})
+      if (path.endsWith('&questions_after=q')) return questions.promise
+      const offset = Number(new URLSearchParams(path.split('?')[1]).get('after'))
+      return { workspace: 'personal', questions: [], next_questions_after: 'q',
+        actionable_proposals: offset === 3 ? 1 : 0, next_after: offset < 3 ? String(offset + 1) : null }
+    })
+    const read = useHomeQueueStore().refresh('personal')
+    await flushPromises()
+    expect(get).toHaveBeenCalledTimes(4)
+    const wrapper = mountGlance()
+    questions.resolve({ workspace: 'personal', questions: [] })
+    await read
+    await nextTick()
+    expect(get.mock.calls.filter(([path]) => path === url)).toHaveLength(1)
+    expect(wrapper.get('[data-glance-status="queue"]').text()).toBe('1 proposal.')
     wrapper.unmount()
   })
 
@@ -225,7 +273,7 @@ describe('HomeMemoryGlance', () => {
     const wrapper = mountGlance()
     await flushPromises()
     expect(wrapper.get('[data-glance-status="queue"]').text()).toBe('1 proposal.')
-    expect(wrapper.getComponent(RouterLinkStub).props('to')).toBe('/memory/queue?section=managed')
+    expect(wrapper.getComponent(RouterLinkStub).props('to')).toBe('/memory/queue')
     wrapper.unmount()
   })
 
@@ -249,7 +297,7 @@ describe('HomeMemoryGlance', () => {
     wrapper.unmount()
   })
 
-  it('links actionable managed proposals to their own section', async () => {
+  it('links actionable managed proposals to the unified Queue', async () => {
     get.mockImplementation(async path => {
       if (!path.startsWith('/api/memory/managed-queue')) return new Promise<never>(() => {})
       return { workspace: 'personal', captures: [{}], questions: [], proposals: [
@@ -258,7 +306,7 @@ describe('HomeMemoryGlance', () => {
     })
     const wrapper = mountGlance()
     await flushPromises()
-    expect(wrapper.getComponent(RouterLinkStub).props('to')).toBe('/memory/queue?section=managed')
+    expect(wrapper.getComponent(RouterLinkStub).props('to')).toBe('/memory/queue')
     expect(wrapper.get('[data-glance-status="queue"]').text()).toBe('2 proposals.')
     wrapper.unmount()
   })

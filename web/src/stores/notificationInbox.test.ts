@@ -130,6 +130,14 @@ describe('notification inbox store', () => {
     expect(inbox.count).toBe(3)
   })
 
+  it('keeps a Care approval reachable only through notifications and Care', () => {
+    const { projects, signals, inbox } = setup()
+    markHealthy(projects, signals)
+    setChats(projects, [makeChat('care', { schedule_id: 'system-memory-curation@personal', pending_permission: '{"tool":"Bash"}' })])
+    expect(projects.activeChatsAll).toHaveLength(0)
+    expect(inbox.rows.map(row => row.key)).toEqual(['chat:care'])
+  })
+
   it('needs_you_and_unread_one_row', () => {
     const { projects, signals, inbox } = setup()
     setChats(projects, [makeChat('c1', { last_read_at: '', pending_permission: '{"tool":"Bash"}' })])

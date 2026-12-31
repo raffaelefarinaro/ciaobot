@@ -69,9 +69,10 @@ test.describe('mobile chat model picker', () => {
     let picker = await openPicker(page)
     await page.mouse.click(20, 24)
     await expect(picker).toBeHidden()
+    await expect(page.getByRole('button', { name: 'Open sidebar', exact: true })).toBeVisible()
 
     picker = await openPicker(page)
-    await page.mouse.click(4, 400)
+    await page.touchscreen.tap(4, 400)
     await expect(picker).toBeHidden()
   })
 

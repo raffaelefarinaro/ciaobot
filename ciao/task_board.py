@@ -2228,6 +2228,12 @@ class TaskBoardStore:
                     "the task changed since this delegation was planned; nothing was written",
                 )
             document = parse_task(current_raw, expected_id=task_id)
+            # Promoting a reference to ownership must not leave a second,
+            # independent permission to add notes after the attempt ends.
+            if chat_id in document.record.linked_chats:
+                changes[_LINKED_CHATS_FIELD] = [
+                    cid for cid in document.record.linked_chats if cid != chat_id
+                ]
             normalized = {
                 key: _normalize_change(key, value) for key, value in changes.items()
             }
@@ -2236,8 +2242,8 @@ class TaskBoardStore:
                 for key, value in normalized.items()
             ):
                 return document
-            normalized["updated_at"] = self._now()
-            new_raw = _patch(document, normalized, allow_linkage=True)
+            changes["updated_at"] = self._now()
+            new_raw = _patch(document, changes, allow_linkage=True, allow_linked_chats=True)
             if new_raw == current_raw:
                 return document
             reread = self._read_file_bytes(path, task_id)

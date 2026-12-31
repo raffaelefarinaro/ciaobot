@@ -13,11 +13,15 @@ The route source of truth is `ciao/web/app.py`. This file is kept in sync by `te
 
 - Password protection is always on; nothing turns it off. `PWA_AUTH_TOKEN` in the workspace `.env` is the dashboard password: the first-run wizard asks for it and `POST /api/auth/settings` changes it (the current password is required, except from a browser on the host: loopback TCP peer with no reverse-proxy headers, loopback `Host`, exact same-origin `Origin`/`Referer` - the session is still required; `tailscale serve` callers are not the host). A change re-keys the session signer: every other device is signed out, and only the browser that made the change gets a new cookie. A successful change also ends **every** terminal grant, on every browser, and clears the `ciao_terminal` cookie: the grant is bound to the signed session, and the change re-keys the session behind it, so every browser has to sign in again and ask for a new grant — including the browser that made the change. A refused change (a missing or wrong current password, a too-short new password) ends no grant and clears no terminal cookie. A missing current password is 400 `current_password_required`, a wrong one 403 `wrong_current_password`; neither is 401, which is reserved for a missing session. After 5 wrong current passwords from one client IP within 15 minutes, further changes from that IP are 429 `rate_limited` (even with the right password) until the window passes; a successful change clears the count, a missing current password does not count, and host browsers, which send no current password, are never limited. A forgotten password is read back from `.env`, or bypassed once with a `ciao setup-url` localhost login or the login page's *Sign in on this computer*.
 - `POST /api/auth` accepts `{"token": "<PWA_AUTH_TOKEN>"}` and returns an HttpOnly `ciao_session` cookie.
+- Native biometric re-login requires HTTPS (except direct loopback with a loopback Host), same-origin `Origin`/`Referer` when sent, and a configured engine. Send secrets only in JSON bodies. Responses containing credentials or sessions are `no-store`. The native client gates credential access with biometrics; the server checks possession.
+  - `POST /api/auth/biometric/register` requires the session and `{"token":"<current password>"}` even on the host. Returns `{"credential":"…","revocation":"…"}` once. Keep the first in biometric-protected storage and the second separately accessible for removal. Only hashes and expiry persist. Fixed 90-day lifetime, up to 32 active registrations (409 `device_limit`). Wrong password: 403 `wrong_current_password`, sharing the Settings failure limit. Changing the password in Settings clears every registration.
+  - `POST /api/auth/biometric/login` accepts `{"credential":"…"}` without a session. Returns `{"ok":true}` and the usual signed session cookie, or 401 `invalid_credential` for an unknown, revoked or expired credential. Login and registration share the password login rate limit (10 attempts per IP per minute).
+  - `POST /api/auth/biometric/revoke` accepts only `{"revocation":"…"}` without a session or biometric unlock. Returns `{"ok":true}` even for an unknown or already revoked secret. Disables future login for that registration alone. Existing sessions remain valid. Separate 10 attempts per IP per minute. All three return 429 when throttled and 503 on store failure.
 - `GET /?setup=<token>` is the local first-launch shortcut path. It is accepted only on `localhost`, `127.0.0.1`, or `::1`; when the token matches `.runtime/setup-token`, the server sets the same signed `ciao_session` cookie, deletes the token file, and redirects to `/`.
 - `POST /api/auth/host-sign-in` is loopback-only and needs no session (it is in `_LOOPBACK_ONLY_API`): a browser on the host's login page calls it to mint a fresh setup token, which the engine writes into an owner-only `.runtime/sign-in-*.html` and opens in the host's default browser; that page redirects to `/?setup=<token>`. The response is `{"ok": true}` and never carries the token. The redirect uses a port the engine actually bound. From the Mac app's private HTTPS listener it targets the engine's loopback HTTP origin so the default browser can open it. If that origin is unavailable, the route returns 409 `no_loopback_http` before minting a token. The token file is recreated owner-only on every mint. A request relayed by `tailscale serve` or any local proxy, a signed-in remote browser, a cross-origin page or a rebound host is refused. Errors: 403 `not_on_host`, 409 `setup_required`/`no_desktop`/`no_loopback_http`/`no_workspace`/`open_failed`, 429 `cooldown`.
 - Production cookies are `Secure`, `SameSite=Lax`, and host-only (scoped to the exact host that served them).
 - `POST /api/auth/logout` clears the same host-only cookie, and ends **this browser's** terminal grant: the `ciao_terminal` cookie it presents is revoked, and the cookie is cleared with the shape the unlock gave it (host-only, `Path=/`, HttpOnly, `SameSite=Strict`, `Secure` over HTTPS). Other browsers' terminal grants are untouched even when their login cookies are byte-identical — the login cookie is not a browser identity, so the grant is revoked by the bearer, not by the session. A logout that presents no terminal cookie revokes no grant.
-- All `/api/*` routes except `POST /api/auth`, `GET /api/auth/check`, `GET /api/startup-status`, `GET /api/setup-status`, `POST /api/setup/finish`, `GET /api/setup/list-dirs`, `GET /api/setup/inspect-folder`, and `POST /api/setup/mkdir` require the signed session cookie. All `/ws/*` routes require the signed session cookie.
+- All `/api/*` routes except `POST /api/auth`, `POST /api/auth/biometric/login`, `POST /api/auth/biometric/revoke`, `GET /api/auth/check`, `GET /api/startup-status`, `GET /api/setup-status`, `POST /api/setup/finish`, `GET /api/setup/list-dirs`, `GET /api/setup/inspect-folder`, and `POST /api/setup/mkdir` require the signed session cookie. All `/ws/*` routes require the signed session cookie.
 - Node mode is gone: there is one engine per install and a browser either talks to it directly or not at all. There is no second origin, no local-control capability header, and no session bridge between origins. `docs/REMOTE_BOUNDARY.md` records what replaced the old model.
 - `POST /api/setup/finish` is only accepted in bootstrap mode from localhost with a matching browser origin/referer (off-localhost requests get a 403 pointing at `http://localhost:<port>`). Body: `workspace` (required — the operational folder, `~/Ciaobot` in the wizard), `vault_root` (optional, default `<workspace>/memory-vault`; absolute or `~` paths are honored for an existing notes folder elsewhere), `password` (required — the dashboard password, at least 4 characters; setup always enables protection), plus optional `vault_mode`, `workspace_name`, `push_contact`, `launch_agents_dir`, `app_dir`, and `restart`. The engine keeps the port it serves on (`pwa_port`) and the first workspace gets the default provider; `port`, `python` and `provider` are not read. The guided onboarding that opens after setup chooses the runtime and model. It writes the real workspace config, creates local launch artifacts, and asks the supervisor to restart into the configured workspace. For combined-layout callers, when the chosen folder already contains nested workspace directories (`memory-vault/<name>/` with a `MEMORY.md` inside), those are adopted as the workspace registry and `workspace_name` is ignored. The vault location is selected by the same read-only rule as `inspect-folder`: a nonblank `.env` `CIAO_VAULT_ROOT`, then the registry, then a pending legacy `CIAO_WORKSPACES`, then `vault_root`, then bounded discovery for an existing folder (`docs/DEVELOPMENT.md`, Existing-folder vault selection). When the folder already had Ciaobot data, so its onboarding receipt is `legacy_exempt`, finish reopens the installation journey at `runtime` as a short journey (sidecar marker `.runtime/onboarding-short-journey`; the receipt schema is unchanged); a completed or in-progress receipt is left alone, and CLI setup or engine startup never does this. An ambiguous or unusable location returns HTTP 400 `{"error": ...}` listing the candidates, with nothing written and no restart requested.
 - `GET /api/setup/list-dirs`, `POST /api/setup/mkdir`, and `GET /api/setup/inspect-folder` back the setup wizard. They are only accepted in bootstrap mode from localhost with a matching browser origin/referer (404 outside bootstrap mode, 403 off-localhost). The folder picker (`list-dirs`, `mkdir`) lists directories only and never reads file contents. `inspect-folder?path=<dir>` returns `{mode: "scratch"|"existing", vault_root, existing_workspaces, cloud_sync_warning, macos_access_note}` for combined-layout callers. `cloud_sync_warning` is a sentence when the folder is inside iCloud Drive, Dropbox, Google Drive or OneDrive, or in Desktop/Documents synced by iCloud, otherwise empty. `macos_access_note` is a sentence when the folder is inside ~/Desktop, ~/Documents or ~/Downloads on macOS, otherwise empty. For an existing folder, `vault_root` is the vault that finish would select, and `existing_workspaces` lists the registered workspace names when a registry or legacy configuration exists. An ambiguous folder returns HTTP 400 `{"error": ...}` with the same candidates finish reports.
@@ -46,6 +50,9 @@ tools are not sandboxed and the check is not an enforcement boundary on them.
 | PATCH | `/api/onboarding` | Advance or step back one target with `{"expected_revision": n, "target": {"kind":"installation"}, "step":"runtime"}`. Only progress changes; status is server-controlled. |
 | POST | `/api/onboarding/complete` | Complete a target with `{"expected_revision": n, "target": {"kind":"installation"}}`; its step must already be `finish`. |
 | POST | `/api/auth` | Login with `PWA_AUTH_TOKEN` |
+| POST | `/api/auth/biometric/register` | Enroll with session and fresh password |
+| POST | `/api/auth/biometric/login` | Exchange a native credential for a session |
+| POST | `/api/auth/biometric/revoke` | Disable one registration with its revoke-only secret |
 | POST | `/api/auth/logout` | Clear session cookie and end this browser's terminal grant |
 | GET | `/api/auth/check` | Verify current session |
 | GET, POST | `/api/auth/settings` | Read whether a password is configured and whether this browser is on the host (`on_host`), or change the PWA password (`current_password` required unless on the host) |
@@ -93,15 +100,6 @@ the card retryable; an ambiguous admission consumes it to prevent a duplicate.
 `/dismiss` cancels the pending request, not terminal
 input that has already been delivered.
 
-The scoped `mail_draft_handoff` action carries a transient `draft` and `revision`
-in the signed-in browser's normal action snapshot. Its MCP proposal requires an
-active attended execution window. Successful turn completion retains the scoped
-card after grant retirement; failed or stopped turns clear it. The browser edits locally and
-copies plain text with an attachment filename checklist; no file is copied and no
-provider draft is created. `/start` is refused. `/continue` consumes the open
-action once and starts a fixed unsent-status turn, without draft content; busy or
-stale scopes conflict. `/dismiss` removes it without a wake. Neither route accepts
-edited text or sends mail.
 | POST | `/api/chats/{chat_id}/prompt` | Submit a user prompt, with optional `images` (refs from `/images`). Returns 400 `{error}` without starting a turn when an image ref is unknown or malformed, rather than sending without it. Follow-ups queue behind a running turn and briefly behind the agent's own late reply; background shells and subagents never hold them. If the previous turn has closed admission but still owns the chat, returns 409 `{error, retryable:true}` without accepting the prompt. Returns 409 `{error:"chat is archived", archived:true}` if the chat was archived; start a new chat (or `continue`) instead of retrying |
 | GET | `/api/chats/{chat_id}/messages` | Load persisted chat messages. On a paginated request, repeat `send_id` up to 100 times to reconcile uncertain sends. The optional `send_receipts` map includes only requested IDs this chat currently owns: `{turn_index}` for an admitted turn, `{pending:true}` for a queued send. A receipt confirms admission, not provider success. A missing ID may have expired from the bounded turn history; absence does not establish rejection. WS admission failures (`error` or `server_restarting`) carry the supplied send ID so clients can identify a rejected draft. |
 | GET | `/api/chats/{chat_id}/messages/part` | Fetch one full history row by absolute index (lazy expansion) |
@@ -166,7 +164,7 @@ edited text or sends mail.
 | POST | `/api/tasks/{task_id}/order` | Reposition one task inside its own status column: `{"workspace", "before_id", "after_id", "expected_order_version"}`. `expected_order_version` is required (an integer, not a boolean; 400 `expected_order_version_required` otherwise); give at most one of `before_id` / `after_id`, neither means move to the end. Touches no task file, so task revisions are unchanged. Answers `{workspace, task, order, order_error}`. 409 `task_order_conflict` (retryable) on a stale version, 400 `task_order_invalid` for a bad anchor, 404 for an unknown task, 409 `task_order_unreadable`. Session only and acts as the user; no agent verb |
 | POST | `/api/tasks/{task_id}/updates` | Append one progress note: `{"workspace", "expected_revision", "text", "send"}`. Allowed while the task is `in_progress` or `in_review`. `send: true` also delivers the note to the live attempt's chat and is refused when nothing is live. A note is not a description edit and does not complete the task. A stale revision is a 409 and writes nothing |
 | PATCH | `/api/tasks/{task_id}/updates/{update_id}` | Reword one progress note at `expected_revision`: `{"workspace", "expected_revision", "text"}`. The author and recorded time stay. A stale revision is a 409 |
-| POST | `/api/tasks/{task_id}/chats` | Record that a chat worked on the task outside delegation, or unlink it with `"remove": true`: `{"workspace", "expected_revision", "chat_id", "remove"}`. Not a delegation: it never moves, assigns or completes the task, in any status. A stale revision is a 409 and writes nothing. |
+| POST | `/api/tasks/{task_id}/chats` | Delegate to an existing ordinary chat with `{"workspace", "expected_revision", "chat_id"}`. Returns `{workspace, task}` with an agent-owned, in-progress attempt. Watches the current turn or waits for the next one (`needs_you`); sends and queues nothing. A stale revision or conflicting owner returns 409. Use `detach` to release the attempt. `"remove": true` only removes an older reference. |
 | POST | `/api/tasks/{task_id}/delegate` | Hand one task to the agent as **one ordinary chat**, at `expected_revision` (required): `{"workspace", "expected_revision", "project_id", "instructions", "provider", "model"}` and nothing else. `instructions` is the user's note for this hand-over, quoted after the description; `provider` and `model` override the workspace default for the delegated chat. An unknown provider, malformed model ID, or Claude tier alias paired with another provider returns 400 `invalid_task_field` before chat creation. A well-formed ID for a dynamic catalog can return 200 with a new chat even when the adapter does not offer it: if the adapter cannot confirm the explicit selection, the initial turn fails asynchronously in that chat without sending a prompt. There is no body key that replaces the prompt, which is built server-side from the record's own fields. `project_id` takes an id or a name in this workspace and overrides where the chat is hosted; omit it to use the task's own project, or the workspace's General. The turn runs with the **default** attendance — never `unattended`, so an approval card it raises is an ordinary Needs-you card. Answers 200 with `{workspace, created, attempt, chat_id, project_id, project_origin, task}`; `created: false` means a live attempt already existed and nothing was created or sent |
 | GET | `/api/tasks/{task_id}/attempts?workspace=` | One task's whole attempt history, the live attempt first. A row is `{attempt_id, task_id, task_revision, chat_id, state, created_at, updated_at, ended_at, detail, live}`, plus `chat_archived` when `chat_id` is set (the `task` carries the same flag); `state` is one of `running`, `needs_you`, `failed`, `interrupted`, `ready_for_review`, `stopped` |
 | POST | `/api/tasks/{task_id}/attempt/{attempt_id}/{action}` | One lifecycle gesture on one attempt; `{"workspace"}` plus an optional `reason` (`detach` only) are the body keys, because the gesture acts on an attempt rather than editing a record (there is no field to present a revision at). `action` is `stop` (ends the turn irreversibly; the task keeps its linkage and stays uncompletable), `resume` (continues the **same** chat under the **same** attempt; only an attempt that did not finish is resumable), `retry` (starts a **new** attempt in a new chat, leaving the previous one as history, on the provider and model the retried attempt ran on, held to the same model confirmation as an explicit delegation choice) or `detach` (stops the turn if running and clears the linkage, which is what makes the task completable again). An unknown verb is a 400 `invalid_action`; an unknown attempt id is a 404. Optional `reason` (string, at most 1000 characters after trimming; a non-string or an over-long one is a 400 `invalid_task`, never truncated) is recorded with the decision in the workspace's append-only `Workspace/Task-Decisions.jsonl` as a `reject` row when `detach` releases a `ready_for_review` attempt; a `reason` on any other verb, or on a detach of an attempt that is not `ready_for_review`, is a 400 `invalid_action`. |
@@ -191,9 +189,17 @@ edited text or sends mail.
 | GET | `/api/models` | Lists configured aliases and runtime-provider descriptors plus `provider_catalog_evidence`. Optional `workspace=<registered-name>` scopes evidence/catalog; paths are not accepted. Successful ACP catalogs are cached per provider and workspace for one hour, refreshed in the background hourly, and `?refresh=1` forces a fresh probe. ACP agents report their own per-provider catalog, read from the agent's model options (`provider_models[id]`, `provider_defaults[id]`, `provider_catalog_evidence[id]`); `model_reasoning_levels` is keyed by bare model id, and OpenCode's levels win on a shared id. A failed ACP probe serves the last good cached catalog; only a provider that has never produced one is empty for that response. Configured aliases are not availability evidence; runtime-reported evidence is not proof a generation will succeed. |
 | GET, PATCH | `/api/memory/entity-types` | The vault's category list (`?workspace=` required) as `{workspace, vault, types}`, where each row is `{id, label, kind, folder, description, aliases, enabled, builtin, note_count}`. A `stale_after_days` key from an older client or an older file is ignored, since the review horizon is one number for every note. `GET` returns every effective entry, disabled ones included; `note_count` is the notes carrying that `type:` (an alias counts for its category, drift under its own spelling). A `PATCH` sends the whole desired list as `{"types": [...]}` — a row whose `id` is a shipped one is a partial override of that category's default (an omitted field falls back to the shipped default; a custom row's omitted fields take the built-in defaults instead, so send the whole list), only rows that differ from the shipped default are written to `<agent vault root>/entity-types.yaml`, and the write regenerates `VOCABULARY.md` with a `## Categories` section. 400 for a malformed body, a duplicate id, two enabled categories sharing a folder, an alias that is another entry's id, a missing label, or a delete of a custom category whose notes still name it; 500 when the file cannot be written (the old file is left in place) |
 | GET, PATCH | `/api/status` | Read or update status |
+| GET, POST | `/api/mac/management` | Signed-in Mac host capabilities, pending operation and latest acknowledgement. POST `{action,on}` for `setKeepAwake`, `setStartAtSignIn`, `setAutomaticUpdates` (boolean), or `{action:"checkForUpdates"}`. Only one pending action. 202 queued, 400 invalid, 409 busy, 503 disconnected. Check the matching result and host snapshot before showing success. macOS and Sparkle may still require approval on the Mac. |
+| POST | `/api/mac/management/native` | Mac companion heartbeat: signed-in host browser only, loopback peer, local host and origin checks. Sends `{v:1,snapshot,result}` to report capabilities and completed actions and receive the pending request. No arbitrary commands, files or addresses. |
+| GET | `/api/local/server-recovery/status` | Signed-in portable backup availability, idle state, size and password limits, scope and server-selected restore root. |
+| POST | `/api/local/server-recovery/backup` | Browser-only JSON `{password, confirm:true}`. Downloads an encrypted `.ciaobak` attachment. Requires an idle installation. No path argument. |
+| POST | `/api/local/server-recovery/restore` | Browser-only multipart `file`, `password`, `confirm=true`. Validates the archive and recovers to a fresh server-selected directory. Returns the recovery location, file count and manual switch instructions. No live workspace replacement. Invalid input 400, busy 409, oversized 413. |
+| GET | `/api/server/health` | Signed-in, no-store server snapshot: `{platform, version, uptime_seconds, cpu_percent, memory, disk, checks, events, alerts}`. Memory and disk report `{used, total}` bytes. Unavailable measurements are null. Checks have `id`, `label`, `status` and `detail`; events have `time`, `level` and `message`. Alerts are stable condition codes. |
+| GET, POST | `/api/server/alerts` | Signed-in server health notifications. POST `{"enabled":true}` or `{"enabled":false}` to set the server-wide preference. Returns `{enabled, available, web_push, latest}`. `latest` is null or the current incident `{event_id, time, title, body}`. Two consecutive samples open or clear each condition. New incidents publish `server_health_alert` on `/ws/events` and use existing Web Push subscriptions. 400 invalid preference, 409 unavailable, 503 save failed. |
 | GET | `/api/startup-status` | Read startup phase progress. The payload carries `phases` (each `{name, status, message, started_at, finished_at}`), `overall_ready`, and `port_in_use` — a boolean that is `true` only when the engine could not bind its port (#1654), so a client can tell "the port is taken" from "still starting" without reading a phase's prose. A real engine also reports `startup_id` and `pid`: the opaque ID is fresh per engine run and correlates with the held runtime lock; it is not authentication or a control capability. Bare/test apps without a real startup tracker omit both fields. No paths or credentials are returned. |
 | GET | `/api/setup-status` | Read first-run setup checks, provider readiness, and the engine HTTP port |
-| GET | `/api/package/status` | Read installed package version and best-effort latest GitHub release version |
+| GET | `/api/package/status` | Read installed package version and best-effort latest GitHub release version. Supported Linux services include `linux_update: {automatic, phase, version}`. Phases: `idle`, `staging`, `waiting`, `restarting`, `updated`, `rolled_back`, `failed`. |
+| POST | `/api/package/linux-update` | Signed-in Settings action. `{"automatic":true}` or `false` as the value saves the preference (200); `{"version":"X.Y.Z"}` confirms the offered stable release (202). Returns the Linux update state. Invalid request 400, unsupported host, busy or stale release 409, preference write failure 503. |
 | GET | `/api/package/changelog` | List commits between the installed and latest release for the update prompt |
 | POST | `/api/package/update` | Return update guidance for the installed package; an installer-managed engine is not updated by the engine: on macOS Ciaobot for Mac updates it (Sparkle), on Linux run `ciao update` (it re-runs the latest installer, see [docs/LINUX.md](docs/LINUX.md)) |
 | POST | `/api/setup/finish` | Finish first-run setup from bootstrap mode |
@@ -216,7 +222,7 @@ edited text or sends mail.
 | GET | `/api/workspaces/archived` | List archived workspaces, newest first: `{archived: [{id, name, archived_at, path, layout, color, default_provider, disallowed_tools, schedules, schedules_dropped, restorable, blocked_reason}]}`. The settings and `schedules` count are what a restore would apply after validation (`archive.json` syncs through git, so it is treated as untrusted); the PWA shows them in the restore confirmation |
 | POST | `/api/workspaces/archived/restore` | Restore an archived workspace (`{id}`): move its folder back, re-register it, and put its schedules back **paused**. Every registry field and schedule row is rebuilt from validated metadata: invalid schedules and system rows are dropped, and restored ones are pinned to the workspace; chat-owned loops are never in an archive, so none comes back. Refuses when the name or the folder is taken, or when the archive's vault location is not inside the restored folder (409). Response `restored: {id, name, path, schedules, schedules_paused, schedules_dropped}` |
 | GET | `/api/settings/providers` | Read each provider CLI's connection status. Each installed row carries `mcp_command`, the CLI's launch command (`claude`, `opencode`, `codex` or `agy`; the bare word when the user's terminal resolves it, else the binary by absolute path, shell-quoted) and `mcp_slash`, the command the in-app terminal types after launch to open the MCP view (`/mcp` for Claude Code, Codex and Antigravity CLI, `/mcps` for OpenCode). The OpenCode row includes `credential_inventory` as described below; successful responses are `Cache-Control: no-store`. |
-| POST | `/api/settings/providers/{provider}/{action}` | `disable` and `enable` persist an engine-wide preference and return the updated connection row. Disabled CLIs remain visible in Settings (`state: disabled`), are skipped during discovery, and reject connection actions with 409. Connect (browser on the engine's computer only: loopback peer, local `Host`, exact same-origin `Origin`; opens the provider sign-in in a terminal through `ciao.host_terminal`; any other browser gets 403 `not_on_host` with `command`, which Settings types into the in-app browser terminal (`useRunInTerminal`), copying or showing it when the terminal cannot take it), verify, or log out through the Claude Code or opencode CLI. A successful OpenCode verify includes the inventory and `Cache-Control: no-store`, and invalidates all workspace model caches before probing. Later model reads fetch again; existing pickers must refetch, running chats are not restarted, and responses may arrive out of order. |
+| POST | `/api/settings/providers/{provider}/{action}` | `disable` and `enable` persist an engine-wide preference and return the updated connection row. Disabled CLIs remain visible in Settings (`state: disabled`), are skipped during discovery, and reject connection actions with 409. `connect` launches a host terminal only for a host browser. Remote Codex returns 202 `{ok, launched:"browser_terminal", mode:"device_auth", device_auth:true, command, fallback_command}`. Other remote logins return 403 `not_on_host` with `command`. Settings uses the in-app terminal and polls `sign-in-status` for the selected provider without inventory. Free models alone do not confirm sign-in. Connection rows may include `terminal_command` for install or repair and `device_auth_command` for device login. `logout` signs out. A successful OpenCode `verify` includes the inventory and `Cache-Control: no-store`, and invalidates all workspace model caches before probing. Later model reads fetch again; existing pickers must refetch, running chats are not restarted, and responses may arrive out of order. |
 | GET | `/api/push/public-key` | Read VAPID public key |
 | POST | `/api/push/subscribe` | Store push subscription |
 | POST | `/api/push/unsubscribe` | Remove push subscription |
@@ -234,7 +240,7 @@ edited text or sends mail.
 | POST | `/api/admin/snapshot` | Git add, commit, and push snapshot |
 | POST | `/api/admin/deploy` | Reinstall deps, rebuild frontend, and restart with latest code (source checkout; refused on a bundled-app or installer install. Settings offers it only where the host is not restart-only, i.e. `/api/local/status` reports `restart_only: false`) |
 | POST | `/api/admin/restart` | Drain active chat work and restart the installed engine without pulling or rebuilding code (authenticated) |
-| POST | `/api/admin/drain` | Close admission for new turns ahead of an engine update or workspace move. The body `{"owner": "<operation id>"}` is required (400 `drain owner required` without it; an ownerless client must upgrade) and a drain belongs to one owner (409 for another while it is held). Returns `{draining, active_chat_ids, schedule_work_count}`; a client treats a missing `schedule_work_count` as "not idle" and refuses (loopback-only, no session; used by `ciao update apply` and the workspace move job) |
+| POST | `/api/admin/drain` | Close admission for new turns ahead of an engine update or workspace move. The body `{"owner": "<operation id>"}` is required (400 without it) and a drain belongs to one owner (409 for another while held). The Linux supervisor adds `require_existing: true` to verify a held claim; missing ownership or remaining chat blockers return 409. Returns `{draining, active_chat_ids, schedule_work_count}`; a missing count means busy. Loopback only, no session. |
 | POST | `/api/admin/drain/cancel` | Reopen admission after a drain timed out; the same `owner` body is required and only the owner reopens its drain (409 otherwise); returns `{draining: false}` (loopback-only, no session; used by `ciao update apply` and the workspace move job; if the job that owns a drain died without cancelling, send the cancel with the owner recorded in its operation file, or restart the engine) |
 | GET | `/api/admin/restart-blockers` | Chats a restart/stop would interrupt: `{restart_blockers: [{chat_id, reasons}]}`, reasons ⊂ streaming, background_work, open_question, open_permission (loopback-only without session; session otherwise; used by `ciao service` and Settings → Server → Restart) |
 | GET | `/api/service/login` | Whether the engine service starts at the next sign-in, as the machine reports it |
@@ -275,6 +281,14 @@ list omits that link and opening a discussion for the finding returns 409
 rather than choosing a chat.
 
 ### Workspace care discussions
+
+`GET /api/care-report` includes `schedule.last_run_chat_id` when a schedule
+exists. It identifies the latest active or archived run registered in that
+workspace, or is `""` if the run is unavailable or belongs elsewhere.
+Project chat lists exclude Workspace care runs before archive pagination and
+counts. Chat search excludes them before scanning. `/api/menubar-chats`
+omits them from both tray and widget lists and their attention counts.
+The `/api/chats` catalog and direct chat links still include these runs.
 
 `GET /api/care-report` can add an aggregate shared-brain coverage note to
 `notes` and fixed follow-ups to `shared_suggestions` (`[{text, count}]`) for
@@ -680,8 +694,8 @@ curl -sS -b /tmp/ciao.jar -X PATCH "http://localhost:${PWA_PORT:-8443}/api/tasks
   -H 'content-type: application/json' \
   -d "{\"workspace\":\"personal\",\"expected_revision\":\"$TREV\",\"text\":\"Schema is in. Credentials arrive Tuesday.\"}"
 
-# Link a chat that worked on the task, outside delegation: CHAT is a chat id from
-# the chat list. Status and assignee do not move. `"remove": true` unlinks it.
+# Assign this task to CHAT from the chat list. This watches the current or next
+# turn without sending anything. Detach the returned attempt to release it.
 curl -sS -b /tmp/ciao.jar -X POST "http://localhost:${PWA_PORT:-8443}/api/tasks/$TID/chats" \
   -H 'content-type: application/json' \
   -d "{\"workspace\":\"personal\",\"expected_revision\":\"$TREV\",\"chat_id\":\"$CHAT\"}"
@@ -1567,6 +1581,44 @@ curl -sS -b /tmp/ciao.jar -X PATCH \
 
 When adding a new state-changing route (`POST/PATCH/DELETE /api/...`), add an entry here or add the path to `BROWSER_OR_INTERNAL_ROUTES` in `tests/test_pwa_api_docs.py` with a one-line reason. The doc-sync test enforces this.
 
+**Suggested replies**
+
+Chat list and detail responses expose `reply_suggestions` as `null` or
+`{revision:string, items:({reply:string}|{command:string,description:string})[]}`.
+The managed `chat` action `suggest_replies` accepts 1–3 distinct items, each
+`{reply}` (exact, printable, single-line text up to 120 characters) or
+`{command}` (a slash picker name without `/` or arguments). The server resolves
+descriptions in the chat's workspace, project and provider. Commands without a
+printable description of 1–256 characters are unavailable. Suggestions appear
+only after that interactive turn succeeds. Refresh metadata on `chat_streaming_done`.
+
+Send a selection as an ordinary `/ws/chat/{chat_id}` run, with both
+`reply_suggestion_revision` (string) and `reply_suggestion_index` (zero-based
+integer) in `forwardedProps.ciao`. The last user message must contain exactly
+`reply` or `/` followed by `command`, without images or a retry origin.
+The server rechecks command availability and description. A stale, repeated or
+mismatched selection returns `RUN_ERROR`; refresh instead of resending as free
+text. Any accepted new message clears the whole set. Omit both fields for
+ordinary typed messages.
+
+Text-only composer sends can include `interaction_source: "typed" | "edited"`
+in `forwardedProps.ciao`. This is an optional analytics hint, never authority.
+The engine checks picker membership before retaining a slash name. A selection
+is identified by its validated revision and index. Retries, background turns,
+queues and generated messages do not supply spontaneous learning examples.
+
+The managed `chat` action `interaction` accepts `workflow` (current request)
+and/or `situation` (state reached before a possible next reply), each 2–5
+generic lowercase English words joined by hyphens, at most 56 characters.
+The server checks each word against `interaction_learning.CATEGORIES` and
+returns the allowed vocabulary on a validation error.
+Do not include quotes, names, personal facts or identifiers. With `situation`,
+`candidates` may list up to three distinct, currently appropriate picker names
+without slashes. An eligible independent history can stage a single suggestion.
+`annotation_pending` means the category is staged for successful completion;
+`suggestion_pending` means a reply is staged, not that it was selected.
+Missing attributed input returns `recorded:false`. No action runs on prediction.
+
 **Archive review**
 
 Chat list and detail reads include `archive_eligible`, `archive_suggested` and
@@ -1580,7 +1632,9 @@ never retry without the guard.
 
 `PATCH /api/chats/{chat_id}` with only `{"archive_suggestion_dismissed":true}`
 permanently opts that chat out of both reviews and returns its updated metadata.
-This is idempotent. Declining the latest offer in chat or explicitly asking
+This is idempotent. Add `"temporary":true` to hide only the current review
+until the chat's next activity, preserving the permanent preference.
+Declining the latest offer in chat or explicitly asking
 never to be asked again sets the same preference. A temporary request to
 keep the chat open leaves the preference unchanged. A later explicit manual
 archive remains available. If task or schedule ownership cannot be verified,
@@ -1683,6 +1737,7 @@ Global `/ws/events` payloads the PWA reacts to:
 - `chat_postprocess`: the memory pass queued by archiving a chat reporting on that chat. Fields: `{chat_id, project_id, postprocess}`, where `postprocess` is `{steps: {memory_pass: {status: "queued"|"running"|"ok"|"attention", extra: {chat_id}}}, updated_at}` and `extra.chat_id` is the pass's own chat. The same object is persisted on the archived chat and returned as `ChatInfo.postprocess`, so it can still link to its memory pass after a reload.
 - `workspaces_changed`: the workspace registry changed (any tab or device). Clients refetch `GET /api/workspaces` and `GET /api/projects`. A rename includes `from` and `to`; shared-brain registration changes include `workspace` so the affected Memory Map can invalidate its scan immediately.
 - `schedules_changed`: an automation was created, edited, paused, resumed, or deleted (REST route, Automations page, or the `schedule` or `loop` MCP tool mid-turn), or a chat-owned loop ended with its chat. No payload; the client refetches `GET /api/schedules`, which is where the computed `next_run` / `missed` / `context_available` fields are assembled. Without it an automation created by the model stayed invisible (no chat banner, no sidebar `↻` marker) until a manual reload. The deprecated `loops_changed` alias was removed with the old standalone loops (#441); existing clients listen for `schedules_changed`.
+- `server_health_alert`: `{event_id, time, title, body}`. A server-wide incident with a lowercase 32-character hex identifier and UTC timestamp. Open `/settings/advanced` for that server. Never update a chat badge. `GET /api/server/alerts` returns the current incident after reconnect.
 - `server_restarting`: restart drain began (`{message}`). The connect `snapshot` also carries `restarting: true` when drain is already in progress so late clients show the overlay without waiting for a turn rejection.
 
 ### Chat wire format (AG-UI 1.0)
@@ -1710,7 +1765,9 @@ to receive `{events, revision}` for just that run. The revision binds the
 workspace lifetime, chat generation, slot and run contents. A missing slot
 returns 404; changed content returns 409. Refresh history through the affected
 slot before retrying a stale revision, including older pages when needed.
-Live runs and migrated snapshots are never summarized.
+Live runs and migrated snapshots are never summarized. A live run, or one whose
+subagent was launched by an earlier run, keeps its tool detail but omits the
+subagent's own prose and joins adjacent text deltas.
 
 Replay keeps a completed compaction as `ciao.status` with just the message
 `Compacted context`. Discard earlier context readings at this boundary.
@@ -1858,7 +1915,8 @@ The list envelope is `{"artifacts":[…]}`. Each item includes its folder,
 relative files, current revision, change summary, discussion ID and linked
 schedules. PATCH `title`, `saved` or `project_id` (empty unlinks); pause
 active schedules before relinking. PATCH `{"archived":true}` separately
-to archive the artifact and its discussions. PATCH `{"archived":false}`
+to archive the artifact and its update discussions, clear its Home pin and
+pause linked schedules. PATCH `{"archived":false}`
 to restore, adding `resume_schedules:true` to opt into resumption. Permanent
 DELETE requires an archived artifact with no linked schedules and
 `confirm=<artifact_id>` in the query. Archive is the normal removal flow.

@@ -104,6 +104,7 @@ export function taskFrom(raw: Partial<Task> | null | undefined): Task {
     attempt_outcome: asOutcome(row.attempt_outcome),
     attempt_summary: asString(row.attempt_summary),
     attempt_detail: asString(row.attempt_detail),
+    attempt_unreported: row.attempt_unreported === true,
     live_attempt_id: asString(row.live_attempt_id),
     chat_archived: row.chat_archived === true,
     completed_at: row.completed_at ? asString(row.completed_at) : null,

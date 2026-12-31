@@ -112,8 +112,8 @@ test('under reduced motion a chat opened from Home arrives without the rise', as
 })
 
 test('archiving a chat opens the next one in the title rail order instead of Home', async ({ page }) => { await page.setViewportSize({ width: 1280, height: 800 }); await isolate(page, 'motion-archive'); await boot(page, '/chat/alpha-chat-1', COMPOSER)
-  await page.getByRole('button', { name: /^Archive/ }).first().click()
-  await page.getByRole('button', { name: 'Archive', exact: true }).last().click()
+  await page.getByRole('button', { name: 'Archive chat', exact: true }).click()
+  await expect(page.locator('.toast').getByRole('button', { name: 'Undo' })).toBeVisible()
   await expect(page).toHaveURL(/\/chat\/alpha-chat-2$/) })
 test.describe('phone', () => { test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
 test('closing the drawer slides it out with its rows still in it, then collapses it', async ({ page }) => { await isolate(page, 'motion-drawer'); await boot(page, '/chat/alpha-chat-1', COMPOSER)

@@ -229,7 +229,7 @@ final class QuickPanelWebKitTests: XCTestCase {
         load(h)
         _ = js(h.webView, """
             window.addEventListener('ciao-voice', e => window.voiceResult = e.detail);
-            window.webkit.messageHandlers.ciaoVoice.postMessage({op:'listen',id:'q1',language:'auto'});
+            window.webkit.messageHandlers.ciaoVoice.postMessage({op:'listen',id:'q1',language:'auto',manual:true});
             """)
         let deadline = Date().addingTimeInterval(3)
         while Date() < deadline && js(h.webView, "!!window.voiceResult") as? Bool != true {

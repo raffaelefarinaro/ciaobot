@@ -243,7 +243,7 @@ def test_refine_file_touch_actions_marks_new_writes_created(tmp_path) -> None:
 
 
 def test_file_touch_payloads_use_one_workspace_relative_path(tmp_path) -> None:
-    """Absolute writes and relative surfaces for one file must produce the
+    """Absolute writes and either spelling of a surface for one file must produce the
     same path string, while a failed surface request produces no card."""
     from ciao.web.chat_broker import apply_file_touches_to_payload
 
@@ -291,7 +291,7 @@ def test_file_touch_payloads_use_one_workspace_relative_path(tmp_path) -> None:
         "file_touch": {"file_path": str(readme), "action": "surfaced"},
     }
     apply_file_touches_to_payload(absolute_surface_payload, workspace_root=tmp_path)
-    assert "file_touch" not in absolute_surface_payload
+    assert absolute_surface_payload["file_touch"]["file_path"] == write_payload["file_touch"]["file_path"]
 
 
 def test_event_to_json_permission_request_includes_request_id() -> None:
@@ -666,6 +666,22 @@ def test_relative_touch_resolves_against_agent_root_but_stays_install_relative(
         Path("personal/notes/a.md").as_posix(),
         "top.md",
     ]
+
+
+def test_a_surfaced_file_keeps_its_card_whichever_way_its_path_is_spelled(tmp_path: Path) -> None:
+    from ciao.web.chat_broker import normalize_file_touch_paths
+
+    agent = tmp_path / "personal"
+    agent.mkdir()
+    (agent / "a.md").write_text("a", encoding="utf-8")
+    (tmp_path / "outside.md").write_text("b", encoding="utf-8")
+
+    def surfaced(path: str) -> list[str]:
+        touch = {"file_path": path, "action": "surfaced"}
+        return [t["file_path"] for t in normalize_file_touch_paths([touch], tmp_path, agent_root=agent)]
+
+    assert surfaced("a.md") == surfaced(str(agent / "a.md")) == ["personal/a.md"]
+    assert surfaced(str(tmp_path / "outside.md")) == surfaced(str(agent / "gone.md")) == []
 
 
 def test_relative_touch_in_a_linked_repo_is_absolute_and_refined_there(

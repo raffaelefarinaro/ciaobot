@@ -11,6 +11,7 @@ import { defineComponent, h } from 'vue'
 import { routerKey } from 'vue-router'
 import { flushPromises, shallowMount, type VueWrapper } from '@vue/test-utils'
 import { api } from '../../lib/api'
+import { historyRows, type ChatEvent } from '../../lib/agUi'
 import type { ChatInfo, ProjectInfo } from '../../lib/types'
 import { useFileViewerStore } from '../../stores/fileViewer'
 import { useProjectStore } from '../../stores/projects'
@@ -212,6 +213,38 @@ describe('ChatPanel Outputs section', () => {
     expect(viewer).toHaveBeenCalledWith('Workspace/wide.png', 'chat-1')
   })
 
+  it('shows a confirmed save in an already-open Files list and only on its own answer', async () => {
+    const { wrapper, store } = await mountPanel()
+    vi.mocked(api.get).mockResolvedValue({ artifacts: [] })
+    const timestamp = '2026-09-20T09:00:00Z'
+    store.messages['chat-1'] = [
+      { role: 'user', content: 'Plan a demo', timestamp },
+      { role: 'assistant', content: 'Here is the plan', timestamp },
+      { role: 'user', content: 'Build it', timestamp },
+    ]
+    await wrapper.get('.work-inspector-trigger').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.chat-rail-file')).toHaveLength(0)
+    // The workspace index predates the save. Neither the wrapper's name nor
+    // the final text identifies a file; only the managed receipt does.
+    const artifact = { id: 'voice', title: 'Voice controls', action: 'created' }
+    store.messages['chat-1'].push(...historyRows([
+      { type: 'RUN_STARTED', threadId: 'chat-1', runId: 'r' },
+      { type: 'TOOL_CALL_START', toolCallId: 'outer', toolCallName: 'execute' },
+      { type: 'TOOL_CALL_END', toolCallId: 'outer' },
+      { type: 'TOOL_CALL_RESULT', toolCallId: 'save', messageId: 'm', content: '', ciao: { artifact } },
+      { type: 'RUN_FINISHED', threadId: 'chat-1', runId: 'r', result: { text: 'Ready' } },
+    ] as ChatEvent[]))
+    await flushPromises()
+    expect(wrapper.findAll('.outputs-summary')).toHaveLength(1)
+    expect(wrapper.get('.outputs-summary').element.closest('.message-wrap')?.textContent).toContain('Ready')
+    await wrapper.get('.outputs-summary').trigger('click')
+    for (const selector of ['.chat-rail-file', '.outputs-list .outputs-link']) {
+      expect(wrapper.findAll(selector)).toHaveLength(1)
+      expect(wrapper.get(selector).text()).toContain('Voice controls')
+    }
+  })
+
   it('opens the named artifact in this chat, badges it and keeps one latest revision in Files', async () => {
     const { wrapper, store } = await mountPanel()
     const file_path = 'Artifacts/active/sales/index.html'
@@ -243,6 +276,45 @@ describe('ChatPanel Outputs section', () => {
       expect(open).toHaveBeenCalledWith(file_path, null, 'chat-1')
       expect(navigate).not.toHaveBeenCalled()
     }
+  })
+
+  it('links an artifact save before indexing without claiming existing links or paths', async () => {
+    const { wrapper, store } = await mountPanel()
+    const id = 'f'.repeat(32)
+    const file_path = `Artifacts/active/${id}/index.html`
+    const timestamp = '2026-09-20T09:00:00Z'
+    store.messages['chat-1'] = [
+      { role: 'system', tool_name: '_filecard', file_path, tool: 'artifact', content: 'Weekly', timestamp },
+      { role: 'assistant', content: `Artifact id: \`${id}\`. [${id}](https://example.org) \`dir/${id}\` \`${id}0\``, timestamp },
+    ]
+    await flushPromises()
+    const links = wrapper.findAll('.message-content a.file-link')
+    expect(links.map(link => link.attributes('data-file-path'))).toEqual([file_path])
+  })
+
+  it('opens a published ID and its data in the current chat and leaves unrelated IDs alone', async () => {
+    const { wrapper, store } = await mountPanel()
+    const id = 'a'.repeat(32)
+    const other = 'b'.repeat(32)
+    const folder = `Artifacts/archived/${id}`
+    vi.mocked(api.get).mockResolvedValue({ artifacts: [
+      { id, title: 'Weekly', archived: true, origin_chat_id: 'chat-1' },
+      { id: other, title: 'Other', origin_chat_id: 'chat-2' },
+    ] })
+    const timestamp = '2026-09-20T09:00:00Z'
+    store.messages['chat-1'] = [
+      { role: 'assistant', content: `Artifact id: \`${id}\` (published). See \`index.html\` and \`data.json\`.`, timestamp },
+      { role: 'user', content: 'Compare', timestamp },
+      { role: 'assistant', content: `${id} and ${other}: \`data.json\`.\n\n\`\`\`\n${id}\n\`\`\``, timestamp },
+    ]
+    await flushPromises()
+    const links = wrapper.findAll('.message-content a.file-link')
+    expect(links.map(link => link.text())).toEqual([id, 'index.html', 'data.json', id])
+    const open = vi.spyOn(useFileViewerStore(), 'openLink').mockResolvedValue(true)
+    await links[0].trigger('click')
+    expect(open).toHaveBeenCalledWith(`${folder}/index.html`, null, 'chat-1')
+    await links[2].trigger('click')
+    expect(open).toHaveBeenCalledWith(`${folder}/data.json`, null, 'chat-1')
   })
 
   it('recovers older surfaced entries only for artifacts originating in this workspace chat', async () => {
@@ -515,16 +587,22 @@ describe('ChatPanel Outputs section', () => {
     expect(files.find('.cd-more').exists()).toBe(false)
   })
 
-  it('shows "None yet." in an empty Files section', async () => {
-    const { wrapper } = await mountPanel()
+  it('hides Files and Outputs for code and scratch scripts even without checkout metadata', async () => {
+    const { wrapper, store } = await mountPanel()
+    const timestamp = '2026-09-20T09:00:00Z'
+    store.messages['chat-1'] = [
+      { role: 'user', content: 'Test', timestamp },
+      ...['src/suggestions/checkSuggestions.ts', 'lc-ux-test/run/phoneui.mjs'].map(content => ({
+        role: 'system' as const, tool_name: '_filecard', action: 'created', content, timestamp,
+      })),
+      { role: 'assistant', content: 'Done', timestamp },
+    ]
     await flushPromises()
 
     await wrapper.get('.work-inspector-trigger').trigger('click')
     await flushPromises()
-    const files = wrapper.get('#chat-work-rail').get('[aria-labelledby="chat-rail-files"]')
-    expect(files.get('.cd-empty').text()).toBe('None yet.')
-    expect(files.find('.cd-count').exists()).toBe(false)
-    expect(files.get('.cd-heading').text()).toBe('Files')
+    expect(wrapper.get('#chat-work-rail').find('.chat-rail-files').exists()).toBe(false)
+    expect(wrapper.find('.outputs-summary').exists()).toBe(false)
   })
 
   it('leaves Always loaded closed on a plain Chat details open', async () => {
@@ -533,18 +611,6 @@ describe('ChatPanel Outputs section', () => {
     await wrapper.get('.work-inspector-trigger').trigger('click')
     await flushPromises()
     expect(wrapper.find('#chat-work-rail details.agent-context-loaded').exists()).toBe(false)
-  })
-
-  it('opens Always loaded from "See what Ciao knows" when the drawer was closed', async () => {
-    localStorage.removeItem('ciao.chatDetails.alwaysLoadedOpen')
-    const { wrapper } = await mountPanel({ AgentContextSection: false, ContextInstructions: false })
-    expect(wrapper.find('#chat-work-rail').exists()).toBe(false)
-    const link = wrapper.findAll('button').find(b => b.text() === 'See what Ciao knows')
-    expect(link).toBeTruthy()
-    await link!.trigger('click')
-    await vi.dynamicImportSettled()
-    await flushPromises()
-    expect(wrapper.get('#chat-work-rail details.agent-context-loaded').attributes('open')).toBeDefined()
   })
 
   it('opens the memory source from the pass itself, not the browser chat list', async () => {

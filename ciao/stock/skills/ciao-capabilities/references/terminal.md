@@ -21,8 +21,10 @@
 
 ## Asking the user to run a command
 
+- **Multiple commands.** Each distinct command has its own card. Running or dismissing one leaves the others available. Match the completion message to the card ID returned by `request_action`. For dependent steps, verify the first result before requesting the next command.
 - **The agent asks; the user runs.** Raise the card with `request_action {action:'command', params:{command:'…', note:'why'}}`, whenever the user must run something you cannot (sudo, an interactive login, a GUI prompt). Never put a secret value in it. The same tool raises the other needs-you cards (`permission_mode`, `device_code`, `system_setting`, `restart`); its description lists their params.
 - **Review from Home.** When a single suggested command is all a chat needs, its **Needs you** row can show **Review command →**. Selecting the row opens the suggestion in chat. It doesn’t type or run the command.
+- After you choose **Type it in a terminal**, the same row reminds you to review the command and press Enter in the terminal. **Open chat** (a chevron on narrow screens) returns to the chat without running anything.
 - **Suggested command — review before running.** The agent wrote the command and the engine has not checked it. **Type it in a terminal** opens this chat’s terminal and types the command at the prompt. The user reviews it there and presses Enter to run it. **Copy** copies it instead, and **Not now** dismisses the open card. A multi-line command is only typed when the shell accepts a bracketed paste; otherwise it is copied.
 - **After it ran.** Choosing **I ran it** asks the chat to continue with a note that the command ran. The card never runs the command and never brings the exit status or shell output back into the chat. Check the result with your own tools, and never claim to have seen the output.
 - **The plain entry is always there.** **Open in Terminal** works with or without a card, so a card adds a shortcut and is never a gate.

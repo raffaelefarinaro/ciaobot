@@ -148,15 +148,17 @@ onBeforeUnmount(() => window.removeEventListener('message', receive))
 
 <style scoped>
 .artifact-answer {
-  display: grid; gap: 8px; max-height: 55%; overflow: auto; overflow-wrap: anywhere;
-  padding: var(--space-1); color: var(--fg); font-size: var(--text-sm); border-top: 1px solid var(--border);
+  display: grid; gap: 8px; flex: 0 1 auto; max-height: 45%; overflow: auto; overflow-wrap: anywhere;
+  padding: var(--space-2) var(--space-3); color: var(--fg); font-size: var(--text-sm); border-top: 1px solid var(--border);
 }
 fieldset { min-width: 0; padding: 0; margin: 0; border: 0; }
 legend, strong, label, button { white-space: pre-wrap; }
 .actions, label { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 button, label { min-height: 44px; max-width: 100%; }
 textarea {
-  width: 100%; min-height: 44px; font: inherit; color: inherit; padding: 8px; background: var(--bg);
-  border: 1px solid var(--border); border-radius: var(--radius);
+  width: 100%; box-sizing: border-box; min-height: 5em; font: inherit; font-size: max(16px, var(--text-base));
+  color: inherit; padding: var(--space-2) var(--space-3); background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
 }
 </style>

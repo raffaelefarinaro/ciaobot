@@ -625,6 +625,7 @@ async def test_retrying_a_failed_schedule_settles_only_its_own_run(
 
 @pytest.mark.parametrize("case", [
     "exact", "different", "newer", "failed", "fixed", "repeat", "archive", "archive-other", "archive-denied",
+    "silent", "empty",
 ])
 async def test_manual_resend_of_failed_schedule(tmp_path: Path, case: str) -> None:
     store = ScheduleStore(tmp_path / ".runtime")
@@ -663,7 +664,8 @@ async def test_manual_resend_of_failed_schedule(tmp_path: Path, case: str) -> No
             row = store.get(entry.schedule_id)
             row.last_dispatch_id = "2026-12-15#newer"
             store.replace(row)
-        yield ResultEvent(type="result", result="reply", is_error=case == "failed")
+        yield ResultEvent(type="result", result="" if case in {"silent", "empty"} else "reply",
+                          silent=case == "silent", is_error=case == "failed")
 
     pcm.stream_chat = replying
     prompt = "other" if case in {"different", "archive-other"} else entry.prompt
@@ -694,7 +696,7 @@ async def test_manual_resend_of_failed_schedule(tmp_path: Path, case: str) -> No
         pcm._save()
         _make_manager(tmp_path, schedule_store=store)
     stored = store.get(entry.schedule_id)
-    recovered = case in {"exact", "repeat", "archive"}
+    recovered = case in {"exact", "repeat", "archive", "silent"}
     assert stored.last_status == ("ok" if recovered else "error")
     assert stored.last_completed_on == ("2026-12-14" if recovered else "")
 
