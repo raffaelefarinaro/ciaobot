@@ -140,10 +140,19 @@ def _unreported_usage(usage: dict[str, str]) -> bool:
     return True
 
 
-def _silent_update(event: ResultEvent, answer: str, chat: ChatInfo | None) -> bool:
+def _silent_update(
+    event: ResultEvent, answer: str, chat: ChatInfo | None,
+    stream: ChatStream, execution: ExecutionIdentity | None,
+) -> bool:
     """Silence only this reply. Requests for input and errors retain delivery."""
+    # Self-archive commits after the stream closes. Only the receipt is
+    # routine; the same turn may also deliver a substantive final answer.
+    archive_receipt = (
+        execution is not None and stream.archive_requested_by == execution
+        and answer.strip().casefold().rstrip(".!") == "archive queued"
+    )
     return (
-        event.silent and not event.is_error and not event.stopped and not event.warning
+        (event.silent or archive_receipt) and not event.is_error and not event.stopped and not event.warning
         and not asks_the_person(answer)
         and chat is not None and not chat.needs_person()
     )
@@ -1156,7 +1165,7 @@ class ChatStreaming:
                                     event.result or "", event.final_text, turn_segment
                                 )
                                 turn_silent = not permission_denied and _silent_update(
-                                    event, turn_answer_text, self._host._chats.get(chat_id)
+                                    event, turn_answer_text, self._host._chats.get(chat_id), stream, execution
                                 )
                                 if (turn_silent and run_origin == "loop" and stream.loop_dispatch
                                         and self._host.loop_finished(stream.loop_dispatch[0])):
@@ -3072,9 +3081,9 @@ class ChatStreaming:
                         and stream.background and stream.managed_mcp is not None
                     ):
                         stream.completed_execution = execution
+                    silent = _silent_update(event, answer_text, chat_now, stream, execution)
                     close_stream(is_error, last_error)
                     settled = not self._host._result_work_pending(chat_id)
-                    silent = _silent_update(event, answer_text, chat_now)
                     if (
                         not is_error
                         and not silent

@@ -2908,10 +2908,12 @@ class CiaoControlPlane:
                 cancelled=cancelled, on_finish=detach,
             )
 
-        return self._defer_until_chat_idle(
+        receipt = self._defer_until_chat_idle(
             principal, "chat_archive", lambda: self._commit_managed_archive(chat, project, commit_guard),
             waiting=lambda: self.pcm._broker.get(target_id) is stream,
         )
+        stream.archive_requested_by = execution
+        return receipt
 
     def _require_agent_stop(self, principal: AgentPrincipal, target: Any) -> None:
         self._require_mode_ceiling(principal, target)

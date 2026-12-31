@@ -466,6 +466,10 @@ async def test_sdk_self_archive_is_bound_to_the_successful_turn(tmp_path, monkey
     second_entered, finish_second = asyncio.Event(), asyncio.Event()
     rendering, finish_render = asyncio.Event(), threading.Event()
     postprocessed = []
+    events, pushes = [], []
+    pcm._events = SimpleNamespace(publish=events.append)
+    pcm.notify_result_cb = lambda cid, title, snippet, event_id: pushes.append(snippet)
+    pcm._push_delay_seconds = 0
 
     def record(prompt, answer):
         pcm._transcripts.record_turn(
@@ -483,7 +487,12 @@ async def test_sdk_self_archive_is_bound_to_the_successful_turn(tmp_path, monkey
             record(prompt, "New turn is still here")
             second_entered.set()
             await finish_second.wait()
-        yield ResultEvent(type="result", result="Done", is_error=case == "error",
+        reply = "Done"
+        if case == "success" or prompt == "New request":
+            reply = "Archive queued."
+        elif case == "collision_success":
+            reply = "Deployment succeeded. Archive queued."
+        yield ResultEvent(type="result", result=reply, is_error=case == "error",
                           stopped=case == "stopped")
 
     actual_read = pcm._read_archive_inputs
@@ -639,6 +648,15 @@ async def test_sdk_self_archive_is_bound_to_the_successful_turn(tmp_path, monkey
                 pcm._shell_finished_pending[chat_id] = [object()]
             finish_render.set()
         await wait_until(lambda: action["status"] in {"completed", "failed"})
+        results = [e["snippet"] for e in events if e["type"] == "chat_result_ready"]
+        if case == "success":
+            assert results == []
+            assert pushes == []
+        elif case == "collision_success":
+            assert results == pushes == ["Deployment succeeded. Archive queued."]
+        elif case == "send_during_render":
+            # Identical text from a different execution is an ordinary reply.
+            assert results == pushes == ["Done", "Archive queued."]
         stored = json.loads(pcm._path.read_text())["chats"][chat_id]
         archives = set(pcm._transcripts.archive_dir(ctx, chat.provider).glob("*.md"))
         if prior_archive is not None:
