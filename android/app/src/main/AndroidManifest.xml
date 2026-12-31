@@ -12,7 +12,7 @@
     <application android:name=".CompanionApp" android:label="Ciaobot"
         android:allowBackup="false" android:dataExtractionRules="@xml/data_extraction_rules"
         android:networkSecurityConfig="@xml/network_security"
-        android:icon="@drawable/ciaobot" android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        android:icon="@drawable/ciaobot" android:theme="@style/CiaoTheme">
         <receiver android:name=".ChatsWidget" android:label="Ciaobot chats" android:exported="false">
             <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_info"/>

@@ -43,6 +43,7 @@ fun Browser(activity: ComponentActivity, origin: String, destination: String, co
     var loading by remember { mutableStateOf(true) }
     var failed by remember { mutableStateOf(false) }
     var canBack by remember { mutableStateOf(false) }
+    var drawerOpen by remember { mutableStateOf(false) }
     var integrated by remember { mutableStateOf(false) }
     val host = Uri.parse(origin).host.orEmpty()
     val label = if (host.endsWith(".ts.net") || host.endsWith(".local"))
@@ -57,6 +58,7 @@ fun Browser(activity: ComponentActivity, origin: String, destination: String, co
         // WRAP_CONTENT makes Chromium resolve viewport-height units against zero.
         layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
         WebViewCompat.setProfile(this, Servers.profile(activity, origin))
+        setBackgroundColor(activity.getColor(R.color.ciao_background))
         settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
@@ -126,6 +128,7 @@ fun Browser(activity: ComponentActivity, origin: String, destination: String, co
                     message.type != androidx.webkit.WebMessageCompat.TYPE_STRING) return@addWebMessageListener
                 val action = message.data.orEmpty()
                 if (action == "integrated") integrated = true
+                else if (action == "drawerOpen" || action == "drawerClosed") drawerOpen = action == "drawerOpen"
                 else if (!hidden && !failed && web.hasWindowFocus()) {
                     if (action == "switchServer") servers()
                     else feedback(action, Build.VERSION.SDK_INT)?.let { web.performHapticFeedback(it) }
@@ -135,9 +138,15 @@ fun Browser(activity: ComponentActivity, origin: String, destination: String, co
                 (() => {
                   if (window !== top) return;
                   const label = ${JSONObject.quote(label)};
+                  let closeDrawer;
+                  window.addEventListener('ciaobot-close-drawer', () => closeDrawer?.());
                   window.__ciaobotServer = { label, status: 'connecting', serverCount: $count };
                   window.ciaobotNative = Object.assign(window.ciaobotNative || {}, {
                     platform: 'android', haptic: kind => androidHome.postMessage(String(kind)),
+                    setDrawerOpen: (open, close) => {
+                      closeDrawer = close;
+                      androidHome.postMessage(open ? 'drawerOpen' : 'drawerClosed');
+                    },
                     serverLabel: async () => label,
                     switchServer: () => androidHome.postMessage('switchServer')
                   });
@@ -176,6 +185,7 @@ fun Browser(activity: ComponentActivity, origin: String, destination: String, co
                 voice.stop()
                 loading = true
                 integrated = false
+                drawerOpen = false
                 if (!ServerAddress.matches(origin, url)) {
                     web.stopLoading()
                     failed = true
@@ -213,6 +223,15 @@ fun Browser(activity: ComponentActivity, origin: String, destination: String, co
         }
     }
     BackHandler(enabled = canBack && !covered) { failed = false; view.goBack() }
+    // Registered last so the drawer takes precedence over WebView history, even at root.
+    BackHandler(enabled = drawerOpen && !covered && !failed) {
+        drawerOpen = false
+        view.evaluateJavascript("""
+            if (location.origin === ${JSONObject.quote(origin)}) {
+              window.dispatchEvent(new Event('ciaobot-close-drawer'));
+            }
+        """.trimIndent(), null)
+    }
     Column {
         if ((!integrated && !loading) || failed) {
             TextButton(servers, Modifier.align(Alignment.CenterHorizontally)) {

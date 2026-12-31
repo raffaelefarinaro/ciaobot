@@ -2,6 +2,8 @@
 
 ## Android companion (development build)
 
+The app follows the phone’s light or dark mode when appearance is set to **System**. To open the sidebar, tap the menu button or swipe right starting about a thumb’s width inside the left edge on a screen without a Back arrow. Swiping from the edge itself uses Android Back, which closes an open sidebar first.
+
 The Android app connects to the computer running Ciaobot. In **Settings → Devices & access** on the computer, find the HTTPS QR code or address. Scan it or enter the address on Android, check the server name, tap **Connect**, then sign in. Use the Tailscale HTTPS address for private access. If prompted, update Android System WebView for separate server sessions.
 
 Tap the server name in the Home header to switch computers, forget a sign-in or manage notifications. Android schedules background checks, so alerts may be delayed. Chats, Tasks and Usage widgets follow the active server. Tasks and Usage show its first workspace. The Android share sheet opens a review screen before sending. Dictation requires Android 12 or newer and an installed on-device recognizer. Playback needs a local Android voice. This build does not install Mac voice models.

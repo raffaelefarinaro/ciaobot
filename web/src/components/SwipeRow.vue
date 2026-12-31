@@ -47,7 +47,7 @@ const ItemHeaderMenu = defineAsyncComponent(() => import('./ItemHeaderMenu.vue')
 import { computed, onUnmounted, ref, useSlots } from 'vue'
 import { DropdownMenuItem } from 'reka-ui'
 import { t } from '../i18n'
-import { isNativeMobileClient } from '../lib/pwaPlatform'
+import { isNativeMobileClient, navigationEnd } from '../lib/pwaPlatform'
 import AppIcon, { type AppIconName } from './AppIcon.vue'
 const desktop = useDesktopActions()
 const touchMenu = useTouchMenu()
@@ -75,7 +75,7 @@ const longPressActive = computed(() => props.longPressMenu === true
 const threshold = 76
 const longPressMs = 500
 const pressSlop = 10
-const edge = 24 // ChatLayout's back/sidebar gesture and the browser's opposite edge.
+const edge = 24 // Leave the physical edges alone, including for long presses.
 let origin: Touch | undefined
 let horizontal = false
 let suppressUntil = 0
@@ -136,6 +136,8 @@ function move(event: TouchEvent) {
   const dy = touch.clientY - origin.clientY
   if (!horizontal) {
     if (Math.max(Math.abs(dx), Math.abs(dy)) < pressSlop) return
+    // A stationary long press still works in Android's inset navigation strip.
+    if (origin.clientX <= navigationEnd()) return reset()
     clearPressTimer()
     if (Math.abs(dx) < Math.abs(dy) * 1.5) return reset()
     horizontal = true

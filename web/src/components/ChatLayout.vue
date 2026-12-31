@@ -223,7 +223,7 @@ import { terminalPanelWanted } from '../lib/terminalPanel'
 import { readBesideChat, writeBesideChat } from '../lib/chatSplit'
 import { isRecentChat, rememberOpenedChat } from '../lib/recentChats'
 import { homeNewChatProjectId, openNewChatPicker, pendingNewChat } from '../lib/newChat'
-import { isDesktopClient } from '../lib/pwaPlatform'
+import { androidNavigation, isDesktopClient, navigationEnd } from '../lib/pwaPlatform'
 import { isFolderPin, useFileViewerStore } from '../stores/fileViewer'
 import { api } from '../lib/api'
 import { artifactUrl, managedArtifactId, type Artifact } from '../lib/artifacts'
@@ -775,7 +775,8 @@ async function handleNewChatShortcut() {
   await chooseNewChat()
 }
 
-const macNavigation = isDesktopClient() ? new AbortController() : null
+const navigation = new AbortController()
+const { signal } = navigation
 
 async function handleWidgetNewChat(request: Event) {
   if (!isDesktopClient() || !store.bootstrapped) return
@@ -1028,7 +1029,7 @@ function onResize() {
     sidebarCollapsed.value = true
   }
 }
-window.addEventListener('resize', onResize)
+window.addEventListener('resize', onResize, { signal })
 
 function startLatestStatusSync() {
   if (latestStatusSyncTimer) return
@@ -1872,9 +1873,16 @@ function closeProject() {
 
 // Edge-swipe follows the visible page Back button, otherwise opens the drawer.
 // Swipe-left closes an open sidebar. Only track gestures starting from the
-// left edge (or from inside the open sidebar), so normal horizontal scrolling
+// navigation strip (or from inside the open sidebar), so normal horizontal scrolling
 // inside messages / code blocks stays untouched.
-const EDGE_WIDTH = 24 // px from left where a right swipe can begin
+const android = androidNavigation()
+const setDrawerOpen = android?.setDrawerOpen
+// Vue also runs the cleanup on unmount, returning Back to Android.
+if (setDrawerOpen) watch(() => isMobile.value && !sidebarCollapsed.value, (open, _, cleanup) => {
+  if (!open) return
+  setDrawerOpen(true, () => { sidebarCollapsed.value = true })
+  cleanup(() => setDrawerOpen(false))
+})
 const RIGHT_THRESHOLD = 60
 const CLOSE_THRESHOLD = 60 // px of leftward travel to count as "close"
 const VERTICAL_TOLERANCE = 0.8 // |dy| must be < this * |dx| to count as horizontal
@@ -1906,7 +1914,7 @@ function onTouchStart(e: TouchEvent) {
   const { clientX: x, clientY: y } = e.touches[0]
   // The backdrop has its own click-to-close.
   if (sidebarCollapsed.value) {
-    if (x > EDGE_WIDTH) return
+    if ((android && x < 32) || x > navigationEnd()) return
   } else if (!(e.target instanceof Element) || !e.target.closest('.sidebar')) return
   if (swipeBlocked(e)) return
   // A nested board or chip strip can consume a horizontal swipe itself.
@@ -1942,16 +1950,17 @@ onMounted(() => {
       chatMainObserver.observe(chatMainEl.value)
     }
   }
-  window.addEventListener('touchstart', onTouchStart, { passive: true })
-  window.addEventListener('touchend', onTouchEnd, { passive: true })
-  window.addEventListener('touchcancel', onTouchEnd, { passive: true })
+  const touch = { passive: true, signal }
+  window.addEventListener('touchstart', onTouchStart, touch)
+  window.addEventListener('touchend', onTouchEnd, touch)
+  window.addEventListener('touchcancel', onTouchEnd, touch)
   // Arrow keys and Esc are not browser-reserved, so they bind in the PWA too.
-  window.addEventListener('keydown', onUnreservedKeydown)
-  window.addEventListener('keydown', onQuickKeydown)
-  window.addEventListener('keydown', onShortcutKeydown)
-  window.addEventListener('ciaobot-widget-new-chat', handleWidgetNewChat)
-  if (macNavigation) void import('../lib/macAppSettings')
-    .then(m => m.bindMacSettingsNavigation(router, macNavigation.signal))
+  window.addEventListener('keydown', onUnreservedKeydown, { signal })
+  window.addEventListener('keydown', onQuickKeydown, { signal })
+  window.addEventListener('keydown', onShortcutKeydown, { signal })
+  window.addEventListener('ciaobot-widget-new-chat', handleWidgetNewChat, { signal })
+  if (isDesktopClient()) void import('../lib/macAppSettings')
+    .then(m => m.bindMacSettingsNavigation(router, signal))
     .catch(() => { /* The native menu stays available if the chunk cannot load. */ })
 })
 
@@ -1960,15 +1969,7 @@ onBeforeUnmount(() => {
   chatMainObserver?.disconnect()
   stopLatestStatusSync()
   notificationInbox.dispose()
-  window.removeEventListener('resize', onResize)
-  window.removeEventListener('touchstart', onTouchStart)
-  window.removeEventListener('touchend', onTouchEnd)
-  window.removeEventListener('touchcancel', onTouchEnd)
-  window.removeEventListener('keydown', onUnreservedKeydown)
-  window.removeEventListener('keydown', onQuickKeydown)
-  window.removeEventListener('keydown', onShortcutKeydown)
-  window.removeEventListener('ciaobot-widget-new-chat', handleWidgetNewChat)
-  macNavigation?.abort()
+  navigation.abort()
   window.removeEventListener('mousemove', handleSidebarDrag)
   window.removeEventListener('mouseup', stopSidebarDrag)
   window.removeEventListener('mousemove', handleSplitDrag)
