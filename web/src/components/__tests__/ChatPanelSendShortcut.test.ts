@@ -117,7 +117,8 @@ async function mountPanel(archived = false): Promise<{
 
   const sendMessage = vi.spyOn(store, 'sendMessage').mockImplementation(() => true)
   const wrapper = shallowMount(ChatPanel, {
-      props: { chatId: 'chat-1' },
+    attachTo: document.body,
+    props: { chatId: 'chat-1' },
     global: {
       plugins: [pinia],
       stubs: {
@@ -146,9 +147,49 @@ describe('ChatPanel send shortcut', () => {
   })
 
   afterEach(() => {
+    vi.unstubAllGlobals()
     vi.restoreAllMocks()
     localStorage.clear()
     applyKeyboardSettings({ keyboard_shortcuts: {}, keyboard_send_mode: 'modifier' })
+  })
+
+  it.each([
+    { touch: true, sent: true, queue: false },
+    { touch: true, sent: true, queue: true },
+    { touch: true, sent: false, queue: false },
+    { touch: false, sent: true, queue: false },
+  ])('dismisses the keyboard only after an accepted touch send: %o', async ({ touch, sent, queue }) => {
+    const { wrapper, store, sendMessage } = await mountPanel()
+    store.streaming['chat-1'] = queue
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: touch && query === '(pointer: coarse)',
+    }))
+    sendMessage.mockReturnValue(sent)
+    const input = wrapper.get<HTMLTextAreaElement>('textarea.chat-input')
+    await input.setValue('hello')
+    input.element.focus()
+    const button = wrapper.get('.send-btn')
+    if (queue) expect(button.attributes('aria-label')).toBe('Queue message')
+    const down = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
+    button.element.dispatchEvent(down)
+    expect(down.defaultPrevented).toBe(touch)
+    expect(document.activeElement).toBe(input.element)
+    await button.trigger('click')
+    expect(sendMessage).toHaveBeenCalledOnce()
+    expect(document.activeElement === input.element).toBe(!(touch && sent))
+    wrapper.unmount()
+  })
+
+  it('keeps focus when sending with a hardware keyboard on a touch device', async () => {
+    const { wrapper, sendMessage } = await mountPanel()
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(pointer: coarse)' }))
+    const input = wrapper.get<HTMLTextAreaElement>('textarea.chat-input')
+    await input.setValue('hello')
+    input.element.focus()
+    await input.trigger('keydown', { key: 'Enter', ctrlKey: true })
+    expect(sendMessage).toHaveBeenCalledOnce()
+    expect(document.activeElement).toBe(input.element)
+    wrapper.unmount()
   })
 
   it('sends an attachments-only message with no typed text', async () => {

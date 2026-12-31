@@ -2035,7 +2035,7 @@ function primaryAction() {
     store.stopChat(chat.value.chat_id)
     return
   }
-  send()
+  if (send() && touchKeyboard()) inputEl.value?.blur()
 }
 
 // Slash-command picker: the composable owns the trigger, matches and text
