@@ -17,13 +17,13 @@
           <button id="dictation-picker" ref="trigger" type="button" class="routine-select" data-dictation-op=""
             aria-controls="dictation-options" :aria-expanded="open" :aria-disabled="locked"
             @click="open = !locked && !open" @keydown.down.prevent="focusChoice(1)" @keydown.up.prevent="focusChoice(-1)">
-            {{ engine === 'fluid' ? fluidLabel : appleLabel }}
+            {{ engine === 'fluid' ? fluidLabel : systemLabel }}
           </button>
           <!-- Native clients authorize each operation from a trusted button click. -->
           <div v-show="open" id="dictation-options" class="dictation-choices" role="group" aria-labelledby="dictation-title"
             @keydown.down.prevent="focusChoice(1)" @keydown.up.prevent="focusChoice(-1)">
-            <button type="button" data-dictation-op="apple" :aria-pressed="engine === 'apple'"
-              :disabled="locked" @click="choose('apple')">{{ appleLabel }}</button>
+            <button type="button" :data-dictation-op="system" :aria-pressed="engine === system"
+              :disabled="locked" @click="choose(system)">{{ systemLabel }}</button>
             <button type="button" :data-dictation-op="fluidOp" :aria-pressed="engine === 'fluid'"
               :disabled="locked || (needsDownload && !canDownload)" @click="choose(fluidOp)">
               {{ fluidLabel }}
@@ -39,9 +39,10 @@
       </div>
       <div class="dictation-info">
         <div class="routine-info">
-          <span v-if="engine === 'apple' && state === 'installed'" class="routine-name">{{ fluidName }} · {{ t('Installed') }}</span>
+          <span v-if="engine === system && state === 'installed'" class="routine-name">{{ fluidName }} · {{ t('Installed') }}</span>
           <span v-if="!engine" class="routine-name">Fluid Speech Pro</span>
-          <p v-if="localFluid" class="hint">{{ t('Fluid Speech Pro transcribes offline on your {device}. Your audio stays there. Apple handles unsupported languages and voice mode.').replace('{device}', isPhone() ? 'iPhone' : 'iPad') }}</p>
+          <p v-if="android" class="hint">{{ t('Fluid Speech Pro transcribes offline. Android handles unsupported languages.') }}</p>
+          <p v-else-if="localFluid" class="hint">{{ t('Fluid Speech Pro transcribes offline on your {device}. Your audio stays there. Apple handles unsupported languages and voice mode.').replace('{device}', isPhone() ? 'iPhone' : 'iPad') }}</p>
           <p v-else-if="engine" class="hint">{{ t('Dictation runs on this device. Stop recording to insert the text at the cursor. Apple handles unsupported languages and voice mode.') }}</p>
           <p v-else class="hint">{{ t('Apple handles dictation by default. After this optional download (about 652 MB), Dictate automatically uses Fluid Speech Pro on this device for supported languages. Voice mode stays the same.') }}</p>
           <p v-if="languageNote" class="hint language-note" role="note">{{ languageNote }}</p>
@@ -85,7 +86,8 @@ import SkeletonLoader from '../SkeletonLoader.vue'
 import TransferFill from '../TransferFill.vue'
 import ModelRemoveButton from './ModelRemoveButton.vue'
 
-const props = defineProps<{ handler: DictationHandler }>()
+const props = defineProps<{ handler: DictationHandler; android?: boolean }>()
+const system = props.android ? 'android' : 'apple'
 const state = ref<DictationStatus['state']>('checking')
 const engine = ref<DictationStatus['engine']>()
 const changing = computed(() => ['checking', 'downloading', 'removing'].includes(state.value))
@@ -95,17 +97,17 @@ const canCancel = ref(false)
 const macSource = ref(false)
 const macName = ref('')
 const available = ref(false)
-const mobile = computed(() => isIosClient() || macSource.value)
+const mobile = computed(() => props.android || isIosClient() || macSource.value)
 const localFluid = computed(() => mobile.value && state.value === 'installed' && (!engine.value || engine.value === 'fluid'))
 // Shown while Fluid Speech Pro is the choice but cannot take the interface language.
 const languageNote = computed(() => {
-  if (state.value !== 'installed' || engine.value === 'apple' || !appleOnlyDictation[locale.value]) return ''
+  if (props.android || state.value !== 'installed' || engine.value === 'apple' || !appleOnlyDictation[locale.value]) return ''
   const language = new Intl.DisplayNames(formatLocale.value, { type: 'language' }).of(locale.value) ?? locale.value
   return t('{model} doesn’t support {language}. Apple is used for it instead.').replace('{model}', 'Fluid Speech Pro').replace('{language}', () => language)
 })
 const needsDownload = computed(() => state.value === 'absent' || state.value === 'error')
 // Older iOS handlers fetch directly from the vendor. Keep their removal path only.
-const canDownload = computed(() => !mobile.value || (macSource.value && available.value))
+const canDownload = computed(() => props.android || !mobile.value || (macSource.value && available.value))
 const failed = ref(false)
 const showDownloadAction = computed(() => !failed.value && (engine.value
   ? state.value === 'error' && canDownload.value
@@ -115,9 +117,9 @@ const downloading = computed(() => !failed.value && state.value === 'downloading
 const percent = computed(() => progress.value.toLocaleString(formatLocale.value, { style: 'percent' }))
 const busy = ref(false)
 const fluidName = 'Fluid Speech Pro'
-const appleLabel = computed(() => `${t('Apple Dictation')} · ${t('Built in')}`)
+const systemLabel = computed(() => `${props.android ? 'Android' : t('Apple Dictation')} · ${t('Built in')}`)
 const fluidLabel = computed(() => {
-  const detail = state.value === 'installed' ? (mobile.value ? t('Installed') : t('On this Mac')) : '652 MB'
+  const detail = state.value === 'installed' ? (mobile.value ? t('Installed') : t('On this Mac')) : props.android ? '801 MB' : '652 MB'
   return `${fluidName} · ${t('25 languages')} · ${detail}`
 })
 const locked = computed(() => busy.value || failed.value || changing.value)
@@ -158,7 +160,7 @@ function refresh() {
 
 async function run(op: DictationOp, retries = 2) {
   if (busy.value || (op === 'download' && !canDownload.value)) return
-  if ((op === 'apple' || op === 'fluid') && (!engine.value || engine.value === op || state.value !== 'installed')) return
+  if ((op === system || op === 'fluid') && (!engine.value || engine.value === op || state.value !== 'installed')) return
   clearTimeout(poll)
   // A user action takes precedence over an outstanding progress read.
   const ticket = ++sequence

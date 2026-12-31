@@ -11,6 +11,15 @@
       <span class="routine-name">{{ t('Listen after replies') }}</span>
       <SettingsSwitch :aria-label="t('Listen after replies')" :checked="follow" @toggle="follow = !follow" />
     </div>
+    <div v-if="output" class="setting-row setting-row--inline">
+      <label class="routine-name" for="voice-output">{{ t('Model') }}</label>
+      <div class="settings-control">
+        <select id="voice-output" v-model="output" class="routine-select">
+          <option value="phonon">{{ phononLabel }}</option>
+          <option value="android">Android</option>
+        </select>
+      </div>
+    </div>
     <div class="setting-row setting-row--inline">
       <label class="routine-name" for="voice-language">{{ t('Language') }}</label>
       <div class="settings-control">
@@ -32,22 +41,32 @@
 </template>
 
 <script setup lang="ts">
-import { t } from '../../i18n'
+import { computed } from 'vue'
+import { formatLocale, t } from '../../i18n'
 import { useStorage } from '@vueuse/core'
 import SettingsSwitch from './SettingsSwitch.vue'
-import { hasVoiceModels } from '../../lib/voiceModels'
+import { hasAndroidPhonon, hasVoiceModels } from '../../lib/voiceModels'
 
 const bridge = (globalThis as { webkit?: { messageHandlers?: { ciaoVoice?: unknown } } }).webkit?.messageHandlers?.ciaoVoice
 const available = !!bridge
 const turns = !!(globalThis as { ciaoVoiceTurns?: boolean }).ciaoVoiceTurns
 const library = hasVoiceModels()
+const androidPhonon = hasAndroidPhonon()
+const output = androidPhonon ? useStorage('ciao.voice.output', 'phonon', undefined, {
+  serializer: { read: value => value === 'android' ? 'android' : 'phonon', write: value => value },
+}) : undefined
+const phononLabel = computed(() => {
+  const english = new Intl.DisplayNames(formatLocale.value, { type: 'language' }).of('en')
+  return `Phonon 31M · Toby (${english})`
+})
 const sound = useStorage('ciao.voice.sound', true)
 const follow = useStorage('ciao.voice.follow', true)
 const language = useStorage('ciao.voice.language', 'auto')
 const rate = useStorage('ciao.voice.rate', 1)
 
 const languages: Record<string, string> = {
-  auto: library ? 'Auto (detect reply language)' : 'Auto (device language)', 'en-US': 'English (US)', 'it-IT': 'Italian', 'tr-TR': 'Turkish',
+  auto: library || androidPhonon ? 'Auto (detect reply language)' : 'Auto (device language)',
+  'en-US': 'English (US)', 'it-IT': 'Italian', 'tr-TR': 'Turkish',
   'de-DE': 'German', 'fr-FR': 'French', 'es-ES': 'Spanish', 'en-GB': 'English (UK)',
   ...(library ? {
     'ar-SA': 'Arabic', 'nl-NL': 'Dutch', 'fi-FI': 'Finnish', 'hi-IN': 'Hindi', 'ja-JP': 'Japanese',

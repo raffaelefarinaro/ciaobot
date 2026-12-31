@@ -2214,14 +2214,14 @@ test('progress yields to the current caption on ready or Apple fallback without 
   p.close()
 })
 
-test('standalone Listen uses the saved output and can stop while loading', async () => {
+test.each(['apple', 'android'] as const)('standalone Listen uses saved %s output and can stop while loading', async output => {
   const p = pane('settings')
-  p.voice.output = 'apple'
+  p.voice.output = output
   await nextTick()
   p.close()
   const q = pane('saved')
   q.voice.read('a', 'Hello')
-  expect(last()).toMatchObject({ op: 'speak', output: 'apple' })
+  expect(last()).toMatchObject({ op: 'speak', output })
   q.voice.output = 'phonon'
   await nextTick()
   q.voice.read('b', 'Bye')

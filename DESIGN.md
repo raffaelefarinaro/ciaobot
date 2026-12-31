@@ -247,7 +247,9 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
 ## Layout
 
 - In the iOS and Android apps, centre the connected server’s name and chevron
-  in the Home header. Open the native server picker from that button. Keep
+  in the Home header. Open the native server picker from that button. On
+  Android, keep the switcher on Home only, even when other pages receive
+  server status updates. Keep
   browser installation and Web Push reminders off Home in both apps.
 
 - During **Listen**, highlight a continuous passage in the rendered answer. Keep short sentences together and advance through a table one cell at a time, including headers. Playback must leave formatting and layout intact.
@@ -427,7 +429,9 @@ With Spoken replies enabled in voice mode, automatically read the main assistant
 - Draw audio levels upward from the outer top edge of the composer, leaving the text and attachment rows clear. Reserve the space through silent phases.
 - Keep one primary composer action. A staged chat or file comment counts as written text and shows Send instead of Start voice mode. With files alone, keep voice available as a secondary action beside Send.
 - On supported Macs, Settings → Voice lists local voices by language. Distinguish the included Apache 2.0 English voice from optional non-commercial downloads. Keep installation, terminal sign-in and model access instructions beside the selected model; never ask for a token in the web UI.
-- Speech is transcribed on device. In **Settings → Voice**, **Voice settings** holds **Spoken replies**, **Listen after replies**, **Language** (defaults to **Auto (device language)** and remembers the choice on this device) and **Speech rate**. Keep output selection independent.
+- On Android clients advertising Phonon, **Voice settings → Model** selects **Phonon 31M · Toby (English)** by default or **Android** for the offline system voice. Both support **Auto (detect reply language)** on device. Older clients keep **Auto (device language)** and the system voice hint without a picker.
+- On supported Android devices, **Dictation → Model** defaults to Android. Choosing Fluid Speech Pro requests a one-time 801 MB download. Show progress, cancellation, retry and removal in the same picker as iOS. Keep this choice independent of playback.
+- Speech is transcribed on device. In **Settings → Voice**, **Voice settings** holds **Spoken replies**, **Listen after replies** when supported, **Language** (defaults to **Auto** and remembers the choice on this device) and **Speech rate**. Keep output selection independent.
 - In **Settings → Voice**, use aligned **Model** dropdowns for **Dictation** and **Text-to-speech**. Mark the active dictation option. Apple Dictation is built in. Show Fluid Speech Pro’s 25 languages and installation status or download size (652 MB). Selecting a missing model requests native confirmation. Show progress below the dropdown and switch only after verification. Keep the percentage readable with reduced motion. Switching to Apple keeps Fluid installed. Show Cancel, Retry and Remove in place. A voice model copied to iPhone or iPad fills a matching card in its own row, with Cancel below. **Remove** for a dictation or voice model is a red bin with its label, on the right of the model's details (`ModelRemoveButton.vue`). The native app confirms removal. Tell older Mac clients when they need a local update.
 - When Fluid Speech Pro is selected on iOS, name the iPhone or iPad as the
   device that transcribes offline. Show Mac transfer guidance during setup.

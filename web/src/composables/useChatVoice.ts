@@ -10,7 +10,7 @@ import { armedVoice, takeArmedVoice } from '../lib/voiceHandoff'
 import { isIosClient } from '../lib/pwaPlatform'
 import { MAX_PLAIN_TEXT, plainText } from '../lib/searchText'
 
-export type VoiceOutput = 'phonon' | 'apple'
+export type VoiceOutput = 'phonon' | 'apple' | 'android'
 export type MacVoiceControls = Pick<ReturnType<typeof useChatVoice>, 'turns' | 'holding' | 'preparing' | 'finishing' | 'idle'> & { recordingSince?: number }
 type Phase = 'listening' | 'dictating' | 'thinking' | 'speaking' | 'paused' | 'error'
 export type VoiceState = {
@@ -169,7 +169,7 @@ export function createVoice(
     open: false, phase: 'paused' as Phase, caption: '', muted: false, playing: '', error: '',
     progress: '',
     output: useStorage<VoiceOutput>('ciao.voice.output', 'phonon', undefined, {
-      serializer: { read: value => value === 'apple' ? 'apple' : 'phonon', write: value => value },
+      serializer: { read: value => value === 'apple' || value === 'android' ? value : 'phonon', write: value => value },
     }),
     sound: useStorage('ciao.voice.sound', true), follow: useStorage('ciao.voice.follow', true),
     language: useStorage('ciao.voice.language', 'auto'), rate: useStorage('ciao.voice.rate', 1),

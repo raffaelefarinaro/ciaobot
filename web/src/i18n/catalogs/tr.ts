@@ -3372,6 +3372,7 @@ export default {
   "Voice mode": "Sesli mod",
   "Text-to-speech": "Metinden konuşmaya",
   "25 languages": "25 dil",
+  "Fluid Speech Pro transcribes offline. Android handles unsupported languages.": "Fluid Speech Pro çevrimdışı olarak yazıya döker. Desteklenmeyen dillerde Android devreye girer.",
   "Voice settings": "Ses ayarları",
   "Voice unavailable": "Ses kullanılamıyor",
   "Wait for active chats, then restart the installed server": "Etkin sohbetlerin bitmesini bekle, sonra kurulu sunucuyu yeniden başlat",

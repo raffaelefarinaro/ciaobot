@@ -3369,6 +3369,7 @@ export default {
   "Voice mode": "Mode vocal",
   "Text-to-speech": "Synthèse vocale",
   "25 languages": "25 langues",
+  "Fluid Speech Pro transcribes offline. Android handles unsupported languages.": "Fluid Speech Pro transcrit hors ligne. Android prend le relais pour les langues non prises en charge.",
   "Voice settings": "Paramètres vocaux",
   "Voice unavailable": "Voix indisponible",
   "Wait for active chats, then restart the installed server": "Attendre la fin des discussions actives, puis redémarrer le serveur installé",

@@ -482,7 +482,9 @@ web/
 
 The iOS and Android apps declare `ciaobotNative.platform` before bootstrap.
 `isNativeMobileClient()` enables selection haptics, hides Home’s browser setup
-card and lets Home open `switchServer()`. `NativeServerChip` reads the saved
+card and lets Home open `switchServer()`. Android publishes server status on
+every page, but only Home renders the switcher. Legacy iOS clients also
+use server metadata for their compact tile. `NativeServerChip` reads the saved
 name from `serverLabel()` when `__ciaobotServer` is absent and refreshes on
 `ciaobot-native-server`. `ChatLayout` advertises `data-native-home-switcher`
 so Android can hide its fallback control. Keep `data-ios-home-switcher` for
