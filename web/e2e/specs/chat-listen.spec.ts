@@ -2,6 +2,54 @@ import { expect, test, type Page } from '@playwright/test'
 import { boot, COMPOSER, isolate, settled } from '../support/app'
 import { snapshot, toolCall } from '../../src/test/agUiFixtures'
 
+test.describe('Home voice', () => {
+  // WebKit can stall during Home startup with the fixture's service worker.
+  test.use({ serviceWorkers: 'block' })
+
+  test('keeps voice controls hidden without a native bridge', async ({ page }, info) => {
+    await isolate(page, `home-browser-${info.testId}`)
+    await boot(page, '/', '#home-intake-prompt')
+    await expect(page.getByRole('button', { name: 'New chat', exact: true })).toBeVisible()
+    await expect(page.getByRole('button', { name: /Start voice mode|Dictate/ })).toHaveCount(0)
+  })
+
+  test('starts listening once on the new chat route', async ({ page }, info) => {
+    await isolate(page, `home-listen-${info.testId}`)
+    await page.route('**/api/projects/alpha-general/chats', route => route.fulfill({ json: {
+      chat_id: 'home-voice-chat', project_id: 'alpha-general', title: 'New Chat',
+      provider: 'claude', model: 'sonnet', mode: 'default', session_id: '',
+      created_at: '2026-01-02T12:00:00Z', last_activity_at: '2026-01-02T12:00:00Z', archived: false,
+    } }))
+    type Listen = { id: string; path: string }
+    await page.addInitScript(() => {
+      const listens: Listen[] = []
+      const postMessage = ({ op, id }: { op: string; id: string }) => {
+        if (op !== 'listen') return
+        // Capture the URL at dispatch: a later URL assertion alone misses early starts.
+        listens.push({ id, path: location.pathname })
+        window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id, type: 'preparing' } }))
+      }
+      Object.assign(window, { listens, ciaoManualVoice: true, webkit: { messageHandlers: { ciaoVoice: { postMessage } } } })
+    })
+    await boot(page, '/', '#home-intake-prompt')
+    await page.getByRole('button', { name: 'Start voice mode' }).click()
+    await expect(page).toHaveURL(/\/chat\/home-voice-chat$/)
+    const status = page.getByRole('group', { name: 'Voice mode' }).getByRole('status')
+    await expect(status).toHaveText('Preparing dictation…')
+    const listens = () => page.evaluate(() => (window as unknown as { listens: Listen[] }).listens)
+    await expect.poll(listens).toEqual([{ id: expect.any(String), path: '/chat/home-voice-chat' }])
+    const [request] = await listens()
+    const recording = (id: string) => page.evaluate(id => {
+      window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id, type: 'recording' } }))
+    }, id)
+    await recording('stale')
+    await expect(status).toHaveText('Preparing dictation…')
+    await recording(request.id)
+    await expect(status).toHaveText('Listening…')
+    expect(await listens()).toEqual([request])
+  })
+})
+
 test('archived messages keep playback controls in the read-only footer', async ({ page, browserName }) => {
   await isolate(page, `listen-archive-${browserName}`)
   await page.addInitScript(() => {

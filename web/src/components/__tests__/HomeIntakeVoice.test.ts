@@ -445,13 +445,18 @@ describe('HomeIntake voice controls', () => {
     wrapper.unmount()
   })
 
-  it.each(['recording', 'expired'])('starts iPhone voice on the new chat URL so it receives the native reply (%s)', async outcome => {
+  it.each([
+    ['ios', 'recording'], ['ios', 'expired'],
+    ['android', 'recording'], ['android', 'denied'],
+    ['mac', 'recording'], ['mac', 'denied'],
+  ])('starts %s voice on the new chat URL and handles the native reply (%s)', async (platform, outcome) => {
     localStorage.clear()
-    const chatId = `iphone-${outcome}`
+    const chatId = `${platform}-${outcome}`
     native()
-    vi.stubGlobal('ciaobotNative', { platform: 'ios' })
-    vi.stubGlobal('ciaoVoiceTurns', true)
-    vi.stubGlobal('ciaoIOSPlaybackControls', true)
+    vi.stubGlobal('ciaobotNative', { platform })
+    if (platform !== 'android') vi.stubGlobal('ciaoVoiceTurns', true)
+    if (platform === 'ios') vi.stubGlobal('ciaoIOSPlaybackControls', true)
+    if (platform === 'mac') vi.stubGlobal('ciaoBackgroundVoice', true)
     vi.stubGlobal('WebSocket', class { close() {} })
     const { router } = await import('../../router')
     const { default: ChatPanel } = await import('../ChatPanel.vue')
@@ -469,10 +474,12 @@ describe('HomeIntake voice controls', () => {
       if (op !== 'listen') return
       const path = location.pathname
       paths.push(path)
-      // Like VoiceBridge.emit and refuse, only deliver to the requesting URL.
+      // Only the iOS bridge scopes its replies to the requesting URL.
       reply = () => {
-        if (location.pathname === path) voiceEvent(outcome === 'recording'
-          ? { id, type: 'recording' } : { id, type: 'error', reason: 'activation' })
+        if (platform !== 'ios' || location.pathname === path) voiceEvent(outcome === 'recording'
+          ? { id, type: 'recording' } : outcome === 'expired'
+            ? { id, type: 'error', reason: 'activation' }
+            : { id, type: 'error', text: 'Microphone denied.' })
       }
     })
     const wrapper = mount({
@@ -489,7 +496,8 @@ describe('HomeIntake voice controls', () => {
       await nextTick()
       expect(wrapper.text()).not.toContain('Preparing dictation')
       if (outcome === 'recording') expect(wrapper.text()).toContain('Listening…')
-      else expect(wrapper.find('[aria-label="Resume"]').exists()).toBe(true)
+      else if (outcome === 'expired') expect(wrapper.find('[aria-label="Resume"]').exists()).toBe(true)
+      else expect(wrapper.text()).toContain('Microphone denied.')
       expect(paths).toEqual([`/chat/${chatId}`])
     } finally {
       wrapper.unmount()
