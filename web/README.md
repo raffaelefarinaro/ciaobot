@@ -922,8 +922,15 @@ engine's computer: provider sign-in, skill updates, the engine's own update.
   needs a shell (a provider sign-in, an install, an MCP server that stopped
   answering), so neither section lives inside the repository's, and a chat or
   a project without a repository — an auto-managed project included — has one
-  too. The button is `components/BrowserTerminalButton.vue` and it is the only
-  way in; opening the panel starts no shell.
+  too. `components/BrowserTerminalButton.vue` and the Open terminal action open the same
+  pane. Reuse a running session when available. For a new shell, use the sole
+  location directly or offer Repository and Workspace. **New session** uses
+  the same choices. Cancel returns to the previous session. Prevent duplicate
+  starts while creation is pending.
+- **Keep the host visible.** The picker reminds users that commands can change
+  files on that host. Help shows the full starting path, the warning that the
+  shell runs unsandboxed with the engine account's permissions, and shortcuts
+  including Shift+Tab. The starting path doesn't track `cd`.
 - **One slot, two occupants.** The right-hand slot is the file panel's tile
   (`.chat-split-side`): the same inset, radius, border and shadow, behind the
   same `chat-split-resizer` divider, and the same remembered ratio
@@ -969,22 +976,33 @@ engine's computer: provider sign-in, skill updates, the engine's own update.
   By default Command+K opens Search and Ctrl+K stays with the shell.
   `Shift`+`Tab` moves the keyboard to the panel's controls, because the
   shell keeps Tab and a pane that cannot be left is a keyboard trap.
-- **A soft keyboard gets a key row.** Under `(pointer: coarse)` the pane shows
-  `components/TerminalKeyRow.vue` under the screen while a session has one:
-  Paste, Esc, Tab, Ctrl+C, Ctrl+D, the four arrows and Enter, 44px native buttons
-  disabled until the session is live. The bytes come from
+- **Keep the prompt above the keyboard.** On coarse pointers or at terminal
+  widths up to 540px, `components/TerminalKeyRow.vue` shows Paste, Tab, Ctrl+C,
+  Up, Down, More and Enter. More swaps in Back, Esc, Left, Right, Ctrl+D and
+  Enter. Keep 44px targets, fit the visual viewport and safe area, and refit
+  xterm on resize. Scroll output independently of the controls. The bytes come from
   `lib/terminalKeys.ts` and go through `store.sendInput`, like a keystroke;
   the arrows follow the screen's cursor-key mode (DECCKM, read from
   `TerminalRenderer.applicationCursorKeys`), CSI normally and SS3 in
   application mode. A tap prevents the pointerdown and mousedown defaults so
   the focus (and the soft keyboard) stays on the shell, and a key that took
-  the focus anyway hands it back to the screen. Paste reads the clipboard and
-  goes through `TerminalRenderer.paste`; when the page may not read it (no
-  consent, or not a secure page), a field opens above the row and whatever is
-  pasted there goes to the shell.
-- **Hide is not End.** Hide detaches: the socket closes and the shell keeps
-  running on the engine. End asks the engine to stop it. They are two
-  buttons, and only one of them stops the process.
+  the focus anyway hands it back to the screen.
+- **Review before Insert.** On desktop and mobile, Paste opens an editable
+  field, prefilled from the clipboard when permitted. Allow manual paste
+  otherwise. Native pastes on the screen use the same review field.
+  Opening, editing and cancelling send nothing. Only Insert passes
+  the reviewed text through `TerminalRenderer.paste`, preserving xterm's
+  bracketed paste handling. Warn that line breaks, including a trailing
+  newline, can run commands immediately. Keep drafts scoped to their session.
+- **Close detaches.** Scroll the selected tab into view and keep one destructive
+  action beside the tabs. Confirm End before stopping the selected shell and
+  discarding its output. After exit, keep output readable and confirm Remove
+  before discarding it. Exited sessions count toward the engine limit of four.
+- **Recover in place.** Preserve output and block input on disconnect. Retry
+  reconnects to the same session. Require explicit Take over if another device
+  controls it. On a confirmed missing session, refresh the list and keep other
+  sessions accessible. If none remain, show *Previous session unavailable*
+  alongside the folder choices. Omit empty tabs, exit messages and key hints.
 - **The terminal belongs to the chat on screen.** It is keyed by
   `activePinKey`, like the pinned file. Leaving a chat hides it (a detach: the
   shell runs until the engine prunes it 15 minutes after it detached). Coming

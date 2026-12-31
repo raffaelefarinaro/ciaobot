@@ -271,6 +271,10 @@ export const useTerminalStore = defineStore('terminal', () => {
   const status = ref<TerminalStatus | null>(null)
   const sessions = ref<TerminalSessionInfo[]>([])
   const activeSession = ref<TerminalSessionInfo | null>(null)
+  const missingId = ref<string | null>(null)
+  const sessionMissing = computed(() => missingId.value !== null)
+  const listing = ref(false)
+  const retryable = ref(false)
   /**
    * The folders a new shell may start in. Two entries — the workspace and a
    * linked repository — mean the pane asks which one; one or none means the
@@ -306,6 +310,8 @@ export const useTerminalStore = defineStore('terminal', () => {
   const truncated = ref(false)
   /** True while the terminal grant in the cookie is live. */
   const unlocked = ref(false)
+  const canRetry = computed(() => (phase.value === 'reconnecting' || (retryable.value && phase.value === 'error'))
+    && visible.value && unlocked.value && !!activeSession.value && !activeSession.value.exited)
   /** A pending create blocks only another create in the same scope. */
   const creatingScopes = ref(new Set<string>())
   const creating = computed(() => target.value !== null && creatingScopes.value.has(scopeKey(target.value)))
@@ -711,12 +717,15 @@ export const useTerminalStore = defineStore('terminal', () => {
     closeSocket()
     // The resume point belongs to the surface that will receive the replay.
     const ws = new WebSocket(terminalSocketUrl(session.session_id))
+    let opened = false
+    retryable.value = false
     socket = ws
     lastFrameAt = Date.now()
     phase.value = 'connecting'
 
     ws.onopen = () => {
       if (socket !== ws) return
+      opened = true
       lastFrameAt = Date.now()
       // The resume point is the offset the renderer acknowledged — never
       // `ready.seq`, which is only a snapshot of what exists.
@@ -755,7 +764,7 @@ export const useTerminalStore = defineStore('terminal', () => {
       if (socket !== ws) return
       socket = null
       stopSocketTimers()
-      handleClose(event?.code)
+      handleClose(event?.code, !opened)
     }
 
     ws.onerror = () => {
@@ -876,7 +885,35 @@ export const useTerminalStore = defineStore('terminal', () => {
     }
   }
 
-  function handleClose(code: number | undefined): void {
+  function resetSessionState(): void {
+    missingId.value = null
+    retryable.value = false
+    error.value = ''
+    takeoverError = ''
+    warning.value = ''
+    truncated.value = false
+    liveOutputSeq.value = 0
+    replaying = false
+    reconnectAttempts = 0
+  }
+
+  function markMissing(id: string): void {
+    invalidateWorld()
+    const surface = currentSurface()
+    if (surface?.sessionId === id) {
+      surface.attached = false
+      dropQueued(surface)
+      renderer = null
+    }
+    resetSessionState()
+    globalCapacity.value = false
+    missingId.value = id
+    activeSession.value = null
+    sessions.value = sessions.value.filter(row => row.session_id !== id)
+    phase.value = 'ready'
+  }
+
+  function handleClose(code: number | undefined, handshakeRefused = false): void {
     switch (terminalCloseReason(code ?? 1006)) {
       case 'auth':
         // The engine ended the stream because the grant is gone: it
@@ -890,20 +927,24 @@ export const useTerminalStore = defineStore('terminal', () => {
         phase.value = 'error'
         error.value = t('The engine refused this terminal connection from this origin.')
         return
-      case 'gone':
-        phase.value = 'ended'
-        error.value = t('That terminal session is gone.')
+      case 'gone': {
+        const id = activeSession.value?.session_id
+        if (!id) return
+        markMissing(id)
+        void refreshSessionsOwned({ myOpen: openEpoch, settlement: createSettlementEpoch, connection: connectionEpoch })
         return
+      }
       case 'takeover':
         phase.value = 'takeover'
         error.value = takeoverError = t(TAKEOVER_MESSAGE)
         return
       case 'slow':
+        retryable.value = true
         phase.value = 'error'
         error.value = t('The terminal connection was too slow and was closed.')
         return
       case 'retry':
-        void scheduleRetry()
+        void scheduleRetry(handshakeRefused)
         return
     }
   }
@@ -921,9 +962,10 @@ export const useTerminalStore = defineStore('terminal', () => {
    * runs out. The retry never creates a session: a reconnect resumes, it
    * does not launch.
    */
-  async function scheduleRetry(): Promise<void> {
+  async function scheduleRetry(handshakeRefused = false): Promise<void> {
     reconnectAttempts += 1
     if (reconnectAttempts > MAX_AUTO_RECONNECT_ATTEMPTS) {
+      retryable.value = true
       phase.value = 'error'
       error.value = t('The terminal connection could not be re-established.')
       return
@@ -966,6 +1008,12 @@ export const useTerminalStore = defineStore('terminal', () => {
         }, terminalReconnectDelayMs(reconnectAttempts))
         return
       }
+    }
+    // Before WebSocket.accept(), even a 4404 reaches browsers as 1006.
+    // Only a validated list can distinguish that refusal from an outage.
+    if (handshakeRefused) {
+      await refreshSessionsOwned({ myOpen: openEpoch, settlement: createSettlementEpoch, connection: myConnection })
+      if (myScope !== scopeEpoch || myConnection !== connectionEpoch) return
     }
     error.value = ''
     const delay = terminalReconnectDelayMs(reconnectAttempts)
@@ -1085,14 +1133,16 @@ export const useTerminalStore = defineStore('terminal', () => {
       sessions.value = []
       locations.value = []
       activeSession.value = null
-      truncated.value = false
+      resetSessionState()
     }
     // The retry budget belongs to the pane, not to the session: a pane
     // that opens gets a whole budget of its own, and the chain the
     // previous one left behind is stale (its connection epoch is gone).
     reconnectAttempts = 0
+    retryable.value = false
     error.value = target.value && unconfirmedScopes.has(scopeKey(target.value)) ? UNCONFIRMED_CREATE : ''
     warning.value = ''
+    listing.value = false
     phase.value = 'loading'
     const shown = currentSurface()
     if (shown && reportStalledWrite(shown)) return
@@ -1318,58 +1368,74 @@ export const useTerminalStore = defineStore('terminal', () => {
    * scope, so the newest request is the one that answers.
    */
   async function listForOpen(myScope: number, myOpen: number): Promise<boolean> {
-    while (visible.value && myScope === scopeEpoch && myOpen === openEpoch) {
-      const settlement = createSettlementEpoch
-      const listed = await refreshSessionsOwned({ myOpen, settlement })
-      if (!visible.value || myScope !== scopeEpoch || myOpen !== openEpoch) return false
-      if (settlement === createSettlementEpoch) return listed
+    listing.value = true
+    try {
+      while (visible.value && myScope === scopeEpoch && myOpen === openEpoch) {
+        const settlement = createSettlementEpoch
+        const listed = await refreshSessionsOwned({ myOpen, settlement })
+        if (!visible.value || myScope !== scopeEpoch || myOpen !== openEpoch) return false
+        if (settlement === createSettlementEpoch) return listed
+      }
+      return false
+    } finally {
+      if (myOpen === openEpoch) listing.value = false
     }
-    return false
   }
 
   async function refreshSessions(): Promise<boolean> {
     return refreshSessionsOwned()
   }
 
-  async function refreshSessionsOwned(owner?: { myOpen: number; settlement: number }): Promise<boolean> {
+  async function refreshSessionsOwned(owner?: { myOpen: number; settlement: number; connection?: number }): Promise<boolean> {
     const scope = target.value
     if (!scope) return false
     const myScope = scopeEpoch
     const myRefresh = ++refreshEpoch
+    const myOpen = owner?.myOpen ?? openEpoch
     const selectedAtStart = activeSession.value?.session_id
+    const mySelection = selectionEpoch
+    const stale = () => myScope !== scopeEpoch || myRefresh !== refreshEpoch || myOpen !== openEpoch
+      || (owner && (!visible.value || owner.settlement !== createSettlementEpoch
+        || (owner.connection !== undefined && owner.connection !== connectionEpoch)))
     try {
       const raw = await api.get<unknown>(`${TERMINAL_API}/sessions?${scopeQuery(scope)}`)
-      if (myScope !== scopeEpoch || myRefresh !== refreshEpoch
-        || (owner && (!visible.value || owner.myOpen !== openEpoch || owner.settlement !== createSettlementEpoch))) return false
+      if (stale()) return false
       const parsed = parseSessionList(raw)
       if (!parsed) {
         const message = t('The engine did not report a session list this app understands.')
         error.value = unconfirmedScopes.has(scopeKey(scope)) ? `${t(UNCONFIRMED_CREATE)} ${message}` : message
         return false
       }
-      sessions.value = parsed
+      sessions.value = parsed.filter(row => row.session_id !== missingId.value)
       workspaceListAccepted.value = 'workspace' in scope
       locations.value = parseLocations(raw)
       const current = activeSession.value
       if (current) {
         const fresh = parsed.find((session) => session.session_id === current.session_id)
-        if (fresh) activeSession.value = fresh
-        return true
+        if (fresh) {
+          activeSession.value = fresh
+          return true
+        }
+        if (mySelection !== selectionEpoch || selectedAtStart !== current.session_id) return true
+        markMissing(current.session_id)
       }
-      // A session was already selected when the request went out, and it is
-      // gone from the list now: the list does not get to choose a different
-      // one behind the user's back.
-      if (selectedAtStart) return true
-      const candidate = parsed.find((session) => !session.exited)
+      // Only a confirmed disappearance may replace a previous selection.
+      // Prefer a running shell, but keep retained output accessible too.
+      if (selectedAtStart && !sessionMissing.value) return true
+      const candidate = sessions.value.find((session) => !session.exited)
+        ?? (sessionMissing.value ? sessions.value[0] : undefined)
       if (candidate) {
+        if (sessionMissing.value) {
+          resetSessionState()
+          phase.value = candidate.exited ? 'ended' : 'ready'
+        }
         activeSession.value = candidate
       }
       return true
     } catch {
       // A failure that belongs to a read that has been superseded is not
       // the newer one's error to show.
-      if (myScope !== scopeEpoch || myRefresh !== refreshEpoch
-        || (owner && (!visible.value || owner.myOpen !== openEpoch || owner.settlement !== createSettlementEpoch))) return false
+      if (stale()) return false
       const message = t('The terminal sessions could not be listed.')
       error.value = unconfirmedScopes.has(scopeKey(scope)) ? `${t(UNCONFIRMED_CREATE)} ${message}` : message
       return false
@@ -1381,6 +1447,7 @@ export const useTerminalStore = defineStore('terminal', () => {
    * one in, so opening the pane may start it without asking.
    */
   function needsFirstShell(): boolean {
+    if (sessionMissing.value) return false
     if (target.value && unconfirmedScopes.has(scopeKey(target.value))) return false
     if (activeSession.value || sessions.value.some((session) => !session.exited)) return false
     // The engine keeps at most four sessions, exited ones included: a full
@@ -1429,6 +1496,7 @@ export const useTerminalStore = defineStore('terminal', () => {
         return null
       }
       unconfirmedScopes.delete(scopeKey(scope))
+      refreshEpoch += 1
       globalCapacity.value = false
       sessions.value = [
         ...sessions.value.filter((existing) => existing.session_id !== session.session_id),
@@ -1441,6 +1509,7 @@ export const useTerminalStore = defineStore('terminal', () => {
       // its connection to itself: the socket belongs to a session, so it
       // goes with the session it was opened for.
       invalidateWorld()
+      resetSessionState()
       activeSession.value = session
       // The surface keeps its bytes: it is the same screen, and the session
       // it was showing may well be selected again.
@@ -1522,6 +1591,7 @@ export const useTerminalStore = defineStore('terminal', () => {
     selectionEpoch += 1
     if (activeSession.value?.session_id === sessionId) return true
     invalidateWorld()
+    resetSessionState()
     activeSession.value = session
     phase.value = session.exited ? 'ended' : 'ready'
     maybeConnect()
@@ -1564,6 +1634,7 @@ export const useTerminalStore = defineStore('terminal', () => {
       // was selected while the request was open keeps its own socket.
       if (activeSession.value?.session_id !== endedId) return true
       invalidateWorld()
+      resetSessionState()
       activeSession.value = null
       phase.value = 'ended'
       return true
@@ -1638,8 +1709,10 @@ export const useTerminalStore = defineStore('terminal', () => {
    * restore.
    */
   function reconnect(takeover = false): Promise<boolean> {
+    if (phase.value === 'ended' || activeSession.value?.exited) return Promise.resolve(false)
     if (phase.value === 'takeover' && !takeover) return Promise.resolve(false)
     if (!canConnect()) return Promise.resolve(false)
+    if (canRetry.value) error.value = ''
     reconnectAttempts = 0
     phase.value = 'reconnecting'
     openSocket(takeover)
@@ -1725,6 +1798,9 @@ export const useTerminalStore = defineStore('terminal', () => {
     status,
     sessions,
     activeSession,
+    sessionMissing,
+    listing,
+    canRetry,
     locations,
     phase,
     liveOutputSeq,
