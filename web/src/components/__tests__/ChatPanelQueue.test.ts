@@ -489,6 +489,18 @@ describe('ChatPanel queued messages', () => {
     wrapper.unmount()
   })
 
+  it('returns focus to the composer when the queue drains below two', async () => {
+    const { wrapper, store } = await mountPanel(s => {
+      queue(s, [{ id: 'a', text: 'one' }, { id: 'b', text: 'two' }])
+    })
+    ;(wrapper.get('.queued-toggle').element as HTMLElement).focus()
+    queue(store, [{ id: 'b', text: 'two' }])
+    await nextTick()
+    await nextTick()
+    expect(document.activeElement).toBe(wrapper.get('.chat-input').element)
+    wrapper.unmount()
+  })
+
   it('re-focuses the composer when the focused chip unmounts', async () => {
     const { wrapper, store } = await mountPanel((s) => {
       s.streaming['chat-1'] = true

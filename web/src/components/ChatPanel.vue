@@ -2200,6 +2200,11 @@ const queueEditNotice = ref('')
 const QUEUE_FOLD_AT = 2
 const dockExpanded = ref(false)
 const queueFolds = computed(() => view.currentQueued.length >= QUEUE_FOLD_AT)
+watch(queueFolds, folds => {
+  if (folds) return
+  const focused = panelEl.value?.querySelector<HTMLElement>('.queued-toggle:focus')
+  if (focused) restoreComposerFocus(focused)
+})
 const visibleQueued = computed(() =>
   queueFolds.value && !dockExpanded.value ? view.currentQueued.slice(0, 1) : view.currentQueued,
 )
