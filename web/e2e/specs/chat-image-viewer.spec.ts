@@ -3,6 +3,38 @@ import { readFileSync } from 'node:fs'
 import { expect, test } from '@playwright/test'
 import { COMPOSER, attachComposerFile, boot, isolate, settled } from '../support/app'
 
+test('sent files align with images and wrap inside the message on phones', async ({ page }, info) => {
+  await isolate(page, `attachments-${info.testId}`)
+  await page.addInitScript(() => localStorage.setItem('ciao-theme', 'dark'))
+  const name = 'ScreenRecording_12-31-2026 19-19-30.mov'
+  await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: snapshot([
+    { role: 'user', content: `Compare these files.\n\nAttached files:\n- brief.pdf: \`/v/brief.pdf\`\n- ${name}: \`/v/${name}\``,
+      images: ['upload-sample.png'], turn_index: 0 },
+  ]) }))
+  await page.route('**/api/images/upload-sample.png', route => route.fulfill({
+    body: readFileSync(new URL('../../public/icons/icon-192.png', import.meta.url)), contentType: 'image/png',
+  }))
+  await boot(page, '/chat/alpha-chat-1', COMPOSER)
+  const row = page.locator('.message-attachments')
+  await expect(row.locator('.message-file-name').last()).toHaveText(name)
+  for (const width of [1280, 360]) {
+    await page.setViewportSize({ width, height: 844 })
+    await settled(row)
+    const [image, file, recording] = await row.locator(':scope > *').evaluateAll(nodes =>
+      nodes.map(node => node.getBoundingClientRect().toJSON()))
+    expect(file.top).toBe(image.top)
+    expect(file.height).toBe(image.height)
+    const body = await page.locator('.message.user .message-body').boundingBox()
+    expect(image.left).toBe(body!.x)
+    expect(recording.right).toBeLessThanOrEqual(body!.x + body!.width)
+    if (width === 360) {
+      expect(recording.top).toBeGreaterThan(image.top)
+      expect(recording.left).toBe(image.left)
+      await expect(row.locator('.message-file-name').last().locator('span:last-child')).toHaveText('.mov')
+    }
+  }
+})
+
 for (const source of ['sent', 'composer']) {
   test(`image viewer travels between the ${source} chip and dialog`, async ({ page }, info) => {
     await isolate(page, `image-motion-${info.testId}`)
