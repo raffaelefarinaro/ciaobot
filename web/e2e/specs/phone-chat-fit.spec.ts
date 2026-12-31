@@ -53,20 +53,20 @@ const TRANSCRIPT = [
   },
 ]
 
-type Shell = 'browser' | 'ios' | 'ios-legacy-chip'
+type Shell = 'browser' | 'ios' | 'ios-legacy-chip' | 'android'
 
 async function open(page: Page, session: string, shell: Shell = 'browser'): Promise<void> {
   await isolate(page, session)
   if (shell !== 'browser') {
-    // What the iOS app's bridge script leaves on the page before it runs. An
-    // older app also publishes its server for the in-page chip.
-    await page.addInitScript((legacy) => {
+    // Android and legacy iOS both publish server metadata before the page runs.
+    await page.addInitScript((client) => {
       const w = window as unknown as Record<string, unknown>
-      w.ciaobotNative = Object.freeze({ platform: 'ios', haptic() {}, switchServer() {} })
-      if (legacy) w.__ciaobotServer = { label: 'Home Mac', monogram: 'H', tint: '#FB923C', status: 'live', othersNeedYou: 0, serverCount: 2 }
+      w.ciaobotNative = Object.freeze({ platform: client === 'android' ? 'android' : 'ios', haptic() {}, switchServer() {} })
+      if (client !== 'ios') w.__ciaobotServer = { label: 'Home Mac', monogram: 'H', tint: '#FB923C', status: 'live', othersNeedYou: 0, serverCount: 2 }
+      if (client === 'android') return
       // The app's script runs once the root element exists; an init script can run before it.
       document.addEventListener('DOMContentLoaded', () => document.documentElement.classList.add('ciaobot-ios'))
-    }, shell === 'ios-legacy-chip')
+    }, shell)
   }
   // The status bar and the home indicator of a Dynamic Island iPhone.
   const cdp = await page.context().newCDPSession(page)
@@ -135,7 +135,7 @@ for (const viewport of [{ width: 430, height: 932 }, { width: 390, height: 844 }
       expect(widest).toBeLessThanOrEqual(viewport.width)
     })
 
-    for (const shell of ['browser', 'ios', 'ios-legacy-chip'] as const) {
+    for (const shell of ['browser', 'ios', 'ios-legacy-chip', 'android'] as const) {
       test(`the header is one row with menu, title, Archive and ⋯ (${shell})`, async ({ page }, testInfo) => {
         await open(page, `fit-header-${shell}-${viewport.width}-${testInfo.workerIndex}`, shell)
 
@@ -198,6 +198,7 @@ for (const viewport of [{ width: 430, height: 932 }, { width: 390, height: 844 }
         expect(m.menu.height).toBeGreaterThanOrEqual(TOUCH_FLOOR)
         expect(m.archive.height).toBeGreaterThanOrEqual(TOUCH_FLOOR)
         expect(m.more.height).toBeGreaterThanOrEqual(TOUCH_FLOOR)
+        if (shell === 'android') await expect(page.locator('.chat-panel .server-chip')).toHaveCount(0)
         if (shell === 'ios-legacy-chip') {
           // The older app's chip is the compact tile beside the menu button, not a row of its own.
           const tile = await page.locator('.chat-panel .header-lead .server-chip').evaluate(el => {

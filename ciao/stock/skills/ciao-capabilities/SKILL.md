@@ -55,8 +55,8 @@ Each area has a reference file next to this one. Open only the file the question
 | Files | viewer and pinned panel, folder browser and folder pins, annotations, drafts, previews, attachments, HTML artifacts, CSV tables, backlinks, keyboard shortcuts | `references/files.md` |
 | Skills, models | skills, subagents, slash commands, skill proposals, providers, handover and Continue, permission modes, message queue | `references/models-and-extensions.md` |
 | Task board | the Tasks page, Delegate to agent, Approve Done | `references/tasks.md` |
-| Terminal | the browser terminal panel: where it runs, the grant and the session it rides on, sessions, the socket protocol, how to offer a suggested command, and what an agent can and cannot do | `references/terminal.md` |
-| App and system | Settings, Android pairing and sharing, widgets, floating voice controls, speech model transfers, interface language, MCP, installation, updates, devices, Face ID, Touch ID, app lock, forgotten password, Linux, local API | `references/install-and-settings.md` |
+| Terminal | where commands run, mobile keys, Paste and Insert, session recovery, Close vs End or Remove, grants, socket protocol, suggested commands and agent limits | `references/terminal.md` |
+| App and system | Settings, Android pairing and sharing, widgets, Fluid Speech Pro dictation, Phonon Read Aloud, floating voice controls, speech model transfers, interface language, MCP, installation, updates, devices, Face ID, Touch ID, app lock, forgotten password, Linux, local API | `references/install-and-settings.md` |
 
 ## Short demos
 
@@ -96,4 +96,4 @@ Close with: they can ask "what can Ciaobot do?" (or about any specific feature) 
 
 - Workspace customization surface (env vars, workspaces registry, tool deny-lists, model routing): `CIAO_CUSTOMIZATION.md` in the workspace root.
 - Automation, webhook and chat workflows are in the relevant references above. Discover the attached ciaobot MCP tools for their arguments; use the signed-in app where a managed action is unavailable. Vault read conventions are inline system-prompt policy.
-- Canonical docs in the Ciaobot GitHub repo (`raffaelefarinaro/ciaobot`, also present in source checkouts): `README.md`, `docs/ARCHITECTURE.md`, and `PWA_API.md` (routes, auth, agent recipes).
+- Repo `raffaelefarinaro/ciaobot`: `README.md`, `docs/ARCHITECTURE.md`, `PWA_API.md` (routes, auth, agent recipes).

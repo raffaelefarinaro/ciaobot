@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { formatDuration, formatRelative } from './time'
+import { formatDuration, formatRelative } from './elapsedTime'
 
 describe('formatRelative', () => {
   const now = new Date('2026-08-04T12:00:00Z')

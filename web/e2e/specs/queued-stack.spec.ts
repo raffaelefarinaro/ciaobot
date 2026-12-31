@@ -18,6 +18,21 @@ for (const { width, height } of [{ width: 390, height: 844 }, { width: 1280, hei
     const phone = width < 500
     test.use({ viewport: { width, height }, isMobile: phone, hasTouch: phone })
 
+    test('a reply keeps two queued messages compact without manual send buttons', async ({ page }, info) => {
+      await isolate(page, `queued-pair-${width}-${info.workerIndex}`)
+      await boot(page, `/chat/${CHAT_ID}`, COMPOSER)
+      const queue = ['Check the payments', 'Compare the totals'].map(text => ({ id: text, text }))
+      await page.request.post('/__fixture__/chat-frame', { data: {
+        chat_id: CHAT_ID,
+        frames: [...toolCall('shell', 'sleep 300', 't1'), { type: 'CUSTOM', name: 'ciao.queue_state', value: { queue } }],
+      } })
+      await expect(page.locator('.queued-toggle')).toHaveText('2 queued')
+      await expect(page.locator('.queued-state')).toHaveText('Sends after this reply')
+      await expect(page.locator('.queued-send-all, .queued-send-now')).toHaveCount(0)
+      await quiesce(page)
+      await page.screenshot({ path: info.outputPath('two-streaming.png') })
+    })
+
     test('an idle queue folds with its Send all now action, in dark', async ({ page }, info) => {
       await isolate(page, `queued-stack-idle-${width}-${info.workerIndex}`)
       await page.emulateMedia({ colorScheme: 'dark' })
@@ -27,7 +42,7 @@ for (const { width, height } of [{ width: 390, height: 844 }, { width: 1280, hei
         frames: [{ type: 'CUSTOM', name: 'ciao.queue_state', value: { queue: QUEUE.map(q => ({ ...q, waiting: true })) } }],
       } })
       await expect(page.locator('.queued-chip')).toHaveCount(1)
-      await expect(page.locator('.dock-strip-items')).toHaveText('5 more queued')
+      await expect(page.locator('.queued-toggle')).toHaveText('6 queued')
       await expect(page.getByRole('button', { name: 'Send all now' })).toBeVisible()
       await quiesce(page)
       await page.screenshot({ path: info.outputPath('idle.png') })
@@ -41,9 +56,9 @@ for (const { width, height } of [{ width: 390, height: 844 }, { width: 1280, hei
         frames: [...toolCall('shell', 'sleep 300', 't1'), { type: 'CUSTOM', name: 'ciao.queue_state', value: { queue: QUEUE } }],
       } })
       const rows = page.locator('.queued-chip')
-      const strip = page.locator('.dock-strip')
+      const strip = page.locator('.queued-toggle')
       await expect(rows).toHaveCount(1)
-      await expect(strip).toContainText('5 more queued')
+      await expect(strip).toContainText('6 queued')
       await expect(strip).toContainText('2 waiting for you')
       await expect(page.locator(COMPOSER)).toHaveAttribute('placeholder', 'Reply and queue')
       await quiesce(page)

@@ -8,12 +8,27 @@ speech, notifications and home screen widgets run in the app.
 
 Use JDK 17 or 21, Android SDK 36, build tools 35.0.0 and an up-to-date
 Android System WebView with multi-profile support. Minimum Android version: 9.
-Set `ANDROID_HOME` to the SDK directory. From `android/`:
+Set `ANDROID_HOME` to the SDK directory. The offline speech build uses
+Rustup, the Android NDK, Python 3, curl and sha256sum or shasum on Linux
+or macOS. From `android/`:
 
 ```sh
+rustup toolchain install 1.90.0 --profile minimal --target aarch64-linux-android,x86_64-linux-android
+"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'ndk;28.2.13676358'
+python3 scripts/phonon-assets.test.py
 ./gradlew testDebugUnitTest lintDebug assembleDebug
 ./gradlew installDebug
 ```
+
+`phonon/build.sh` compiles the shared `mac/Phonon/src/lib.rs` CPU decoder
+for arm64-v8a and x86_64. Gradle packages both libraries. On a dependency
+change, review the generated notices for both targets before updating the
+digest in `scripts/phonon-notices.py`. The model and voice use the same
+pinned downloads and SHA-256 checks as iOS. They add roughly 65 MB of
+assets plus a private, verified copy on first playback. No runtime model
+download is needed. Run `./gradlew connectedDebugAndroidTest` only with
+a fresh disposable emulator; `TobyTest` checks actual PCM, asset recovery
+and cancellation followed by playback.
 
 The debug APK is `app/build/outputs/apk/debug/app-debug.apk`. For a Play
 bundle use `./gradlew bundleRelease` and sign with the operator's upload key
@@ -51,8 +66,37 @@ expires after 15 seconds, and each recording still asks for confirmation.
 
 Share text, links or files to Ciaobot, select a project and review before
 sending. Dictation uses Android 12+ on-device recognition with confirmation
-for each recording. Speech playback selects an installed offline Android
-voice. Capture and playback stop in the background.
+for each recording. On Android 13+, a missing language pack can be requested
+from the system recognizer. Auto can use an installed regional variant of
+the same language. After a download, tap the microphone again. The app never
+switches to cloud recognition. Read Aloud and spoken replies use the bundled English
+Phonon 31M Q8 model and Toby voice. Other languages, explicit Android output
+and fallback before the first audio frame use an installed offline Android
+voice. Auto detects the text language locally and uses the phone's language
+for ambiguous text. Capture and playback stop in the background.
+
+### Fluid Speech Pro
+
+On 64-bit Android 12+, Settings → Voice → Dictation offers the official
+[Fluid Speech Pro by FluidVoice](https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-onnx)
+int8 model (801 MB, CC BY 4.0). The app confirms device-wide changes and
+downloads the pinned files directly over HTTPS. It verifies size and SHA-256
+before installation and again before opening the decoder. The model lives
+in private storage excluded from backups. Keep the app open during installation;
+if Android kills the process, retry the download. No speech data leaves the
+device except the final transcript passed to the paired page.
+
+The build downloads a checksum-pinned sherpa-onnx AAR. Only its Kotlin API
+and the ARM64 and x86-64 JNI and ONNX Runtime libraries ship. AudioRecord
+captures mono 16 kHz PCM after confirmation; the CPU decoder processes
+chunks of up to 20 seconds. Unsupported explicit languages and startup
+failures use Android's offline recognizer. Stop inserts the transcript.
+
+To exercise the optional model on a disposable emulator, install the debug
+and test APKs, grant RECORD_AUDIO and run `adb shell am instrument -w -e fluid true
+com.raffaelefarinaro.ciaobot.test/androidx.test.runner.AndroidJUnitRunner`.
+This test downloads the model, checks transcription, opens the microphone,
+switches engines, removes the model and checks cancellation.
 
 ## Device checks
 

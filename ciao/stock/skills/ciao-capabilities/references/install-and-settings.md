@@ -6,7 +6,13 @@ The app follows the phone’s light or dark mode when appearance is set to **Sys
 
 The Android app connects to the computer running Ciaobot. In **Settings → Devices & access** on the computer, find the HTTPS QR code or address. Scan it or enter the address on Android, check the server name, tap **Connect**, then sign in. Use the Tailscale HTTPS address for private access. If prompted, update Android System WebView for separate server sessions.
 
-Tap the server name in the Home header to switch computers, forget a sign-in or manage notifications. Android schedules background checks, so alerts may be delayed. Chats, Tasks, Usage and Quick Actions widgets follow the active server. Tasks and Usage show its first workspace. The Android share sheet opens a review screen before sending. Dictation requires Android 12 or newer and an installed on-device recognizer. Playback needs a local Android voice. This build does not install Mac voice models.
+Tap the server name in the Home header to switch computers, forget a sign-in or manage notifications. Android schedules background checks, so alerts may be delayed. Chats, Tasks, Usage and Quick Actions widgets follow the active server. Tasks and Usage show its first workspace. The Android share sheet opens a review screen before sending. Dictation requires Android 12 or newer and an installed on-device recognizer.
+
+**Android dictation** defaults to the phone’s offline recognizer. On 64-bit Android 12 or newer, choose **Settings → Voice → Dictation → Model → Fluid Speech Pro** and confirm the 801 MB download from Hugging Face. Keep the app open until installation finishes. Fluid transcribes 25 languages offline. Switching back to Android keeps the model; removing it frees space. The choice applies across paired servers. Unsupported languages and startup failures use Android’s recognizer.
+
+If Android’s offline speech pack is missing on Android 13 or newer, tap **Download** and confirm any Android prompt. Tap the microphone again after installation. On Android 12, install the offline speech pack in Android settings.
+
+**Read Aloud and spoken replies on Android** use the included English Phonon 31M model and Toby voice offline on ARM64 and x86-64 devices. In **Settings → Voice**, choose Android to use the phone’s own voice instead. Auto detects the text language locally and uses the phone’s language for ambiguous text. Other languages and playback when Phonon cannot start require an installed offline Android voice. Transfers of additional voice models from a Mac are unavailable on Android.
 
 ## Voice and dictation
 

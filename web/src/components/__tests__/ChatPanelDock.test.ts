@@ -354,6 +354,22 @@ describe('ChatPanel action dock', () => {
     wrapper.unmount()
   })
 
+  it('uses only the shared disclosure when a question takes priority over the queue', async () => {
+    const { wrapper } = await mountPanel(store => {
+      store.activeQuestions = { 'chat-1': liveQuestion() } as unknown as typeof store.activeQuestions
+      store.queuedMessages['chat-1'] = ['one', 'two'].map(text => ({ id: text, text, waiting: true }))
+    })
+    const strip = wrapper.get('.dock-strip')
+    expect(strip.text()).toContain('2 queued')
+    expect(wrapper.findAll('.queued-chip')).toHaveLength(0)
+    await strip.trigger('click')
+    expect(wrapper.findAll('.queued-chip')).toHaveLength(2)
+    expect(wrapper.find('.queued-toggle').exists()).toBe(false)
+    await strip.trigger('click')
+    expect(wrapper.findAll('.queued-chip')).toHaveLength(0)
+    wrapper.unmount()
+  })
+
   it('shows the question expanded when nothing outranks it', async () => {
     const { wrapper } = await mountPanel(store => {
       store.activeQuestions = { 'chat-1': liveQuestion() } as unknown as typeof store.activeQuestions

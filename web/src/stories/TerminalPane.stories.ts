@@ -108,7 +108,8 @@ type PlayContext = Parameters<NonNullable<StoryObj<typeof meta>["play"]>>[0]
 const playLive = async ({ canvasElement, canvas }: PlayContext) => {
   await waitFor(() => expect(canvas.getByRole('tab', { name: /storybook-alpha/ })).toHaveAttribute('aria-selected', 'true'))
   await waitFor(() => expect(canvasElement.querySelector('.tp-surface .xterm')).not.toBeNull())
-  expect(canvasElement.querySelector('.tp-phase')).toBeNull()
+  await waitFor(() => expect(canvasElement.querySelector('.tp-keys')).not.toBeNull())
+  expect(canvas.getByRole('button', { name: `End terminal session ${CHAT_FOLDER}` })).toBeEnabled()
 }
 
 const drawerOrTile = (cls: string) => async (context: PlayContext) => {
@@ -179,6 +180,7 @@ export const Chooser: Story = storyFor({
   target: CHAT_TARGET,
   play: async ({ canvas, userEvent }) => {
     const group = await canvas.findByRole('group', { name: 'Where to open the shell' })
+    expect(canvas.queryByRole('button', { name: /End terminal session/ })).toBeNull()
     expect(within(group).getAllByRole('button')).toHaveLength(2)
     await userEvent.click(within(group).getByRole('button', { name: /Repository/ }))
     await waitFor(() => expect(canvas.queryByRole('group', { name: 'Where to open the shell' })).toBeNull())
@@ -194,6 +196,7 @@ export const Connecting: Story = storyFor({
   target: CHAT_TARGET,
   play: async ({ canvas }) => {
     await waitFor(() => expect(canvas.getByText('Connecting to the terminal…')).toBeTruthy())
+    expect(canvas.queryByRole('toolbar', { name: 'Terminal keys' })).toBeNull()
   },
 })
 
@@ -211,7 +214,8 @@ export const Reconnecting: Story = storyFor({
   target: CHAT_TARGET,
   play: async ({ canvas }) => {
     await waitFor(() => expect(canvas.getByText(/Fixture requests: 3\./)).toBeTruthy())
-    expect(canvas.getByText('Connecting to the terminal…')).toBeTruthy()
+    expect(canvas.getByText('Connection lost. Input paused.')).toBeVisible()
+    expect(canvas.queryByRole('toolbar', { name: 'Terminal keys' })).toBeNull()
   },
 })
 
@@ -224,8 +228,9 @@ export const Takeover: Story = storyFor({
   chatId: TERMINAL_CHAT,
   target: CHAT_TARGET,
   play: async ({ canvasElement, canvas, userEvent }) => {
-    const notice = 'Another connection took over this terminal session.'
+    const notice = 'Another device controls this session.'
     await waitFor(() => expect(canvas.getByText(notice, { selector: '.tp-takeover-text' })).toBeTruthy())
+    expect(canvas.queryByRole('toolbar', { name: 'Terminal keys' })).toBeNull()
     await userEvent.click(canvas.getByRole('button', { name: 'Take over' }))
     // The takeover prompt goes and the shell is live again, with no stale notice.
     await waitFor(() => expect(canvasElement.querySelector('.tp-takeover')).toBeNull())
@@ -242,13 +247,15 @@ export const Ended: Story = storyFor({
   chatId: TERMINAL_CHAT,
   target: CHAT_TARGET,
   play: async ({ canvas }) => {
-    await waitFor(() => expect(canvas.getByText(/This session has ended/)).toBeTruthy())
+    await waitFor(() => expect(canvas.getByText('Session ended. Output stays until removed.')).toBeVisible())
+    expect(canvas.queryByRole('toolbar', { name: 'Terminal keys' })).toBeNull()
+    expect(canvas.getByRole('button', { name: 'Remove session' })).toBeEnabled()
     expect(canvas.getByRole('tab', { name: /ended \(0\)/ })).toBeTruthy()
   },
 })
 
 // The first shell is being created: the create request is held, so the pane
-// shows the start and the new-session control is blocked while it is pending.
+// shows the start without offering another creation.
 export const Creating: Story = storyFor({
   label: 'starting a shell',
   routes: [
@@ -261,8 +268,7 @@ export const Creating: Story = storyFor({
   ensureSession: true,
   play: async ({ canvas }) => {
     await waitFor(() => expect(canvas.getByText('Starting a shell…')).toBeTruthy())
-    expect(canvas.getByRole('button', { name: 'New terminal session' })).toBeDisabled()
-    expect(canvas.getByRole('button', { name: 'New terminal session' })).toHaveAttribute('title', 'Starting…')
+    expect(canvas.queryByRole('button', { name: 'New terminal session' })).toBeNull()
   },
 })
 
@@ -306,7 +312,8 @@ export const Capacity: Story = storyFor({
   play: async ({ canvas }) => {
     await waitFor(() => expect(canvas.getByText(/All four terminal slots are occupied/)).toBeTruthy())
     expect(canvas.getByRole('button', { name: 'New terminal session' })).toBeDisabled()
-    expect(canvas.getByRole('button', { name: 'End terminal session storybook-slot-1' })).toBeEnabled()
+    expect(canvas.getAllByRole('tab')).toHaveLength(4)
+    expect(canvas.queryByRole('button', { name: /End terminal session/ })).toBeNull()
   },
 })
 
@@ -325,26 +332,28 @@ export const Truncated: Story = storyFor({
 // No shell and nothing asked for one: the pane says so and creates nothing.
 export const NoShell: Story = storyFor({
   label: 'no shell yet',
-  routes: [statusRoute(), sessionsRoute(CHAT_QUERY, [])],
+  routes: [statusRoute(), sessionsRoute(CHAT_QUERY, [], [{ location: 'workspace', folder: CHAT_FOLDER }])],
   chatId: TERMINAL_CHAT,
   target: CHAT_TARGET,
   play: async ({ canvas }) => {
     await waitFor(() => expect(canvas.getByText('No shell is open for this chat yet.')).toBeTruthy())
+    expect(canvas.getByRole('button', { name: 'New terminal session' })).toBeEnabled()
+    expect(canvas.queryByRole('button', { name: /End terminal session/ })).toBeNull()
     await waitFor(() => expect(canvas.getByText(/Fixture requests: 2\./)).toBeTruthy())
   },
 })
 
-// The status read is still pending: the pane is in its loading phase. The
-// request stays open, and the pane shows the same no-shell line it shows when
-// empty, because it has no separate loading indicator.
+// The pending status read must not look like a ready, empty terminal.
 export const Loading: Story = storyFor({
   label: 'initial load',
   routes: [{ method: 'GET', path: '/api/terminal/status', respond: hold }],
   chatId: TERMINAL_CHAT,
   target: CHAT_TARGET,
-  play: async ({ canvas }) => {
+  play: async ({ canvas, canvasElement }) => {
     await waitFor(() => expect(canvas.getByText(/Fixture requests: 1\./)).toBeTruthy())
-    await waitFor(() => expect(canvas.getByText('No shell is open for this chat yet.')).toBeTruthy())
+    await waitFor(() => expect(canvasElement.querySelector('.tp-loading')).toBeVisible())
+    expect(canvas.queryByText('No shell is open for this chat yet.')).toBeNull()
+    expect(canvas.queryByRole('button', { name: 'New terminal session' })).toBeNull()
   },
 })
 

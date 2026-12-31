@@ -79,10 +79,15 @@ for (const kind of ['local', 'global'] as const) {
     test(`workspace capacity screenshots ${kind} ${viewport.width}`, async ({ page }, testInfo) => {
       await page.setViewportSize(viewport)
       let posts = 0
-      await page.route('**/api/terminal/status', route => route.fulfill({ json: {
-        available: true, reason: '', platform: 'fixture', host: 'fixture.local',
-        unlock_expires_in: 900, detached_ttl_seconds: 900,
-      } }))
+      let release!: () => void
+      const gate = new Promise<void>(resolve => { release = resolve })
+      await page.route('**/api/terminal/status', async route => {
+        await gate
+        await route.fulfill({ json: {
+          available: true, reason: '', platform: 'fixture', host: 'fixture.local',
+          unlock_expires_in: 900, detached_ttl_seconds: 900,
+        } })
+      })
       await page.route('**/api/terminal/unlock', route => route.fulfill({ json: { ok: true, expires_in: 900 } }))
       await page.route('**/api/terminal/sessions**', route => {
         if (route.request().method() === 'POST') {
@@ -99,7 +104,13 @@ for (const kind of ['local', 'global'] as const) {
       await expect(page.getByRole('heading', { name: 'Providers', exact: true })).toBeVisible()
       await page.getByRole('button', { name: 'Open workspace terminal' }).click()
       const pane = page.locator('.terminal-pane')
-      await expect(pane).toBeVisible()
+      try {
+        await expect(pane.locator('.tp-loading')).toBeVisible()
+        await expect(pane.locator('.tp-new, .tp-session-end, .tp-keys')).toHaveCount(0)
+      } finally {
+        release()
+      }
+      await expect(pane.locator('.tp-loading')).toBeHidden()
       await expect(pane.getByRole('alert')).toHaveText(kind === 'local'
         ? 'All four terminal slots are occupied. End a session in this workspace, then try again.'
         : 'All four terminal slots are occupied. End a terminal session in its chat, project, or workspace, then try again.')
@@ -111,7 +122,7 @@ for (const kind of ['local', 'global'] as const) {
       await page.keyboard.press('Tab')
       if (kind === 'local') {
         await expect(pane.getByRole('tab').first()).toBeFocused()
-        await expect(pane.getByRole('button', { name: /End terminal session/ }).first()).toBeEnabled()
+        await expect(pane.locator('.tp-session-end')).toHaveCount(0)
       } else {
         await expect(pane.getByRole('button', { name: 'New terminal session' })).toBeFocused()
       }
@@ -163,8 +174,6 @@ test('the terminal opens from a chat, takes a command, and keeps its session whe
 
   const pane = page.locator('.terminal-pane')
   await expect(pane).toBeVisible()
-  // The pane says what it is: a shell on the engine's own machine.
-  await expect(pane.locator('.tp-warning')).toContainText('not a sandbox')
   await expect(pane.locator('.tp-status')).toContainText('fixture.local')
 
   // No shell was running, so opening the terminal started one.
@@ -177,6 +186,13 @@ test('the terminal opens from a chat, takes a command, and keeps its session whe
   // signal to wait for rather than a fixed delay.
   const field = pane.locator('.tp-surface textarea')
   await expect(field).toBeEditable()
+  await expect(pane.locator('.tp-warning')).toBeHidden()
+  await pane.locator('.tp-help').click()
+  await expect(pane.locator('.tp-warning')).toBeVisible()
+  await expect(pane.locator('.tp-warning')).toContainText('not a sandbox')
+  await expect(pane.locator('.tp-hint')).toBeVisible()
+  await pane.locator('.tp-help').click()
+  await expect(pane.locator('.tp-warning')).toBeHidden()
   await surface.click()
   await page.keyboard.type(`echo ${OUTPUT}`)
   await page.keyboard.press('Enter')
@@ -190,11 +206,6 @@ test('the terminal opens from a chat, takes a command, and keeps its session whe
   await page.keyboard.press('Escape')
   await expect(page.locator(COMPOSER)).toBeVisible()
   await expect(page).toHaveURL(new RegExp(CHAT_PATH))
-
-  // A pointer with a keyboard behind it has no use for on-screen keys: the
-  // row is rendered for the layout but hidden until a coarse pointer.
-  await expect(pane.locator('.tp-keys')).toBeHidden()
-  await expect(pane.locator('.tp-hint-touch')).toBeHidden()
 
   // The documented way out: Shift+Tab hands the keyboard to the panel's own
   // controls, and the shell never sees the key.
@@ -311,6 +322,9 @@ test('the terminal is the pinned file tile, with the same divider', async ({ pag
   await dragDivider(page, divider, 120)
   await settled(page.locator('.chat-main'))
   const columnLeft = (await column.boundingBox())!
+  await expect(pane.locator('.tp-surface textarea')).toBeEditable()
+  expect((await pane.boundingBox())!.width).toBeGreaterThan(540)
+  await expect(pane.locator('.tp-keys')).toBeHidden()
   expect(columnLeft.width).toBeGreaterThanOrEqual(360)
   expect(columnLeft.width).toBeLessThanOrEqual(362)
   // And the drag stopped there: the remembered ratio is that split.
@@ -323,6 +337,7 @@ test('the terminal is the pinned file tile, with the same divider', async ({ pag
   const tileBox = (await tile.boundingBox())!
   expect(tileBox.width).toBeGreaterThanOrEqual(320)
   expect(tileBox.width).toBeLessThanOrEqual(322)
+  await expect(pane.getByRole('toolbar', { name: 'Terminal keys' })).toBeVisible()
   // And it is inside the pane: the floor is a floor, not a clipping.
   expect(tileBox.x + tileBox.width).toBeLessThanOrEqual(mainBox.x + mainBox.width)
   // The drag stopped at that split and wrote it down: the remembered ratio
@@ -438,7 +453,6 @@ test('a chat with no repository opens the terminal too', async ({ page }) => {
 
   const pane = page.locator('.terminal-pane')
   await expect(pane).toBeVisible()
-  await expect(pane.locator('.tp-warning')).toContainText('not a sandbox')
   // The pane is scoped to this chat, not to another one.
   await expect.poll(() => scopeQueries.join(' ')).toContain('chat_id=alpha-chat-2')
 
@@ -510,6 +524,8 @@ test('a chat with a linked repository asks where to open the shell', async ({ pa
   const chooser = pane.getByRole('group', { name: 'Where to open the shell' })
   await expect(chooser).toBeVisible()
   await expect(pane.getByRole('tab')).toHaveCount(0)
+  await expect(pane.locator('.tp-session-end')).toHaveCount(0)
+  await expect(pane.locator('.tp-keys')).toBeHidden()
   await page.screenshot({ path: testInfo.outputPath('terminal-chooser.png'), animations: 'disabled' })
 
   await chooser.getByRole('button', { name: /Repository/ }).click()
@@ -522,6 +538,19 @@ test('a chat with a linked repository asks where to open the shell', async ({ pa
   await chooser.getByRole('button', { name: /Workspace/ }).click()
   await expect(pane.getByRole('tab')).toHaveCount(2)
   await expect(pane.getByRole('tab').nth(1)).toHaveAttribute('title', /\/synthetic\/workspace/)
+  const end = pane.locator('.tp-session-end')
+  await expect(end).toHaveAccessibleName('End terminal session /synthetic/workspace')
+  await end.click()
+  await expect(pane.locator('.tp-confirm-end')).toBeVisible()
+  await pane.locator('.tp-cancel').click()
+  await expect(pane.locator('.tp-confirm-end')).toBeHidden()
+  await expect(pane.getByRole('tab')).toHaveCount(2)
+  await pane.getByRole('tab').first().click()
+  await expect(end).toHaveAccessibleName('End terminal session /synthetic/repo')
+  await end.click()
+  await pane.locator('.tp-confirm-end').click()
+  await expect(pane.getByRole('tab')).toHaveCount(1)
+  await expect(pane.getByRole('tab')).toHaveAttribute('title', /\/synthetic\/workspace/)
 })
 
 test.describe('on a touch screen wide enough for the tile', () => {
@@ -530,7 +559,7 @@ test.describe('on a touch screen wide enough for the tile', () => {
   test('the key row sits under the screen in the tile', async ({ page }) => {
     await isolate(page, 'terminal-pane-touch-tile')
     await boot(page, CHAT_PATH, COMPOSER)
-    // A coarse pointer is what shows the row; a fine one would hide it.
+    // A coarse pointer keeps the row available even in a wide tile.
     expect(await page.evaluate(() => matchMedia('(pointer: coarse)').matches)).toBe(true)
 
     await page.locator('.work-inspector-trigger').click()
@@ -545,7 +574,8 @@ test.describe('on a touch screen wide enough for the tile', () => {
     // A shell starts with the pane, and the row follows the screen.
     const keys = pane.getByRole('toolbar', { name: 'Terminal keys' })
     await expect(keys).toBeVisible()
-    await expect(keys.getByRole('button')).toHaveCount(10)
+    await expect(keys.getByRole('button')).toHaveCount(7)
+    await expect(keys.getByRole('button', { name: 'More keys' })).toBeVisible()
     await expect(keys.getByRole('button', { name: 'Enter' })).toBeEnabled()
 
     // The row is under the screen, not beside it or above it. The tile slides
@@ -559,7 +589,7 @@ test.describe('on a touch screen wide enough for the tile', () => {
     expect(rowBox.y).toBeGreaterThanOrEqual(surfaceBox.y + surfaceBox.height - 0.5)
 
     // Every key is a 44px target.
-    for (let i = 0; i < 10; i += 1) {
+    for (let i = 0; i < 7; i += 1) {
       const box = (await keys.getByRole('button').nth(i).boundingBox())!
       expect(box.height, `key ${i} is ${box.height}px tall`).toBeGreaterThanOrEqual(TOUCH_FLOOR)
       expect(box.width, `key ${i} is ${box.width}px wide`).toBeGreaterThanOrEqual(TOUCH_FLOOR)
@@ -599,11 +629,12 @@ test.describe('on a phone', () => {
     // A shell is started, and with it the keys a soft keyboard cannot
     // produce appear under the screen. Enter is tapped rather than typed, so
     // the byte provably came from the row.
-    await pane.getByRole('button', { name: 'New terminal session' }).click()
     const keys = pane.getByRole('toolbar', { name: 'Terminal keys' })
     await expect(keys).toBeVisible()
-    await expect(pane.locator('.tp-hint-touch')).toBeVisible()
-    await expect(keys.getByRole('button')).toHaveCount(10)
+    await expect(keys.getByRole('button')).toHaveCount(7)
+    await keys.getByRole('button', { name: 'More keys' }).click()
+    await expect(keys.getByRole('button', { name: 'Control D' })).toBeVisible()
+    await keys.getByRole('button', { name: /Back/ }).click()
     const field = pane.locator('.tp-surface textarea')
     await expect(field).toBeEditable()
     await expect(keys.getByRole('button', { name: 'Enter' })).toBeEnabled()
@@ -622,25 +653,36 @@ test.describe('on a phone', () => {
     await keys.getByRole('button', { name: 'Enter' }).click()
     await expect(pane.locator('.tp-surface')).toContainText(`${OUTPUT}-after`)
 
-    // The clipboard is refused here, so Paste opens a field, and what is
-    // pasted there reaches the prompt.
-    await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true }))
+    // Clipboard access prefills a draft. Only the reviewed edit reaches the shell.
+    await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', {
+      value: { readText: async () => 'echo unreviewed' }, configurable: true,
+    }))
     await keys.getByRole('button', { name: 'Paste' }).click()
     const paste = pane.getByRole('textbox', { name: 'Paste into the terminal' })
-    await expect(paste).toBeFocused()
+    await expect(paste).toHaveValue('echo unreviewed')
+    await expect(paste).toBeEditable()
     await page.screenshot({ path: test.info().outputPath('paste.png') })
-    await paste.evaluate((el, text) => {
-      const clipboardData = new DataTransfer()
-      clipboardData.setData('text/plain', text)
-      el.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }))
-    }, `echo ${OUTPUT}-pasted`)
+    await paste.fill(`echo ${OUTPUT}-pasted`)
+    await expect(pane.locator('.tp-surface')).not.toContainText(`${OUTPUT}-pasted`)
+    await pane.getByRole('button', { name: 'Insert', exact: true }).click()
     await expect(paste).toHaveCount(0)
     await expect(field).toBeFocused()
     await keys.getByRole('button', { name: 'Enter' }).click()
     await expect(pane.locator('.tp-surface')).toContainText(`${OUTPUT}-pasted`)
+    await expect(pane.locator('.tp-surface')).not.toContainText('unreviewed')
+
+    // Without clipboard permission, manual entry and cancellation still work.
+    await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true }))
+    await keys.getByRole('button', { name: 'Paste' }).click()
+    await expect(paste).toHaveValue('')
+    await expect(pane.locator('.tp-insert')).toBeDisabled()
+    await paste.fill('echo cancelled')
+    await pane.locator('.tp-paste-cancel').click()
+    await expect(paste).toHaveCount(0)
+    await expect(pane.locator('.tp-surface')).not.toContainText('cancelled')
 
     // Every control in it is a 44px target, the key row included.
-    const controls = pane.locator('button')
+    const controls = pane.locator('button:visible')
     const count = await controls.count()
     expect(count).toBeGreaterThan(0)
     for (let i = 0; i < count; i += 1) {

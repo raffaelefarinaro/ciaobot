@@ -134,14 +134,16 @@ describe('Settings pages', () => {
     }
   })
 
-  it('hides browser install and Mac voice models in the Android app', async () => {
-    vi.stubGlobal('ciaobotNative', { platform: 'android' })
+  it.each([false, true])('hides browser install and Mac voice models in the Android app (Phonon: %s)', async phonon => {
+    vi.stubGlobal('ciaobotNative', { platform: 'android', phonon })
+    vi.stubGlobal('webkit', { messageHandlers: { ciaoVoice: { postMessage: vi.fn() } } })
     const devices = await mountSettings('/settings/devices')
     try {
       expect(devices.wrapper.find('#install-app').exists()).toBe(false)
       const voice = await mountSettings('/settings/advanced#voice-models')
       try {
-        expect(voice.wrapper.find('[data-android-voice]').exists()).toBe(true)
+        expect(voice.wrapper.find('[data-android-voice]').exists()).toBe(!phonon)
+        expect(voice.wrapper.find('#voice-output').exists()).toBe(phonon)
         expect(voice.wrapper.text()).not.toContain('Download models from your connected Mac')
       } finally {
         voice.wrapper.unmount()
@@ -150,6 +152,30 @@ describe('Settings pages', () => {
       devices.wrapper.unmount()
       vi.unstubAllGlobals()
     }
+  })
+
+  it('downloads Fluid on Android and switches back without removing it', async () => {
+    vi.stubGlobal('ciaobotNative', { platform: 'android', phonon: true })
+    const postMessage = vi.fn(async ({ op }) => ({
+      engine: op === 'download' ? 'fluid' : 'android', state: op === 'status' ? 'absent' : 'installed', progress: 0,
+    }))
+    vi.stubGlobal('webkit', { messageHandlers: { ciaobotDictationModel: { postMessage } } })
+    const { wrapper } = await mountSettings('/settings/advanced#voice-models')
+    try {
+      await flushPromises()
+      expect(wrapper.get('#dictation-picker').text()).toContain('Android')
+      await wrapper.get('#dictation-picker').trigger('click')
+      const download = wrapper.get('[data-dictation-op="download"]')
+      expect(download.text()).toContain('801 MB')
+      await download.trigger('click')
+      await flushPromises()
+      expect(wrapper.get('#dictation-picker').text()).toContain('Fluid Speech Pro')
+      await wrapper.get('#dictation-picker').trigger('click')
+      await wrapper.get('[data-dictation-op="android"]').trigger('click')
+      await flushPromises()
+      expect(postMessage).toHaveBeenLastCalledWith({ op: 'android' })
+      expect(wrapper.get('#voice-models').text()).not.toContain('Apple')
+    } finally { wrapper.unmount() }
   })
 
   it('each page renders only its own cards', async () => {

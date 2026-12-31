@@ -9,6 +9,54 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class VoiceTest {
+    @Test fun fluidAcceptsSupportedLanguagesAndAuto() {
+        assertTrue(FluidModel.supports("auto"))
+        assertTrue(FluidModel.supports("it"))
+        assertTrue(FluidModel.supports("en"))
+        assertFalse(FluidModel.supports("tr"))
+    }
+
+    @Test fun fluidChecksSizeAndDigestBeforeInstallation() {
+        val file = FluidFile("sample", 3, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        file.verify("abc".byteInputStream())
+        for (invalid in listOf("ab", "abd", "abcd")) {
+            org.junit.Assert.assertThrows(IllegalStateException::class.java) {
+                file.verify(invalid.byteInputStream())
+            }
+        }
+    }
+
+    @Test fun prefersTheRequestedPackAndNeverSwitchesLanguages() {
+        assertEquals(Locale.UK, speechPack(Locale.UK, listOf("en-US", "en_GB"), auto = true))
+        assertEquals(Locale.US, speechPack(Locale.UK, listOf("en-US"), auto = true))
+        assertNull(speechPack(Locale.UK, listOf("en-US"), auto = false))
+        assertNull(speechPack(Locale.ITALY, listOf("en-GB"), auto = true))
+        assertNull(speechPack(Locale.ITALY, emptyList(), auto = false))
+    }
+
+    @Test fun missingPacksAreDistinctFromPermissionAndUnsupportedLanguageErrors() {
+        assertTrue(recognitionError(android.speech.SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE, Locale.ITALY)
+            .contains("it-IT"))
+        assertTrue(recognitionError(android.speech.SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED, Locale.US)
+            .contains("Settings → Voice"))
+        assertTrue(recognitionError(android.speech.SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS, Locale.US)
+            .contains("microphone"))
+    }
+
+    @Test fun autoDetectsSpeechOnDeviceAndKeepsPhoneLocaleForAmbiguousText() {
+        assertEquals("en", SpeechLanguage.detect("The library opens early every morning.", Locale.ITALY).language)
+        assertEquals("it", SpeechLanguage.detect("La biblioteca è aperta tutte le mattine.", Locale.US).language)
+        assertEquals(Locale.UK, SpeechLanguage.detect("OK", Locale.UK))
+    }
+
+    @Test fun usesBundledTobyOnlyForEnglishWithoutASystemVoiceOverride() {
+        assertTrue(useToby(Locale.US, "phonon"))
+        assertTrue(useToby(Locale.UK, null))
+        assertFalse(useToby(Locale.ITALIAN, "phonon"))
+        assertFalse(useToby(Locale.US, "android"))
+        assertFalse(useToby(Locale.US, "apple"))
+    }
+
     @Test fun requiresBothThePairedMainFrameAndCurrentPage() {
         val origin = "https://chat.example"
         val page = "$origin/chat/12?mode=voice"

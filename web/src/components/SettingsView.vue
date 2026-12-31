@@ -151,10 +151,11 @@
       <SettingsKeyboardShortcuts v-if="selected === 'keyboard' && !phone" id="settings-keyboard-shortcuts" />
       <p v-else-if="selected === 'keyboard'" class="hint">{{ t('Keyboard shortcuts are available on computers and tablets.') }}</p>
       <template v-if="selected === 'voice'">
-        <p v-if="androidClient" class="hint" data-android-voice>
+        <SettingsDictationModel v-if="androidClient && dictation" id="voice-models" :handler="dictation" android />
+        <p v-if="androidClient && !androidPhonon" class="hint" data-android-voice>
           {{ t('Dictation and playback use Android’s on-device speech services and installed voices. Change the default voice in Android Settings → Text-to-speech output.') }}
         </p>
-        <template v-else>
+        <template v-else-if="!androidClient && !androidPhonon">
           <SettingsDictationModel v-if="dictation" id="voice-models" :handler="dictation" />
           <p v-else-if="hasVoiceModels() && !iosClient" class="hint" data-dictation-upgrade>
             {{ t('To choose a dictation model, update Ciaobot on this Mac. Requires Apple silicon and macOS 15 or later.') }}
@@ -1321,7 +1322,7 @@ import type { ModelSection } from '../lib/modelSections'
 import { detailControls, type SearchIndex } from '../lib/settingsSearch'
 import { claudeTrimDomId } from '../lib/claudeTrim'
 import { SETTINGS_NAV_GROUPS, TAB_ANCHORS, settingsSection } from '../lib/settingsNav'
-import { dictationHandler, hasVoiceModels } from '../lib/voiceModels'
+import { dictationHandler, hasAndroidPhonon, hasVoiceModels } from '../lib/voiceModels'
 import { useWindowSize } from '@vueuse/core'
 import SettingsSidebarNav from './SettingsSidebarNav.vue'
 import { workspaceLabel } from '../lib/workspaceLabel'
@@ -1342,6 +1343,7 @@ const route = useRoute()
 const desktopClient = isDesktopClient()
 const iosClient = isIosClient()
 const androidClient = isNativeMobileClient() && !iosClient
+const androidPhonon = hasAndroidPhonon()
 const phone = isPhone()
 const dictation = dictationHandler()
 const router = useRouter()

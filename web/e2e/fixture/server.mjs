@@ -968,7 +968,7 @@ const GET_ROUTES = {
   '/api/status': () => ({ active_model: 'synthetic-model', mode: 'auto', cost: 0 }),
   '/api/workspace-health': () => ({ status: 'ok', checks: [] }),
   '/api/runtime-issues': () => ({ workspace: 'alpha', count: 0 }),
-  '/api/stats': (req, url) => usageStats(Number(url.searchParams.get('range'))),
+  '/api/stats': (req, url) => usageStats(url.searchParams.get('range')),
   '/api/artifacts': () => ({ artifacts: [] }),
   '/api/package/status': () => ({
     current_version: '0.0.0-e2e',

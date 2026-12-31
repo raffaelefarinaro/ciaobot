@@ -412,7 +412,10 @@ describe('Artifact library', () => {
     expect(wrapper.find('iframe').exists()).toBe(false)
     expect(wrapper.findAll('.list article')).toHaveLength(1)
     expect(wrapper.findAll('.home-pins-head button')).toHaveLength(1)
-    expect(wrapper.get('.home-pins-head button').text()).toContain('Add')
+    expect(wrapper.get('.home-pins-head button').attributes('aria-label')).toBe('Add')
+    expect(wrapper.get('.home-pins-head button').text()).toBe('＋')
+    expect(wrapper.get('article time').attributes('aria-label')).toContain('Last updated')
+    expect(wrapper.get('article time').text()).not.toContain('Last updated')
     expect(wrapper.get('article a').attributes('href')).toBe('/artifacts/weekly')
   })
 

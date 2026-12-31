@@ -1345,7 +1345,9 @@ configuration changes; standalone OpenCode keeps its own watcher settings.
 OpenCode 2.6.6 can report a SQLite lock as a generic ACP `-32603` during
 `session/prompt`. For an otherwise unexplained managed prompt failure,
 Ciaobot checks the last 64 KiB of the local OpenCode log for a lock on the
-same session during this prompt, within five seconds of failure. Only a
+same session during this prompt. Prompt dispatch errors must be within five
+seconds of failure. Session drain errors can precede the ACP failure by up
+to 15 seconds because closing the turn can itself block. Only a
 fixed diagnostic leaves the check. Missing evidence keeps the generic
 error. Never replay the prompt automatically: tools may already have run.
 
