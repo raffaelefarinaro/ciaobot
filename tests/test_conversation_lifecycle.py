@@ -253,7 +253,23 @@ async def test_a_page_read_right_after_a_retry_uses_the_written_file(admission_c
 
 
 @pytest.mark.asyncio
-async def test_too_much_unsaved_history_is_reported_as_incomplete(admission_case, monkeypatch):
+async def test_unsafe_file_diagnostic_and_retry(admission_case, monkeypatch, caplog):
+    pcm, chat, _ = admission_case
+    conversation_log.bind(pcm)
+    await conversation_log.history(pcm, chat)
+    with monkeypatch.context() as patch:
+        patch.setattr(conversation_log, "is_private_descriptor_strict", lambda fd: False)
+        conversation_log.append_events(chat.chat_id, _batch(chat.chat_id, "one", "private-content"))
+        await conversation_log.flush()
+    assert "reason=unsafe_file errno=none history=retry_pending" in caplog.text
+    assert "private-content" not in caplog.text
+    assert str(conversation_log._path(pcm, chat)) not in caplog.text
+    _, runs = await conversation_log.history(pcm, chat)
+    assert _texts(runs) == ["private-content"]
+
+
+@pytest.mark.asyncio
+async def test_too_much_unsaved_history_is_reported_as_incomplete(admission_case, monkeypatch, caplog):
     pcm, chat, _ = admission_case
     conversation_log.bind(pcm)
     await conversation_log.history(pcm, chat)
@@ -268,5 +284,8 @@ async def test_too_much_unsaved_history_is_reported_as_incomplete(admission_case
         conversation_log.append_events(chat.chat_id, _batch(chat.chat_id, run, run))
         await conversation_log.flush()
     monkeypatch.setattr(conversation_log.os, "pwrite", real)
+    assert f"reason=os_error errno={errno.ENOSPC} history=retry_pending" in caplog.text
+    assert "reason=backlog_limit errno=none history=incomplete" in caplog.text
+    assert "No space left on device" not in caplog.text
     with pytest.raises(OSError, match="Incomplete conversation history"):
         await conversation_log.prepare(pcm, chat)
