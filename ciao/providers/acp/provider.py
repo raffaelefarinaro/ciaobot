@@ -59,6 +59,7 @@ from ciao.providers.acp.session import (
 )
 from ciao.providers.acp.spec import AgentSpec
 from ciao.redact import redact_text
+from ciao.tool_path import resolve_tool
 from ciao.turn_stall import QuietTurn
 from ciao.providers.base import (
     ActiveHandle,
@@ -86,14 +87,26 @@ _MANAGED_MCP_DISCOVERY_ERROR = "Managed MCP discovery failed."
 # Successful probes only: a failed refresh keeps the last good rows and is retried.
 _catalog_cache: dict[tuple[str, str], tuple[float, list[dict[str, Any]]]] = {}
 # When an agent was refused for its version. Asking again starts the same outdated
-# binary, so only a forced refresh or an invalidation retries before this ages out.
+# binary, so only a new binary, a forced refresh or an invalidation retries sooner.
 _CATALOG_REFUSED_TTL_S = 600.0
-_catalog_refused: dict[tuple[str, str], float] = {}
+_catalog_refused: dict[tuple[str, str], tuple[float, object]] = {}
 _catalog_probes: dict[
     tuple[str, str], tuple[int, asyncio.Task[list[dict[str, Any]] | None]]
 ] = {}
 _catalog_epochs: dict[str, int] = {}
 _pending_catalog_logouts: dict[str, set[asyncio.Task[Any]]] = {}
+
+
+def _binary_stamp(name: str) -> object:
+    """What identifies the installed agent binary, so an update is noticed; None when it is missing."""
+    path = resolve_tool(name)
+    if path is None:
+        return None
+    try:
+        info = os.stat(path)
+    except OSError:
+        return None
+    return os.path.realpath(path), info.st_ino, info.st_size, info.st_mtime_ns
 
 
 def acp_catalog_epoch(agent_id: str) -> int:
@@ -1715,7 +1728,11 @@ class AcpProvider(BaseProvider):
                         if not force and cached is not None and time.monotonic() - cached[0] < _CATALOG_TTL_S:
                             return [dict(row) for row in cached[1]]
                         refused = _catalog_refused.get(key)
-                        if not force and refused is not None and time.monotonic() - refused < _CATALOG_REFUSED_TTL_S:
+                        if (
+                            not force and refused is not None
+                            and time.monotonic() - refused[0] < _CATALOG_REFUSED_TTL_S
+                            and refused[1] == _binary_stamp(cls.spec.binary)
+                        ):
                             return [dict(row) for row in cached[1]] if cached is not None else []
                         task = asyncio.create_task(cls._refresh_catalog(key, epoch))
                         _catalog_probes[key] = (epoch, task)
@@ -1741,6 +1758,8 @@ class AcpProvider(BaseProvider):
     async def _refresh_catalog(
         cls, key: tuple[str, str], epoch: int
     ) -> list[dict[str, Any]] | None:
+        # Read before the probe, so an update during it is not mistaken for the refused binary.
+        stamp = _binary_stamp(cls.spec.binary)
         try:
             try:
                 rows = await cls._probe_catalog(Path(key[1]))
@@ -1754,7 +1773,7 @@ class AcpProvider(BaseProvider):
                 # The adapter's error text stays out of the log, as in the turn path.
                 logger.warning("%s model catalog probe failed (%s).", cls.spec.id, type(exc).__name__)
                 if isinstance(exc, AgentVersionError) and epoch == acp_catalog_epoch(cls.spec.id):
-                    _catalog_refused[key] = time.monotonic()
+                    _catalog_refused[key] = (time.monotonic(), stamp)
                 return None
             if epoch != acp_catalog_epoch(cls.spec.id):
                 return None

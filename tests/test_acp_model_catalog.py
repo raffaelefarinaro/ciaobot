@@ -136,20 +136,22 @@ async def test_an_outdated_agent_is_not_restarted_for_every_catalog_read(monkeyp
         assert await FakeCatalogProvider.model_catalog(workspace) == []
     assert probe.await_count == 1
 
-    # The person asking again, or an update that invalidates the catalog, retries at once.
+    # An update in a terminal is noticed from the binary; asking again or invalidating also retries.
+    monkeypatch.setattr(provider_module, "_binary_stamp", lambda _name: "updated")
+    await FakeCatalogProvider.model_catalog(workspace)
     await FakeCatalogProvider.model_catalog(workspace, force=True)
     provider_module.invalidate_acp_catalog("fake")
     probe.side_effect = None
     probe.return_value = _ROWS
     assert await FakeCatalogProvider.model_catalog(workspace) == _ROWS
-    assert probe.await_count == 3
+    assert probe.await_count == 4
 
     # Any other failure may clear by itself, so it is still retried on the next read.
     provider_module.invalidate_acp_catalog("fake")
     probe.side_effect = RuntimeError("boom")
     for _ in range(2):
         await FakeCatalogProvider.model_catalog(workspace)
-    assert probe.await_count == 5
+    assert probe.await_count == 6
     provider_module.invalidate_acp_catalog("fake")
 
 

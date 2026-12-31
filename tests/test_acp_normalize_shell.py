@@ -342,3 +342,5 @@ def test_an_unnamed_call_is_recorded_by_kind_unless_its_title_is_an_mcp_tool() -
     assert recorded("run_secret", "execute") == "execute"
     assert recorded("Read notes/private.md", "read") == "read"
     assert recorded("mcp__ciaobot__task", "other") == "mcp__ciaobot__task"
+    assert recorded("Tool: ciaobot/schedule", "execute") == "ciaobot/schedule"
+    assert recorded("Tool: ciaobot/schedule --token SECRET", "execute") == "execute"
