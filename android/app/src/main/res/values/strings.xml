@@ -1,4 +1,15 @@
 <resources>
     <string name="tasks">Tasks</string>
     <string name="servers">Servers</string>
+    <string name="new_chat">New chat</string>
+    <string name="voice">Voice</string>
+    <string name="dictate">Dictate</string>
+    <string name="chats_widget">Ciaobot Chats</string>
+    <string name="tasks_widget">Ciaobot Tasks</string>
+    <string name="usage_widget">Ciaobot Usage</string>
+    <string name="quick_widget">Quick Actions</string>
+    <string name="chats_description">What needs you, what’s in progress, and where you left off, with each chat’s project.</string>
+    <string name="tasks_description">Review first, then the next task on your board.</string>
+    <string name="usage_description">Today’s activity in a workspace.</string>
+    <string name="quick_description">Start a chat, talk to Ciaobot or dictate a draft.</string>
 </resources>

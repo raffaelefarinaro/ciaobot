@@ -57,9 +57,9 @@ internal fun readShare(context: Context, intent: Intent, directory: File): Share
     require(message.length <= MAX_TEXT)
     val budget = ShareBudget()
     val items = streams.take(MAX_ITEMS).mapIndexed { index, value ->
-        var name = "File ${index + 1}"
+        var name = tr("File {n}", "n" to index + 1)
         try {
-            val uri = value as? Uri ?: throw ShareProblem("Invalid attachment.")
+            val uri = value as? Uri ?: throw ShareProblem(tr("Invalid attachment."))
             require(uri.scheme == "content" && !uri.authority.isNullOrBlank())
             val provider = context.packageManager.resolveContentProvider(uri.authority!!, 0)
             require(provider?.applicationInfo?.uid != context.applicationInfo.uid)
@@ -79,18 +79,18 @@ internal fun readShare(context: Context, intent: Intent, directory: File): Share
                 else ShareItem(name, ShareUpload(name, "application/octet-stream", file))
             }
         } catch (e: Exception) {
-            ShareItem(name, problem = (e as? ShareProblem)?.explanation ?: "Couldn’t read this attachment.")
+            ShareItem(name, problem = (e as? ShareProblem)?.explanation ?: tr("Couldn’t read this attachment."))
         }
     }.toMutableList()
     if (streams.size > MAX_ITEMS) {
-        items += ShareItem("${streams.size - MAX_ITEMS} additional files", problem = "Share up to $MAX_ITEMS files at once.")
+        items += ShareItem(tr("{n} additional files", "n" to streams.size - MAX_ITEMS), problem = tr("Share up to {n} files at once.", "n" to MAX_ITEMS))
     }
     return ShareDraft(message, items)
 }
 
 internal class ShareBudget(private var remaining: Int = TOTAL_BYTES) {
     fun snapshot(directory: File, open: () -> InputStream, prepare: (File) -> ShareItem): ShareItem {
-        if (remaining <= 0) throw ShareProblem("Share exceeds 100 MB.")
+        if (remaining <= 0) throw ShareProblem(tr("Share exceeds 100 MB."))
         val file = File.createTempFile("item", null, directory)
         try {
             open().use { input ->
@@ -100,7 +100,7 @@ internal class ShareBudget(private var remaining: Int = TOTAL_BYTES) {
             val item = prepare(file)
             // Re-encoding a compact image as JPEG can increase its size.
             val cost = maxOf(originalSize, file.length())
-            if (cost > remaining) throw ShareProblem("Share exceeds 100 MB.")
+            if (cost > remaining) throw ShareProblem(tr("Share exceeds 100 MB."))
             remaining -= cost.toInt()
             return item
         } catch (e: Exception) {
@@ -119,11 +119,11 @@ internal fun copyShare(input: InputStream, output: OutputStream, limit: Int = 50
     while (true) {
         val size = input.read(buffer)
         if (size < 0) break
-        if (size > remaining) throw ShareProblem(if (limit < 50 * MIB) "Share exceeds 100 MB." else "File exceeds 50 MB.")
+        if (size > remaining) throw ShareProblem(if (limit < 50 * MIB) tr("Share exceeds 100 MB.") else tr("File exceeds 50 MB."))
         output.write(buffer, 0, size)
         remaining -= size
     }
-    if (remaining == limit) throw ShareProblem("File is empty.")
+    if (remaining == limit) throw ShareProblem(tr("File is empty."))
 }
 
 private fun prepareImage(file: File, name: String): ShareItem {
@@ -145,7 +145,7 @@ private fun prepareImage(file: File, name: String): ShareItem {
         } finally {
             image.recycle()
         }
-        if (file.length() > 10 * MIB) throw ShareProblem("Image exceeds 10 MB.")
+        if (file.length() > 10 * MIB) throw ShareProblem(tr("Image exceeds 10 MB."))
         mime = "image/jpeg"
     }
     val filename = name.substringBeforeLast('.').ifBlank { "Image" } + "." + extensions.getValue(mime)

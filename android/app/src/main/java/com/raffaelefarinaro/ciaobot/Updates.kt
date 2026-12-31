@@ -44,7 +44,6 @@ internal fun updateIntent(context: Context, origin: String?, path: String): Pend
 object Updates {
     internal val connections = androidx.compose.runtime.mutableStateMapOf<String, String>()
     internal val waiting = androidx.compose.runtime.mutableStateMapOf<String, Int>()
-    private val connected = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
     private var events: ForegroundEvents? = null
 
     @Synchronized
@@ -53,15 +52,25 @@ object Updates {
         if (events == null) {
             events = ForegroundEvents(app).also { app.registerActivityLifecycleCallbacks(it) }
         }
-        requireNotNull(app.getSystemService(NotificationManager::class.java)).createNotificationChannel(
-            NotificationChannel(CHANNEL, "Chat results", NotificationManager.IMPORTANCE_DEFAULT)
-        )
+        createChannel(app)
         val request = PeriodicWorkRequest.Builder(UpdateWorker::class.java, 15, TimeUnit.MINUTES)
-            .setInitialDelay(15, TimeUnit.MINUTES).setConstraints(connected).build()
-        WorkManager.getInstance(app).enqueueUniquePeriodicWork(PERIODIC, ExistingPeriodicWorkPolicy.KEEP, request)
+            .setInitialDelay(15, TimeUnit.MINUTES).build()
+        // Runs offline too: widgets must stop showing yesterday's usage or a finished agent as working.
+        WorkManager.getInstance(app).enqueueUniquePeriodicWork(PERIODIC, ExistingPeriodicWorkPolicy.UPDATE, request)
         if (context is MainActivity && context.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) {
             events?.onActivityStarted(context)
         }
+    }
+
+    /** Creating an existing channel again only renames it. */
+    private fun createChannel(context: Context) =
+        requireNotNull(context.getSystemService(NotificationManager::class.java)).createNotificationChannel(
+            NotificationChannel(CHANNEL, tr("Chat results"), NotificationManager.IMPORTANCE_DEFAULT)
+        )
+
+    fun languageChanged(context: Context) {
+        createChannel(context)
+        refresh(context)
     }
 
     fun refresh(context: Context) {
@@ -172,13 +181,13 @@ class UpdateWorker(context: Context, params: WorkerParameters) : Worker(context,
         val origins = Servers.origins(app).filter(::validOrigin).toSet()
         val active = Servers.active(app)?.takeIf { it in origins }
         for (old in seen.all.keys - origins) clear(old)
-        if (active == null) Widgets.message(app, null, "Open Ciaobot to connect")
+        Widgets.noServer(app)
         for (origin in origins.sortedBy { it != active }) {
             if (isStopped) break
             val cookie = Servers.cookie(origin)
             try {
                 if (cookie.isNullOrBlank()) throw SignedOut()
-                fun get(path: String): JSONObject {
+                fun get(path: String): String {
                     if (isStopped) throw IOException()
                     val request = Request.Builder().url(origin + path).header("Cookie", cookie).build()
                     val current = client.newCall(request)
@@ -188,26 +197,28 @@ class UpdateWorker(context: Context, params: WorkerParameters) : Worker(context,
                         if (!response.isSuccessful) throw IOException()
                         val source = response.body?.source() ?: throw IOException()
                         if (source.request(MAX_RESPONSE + 1)) throw IOException()
-                        val data = JSONObject(source.readUtf8())
+                        val data = source.readUtf8()
                         if (isStopped || origin !in Servers.origins(app) || Servers.cookie(origin) != cookie) throw IOException()
                         return data
                     }
                 }
-                val chats = parseChats(get("/api/menubar-chats?limit=50"))
+                val feed = JSONObject(get("/api/menubar-chats?limit=50&widget=1"))
+                val chats = parseChats(feed)
                 deliver(origin, chats)
-                if (active == origin && active == Servers.active(app)) Widgets.update(app, origin, chats, ::get)
+                Widgets.update(app, origin, feed, chats, { isStopped }, ::get)
             } catch (_: SignedOut) {
                 clear(origin)
-                if (origin == Servers.active(app)) Widgets.message(app, origin, "Sign in to refresh")
+                Widgets.signedOut(app, origin)
             } catch (_: Exception) {
                 // Never discard deduplication state because a server is offline.
-                if (!isStopped && origin == Servers.active(app)) Widgets.message(app, origin, "Couldn’t refresh · Open Ciaobot")
+                if (!isStopped) Widgets.offline(app, origin)
             }
         }
         Result.success()
     }
 
     private fun clear(origin: String) {
+        Widgets.forget(app, origin)
         Handler(Looper.getMainLooper()).post { Updates.waiting.remove(origin) }
         for (key in seen.getStringSet(origin, emptySet()).orEmpty()) notifications.cancel("$origin/${key.substringBefore('/')}", 1)
         seen.edit().remove(origin).apply()
@@ -231,7 +242,7 @@ class UpdateWorker(context: Context, params: WorkerParameters) : Worker(context,
                     .setSmallIcon(android.R.drawable.stat_notify_chat)
                     .setContentTitle(chat.title)
                     .setSubText(chat.workspace.ifEmpty { origin.substringAfter("://") })
-                    .setContentText(if (chat.needsInput) "Ciaobot is waiting for your answer." else "New result.")
+                    .setContentText(if (chat.needsInput) tr("Ciaobot is waiting for your answer.") else tr("New result."))
                     .setContentIntent(updateIntent(app, origin, "/chat/${chat.id}"))
                     .setVisibility(Notification.VISIBILITY_PRIVATE).setAutoCancel(true).build()
                 notifications.notify("$origin/${chat.id}", 1, notification)

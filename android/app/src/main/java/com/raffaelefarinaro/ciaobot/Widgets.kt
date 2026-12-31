@@ -2,96 +2,179 @@ package com.raffaelefarinaro.ciaobot
 
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
+import android.appwidget.AppWidgetProviderInfo
 import android.content.ComponentName
 import android.content.Context
-import android.text.format.DateFormat
-import android.view.View
+import android.os.Build
+import android.os.Bundle
+import android.util.SizeF
 import android.widget.RemoteViews
+import org.json.JSONArray
 import org.json.JSONObject
-import java.util.Date
+import java.time.Instant
 
 abstract class CiaobotWidget : AppWidgetProvider() {
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
         Updates.start(context)
         Updates.refresh(context)
     }
+
+    // Each size has its own rows, so a resize needs a new drawing.
+    override fun onAppWidgetOptionsChanged(context: Context, manager: AppWidgetManager, id: Int, options: Bundle) =
+        Updates.refresh(context)
+
+    override fun onDeleted(context: Context, ids: IntArray) = WidgetChoices.remove(context, ids)
 }
 
 class ChatsWidget : CiaobotWidget()
 class TasksWidget : CiaobotWidget()
 class UsageWidget : CiaobotWidget()
+class QuickActionsWidget : CiaobotWidget()
 
 internal object Widgets {
-    private enum class Kind(val provider: Class<out CiaobotWidget>, val title: String) {
-        CHATS(ChatsWidget::class.java, "Chats"),
-        TASKS(TasksWidget::class.java, "Tasks"),
-        USAGE(UsageWidget::class.java, "Usage")
+    private val chatWidget = ChatsWidget::class.java
+    private val taskWidget = TasksWidget::class.java
+    private val usageWidget = UsageWidget::class.java
+    private val quickActions = QuickActionsWidget::class.java
+
+    private class Placed(val id: Int, val choice: WidgetChoice)
+
+    /** The placed widgets showing [origin]. With null, those without a server to show. */
+    private fun placed(context: Context, origin: String?, provider: Class<out CiaobotWidget>): List<Placed> {
+        val paired = Servers.origins(context)
+        val active = Servers.active(context)
+        return AppWidgetManager.getInstance(context).getAppWidgetIds(ComponentName(context, provider))
+            .map { Placed(it, WidgetChoices.get(context, it)) }.filter { it.choice.origin(paired, active) == origin }
     }
 
-    private fun ids(context: Context, kind: Kind) = AppWidgetManager.getInstance(context)
-        .getAppWidgetIds(ComponentName(context, kind.provider))
-
-    fun message(context: Context, origin: String?, text: String) {
-        for (kind in Kind.entries) render(context, origin, kind, text)
-    }
-
-    fun update(context: Context, origin: String, chats: List<ChatRow>, get: (String) -> JSONObject) {
-        val clock = DateFormat.getTimeFormat(context).format(Date())
-        val chatLines = chats.take(3).map {
-            val label = when {
-                it.needsInput -> "Needs you"
-                it.unread -> "Unread"
-                it.working -> "Working"
-                else -> it.workspace
+    /** Widgets whose chosen server was forgotten, or that follow the app while no server is open. */
+    fun noServer(context: Context) {
+        val paired = Servers.origins(context)
+        for (key in cache(context).all.keys) if (key.substringAfter(':', "") !in paired) cache(context).edit().remove(key).apply()
+        val titles = mapOf(chatWidget to tr("Chats"), taskWidget to tr("Tasks"), usageWidget to tr("Usage"), quickActions to tr("Quick Actions"))
+        for ((provider, title) in titles) render(context, null, provider) { choice ->
+            when {
+                choice.server != null -> problem(title, tr("Choose a server"), tr("Forgotten server"))
+                paired.isNotEmpty() -> problem(title, tr("Choose a server"), tr("Open Ciaobot to connect."))
+                provider == quickActions -> quickActions()
+                else -> problem(title, tr("Add a server"), tr("Open Ciaobot to connect."))
             }
-            WidgetLine(if (label.isBlank()) it.title else "$label · ${it.title}", "/chat/${it.id}")
         }
-        render(context, origin, Kind.CHATS, "No open chats", chatLines, clock)
-        val boards = listOf(Kind.TASKS, Kind.USAGE).filter { ids(context, it).isNotEmpty() }
-        if (boards.isEmpty()) return
-        val workspace = try {
-            get("/api/workspaces").getJSONArray("workspaces").getJSONObject(0).getString("name")
-        } catch (e: SignedOut) {
-            throw e
-        } catch (_: Exception) {
-            boards.forEach { render(context, origin, it, "Workspace unavailable") }
-            return
+    }
+
+    fun signedOut(context: Context, origin: String) {
+        forget(context, origin)
+        val detail = tr("Sign in to {server} in Ciaobot.", "server" to serverLabel(origin))
+        render(context, origin, chatWidget) { problem(tr("Chats"), tr("Signed out"), detail) }
+        render(context, origin, taskWidget) { problem(tr("Tasks"), tr("Sign in to see tasks"), detail) }
+        render(context, origin, usageWidget) { problem(tr("Usage"), tr("Sign in to see usage"), detail) }
+        render(context, origin, quickActions) { quickActions() }
+    }
+
+    /** Cached chats keep their place, but cannot claim that an agent is still working. */
+    fun offline(context: Context, origin: String) {
+        val saved = cache(context)
+        val feed = saved.getString("feed:$origin", null)?.let { runCatching { JSONObject(it) }.getOrNull() }
+        if (feed == null) {
+            render(context, origin, chatWidget) {
+                problem(tr("Chats"), tr("Can't reach {server}", "server" to serverLabel(origin)), tr("Chats show here when it's back."))
+            }
+        } else {
+            val rows = parseChats(feed).map { it.copy(working = false) }.sortedBy { it.tier }
+            chats(context, origin, rows, feed, Instant.ofEpochMilli(saved.getLong("time:$origin", 0)), live = false)
         }
-        for (kind in boards) {
-            try {
-                val scope = "${displayText(workspace)} · $clock"
-                if (kind == Kind.TASKS) {
-                    val lines = taskLines(get(scopedPath("/api/tasks", workspace)), workspace)
-                    render(context, origin, kind, "No open tasks", lines, scope, scopedPath("/widget/tasks", workspace))
-                } else {
-                    val lines = usageLines(get(scopedPath("/api/stats?range=today", workspace)), workspace)
-                    render(context, origin, kind, "Usage unavailable", lines, scope, "/stats")
+        render(context, origin, taskWidget) { problem(tr("Tasks"), tr("Task board unavailable"), "") }
+        render(context, origin, usageWidget) { problem(tr("Usage"), tr("Usage unavailable"), "") }
+        render(context, origin, quickActions) { quickActions() }
+    }
+
+    fun update(context: Context, origin: String, feed: JSONObject, chats: List<ChatRow>,
+               stopped: () -> Boolean, get: (String) -> String) {
+        render(context, origin, quickActions) { quickActions() }
+        val now = Instant.now()
+        if (placed(context, origin, chatWidget).isEmpty()) forget(context, origin)
+        else {
+            cache(context).edit().putString("feed:$origin", feed.toString()).putLong("time:$origin", now.toEpochMilli()).apply()
+            chats(context, origin, chats, feed, now, live = true)
+        }
+        val tasks = placed(context, origin, taskWidget).map { it.choice.workspace }.distinct()
+        val usage = placed(context, origin, usageWidget).map { it.choice.workspace }.distinct()
+        if (tasks.isEmpty() && usage.isEmpty()) return
+        val workspaces = attempt(stopped) {
+            JSONObject(get("/api/workspaces")).getJSONArray("workspaces").let { rows -> (0 until rows.length()).map(rows::getJSONObject) }
+        }.orEmpty()
+        val projects = if (tasks.isEmpty()) null else attempt(stopped) { JSONArray(get("/api/projects")) }
+        for (choice in (tasks + usage).distinct()) {
+            // A chosen workspace that is gone shows as unavailable, never as another one.
+            val workspace = workspaces.firstOrNull { choice == null || it.optString("name") == choice }
+            val name = workspace?.optString("name").orEmpty()
+            val color = workspace?.optString("color")
+            if (choice in tasks) {
+                val board = if (workspace == null || projects == null) null else
+                    attempt(stopped) { parseTasks(JSONObject(get(scopedPath("/api/tasks", name))), projects, name) }
+                render(context, origin, taskWidget, { it.workspace == choice }) {
+                    if (board == null) problem(tr("Tasks"), tr("Task board unavailable"), "") else tasks(board, color, name)
                 }
-            } catch (e: SignedOut) {
-                throw e
-            } catch (_: Exception) {
-                render(context, origin, kind, "Couldn’t refresh · Open Ciaobot")
+            }
+            if (choice in usage) {
+                val rows = if (workspace == null) null else
+                    attempt(stopped) { parseUsage(JSONObject(get(scopedPath("/api/stats?range=today", name))), name) }
+                render(context, origin, usageWidget, { it.workspace == choice }) {
+                    if (rows == null) problem(tr("Usage"), tr("Usage unavailable"), "") else usage(rows, color, name, chosen = choice != null)
+                }
             }
         }
     }
 
-    private fun render(
-        context: Context, origin: String?, kind: Kind, empty: String,
-        lines: List<WidgetLine> = emptyList(), scope: String = "", path: String = "/"
-    ) {
-        val targets = ids(context, kind)
-        if (targets.isEmpty() || origin != Servers.active(context)) return
-        val views = RemoteViews(context.packageName, R.layout.widget_card)
-        views.setTextViewText(R.id.widget_title, kind.title)
-        views.setTextViewText(R.id.widget_scope, scope)
-        views.setOnClickPendingIntent(R.id.widget_root, updateIntent(context, origin, path))
-        val rows = lines.ifEmpty { listOf(WidgetLine(empty, path)) }
-        listOf(R.id.widget_first, R.id.widget_second, R.id.widget_third).forEachIndexed { i, id ->
-            val row = rows.getOrNull(i)
-            views.setViewVisibility(id, if (row == null) View.GONE else View.VISIBLE)
-            views.setTextViewText(id, row?.text.orEmpty())
-            views.setOnClickPendingIntent(id, row?.let { updateIntent(context, origin, it.path) })
+    /** A stopped worker has a replacement coming, so it must not draw its cancelled read as a failure. */
+    private fun <T> attempt(stopped: () -> Boolean, read: () -> T): T? = try {
+        read()
+    } catch (e: SignedOut) {
+        throw e
+    } catch (e: Exception) {
+        if (stopped()) throw e
+        null
+    }
+
+    private fun cache(context: Context) = context.getSharedPreferences("widget-chats", Context.MODE_PRIVATE)
+
+    /** Drops the saved chats of a server that was removed, signed out or is no longer shown. */
+    fun forget(context: Context, origin: String) = cache(context).edit().remove("feed:$origin").remove("time:$origin").apply()
+
+    private fun chats(context: Context, origin: String, rows: List<ChatRow>, feed: JSONObject, updated: Instant, live: Boolean) =
+        render(context, origin, chatWidget) { chats(rows, feed.optInt("attention_count"), updated, live, Instant.now()) }
+
+    private fun render(context: Context, origin: String?, provider: Class<out CiaobotWidget>,
+                       only: (WidgetChoice) -> Boolean = { true }, draw: WidgetViews.(WidgetChoice) -> RemoteViews) {
+        val manager = AppWidgetManager.getInstance(context)
+        for (widget in placed(context, origin, provider).filter { only(it.choice) }) {
+            val id = widget.id
+            // A forgotten server is replaced in the widget's settings.
+            val forgotten = origin == null && widget.choice.server != null
+            fun view(size: SizeF) = WidgetViews(context, size, origin?.let(::serverLabel).orEmpty(),
+                { if (forgotten) WidgetSettingsActivity.intent(context, id) else updateIntent(context, origin, it) },
+                { quickIntent(context, origin, it) }).draw(widget.choice)
+            val options = manager.getAppWidgetOptions(id)
+            val exact = if (Build.VERSION.SDK_INT < 31) null else @Suppress("DEPRECATION")
+                options.getParcelableArrayList<SizeF>(AppWidgetManager.OPTION_APPWIDGET_SIZES)?.distinct()?.take(16)
+            val views = if (Build.VERSION.SDK_INT >= 31 && !exact.isNullOrEmpty()) RemoteViews(exact.associateWith(::view))
+            else {
+                // Older launchers report portrait as the narrow, tall pair.
+                val info = manager.getAppWidgetInfo(id)
+                RemoteViews(
+                    view(size(options, info, AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, context)),
+                    view(size(options, info, AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, context))
+                )
+            }
+            manager.updateAppWidget(id, views)
         }
-        AppWidgetManager.getInstance(context).updateAppWidget(targets, views)
+    }
+
+    private fun size(options: Bundle, info: AppWidgetProviderInfo?, width: String, height: String, context: Context): SizeF {
+        val density = context.resources.displayMetrics.density
+        return SizeF(
+            options.getInt(width).takeIf { it > 0 }?.toFloat() ?: ((info?.minWidth ?: 0) / density),
+            options.getInt(height).takeIf { it > 0 }?.toFloat() ?: ((info?.minHeight ?: 0) / density)
+        )
     }
 }

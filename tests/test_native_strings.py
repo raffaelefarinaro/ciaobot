@@ -1,10 +1,11 @@
 """Native apps, widgets and Share extensions are translated like the PWA.
 
 The Swift tests run only on macOS, and the iOS ones not in CI, so the files are
-checked here.
+checked here. Android reads the same catalogs.
 """
 
 import re
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -51,8 +52,39 @@ def _sources() -> list[Path]:
     return [path for top in ("mac/Sources", "ios") for path in (ROOT / top).rglob("*.swift") if "Tests" not in path.parts]
 
 
+ANDROID = ROOT / "android/app/src/main"
+
+
+def _android_keys() -> set[str]:
+    """The literals passed to `tr` in Kotlin (`Language.kt`)."""
+    keys = set()
+    for path in ANDROID.rglob("*.kt"):
+        source = path.read_text(encoding="utf-8")
+        found = re.findall(r"(?<![\w.])tr\(\s*" + LITERAL, source)
+        calls = re.findall(r"(?<![\w.])(?<!fun )tr\(", source)
+        assert len(found) == len(calls), f"tr() needs a string literal: {path}"
+        assert not [key for key in found if "$" in key], f"use {{name}}, not a Kotlin template: {path}"
+        keys.update(found)
+    return keys
+
+
+def _resources(folder: str) -> dict[str, str]:
+    """Strings Android draws itself, in the phone's language."""
+    return {item.get("name"): item.text for item in ET.parse(ANDROID / "res" / folder / "strings.xml").getroot()}
+
+
+def test_android_system_strings_match_the_shared_translations():
+    english = _resources("values")
+    for language in LANGUAGES:
+        catalog = _strings(ROOT / f"mac/Localization/{language}.lproj/Localizable.strings")
+        # aapt needs \\' for a straight apostrophe, so these files use the curly one.
+        expected = {name: catalog[text.replace("’", "'")].replace("'", "’") for name, text in english.items()}
+        assert _resources(f"values-{language}") == expected, language
+
+
 def test_every_native_string_is_translated():
     used = {_key(match) for path in _sources() for match in KEYS.findall(path.read_text(encoding="utf-8"))}
+    used |= _android_keys()
     used.discard("%@")  # only a value, translated where it is made
     # Swift and .strings escape quotes the same way, so compare raw text.
     assert {"New chat", "Ask Ciaobot ${message}", "Sent to %@."} <= used

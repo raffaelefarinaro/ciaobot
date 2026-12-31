@@ -46,17 +46,29 @@ internal class ShareDelivery(
         val request = Request.Builder().url(url).header("Cookie", cookie)
             .header("Accept", "application/json")
         if (body != null) request.post(OneShot(body))
-        return client.newCall(request.build()).execute().use {
+        // The engine closes idle connections. A read may retry on a new one; a write never repeats.
+        val http = if (body == null) client.newBuilder().retryOnConnectionFailure(true).build() else client
+        return http.newCall(request.build()).execute().use {
             if (promptChat != null && !it.isSuccessful && (it.code !in 400..499 || it.code == 408)) {
                 throw ShareUnconfirmed(promptChat)
             }
             when (it.code) {
-                401, 403 -> throw ShareProblem("Sign in to this server in Ciaobot and try again.")
-                413 -> throw ShareProblem("The upload is too large for this server.")
+                401, 403 -> throw ShareProblem(tr("Sign in to this server in Ciaobot and try again."))
+                413 -> throw ShareProblem(tr("The upload is too large for this server."))
             }
-            if (!it.isSuccessful) throw ShareProblem("The server refused the request (${it.code}).")
+            if (!it.isSuccessful) throw ShareProblem(tr("The server refused the request ({code}).", "code" to it.code))
             it.body?.string() ?: throw IOException()
         }
+    }
+
+    fun workspaces(): List<String> {
+        val rows = JSONObject(request("workspaces")).getJSONArray("workspaces")
+        return (0 until rows.length()).map { rows.getJSONObject(it).getString("name") }.filter { it.isNotBlank() }
+    }
+
+    companion object {
+        fun signedIn(server: String) = ShareDelivery(server,
+            Servers.cookie(server) ?: throw ShareProblem(tr("Sign in to this server in Ciaobot first.")))
     }
 
     fun projects(): List<ShareProject> {
@@ -91,7 +103,7 @@ internal class ShareDelivery(
                 .addFormDataPart("file0", upload.name, upload.file.asRequestBody(upload.mime.toMediaType()))
                 .build()
             val result = request("chats/$chat/$route", body)
-            val failure = ShareProblem("Couldn’t attach ${upload.name}. Retry or remove it.")
+            val failure = ShareProblem(tr("Couldn’t attach {name}. Retry or remove it.", "name" to upload.name))
             val file = if (image) {
                 val row = JSONArray(result).optJSONObject(0) ?: throw failure
                 if (!row.isNull("error")) throw failure

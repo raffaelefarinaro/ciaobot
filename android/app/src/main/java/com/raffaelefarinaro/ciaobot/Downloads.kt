@@ -58,11 +58,11 @@ internal fun Downloads(view: WebView, origin: String, enabled: Boolean) {
                             }
                         }
                     }
-                    message("File saved")
+                    message(tr("File saved"))
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
-                    message("Download failed. The saved file may be incomplete.")
+                    message(tr("Download failed. The saved file may be incomplete."))
                 } finally {
                     busy = false
                 }
@@ -77,12 +77,12 @@ internal fun Downloads(view: WebView, origin: String, enabled: Boolean) {
             val cookie = Servers.cookie(origin)
             val page = view.url.orEmpty()
             if (name == null || cookie == null || !ServerAddress.matches(origin, page)) {
-                message("Open this download in your browser.")
+                message(tr("Open this download in your browser."))
             } else {
                 pending = Download(url, page, cookie)
                 try { save.launch(name) } catch (_: android.content.ActivityNotFoundException) {
                     pending = null
-                    message("No file picker is available.")
+                    message(tr("No file picker is available."))
                 }
             }
         }

@@ -1,0 +1,15 @@
+<resources>
+    <string name="tasks">Aufgaben</string>
+    <string name="servers">Server</string>
+    <string name="new_chat">Neuer Chat</string>
+    <string name="voice">Stimme</string>
+    <string name="dictate">Diktieren</string>
+    <string name="chats_widget">Ciaobot-Chats</string>
+    <string name="tasks_widget">Ciaobot-Aufgaben</string>
+    <string name="usage_widget">Ciaobot-Nutzung</string>
+    <string name="quick_widget">Schnellaktionen</string>
+    <string name="chats_description">Was auf dich wartet, was läuft und wo du aufgehört hast, mit dem Projekt jedes Chats.</string>
+    <string name="tasks_description">Zuerst Prüfungen, dann die nächste Aufgabe auf deinem Board.</string>
+    <string name="usage_description">Heutige Aktivität in einem Arbeitsbereich.</string>
+    <string name="quick_description">Starte einen Chat, sprich mit Ciaobot oder diktiere einen Entwurf.</string>
+</resources>
