@@ -42,7 +42,7 @@ test.describe('workspace overview', () => {
     await boot(page, OVERVIEW, '#workspace-name-input')
     const name = page.locator('#workspace-name-input')
     const first = await name.inputValue()
-    const search = page.getByRole('searchbox')
+    const search = page.getByRole('searchbox', { name: 'Search settings' })
     await search.fill('inventory-')
     const result = page.locator('.settings-nav-item')
     await expect(result).toContainText(`inventory-${first}`)
