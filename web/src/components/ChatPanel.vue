@@ -6523,7 +6523,27 @@ function archiveActiveChat() {
 }
 
 // Expose app-level shortcuts to the layout, which owns the global keydown.
+const voiceActions = computed(() => {
+  if (!voiceState.active || !inputEl.value || !showVoiceButtons.value || voiceState.loading
+    || voice.open || voice.micBusy || composerActionBlocked.value) return
+  return {
+    dictate: startDictation,
+    voice: showStartVoiceMenu.value ? () => voice.start() : undefined,
+  }
+})
+
+const forkLatest = computed(() => {
+  if (!voiceState.active || chat.value?.archived || forkLoadingKey.value || view.messageHistoryLoading
+    || view.isStreaming || voice.open || voiceModeBlocked.value) return
+  const items = renderItems.value
+  const last = items.at(-1)
+  if (last?.kind !== 'assistant' || last.msg.is_error || last.msg.background_progress
+    || !last.msg.content?.trim() || !view.activeMessages.some(message => message.role === 'user')) return
+  return () => forkConversation(last.msg, `assistant-${items.length - 1}`)
+})
+
 defineExpose({
+  voiceActions, forkLatest,
   openTerminal, openWorkspaceFolder, showDetails, confirmDictationExit, toggleModelPicker,
   archiveActiveChat, handleQuestionShortcut, handlePermissionShortcut, handleChoiceShortcut, handleSendShortcut,
   selectAdjacentChat, openRecentChats, focusComposer, renameChat, permissionModes,

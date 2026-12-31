@@ -72,6 +72,13 @@ watch([() => props.input, dictation.liveInk, dictation.inputText], ([el, ink], [
 onBeforeUnmount(() => { if (props.input) removeLiveInk(props.input) })
 
 defineExpose({
+  voiceActions: computed(() => {
+    if (!props.input || props.blocked || !voice.available || voice.open || voice.micBusy) return
+    return {
+      dictate: startDictation,
+      voice: voice.voiceModeAvailable && !props.hasDraft ? () => emit('start') : undefined,
+    }
+  }),
   /** The textarea's text, including manual edits during capture. */
   text: dictation.inputText,
   inline: computed(() => voice.inline),

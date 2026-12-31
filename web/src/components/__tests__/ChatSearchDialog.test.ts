@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
-import { afterEach, describe, expect, it, vi } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import ChatSearchDialog from '../ChatSearchDialog.vue'
 import { createPinia, setActivePinia } from 'pinia'
@@ -27,6 +27,10 @@ async function searchFor(q: string) {
 
 describe('ChatSearchDialog', () => {
   Element.prototype.scrollIntoView = vi.fn()
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    get.mockImplementation(async url => url === '/api/schedules' ? [] : { artifacts: [] })
+  })
 
   afterEach(() => { localStorage.removeItem('ciao:quick-actions'); document.body.innerHTML = ''; post.mockReset(); get.mockReset(); vi.clearAllMocks(); vi.useRealTimers() })
 
@@ -56,7 +60,7 @@ describe('ChatSearchDialog', () => {
     const wrapper = mount(ChatSearchDialog, { attachTo: document.body, props: { open: true, workspace: 'work', initialScope: 'artifacts' } })
     await settle()
     const input = await searchFor('weekly')
-    document.querySelector<HTMLButtonElement>('.search-scopes button:last-child')!.click()
+    document.querySelector<HTMLButtonElement>('.search-scopes button:nth-child(4)')!.click()
     await nextTick()
     await vi.advanceTimersByTimeAsync(250)
     resolve({ artifacts: [{ id: 'late', title: 'Weekly artifact' }] })
@@ -118,7 +122,7 @@ describe('ChatSearchDialog', () => {
     expect(document.querySelector('.chat-search-ask')).toBeNull()
     expect(document.body.textContent).not.toContain('Check next batch')
     finishSearch({ items: [], next_cursor: null, skipped_large_transcripts: false })
-    await settle()
+    await flushPromises()
     expect(document.querySelector('[role="status"]')?.textContent).toContain('No literal matches.')
     expect(document.querySelector('[role="status"]')?.textContent).toContain('model')
     expect(document.querySelector('.chat-search-ask')).not.toBeNull()
@@ -225,7 +229,7 @@ describe('ChatSearchDialog', () => {
   it('offers a top-right close icon with an accessible name', async () => {
     const wrapper = mount(ChatSearchDialog, { attachTo: document.body, props: { open: true, workspace: 'work' } })
     await settle()
-    const close = document.querySelector<HTMLButtonElement>('.chat-search-title + button')
+    const close = document.querySelector<HTMLButtonElement>('.chat-search-header .chat-search-close')
     expect(close?.getAttribute('aria-label')).toBe('Close')
     expect(close?.querySelector('svg[aria-hidden="true"]')).not.toBeNull()
     close?.click()
@@ -463,8 +467,8 @@ describe('ChatSearchDialog', () => {
     await settle()
     const label = document.querySelector<HTMLLabelElement>('label[for="chat-search-input"]')!
     expect(label.className).toBe('sr-only')
-    expect(label.textContent).toBe('Search chats or run an action')
-    expect(document.querySelector<HTMLInputElement>('#chat-search-input')!.placeholder).toBe('Search chats or run an action')
+    expect(label.textContent).toBe('Search or run an action')
+    expect(document.querySelector<HTMLInputElement>('#chat-search-input')!.placeholder).toBe('Search or run an action')
     wrapper.unmount()
   })
 
@@ -485,7 +489,7 @@ describe('ChatSearchDialog', () => {
     { id: 'project', label: 'Shell tools', group: 'Projects', queryOnly: true },
   ]
 
-  it('treats > as literal text outside Chats and restores commands when switching back', async () => {
+  it('treats > as literal text in Artifacts and restores commands on All', async () => {
     vi.useFakeTimers()
     setActivePinia(createPinia())
     useProjectStore().activeWorkspace = 'work'
@@ -494,7 +498,7 @@ describe('ChatSearchDialog', () => {
     await settle()
     const input = await searchFor('> shell')
     const scopes = document.querySelectorAll<HTMLButtonElement>('.search-scopes button')
-    scopes[1]!.click()
+    scopes[2]!.click()
     await nextTick()
     await vi.advanceTimersByTimeAsync(250)
     expect(document.querySelector('.chat-search-action')).toBeNull()
@@ -506,6 +510,48 @@ describe('ChatSearchDialog', () => {
     await press(input, { key: 'Enter' })
     expect(wrapper.emitted('run')).toEqual([['terminal']])
     expect(post).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('keeps a selected artifact when late chat hits arrive and retries only a failed list', async () => {
+    vi.useFakeTimers()
+    let finish!: (page: typeof two) => void
+    post.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    get.mockResolvedValueOnce({ artifacts: [{ id: 'one', title: 'One artifact' }] })
+      .mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce([])
+    const wrapper = mount(ChatSearchDialog, { attachTo: document.body, props: { open: true, workspace: 'work', rows } })
+    await settle()
+    const field = await searchFor('one')
+    await press(field, { key: 'ArrowDown' })
+    finish(two)
+    await flushPromises()
+    expect(document.querySelector('[aria-selected="true"]')?.textContent).toContain('One artifact')
+    document.querySelector<HTMLButtonElement>('.chat-search-retry')!.click()
+    await flushPromises()
+    expect(post).toHaveBeenCalledTimes(1)
+    expect(get).toHaveBeenCalledTimes(3)
+    expect(document.querySelectorAll('[role="option"]')).toHaveLength(3)
+    await press(field, { key: 'Enter' })
+    expect(wrapper.emitted('navigate')).toEqual([['/artifacts/one']])
+    wrapper.unmount()
+  })
+
+  it('separates actions from chats and keeps the typed query', async () => {
+    vi.useFakeTimers()
+    post.mockResolvedValueOnce(two)
+    const wrapper = mount(ChatSearchDialog, { attachTo: document.body, props: { open: true, workspace: 'work', rows } })
+    await settle()
+    const scopes = document.querySelectorAll<HTMLButtonElement>('.search-scopes button')
+    scopes[4]!.click()
+    const field = await searchFor('shell')
+    expect(document.querySelector('[role="option"]')?.textContent).toBe('Open terminal')
+    expect(post).not.toHaveBeenCalled()
+    scopes[1]!.click()
+    await nextTick()
+    await vi.advanceTimersByTimeAsync(250)
+    expect(field.value).toBe('shell')
+    expect(document.querySelector('.chat-search-action')).toBeNull()
+    expect(document.querySelectorAll('[role="option"]')).toHaveLength(2)
     wrapper.unmount()
   })
 
@@ -547,8 +593,8 @@ describe('ChatSearchDialog', () => {
     const wrapper = mount(ChatSearchDialog, { attachTo: document.body, props: { open: true, workspace: 'work', rows } })
     await settle()
     const input = document.querySelector<HTMLInputElement>('#chat-search-input')!
-    expect(document.querySelector('.chat-search-title')?.textContent).toBe('Quick actions')
-    expect([...document.querySelectorAll('[role="group"]')].map(group => group.getAttribute('aria-label'))).toEqual(['This chat', 'Create'])
+    expect(document.querySelector('.chat-search-title')?.textContent).toBe('Search')
+    expect([...document.querySelectorAll('[role="group"]')].map(group => group.getAttribute('aria-label'))).toEqual(['Quick actions'])
     expect(document.querySelector('[aria-selected="true"]')?.textContent).toBe('Open terminal')
     expect(document.querySelector('kbd')?.textContent).toBe('⌘N')
     await press(input, { key: 'Enter', isComposing: true })
@@ -602,7 +648,7 @@ describe('ChatSearchDialog', () => {
     const field = document.querySelector<HTMLInputElement>('#chat-search-input')!
     expect(field.value).toBe('First title')
     expect(document.querySelector('[role="listbox"]')).toBeNull()
-    expect([...document.querySelectorAll('[role="dialog"] button')].map(b => b.getAttribute('aria-label'))).toEqual(['Back', 'Close', 'Clear search'])
+    expect([...document.querySelectorAll('[role="dialog"] button')].map(b => b.getAttribute('aria-label'))).toEqual(['Back', 'Clear search', 'Close'])
     expect(field.getAttribute('enterkeyhint')).toBe('done')
     await searchFor(' New title ')
     await press(field, { key: 'Backspace' })
@@ -736,7 +782,7 @@ describe('ChatSearchDialog', () => {
     await vi.advanceTimersByTimeAsync(20)
     const input = await searchFor('match')
     const tabbable = () => [...document.querySelectorAll<HTMLElement>('input, button, [tabindex]')].filter(el => el.tabIndex >= 0)
-    expect(tabbable().map(el => el.getAttribute('aria-label') || el.textContent?.trim() || el.id)).toEqual(['Close', 'Chats', 'Artifacts', 'Automations', 'chat-search-input', 'Clear search', 'Try again'])
+    expect(tabbable().map(el => el.getAttribute('aria-label') || el.textContent?.trim() || el.id)).toEqual(['chat-search-input', 'Clear search', 'Close', 'All', 'Chats', 'Artifacts', 'Automations', 'Actions', 'Try again'])
     expect(document.querySelector('[role="option"]')!.hasAttribute('tabindex')).toBe(false)
     const scroll = vi.mocked(Element.prototype.scrollIntoView)
     await press(input, { key: 'ArrowDown' })

@@ -229,7 +229,6 @@ import { api } from '../lib/api'
 import { artifactUrl, managedArtifactId, type Artifact } from '../lib/artifacts'
 import { useItemPeekStore } from '../stores/itemPeek'
 import { useTaskSignalsStore } from '../stores/taskSignals'
-import { useWorkspaceSchedules } from '../composables/useWorkspaceSchedules'
 import { useChatActions } from '../composables/useChatActions'
 import type { Step } from '../lib/quickActions'
 import { errorMessage } from '../lib/errorMessage'
@@ -1665,7 +1664,6 @@ function onUnreservedKeydown(e: KeyboardEvent) {
 
 const quickStep = ref<Step>()
 const actionChat = shallowRef<typeof store.activeChat>(null)
-const schedules = useWorkspaceSchedules()
 const chatActions = useChatActions()
 const signals = useTaskSignalsStore()
 
@@ -1691,6 +1689,9 @@ const quickOpen = ref(false)
 const actionPanel = shallowRef<typeof focusedPanel.value>(null)
 watch(quickOpen, open => {
   quickStep.value = undefined
+  if (open && (signals.loadedWorkspace !== store.activeWorkspace || signals.health.status === 'stale')) {
+    void signals.reload(store.activeWorkspace)
+  }
   actionChat.value = open ? (besideInTile.value && focusedPane.value === 'beside' ? besideChat.value : store.activeChat) : null
   actionPanel.value = open ? focusedPanel.value : null
 }, { flush: 'sync' })
@@ -1709,7 +1710,7 @@ const commands = computed(() => {
   if (!quickOpen.value) return []
   if (quickStep.value) return quickStep.value.choices ?? []
   return projectSidebarRef.value?.quickActions?.buildQuickActions({
-    store, signals, chatActions, schedules, keyboard, shortcutProfile, fontScale, router,
+    store, signals, chatActions, homeRef, keyboard, shortcutProfile, fontScale, router,
     quickStep, actionChat, actionPanel, terminalOpen, activePinKey, besideInTile, splitFits,
     closeBeside, openBeside, projectIdParam, projectViewRef, projectSidebarRef,
     chooseNewChat, handleNewChatShortcut, viewMode, showNewSchedule, sidebarCollapsed,
