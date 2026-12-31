@@ -3838,7 +3838,6 @@ export default {
   "{n} open questions": "{n} domande aperte",
   "{n} open tasks stay on the board.": "{n} attività aperte restano sulla bacheca.",
   "{n} proposals": "{n} proposte",
-  "{n} more queued": "Altri {n} in coda",
   "{n} queued": "{n} in coda",
   "{n} waiting for you": "{n} in attesa di te",
   "{n} results": "{n} risultati",

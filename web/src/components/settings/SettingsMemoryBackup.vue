@@ -138,7 +138,8 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { api } from '../../lib/api'
 import { writeClipboard } from '../../lib/codeCopy'
 import { apiErrorMessage, errorMessage, errorPayload } from '../../lib/errorMessage'
-import { formatRelative, formatTime } from '../../lib/time'
+import { formatTime } from '../../lib/time'
+import { formatRelative } from '../../lib/elapsedTime'
 import SettingsListSkeleton from './SettingsListSkeleton.vue'
 
 /** One row of `GET /api/local/backup` — the #689 status contract, unchanged. */

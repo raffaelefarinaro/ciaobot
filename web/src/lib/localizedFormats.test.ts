@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest'
 import { formatRelative as compact } from './relativeTime'
-import { formatRelative } from './time'
+import { formatRelative } from './elapsedTime'
 import { formatCompact, formatCount } from './usageStats'
 import { formatTaskDue } from './taskBoard'
 import { untilNext } from './scheduleList'
