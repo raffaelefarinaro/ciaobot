@@ -440,3 +440,52 @@ only between runs with the same `--jobs`.
   A run therefore sees the operator's global skills, which the isolation
   guarantees above do not cover. Treat results as fidelity to a real install, not
   to a clean room.
+
+## Dictation
+
+`python -m evals dictation` measures the other direction: how well the Mac app
+hears real recordings, and whether **Send automatically** would fire at the right
+moment. It makes no model calls and runs only on an Apple silicon Mac with Xcode,
+Fluid Speech Pro and the Apple models for the recorded languages installed.
+
+```bash
+python -m evals dictation run --label baseline
+python -m evals dictation score <transcripts>.jsonl --label "Another model"
+python -m evals dictation report <run>.jsonl
+python -m evals dictation compare --baseline <before>.jsonl --candidate <after>.jsonl
+```
+
+`score` takes another recognizer's transcripts of the same recordings, one
+`{"id", "text", "seconds"}` object per line, to try a model before building it in.
+
+Run `run` from the worktree that holds the change. It builds the Mac tests, then
+`DictationRecordingsTests` replays the newest take of each sentence through the
+app's own code: `LiveSpeechAnalyzer` (Apple), `FluidInput` and `FluidSpeech`
+(Fluid Speech Pro), and `VoiceEndpoint.Detector` (pauses). In ordinary test runs
+that test is skipped.
+
+Recordings are someone's voice, so they and the results stay outside the repository,
+by default in `~/Library/Application Support/Ciaobot Voice Eval`. Each take is
+`<id>/<take>.wav` (mono, 16-bit) with `<take>.json` beside it:
+
+| Field | Meaning |
+| --- | --- |
+| `lang`, `group`, `mic`, `take` | `en` or `it`, the kind of sentence, the microphone, the take's name |
+| `said` | the words really spoken; empty for a silent recording |
+| `must` | words that have to survive; `"15\|fifteenth"` accepts either |
+| `send` | `end` sends once after the last word, `never` must not send, `any` or null is not judged |
+
+| Column | Meaning |
+| --- | --- |
+| Wrong words | words added, dropped or changed, out of the words said. Case, punctuation and hesitations (um, ehm) do not count |
+| Key words right | `must` entries heard exactly |
+| Sent correctly | sentences with `send` `end` or `never` that behaved |
+| Wait before sending | median time from the last sound to the send |
+
+A recognizer that could not run is reported and left out of the totals.
+
+Limits: Apple gets the recording's language, as if it was chosen in Settings. On
+Auto the app gives Apple the Mac's language instead. Audio is replayed faster than
+it was spoken. For the unfinished-sentence rule, Apple's live words at a pause are
+approximated by transcribing the audio up to that pause. What Ciaobot then does
+with a message is not checked here.
