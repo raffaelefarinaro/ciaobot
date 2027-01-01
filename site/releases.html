@@ -49,6 +49,53 @@
       <select aria-label="Choose a release" hidden></select>
     </header>
 
+    <section id="v2-4-0" data-release="v2.4.0">
+      <p class="eyebrow">v2.4.0 · 1 January 2027</p>
+      <h2>See how much AI usage you have left</h2>
+      <p>Update Ciaobot on your computer first, then reload any page that was already open. Face ID, app lock and the new iPhone widgets need companion app 1.4.0, which is in preview until the App Store offers it. The Android app is in closed testing.</p>
+      <ul class="toc" aria-label="In this release">
+        <li><a href="#openusage">Usage remaining</a></li>
+        <li><a href="#search">One search</a></li>
+        <li><a href="#phones">On your phone</a></li>
+        <li><a href="#voice-changes">Voice changes</a></li>
+      </ul>
+      <article id="openusage" class="demo">
+        <div>
+          <h3>Know your limits before you start</h3>
+          <p>Home and the Usage page can show what is left of your Claude, Codex and other limits, and when they reset. The numbers come from <a href="https://github.com/robinebers/openusage">OpenUsage</a>, a free app.</p>
+          <ol>
+            <li><a href="https://github.com/robinebers/openusage/releases/latest">Download OpenUsage</a> on the Mac that runs Ciaobot, open it and add your accounts.</li>
+            <li>On Home in Ciaobot, choose <strong>Show on Home</strong>.</li>
+            <li>Pick which accounts to show in <strong>Settings → Appearance &amp; language → Home</strong>.</li>
+          </ol>
+          <p>Your paired phone shows the same numbers. Add the <strong>Usage remaining</strong> widget to its Home Screen to check them without opening the app.</p>
+        </div>
+        <video controls muted playsinline preload="none" aria-label="Choose Show on Home to see the session and weekly usage left for each account" src="assets/demos/openusage.mp4" poster="assets/demos/openusage.jpg"></video>
+      </article>
+      <article id="search" class="demo">
+        <div>
+          <h3>Find anything from one place</h3>
+          <p>Press <kbd>⌘</kbd> <kbd>K</kbd>, or <kbd>Ctrl</kbd> <kbd>K</kbd> on other computers. On a phone, tap <strong>Search</strong>. Find chats, artifacts, automations, settings and memory, or run an action.</p>
+          <p>Search opens on the tab for the page you are on, so it replaces the search boxes inside Settings and other pages.</p>
+        </div>
+        <video controls muted playsinline preload="none" aria-label="Press Command K, type font, choose the Settings tab and open Font size" src="assets/demos/search.mp4" poster="assets/demos/search.jpg"></video>
+      </article>
+      <article id="phones">
+        <h3>More on your phone</h3>
+        <p><strong>Android:</strong> chat, dictate, share and get notifications, with widgets and Quick Settings tiles. <a href="mobile.html#android">Join the closed test</a>.</p>
+        <p><strong>iPhone and iPad:</strong> sign in with Face ID or Touch ID, and lock the app when you leave it. Listening continues while the screen is locked.</p>
+        <p>On any phone, <strong>At a glance</strong> stays open on Home, and you can swipe a row to archive it or mark it read. <strong>Undo</strong> stays for five seconds.</p>
+      </article>
+      <article id="voice-changes">
+        <h3>Voice mode sends when you say so</h3>
+        <p>Hands-free mode is gone. To have your message sent when you pause, turn on <strong>Send automatically (experimental)</strong> in <strong>Settings → Voice</strong>. It is off by default.</p>
+      </article>
+      <h3>Improvements and fixes</h3>
+      <p>After its daily run, Workspace care suggests facts worth keeping from finished chats. It makes up to 30 short AI requests a day, and saves nothing until you approve it in <strong>Memory → Queue</strong>.</p>
+      <p>A linked folder that does not open, such as one in iCloud, no longer freezes Ciaobot. Retry a failed chat from Home, and attach images to comments on a file.</p>
+      <p><a href="https://github.com/raffaelefarinaro/ciaobot/releases/tag/v2.4.0">Full v2.4.0 release notes →</a></p>
+    </section>
+
     <section id="v2-3-1" data-release="v2.3.1">
       <p class="eyebrow">v2.3.1 · 26 December 2026</p>
       <h2>Talk to Ciaobot while it works</h2>

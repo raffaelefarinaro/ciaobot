@@ -61,18 +61,18 @@
     </section>
 
     <section>
-      <h2>2.3.1 candidate results</h2>
-      <p>We ran the same 32 tasks as for 2.3.0, three times each, on <a href="https://github.com/raffaelefarinaro/ciaobot/commit/13a8c9793852119d1990ad874bf40db7eaa5fd19">13a8c9793852</a>. DeepSeek passed 91 of 96 trials and Haiku passed 85, each within two of 2.3.0. We read the failures that were new and found no link to a change in this release.</p>
-      <p>Neither model passed a task that asks the assistant to offer to save a lesson without acting first. Haiku also missed a memory preference and the offer of a routine three times each. With three attempts per task, these results can vary between runs. <a href="https://github.com/raffaelefarinaro/ciaobot/blob/v2.3.1/docs/evals/v2.3.1.md">Read the results by task</a>.</p>
+      <h2>2.4.0 candidate results</h2>
+      <p>We ran the 32 tasks from 2.3.1 and one new one, three times each, on <a href="https://github.com/raffaelefarinaro/ciaobot/commit/8aab89ff23e9b8834f6e7ea9a2fe27328b1c4062">8aab89ff23e9</a>. Haiku passed 86 of 99 trials and DeepSeek passed 87. On the 32 shared tasks that is 83 of 96 for Haiku, was 85, and 84 for DeepSeek, was 91.</p>
+      <p>Three of DeepSeek’s misses are one task: it drafted the routine as asked, but its first attempt was refused with a message that did not say why. As in 2.3.1, neither model passed a task that asks the assistant to offer to save a lesson without acting first. With three attempts per task, these results can vary between runs. <a href="https://github.com/raffaelefarinaro/ciaobot/blob/v2.4.0/docs/evals/v2.4.0.md">Read the results by task</a>.</p>
       <div class="table-wrap">
         <table>
           <thead><tr><th></th><th>Claude Code · Haiku</th><th>OpenCode · DeepSeek v4.1 Flash</th></tr></thead>
           <tbody>
-            <tr><td>Trials passed</td><td><strong>85 / 96</strong>, was 87</td><td><strong>91 / 96</strong>, was 92</td></tr>
-            <tr><td>Archive tasks</td><td>18 / 18</td><td>17 / 18</td></tr>
+            <tr><td>Trials passed</td><td><strong>86 / 99</strong></td><td><strong>87 / 99</strong></td></tr>
+            <tr><td>Archive tasks</td><td>17 / 18</td><td>15 / 18</td></tr>
             <tr><td>Blocked inbox (M9)</td><td>2 / 3</td><td>3 / 3</td></tr>
-            <tr><td>Median context per trial</td><td>182k tokens</td><td>139k tokens</td></tr>
-            <tr><td>Median time per trial, both models running at once</td><td>38.5 s</td><td>36.6 s</td></tr>
+            <tr><td>Median context per trial</td><td>162k tokens</td><td>143k tokens</td></tr>
+            <tr><td>Median time per trial, both models running at once</td><td>44.6 s</td><td>38.0 s</td></tr>
           </tbody>
         </table>
       </div>
