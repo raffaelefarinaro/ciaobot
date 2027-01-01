@@ -636,7 +636,10 @@ end. Document drops preserve the source format and return
 bounded opaque file references rather than absolute paths; the server expands a
 reference only when building the provider prompt. The generic ProjectView
 upload remains unchanged. *Use in place* needs the Mac app on its own engine
-(a browser never sees a path): run `ciao-dev-install`, drag a file and a folder
+(a browser never sees a path). From `mac/`, build the candidate with
+`scripts/package-app.sh` and launch the signed `Ciaobot.app` from its output
+directory (see [local packaging](../mac/docs/reference.md#packaging-a-local-ad-hoc-signed-build)).
+Select the bundled engine, then drag a file and a folder
 from Finder onto the chat's **Use in place** zone, check both paths are editable at the caret,
 nothing lands in the project folder, and the sent message names the real paths;
 then drop on **Attach a copy** and check the old upload still runs. The

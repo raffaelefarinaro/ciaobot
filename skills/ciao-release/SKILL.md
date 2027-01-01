@@ -23,9 +23,7 @@ Canonical companions: `docs/DEVELOPMENT.md` (§ "Branching and releases") and
 `scripts/release.py`. When this skill and the code disagree, the code wins — say
 so and update this skill.
 
-Sibling skills this one calls into, rather than restating:
-**`/ciao-dev-install`** to build and run the candidate on this machine, and
-**`/ciao-upkeep`** for the checks below. Read each at the point it is needed.
+Read **`/ciao-upkeep`** when you reach the upkeep checks below.
 
 ## Every cut and candidate refresh
 
@@ -330,10 +328,14 @@ and the `npm` suites prove the parts compile and their tests pass; none of them
 boots an engine against a real workspace with real chats, schedules, MCP servers
 and credentials in it.
 
-**`/ciao-dev-install`** builds the PWA, installs the current checkout over the
-live install preserving the workspace and password, restarts the service and
-watches the logs. Read that skill and follow it; do not improvise. Do it **after
-the final source change** so what you smoke-test is what gets cut.
+**After the final source change**, confirm the clean checkout matches the
+release PR head. Build the PWA in `web/` with `npm ci` and `npm run build`.
+Have the operator deploy that checkout from Settings → Server → Developer
+on a [source install](../../docs/DEVELOPMENT.md#server-install), preserving
+the workspace and password. For a bundled Mac engine, have the operator
+[package and install the candidate](../../mac/docs/reference.md#packaging-a-local-ad-hoc-signed-build)
+and relaunch the app. Wait for startup, check the logs for errors and confirm
+the running version and served PWA match the candidate before proceeding.
 
 Then **drive the running app like a user**, with `browser-use`, following the
 task files in `skills/ciao-release/tasks/`:
