@@ -3004,6 +3004,7 @@ export default {
   "Task unavailable": "Tâche indisponible",
   "Tasks": "Tâches",
   "Tasks completed": "Tâches terminées",
+  "Tasks created": "Tâches créées",
   "Tasks on this board": "Tâches du tableau",
   "Terminal": "Terminal",
   "Terminal opening requested. Check the terminal pane for availability.": "Ouverture du terminal demandée. Vérifiez sa disponibilité dans le volet du terminal.",

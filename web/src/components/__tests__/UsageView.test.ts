@@ -46,13 +46,13 @@ beforeEach(() => {
 
 describe('UsageView', () => {
   it('opens the Home link on Today with exact values, task completions and 30-day averages', async () => {
-    get.mockResolvedValue({ ...SAMPLE, today: { avg_tokens_30d: 842300.4, avg_tasks_completed_30d: 0 } })
+    get.mockResolvedValue({ ...SAMPLE, today: { avg_tokens_30d: 842300.4, avg_tasks_completed_30d: 0, avg_tasks_created_30d: 1.6 } })
     const wrapper = mountView('today')
     await flushPromises()
     expect(get).toHaveBeenCalledWith('/api/stats?workspace=personal&range=today')
     expect(wrapper.findAll('.usage-kpi-value')[6].text()).toBe('71,500,000')
     expect(wrapper.findAll('.usage-kpi-average').map(el => el.text())).toEqual([
-      '30-day average: 0', '30-day average: 842,300.4',
+      '30-day average: 0', '30-day average: 842,300.4', '30-day average: 1.6',
     ])
     expect(wrapper.text()).toContain('Tasks completed')
     expect(wrapper.text()).toContain('vs yesterday')
@@ -68,16 +68,20 @@ describe('UsageView', () => {
     expect(wrapper.text()).toContain('User-confirmed memory notes: 3')
   })
 
-  it('shows the seven totals with deltas against the previous period', async () => {
-    get.mockResolvedValue(SAMPLE)
+  it('shows the eight totals with deltas against the previous period', async () => {
+    get.mockResolvedValue({
+      ...SAMPLE,
+      totals: { ...SAMPLE.totals, tasks_created: 45 },
+      previous: { ...SAMPLE.previous, tasks_created: 36 },
+    })
     const wrapper = mountView()
     await flushPromises()
 
     const tiles = wrapper.findAll('.usage-kpi')
-    expect(tiles).toHaveLength(7)
+    expect(tiles).toHaveLength(8)
     expect(wrapper.findAll('.usage-kpi-label').map(l => l.text())).toEqual([
       'Chats opened', 'Messages sent', 'Chats archived',
-      'Tasks completed', 'Projects worked on', 'Scheduled runs', 'Tokens processed',
+      'Tasks completed', 'Projects worked on', 'Scheduled runs', 'Tokens processed', 'Tasks created',
     ])
     expect(tiles[0].find('.usage-kpi-value').text()).toBe('248')
     expect(tiles[0].find('.usage-kpi-delta').text()).toBe('+18% vs previous 30 days')
@@ -85,6 +89,8 @@ describe('UsageView', () => {
     const tokens = tiles[6]
     expect(tokens.find('.usage-kpi-value').text()).toBe('71.5M')
     expect(tokens.find('.usage-kpi-delta').exists()).toBe(false)
+    expect(tiles[7].find('.usage-kpi-value').text()).toBe('45')
+    expect(tiles[7].find('.usage-kpi-delta').text()).toBe('+25% vs previous 30 days')
   })
 
   it('draws the shared skeleton on the first load, not a grid of dashes', async () => {
@@ -96,7 +102,7 @@ describe('UsageView', () => {
     expect(skeleton.exists()).toBe(true)
     expect(skeleton.attributes('aria-label')).toBe('Loading usage')
     // The page's own grid and four panels, not three generic cards or dashes.
-    expect(skeleton.findAll('.usage-kpi')).toHaveLength(7)
+    expect(skeleton.findAll('.usage-kpi')).toHaveLength(8)
     expect(skeleton.findAll('.usage-card')).toHaveLength(4)
     expect(wrapper.find('.usage-kpi-value').exists()).toBe(false)
     expect(wrapper.find('.usage-breakdown').exists()).toBe(false)

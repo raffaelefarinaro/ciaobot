@@ -3007,6 +3007,7 @@ export default {
   "Task unavailable": "Göreve erişilemiyor",
   "Tasks": "Görevler",
   "Tasks completed": "Tamamlanan görevler",
+  "Tasks created": "Oluşturulan görevler",
   "Tasks on this board": "Panodaki görevler",
   "Terminal": "Terminal",
   "Terminal opening requested. Check the terminal pane for availability.": "Terminalin açılması istendi. Kullanılabilirliğini terminal panelinden kontrol edin.",

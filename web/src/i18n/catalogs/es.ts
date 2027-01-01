@@ -3007,6 +3007,7 @@ export default {
   "Task unavailable": "Tarea no disponible",
   "Tasks": "Tareas",
   "Tasks completed": "Tareas completadas",
+  "Tasks created": "Tareas creadas",
   "Tasks on this board": "Tareas de este tablero",
   "Terminal": "Terminal",
   "Terminal opening requested. Check the terminal pane for availability.": "Se solicitó abrir el terminal. Comprueba su disponibilidad en el panel del terminal.",

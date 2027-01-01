@@ -68,6 +68,7 @@ const KPIS: Array<{ key: keyof UsageCounts; label: string; compact?: boolean }> 
   { key: 'projects_worked_on', label: 'Projects worked on' },
   { key: 'automation_runs', label: 'Scheduled runs' },
   { key: 'tokens', label: 'Tokens processed', compact: true },
+  { key: 'tasks_created', label: 'Tasks created' },
 ]
 
 const kpis = computed(() => KPIS.map(k => {

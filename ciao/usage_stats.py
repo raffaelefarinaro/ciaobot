@@ -8,7 +8,7 @@ record another module already writes:
 * chats archived: the ``ended:`` frontmatter of the chat's archived transcript;
 * tokens and models: the per-turn ``usage`` and ``effective_model`` in the live
   transcript JSON and the archived transcript Markdown;
-* tasks completed: the completion records in each task file;
+* tasks created and completed: each task's created_at and its completion records;
 * automation runs: ``schedule_dispatch`` rows in ``job_runs.jsonl`` stamped
   with this workspace.
 
@@ -53,6 +53,7 @@ _TODAY_KEYS = (
     "chats_archived",
     "projects_worked_on",
     "tokens",
+    "tasks_created",
     "tasks_completed",
 )
 
@@ -70,6 +71,7 @@ EventKind = Literal[
     "chat_opened",
     "message",
     "chat_archived",
+    "task_created",
     "task_completed",
     "automation_run",
     "turn",
@@ -118,6 +120,7 @@ class DayBucket:
     chats_opened: int = 0
     messages_sent: int = 0
     chats_archived: int = 0
+    tasks_created: int = 0
     tasks_completed: int = 0
     automation_runs: int = 0
     tokens: int = 0
@@ -378,6 +381,9 @@ def _task_events(
         return []
     events: list[Event] = []
     for document in documents:
+        created_at = document.record.created_at
+        if start <= created_at < end:
+            events.append(Event("task_created", created_at))
         for completion in parse_completions(document.body):
             if start <= completion.completed_at < end:
                 events.append(Event("task_completed", completion.completed_at))
@@ -448,6 +454,8 @@ def bucket_events(events: Iterable[Event], tz: tzinfo | None) -> dict[date, DayB
             )
         elif event.kind == "chat_archived":
             bucket.chats_archived += 1
+        elif event.kind == "task_created":
+            bucket.tasks_created += 1
         elif event.kind == "task_completed":
             bucket.tasks_completed += 1
         elif event.kind == "automation_run":
@@ -478,6 +486,7 @@ def _totals(buckets: list[DayBucket]) -> dict[str, int]:
         "chats_opened": sum(b.chats_opened for b in buckets),
         "messages_sent": sum(b.messages_sent for b in buckets),
         "chats_archived": sum(b.chats_archived for b in buckets),
+        "tasks_created": sum(b.tasks_created for b in buckets),
         "tasks_completed": sum(b.tasks_completed for b in buckets),
         "projects_worked_on": len(projects),
         "automation_runs": sum(b.automation_runs for b in buckets),
