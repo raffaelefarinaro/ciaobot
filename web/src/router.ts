@@ -115,6 +115,18 @@ export const routes: RouteRecordRaw[] = [
       : { name: 'widget-workspace-unavailable' },
   },
   {
+    path: '/widget/usage',
+    redirect: to => typeof to.query.workspace === 'string' && to.query.workspace
+      ? { name: 'stats', query: { workspace: to.query.workspace, range: 'today' } }
+      : { name: 'widget-workspace-unavailable' },
+  },
+  {
+    path: '/widget/usage/settings',
+    redirect: to => typeof to.query.workspace === 'string' && to.query.workspace
+      ? { name: 'settings', query: { workspace: to.query.workspace }, hash: '#home-usage' }
+      : { name: 'widget-workspace-unavailable' },
+  },
+  {
     path: '/widget/workspace-unavailable',
     name: 'widget-workspace-unavailable',
     component: () => import('./components/WidgetWorkspaceUnavailable.vue'),
@@ -281,10 +293,11 @@ export const settingsSectionGuard: NavigationGuard = to => {
 router.beforeEach(settingsSectionGuard)
 router.beforeEach(authGuard)
 router.beforeEach(onboardingEntryGuard)
-// Widget task links carry the board they came from. Never open a same-ID task
-// on the previously selected board if switching is refused or the board is gone.
-router.beforeEach(async to => {
-  if ((to.name !== 'tasks' && to.name !== 'task-detail') || to.query.workspace === undefined) return
+const workspaceRoutes: unknown[] = ['tasks', 'task-detail', 'stats', 'settings']
+// Widget links carry the workspace they came from. Never open a same-ID task or
+// another workspace's usage if switching is refused or the workspace is gone.
+export const widgetWorkspaceGuard: NavigationGuard = async to => {
+  if (!workspaceRoutes.includes(to.name) || to.query.workspace === undefined) return
   const workspace = to.query.workspace
   if (typeof workspace !== 'string' || !workspace) return { name: 'widget-workspace-unavailable' }
   const { useProjectStore } = await import('./stores/projects')
@@ -300,5 +313,6 @@ router.beforeEach(async to => {
   }
   if (!await store.switchWorkspace(workspace, { transition: false })) return false
   const { workspace: _scope, ...query } = to.query
-  return { name: to.name, params: to.params, query, replace: true }
-})
+  return { name: to.name!, params: to.params, query, hash: to.hash, replace: true }
+}
+router.beforeEach(widgetWorkspaceGuard)

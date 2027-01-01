@@ -756,3 +756,15 @@
 "First workspace" = "İlk çalışma alanı";
 "Loading workspaces…" = "Çalışma alanları yükleniyor…";
 "Couldn’t load workspaces." = "Çalışma alanları yüklenemedi.";
+"Usage remaining" = "Kalan kullanım hakkı";
+"AI usage left in your OpenUsage accounts." = "OpenUsage hesaplarınızda kalan yapay zekâ kullanım hakkı.";
+"Session" = "Oturum";
+"Weekly" = "Her hafta";
+"Low" = "Düşük";
+"Not reported" = "Bildirilmedi";
+"Out of date" = "Güncel değil";
+"Resets {time}" = "Sıfırlama: {time}";
+"Reset time unavailable" = "Sıfırlama zamanı bilinmiyor";
+"Turn on usage in Ciaobot settings" = "Kullanımı Ciaobot ayarlarından açın";
+"Choose accounts in Settings" = "Ayarlar’dan hesapları seçin";
+"No readings yet" = "Henüz veri yok";
