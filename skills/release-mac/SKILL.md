@@ -18,6 +18,10 @@ the script wins — fix this document in the same change.
 
 ## Before you start
 
+Run `python3 scripts/upstream_pins.py` from the repository root. Report newer
+engines, models and libraries in this app, and stop for an advisory that affects it.
+Adopt updates through a separate `develop` PR.
+
 Use the [shared release coverage table](../ciao-upkeep/SKILL.md#release-coverage)
 for the exact Mac build. Check affected native screens, widget sizes, permission
 prompts, translations and release copy before promotion. Return the evidence to

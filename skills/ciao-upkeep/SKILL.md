@@ -1,6 +1,6 @@
 ---
 name: ciao-upkeep
-description: Keep Ciaobot current between releases — check every dependency and pin we install and whether its upstream is still alive (Python, npm, GitHub Actions, the Node floor, Playwright), keep the stock skill catalog, ciao-capabilities and the marketing site in sync with the code, sweep doc rot (README, docs/CREDITS.md, docs/), scan OpenClaw and Hermes releases for features worth copying, check Storybook coverage and design consistency, translations on every surface and iOS/Android parity, and maintain the watchlist in docs/UPKEEP.md. Trigger on "keep ciao up to date", "check dependencies", "any updates", "check the site", "watchlist", "upkeep", "what did OpenClaw or Hermes ship", "storybook coverage", "is the design consistent", "missing translations", "Android and iOS parity", or after a feature ships that adds a user-facing capability.
+description: Keep Ciaobot current between releases — check every dependency and pin we install and whether its upstream is still alive (Python, npm, GitHub Actions, the Node floor, Playwright), keep the stock skill catalog, ciao-capabilities and the marketing site in sync with the code, sweep doc rot (README, docs/CREDITS.md, docs/), look for newer or faster engines and models for voice and other native parts, scan OpenClaw and Hermes releases for features worth copying, check Storybook coverage and design consistency, translations on every surface and iOS/Android parity, and maintain the watchlist in docs/UPKEEP.md. Trigger on "keep ciao up to date", "check dependencies", "any updates", "check the site", "watchlist", "upkeep", "what did OpenClaw or Hermes ship", "is there a faster engine", "new model version", "storybook coverage", "is the design consistent", "missing translations", "Android and iOS parity", or after a feature ships that adds a user-facing capability.
 ---
 
 # Ciaobot upkeep
@@ -21,7 +21,31 @@ Two things to keep straight:
 
 Work on a branch off `develop`, preferably in a worktree (`AGENTS.md`).
 
-## 0. The watchlist first
+## 0. Adapt this skill, then read the watchlist
+
+The product changes every release, so this skill must change with it. Before
+any check, compare it with what landed since the last release tag:
+
+```bash
+git diff --stat "$(git describe --tags --abbrev=0 --match 'v[0-9]*' origin/main)"..origin/develop
+python3 scripts/upstream_pins.py --offline      # every engine, model and library pinned today
+```
+
+1. **New part** (engine, model, library, service, CLI): it must be discovered by
+   `upstream_pins.py`, `upstream-health.py` or `dependency_updates.py`, and have a
+   role in [references/components.md](references/components.md) if something
+   else could do its job better. CI fails on an unread pin or a missing role.
+2. **New feature or surface** (app, widget, language, page, store): find the
+   section that checks it. If none does, add the check, not only the finding.
+   Extend the tables in §7, the parity table and the release coverage columns.
+3. **Removed or renamed**: delete its checks, rows and examples here.
+4. **Missed last time**: for each bug or stale claim found since the last pass
+   that upkeep should have caught, add the check that would have caught it.
+
+Prefer a script that discovers over a list someone must remember. Keep this
+file short: replace text, do not append history. Ship these edits on the same
+`develop` PR as the upkeep results, and merge it before the release is cut. Say
+in the report what changed here, or "no change needed" and why.
 
 `docs/UPKEEP.md` is the working document: topics we keep an eye on over time,
 with the last-checked date and the decision. **It is edited during ordinary
@@ -58,7 +82,7 @@ The full inventory — what is pinned where, and what the checker misses:
 |---|---|---|
 | Python deps | `pyproject.toml` | yes — reported only |
 | Frontend deps | `web/package.json` | yes — reported only |
-| GitHub Actions | `.github/workflows/*.yml` | **no** |
+| GitHub Actions, Android libraries, Rust crates, Swift packages, models, native downloads | found by `scripts/upstream_pins.py` | yes — reported only |
 | Node floor | `.nvmrc` **and** `web/scripts/check-node.mjs` | **no** |
 | Playwright | `web/` | **no** |
 | ACP adapters (`claude-agent-acp`, `codex-acp`) | `ADAPTERS` in `ciao/adapter_install.py` **and** `ciao/stock/adapters/<name>/package*.json` | **no** |
@@ -67,10 +91,40 @@ The full inventory — what is pinned where, and what the checker misses:
 
 The unchecked ones need their own check:
 
+### Engines, models and native parts: newer, faster, better
+
+Being current is not enough: a different engine can be faster. Two checks, on
+**every** release cut and upkeep pass.
+
+**1. Newer versions of what we use.**
+
 ```bash
-# Actions
-grep -rhoE 'uses: [^ ]+@v[0-9]+' .github/workflows | sort -u
+python3 scripts/upstream_pins.py
 ```
+
+It finds pins in the code rather than reading a list, compares each with
+upstream, says whether a model's weights changed or only its docs, and lists
+recent advisories and new models by the same authors. Exit 1 means a failed
+lookup, an unread pin or a missing role. Fix those first. Read the commits
+behind every `NEW` engine line for speed, memory and bug fixes. Check every
+advisory against how we use the part; the version range alone does not decide.
+
+**2. Better alternatives for the same job.** For each row of
+[references/components.md](references/components.md), search for what appeared
+since its `Compared` date: Hugging Face by task, release notes, independent
+benchmarks and runtimes for Apple Silicon, iPhone and Android CPUs. Search the
+role ("on-device streaming text to speech"), not only the current name. A
+shortlisted candidate must:
+
+- run offline on the platforms in that row, in every app language it must serve;
+- have a licence that lets us ship it (weights and code are separate);
+- beat the current part on that row's **Measure**.
+
+Published speeds are claims. Before proposing a switch, run both parts on the
+same device with the same input, and record device, build, input and numbers. If
+the row has no baseline, measure the current part first. Report each candidate as
+`try` (worth a measured prototype), `watch` (say what is missing) or `no` (why).
+Never swap a part during a release. Update `Compared` only for a real search.
 
 ### Upstream health: is anyone still shipping it?
 
@@ -85,8 +139,8 @@ python3 scripts/upstream-health.py        # --all to list every upstream
 ```
 
 It reads the dependency list from the manifests (`pyproject.toml`,
-`web/package.json`, the `ADAPTERS` pins, `mac/Package.swift`, workflow `uses:`
-lines, plus the CLIs in `EXTRA_GITHUB`), so a new dependency is covered without
+`web/package.json`, the `ADAPTERS` pins and every GitHub project that
+`upstream_pins.py` discovers, plus the CLIs in `EXTRA_GITHUB`), so a new dependency is covered without
 editing it. A project whose latest release is older than 180 days, that the
 registry marks deprecated or inactive, or whose repo is archived, gets an
 activity check on its GitHub default branch:
@@ -502,7 +556,8 @@ apps. On each pass:
 ## Reporting
 
 Every check ends the same way: what you looked at, what changed, and what you
-filed — with the issue number. Update `docs/UPKEEP.md`'s `Last checked` column
+filed — with the issue number. Include what § 0 changed in this skill and one
+line per role in `references/components.md`. Update `docs/UPKEEP.md`'s `Last checked` column
 in the same commit as whatever else you changed, so the document never claims
 coverage it does not have.
 

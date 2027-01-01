@@ -6,8 +6,8 @@ how old that release was, so `gws` sat dormant for nearly eight months while its
 read "installed = latest". This script asks that question.
 
 It reads the dependency list from the files that declare it (``pyproject.toml``,
-``web/package.json``, the ACP adapter pins, ``mac/Package.swift`` and the
-workflow ``uses:`` lines), looks up the date of each project's latest release
+``web/package.json``, the ACP adapter pins and every GitHub project
+``upstream_pins.py`` discovers), looks up the date of each project's latest release
 and flags a project when that release is older than ``STALE_DAYS``, when the
 registry marks it deprecated or inactive, or when its GitHub repo is archived.
 
@@ -32,6 +32,8 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+
+from upstream_pins import discover
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -104,14 +106,8 @@ def npm_deps() -> list[str]:
 
 
 def github_deps() -> list[str]:
-    repos = set(EXTRA_GITHUB)
-    swift = ROOT / "mac" / "Package.swift"
-    if swift.exists():
-        repos |= set(re.findall(r'url:\s*"https://github\.com/([^/"]+/[^/".]+)', swift.read_text()))
-    for wf in (ROOT / ".github" / "workflows").glob("*.y*ml"):
-        for owner_repo in re.findall(r"uses:\s*([\w.-]+/[\w.-]+)(?:/[^@\s]*)?@", wf.read_text()):
-            repos.add(owner_repo)
-    return sorted(repos)
+    pins, _ = discover()
+    return sorted(set(EXTRA_GITHUB) | {pin.name for pin in pins if pin.kind in {"git", "release", "action"}})
 
 
 def check_pypi(name: str) -> Health:

@@ -30,7 +30,10 @@ Read **`/ciao-upkeep`** when you reach the upkeep checks below.
 Run these checks automatically, including when more features land after the
 release PR opens. Keep the same version and update the existing PR in place.
 
-1. Run the check pass in `/ciao-upkeep` before cutting. Record the reviewed
+1. Run the check pass in `/ciao-upkeep` before cutting, starting with its § 0,
+   which updates the checks for what this release added. Include the engine and
+   model checks on every cut, and list newer versions and better alternatives
+   in the release PR. Merge the skill updates into `develop` first. Record the reviewed
    `develop` SHA, findings, skipped checks and blockers in the release PR.
    On a refresh, compare the last reviewed SHA with the new verified head.
    Repeat affected checks and any incomplete ones. Without a recorded
