@@ -71,8 +71,8 @@ test('Home highlights the whole chat row on hover and keyboard focus', async ({ 
   await expect(page.locator('.home-tier--quiet .home-chat-item').nth(1)).toBeFocused()
 })
 
-test('Home folds At a glance when the pane stacks and restores it when docked', async ({ page }, info) => {
-  await isolate(page, 'home-stacked-collapse')
+test('Home keeps At a glance open when the pane stacks and drops its heading when docked', async ({ page }, info) => {
+  await isolate(page, 'home-stacked-open')
   await page.setViewportSize({ width: 1100, height: 900 })
   await page.addInitScript(() => {
     localStorage.setItem('ciao-setup-card-dismissed', '1')
@@ -82,35 +82,30 @@ test('Home folds At a glance when the pane stacks and restores it when docked', 
   const rail = page.locator('.home-rail')
   const pins = page.locator('.home-pins')
   const glance = page.getByRole('region', { name: 'At a glance' })
-  const toggle = glance.getByRole('button', { name: 'At a glance', exact: true })
+  const heading = glance.getByRole('heading', { name: 'At a glance', exact: true })
   const usage = glance.getByRole('link', { name: 'Usage' })
   const draft = page.locator('.home-intake textarea').first()
 
   await expect(pins).toBeVisible()
-  await expect(toggle).toBeVisible()
-  await expect(toggle).toHaveAttribute('aria-expanded', 'false')
-  await expect(usage).toBeHidden()
+  await expect(heading).toBeVisible()
+  await expect(glance.getByRole('button', { name: 'At a glance' })).toHaveCount(0)
+  await expect(usage).toBeVisible()
   await expect(rail.getByRole('button', { name: 'Pinned', exact: true })).toHaveCount(0)
   // The stacked card sits below the main column.
   const main = (await page.locator('.home-main').boundingBox())!
   const railBox = (await rail.boundingBox())!
   expect(railBox.y).toBeGreaterThanOrEqual(main.y + main.height)
-  await rail.scrollIntoViewIfNeeded()
-  await page.screenshot({ path: info.outputPath('home-stacked-collapsed.png') })
 
   await draft.fill('Keep this draft')
-  await toggle.press('Enter')
-  await expect(toggle).toHaveAttribute('aria-expanded', 'true')
   await usage.scrollIntoViewIfNeeded()
   await expect(usage).toBeInViewport()
-  await page.screenshot({ path: info.outputPath('home-stacked-expanded.png') })
+  await page.screenshot({ path: info.outputPath('home-stacked.png') })
   await draft.focus()
 
   await page.setViewportSize({ width: 1440, height: 900 })
   await expect(pins).toBeVisible()
-  await expect(glance.getByRole('button', { name: 'At a glance', exact: true })).toHaveCount(0)
+  await expect(heading).toHaveCount(0)
   await expect(usage).toBeVisible()
-  await expect(glance.getByRole('heading', { name: 'At a glance' })).toHaveCount(0)
   const arrows = glance.locator('.home-today .comparison')
   await expect(arrows).toHaveCount(5)
   const columns = await arrows.evaluateAll(nodes => nodes.map(node => Math.round(node.getBoundingClientRect().x)))
@@ -120,8 +115,8 @@ test('Home folds At a glance when the pane stacks and restores it when docked', 
   await expect(draft).toHaveValue('Keep this draft')
 
   await page.setViewportSize({ width: 1100, height: 900 })
-  await expect(toggle).toHaveAttribute('aria-expanded', 'false')
-  await expect(usage).toBeHidden()
+  await expect(heading).toBeVisible()
+  await expect(usage).toBeVisible()
   await expect(draft).toHaveValue('Keep this draft')
 })
 

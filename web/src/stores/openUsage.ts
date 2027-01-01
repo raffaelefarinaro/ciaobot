@@ -49,7 +49,7 @@ export const useOpenUsageStore = defineStore('openUsage', () => {
   let revision = 0
   let lastRead = -Infinity
   let pending: AbortController | undefined
-  const consumers = new Set<{ placement: Placement; expanded: boolean }>()
+  const consumers = new Set<{ placement: Placement }>()
 
   function cancel() {
     revision++
@@ -75,7 +75,7 @@ export const useOpenUsageStore = defineStore('openUsage', () => {
     const p = prefs.value
     if (!p?.supported || !p.installed || !p.connected) return false
     for (const view of consumers) {
-      if (view.placement !== 'home' || (view.expanded && p.home)) return true
+      if (view.placement !== 'home' || p.home) return true
     }
     return false
   }
@@ -156,8 +156,8 @@ export const useOpenUsageStore = defineStore('openUsage', () => {
     return true
   }
 
-  function subscribe(placement: Placement, expanded: boolean) {
-    const view = { placement, expanded }
+  function subscribe(placement: Placement) {
+    const view = { placement }
     consumers.add(view)
     void refresh()
     return () => {
@@ -174,11 +174,11 @@ export const useOpenUsageStore = defineStore('openUsage', () => {
   }
 })
 
-export function useOpenUsage(placement: Placement, expanded: () => boolean = () => true) {
+export function useOpenUsage(placement: Placement) {
   const store = useOpenUsageStore()
   const projects = useProjectStore()
-  watch([() => projects.activeWorkspace, expanded], ([, open], _, cleanup) => {
-    cleanup(store.subscribe(placement, open))
+  watch(() => projects.activeWorkspace, (_, __, cleanup) => {
+    cleanup(store.subscribe(placement))
   }, { immediate: true })
   const refresh = () => { void store.refresh() }
   const timer = window.setInterval(refresh, REFRESH_MS)

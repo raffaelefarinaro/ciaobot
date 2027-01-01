@@ -71,11 +71,6 @@ for (const timing of ['delayed', 'immediate'] as const) {
     await page.locator('.toast').filter({ hasText: 'Undo' }).getByRole('button', { name: 'Dismiss' }).click()
     await post
     const glance = page.getByRole('region', { name: 'At a glance' })
-    const glanceToggle = glance.getByRole('button', { name: 'At a glance', exact: true })
-    if (timing === 'delayed') {
-      await expect(glanceToggle).toBeVisible()
-      await glanceToggle.press('Enter')
-    }
     const footer = glance.locator('.home-today + [role="status"]:last-child')
     if (events) {
       const frame = (await events).waitForEvent('framereceived', e => e.payload.toString().includes('chat_archived'))

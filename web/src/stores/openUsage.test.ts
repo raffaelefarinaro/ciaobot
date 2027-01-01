@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { createPinia, setActivePinia } from 'pinia'
-import { effectScope, nextTick, ref, type EffectScope } from 'vue'
+import { effectScope, nextTick, type EffectScope } from 'vue'
 import { flushPromises } from '@vue/test-utils'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { useOpenUsage, type OpenUsagePrefs } from './openUsage'
@@ -33,13 +33,9 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-it('reads only when expanded, caches across returns and refreshes on the five-minute boundary', async () => {
+it('caches across returns and refreshes on the five-minute boundary', async () => {
   vi.useFakeTimers({ toFake: ['performance', 'setInterval', 'clearInterval'] })
-  const open = ref(false)
-  const store = scope.run(() => useOpenUsage('home', () => open.value))!
-  await flushPromises()
-  expect(get).toHaveBeenCalledTimes(1)
-  open.value = true
+  const store = scope.run(() => useOpenUsage('home'))!
   await flushPromises()
   expect(store.visibleAccounts).toEqual([{ key: 'first' }])
   document.dispatchEvent(new Event('visibilitychange'))
