@@ -1,0 +1,7 @@
+<!-- Level 0..10000 is the filled part, set with setImageLevel. -->
+<clip xmlns:android="http://schemas.android.com/apk/res/android" android:clipOrientation="horizontal" android:gravity="start">
+    <shape>
+        <solid android:color="#000000"/>
+        <corners android:radius="3dp"/>
+    </shape>
+</clip>

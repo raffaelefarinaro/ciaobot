@@ -10,6 +10,7 @@
     android:paddingTop="14dp"
     android:paddingBottom="6dp">
     <LinearLayout
+        android:id="@+id/widget_header"
         android:layout_width="match_parent"
         android:layout_height="22sp"
         android:gravity="center_vertical"

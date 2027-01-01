@@ -6,7 +6,7 @@ The app follows the phone’s light or dark mode when appearance is set to **Sys
 
 The Android app connects to the computer running Ciaobot. In **Settings → Devices & access** on the computer, find the HTTPS QR code or address. Scan it or enter the address on Android, check the server name, tap **Connect**, then sign in. Use the Tailscale HTTPS address for private access. If prompted, update Android System WebView for separate server sessions.
 
-Tap the server name in the Home header to switch computers, forget a sign-in or manage notifications. Android schedules background checks, so alerts may be delayed. Chats, Tasks, Usage and Quick Actions widgets follow the active server; Tasks and Usage show its first workspace. To choose others, touch and hold a widget and tap its settings (pencil) button. Add **New chat**, **Voice** and **Dictate** to Quick Settings with its edit button. On devices with lock screen widgets, Chats and Quick Actions can go there too. The Android share sheet opens a review screen before sending. Dictation requires Android 12 or newer and an installed on-device recognizer.
+Tap the server name in the Home header to switch computers, forget a sign-in or manage notifications. Android schedules background checks, so alerts may be delayed. Chats, Tasks, Usage, Usage remaining and Quick Actions widgets follow the active server; Tasks, Usage and Usage remaining show its first workspace. To choose others, touch and hold a widget and tap its settings (pencil) button. Add **New chat**, **Voice** and **Dictate** to Quick Settings with its edit button. On devices with lock screen widgets, Chats and Quick Actions can go there too. The Android share sheet opens a review screen before sending. Dictation requires Android 12 or newer and an installed on-device recognizer.
 
 **Android dictation** defaults to the phone’s offline recognizer. On 64-bit Android 12 or newer, choose **Settings → Voice → Dictation → Model → Fluid Speech Pro** and confirm the 801 MB download from Hugging Face. Keep the app open until installation finishes. Fluid transcribes 25 languages offline. Switching back to Android keeps the model; removing it frees space. The choice applies across paired servers. Unsupported languages and startup failures use Android’s recognizer.
 
@@ -33,7 +33,7 @@ On iPhone, the Chats widget checks which chats are still working each time it re
 
 Open the widget gallery on the Mac desktop or iPhone Home Screen and search for Ciaobot. **Ciaobot Usage** shows today's workspace activity in small, medium or large sizes. **Ciaobot Tasks** puts reviews first, **Ciaobot Chats** shows conversations needing attention and **Quick Actions** starts a chat, voice conversation or dictated draft. On Mac, open **Settings** from the Ciaobot menu bar icon and choose **Widget Workspace**.
 
-On Android, touch and hold the Home Screen, open **Widgets** and choose Ciaobot for the same four widgets. Resize Chats, Tasks or Usage to show more. Each Voice or Dictate recording asks for confirmation.
+On Android, touch and hold the Home Screen, open **Widgets** and choose Ciaobot for the same four widgets and **Usage remaining**, which shows the AI usage left in the OpenUsage accounts selected in that workspace. Resize any of them except Quick Actions to show more. Usage remaining needs OpenUsage on the Mac running Ciaobot and usage turned on in **Settings**; it marks readings that are out of date. Tap it to open the Usage page. Each Voice or Dictate recording asks for confirmation.
 
 ## App and system surface
 

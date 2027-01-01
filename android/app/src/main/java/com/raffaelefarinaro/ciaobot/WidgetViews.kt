@@ -8,20 +8,24 @@ import android.os.Build
 import android.text.SpannableString
 import android.text.Spanned
 import android.text.TextPaint
+import android.text.TextUtils
 import android.text.format.DateFormat
 import android.text.style.TypefaceSpan
+import android.text.style.UnderlineSpan
 import android.util.SizeF
 import android.util.TypedValue
 import android.view.View
 import android.widget.RemoteViews
+import java.math.RoundingMode
 import java.text.NumberFormat
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import kotlin.math.ceil
 import kotlin.math.roundToInt
 
 /**
- * Draws the four Home Screen widgets at one size, matching the iOS widgets
+ * Draws the Home Screen widgets at one size, matching the iOS widgets
  * (`ios/Widgets`, `mac/Sources/CiaobotWidgetData`). Row and header heights are
  * fixed in sp by the layouts, so whole rows can be counted before drawing.
  */
@@ -135,6 +139,164 @@ internal class WidgetViews(
         return card
     }
 
+    fun remaining(state: Remaining, color: String?, workspace: String, now: Instant): RemoteViews {
+        fun path(route: String) = if (workspace.isEmpty()) "/" else scopedPath(route, workspace)
+        val settings = state == Remaining.NotConnected || state == Remaining.NoneSelected
+        // A name cut in the middle says less than the short one.
+        val room = size.width - dp(32f) - dp(23f)
+        val title = tr("Usage remaining").takeIf { textWidth(it, 13f, medium = true) <= room } ?: tr("Usage")
+        val card = card(title, color, path(if (settings) "/widget/usage/settings" else "/widget/usage"))
+        // Too little room would leave only an ellipsis.
+        if (room - textWidth(title, 13f, medium = true) - dp(8f) < minOf(dp(40f), textWidth(server, 12f))) card.setTextViewText(R.id.widget_source, "")
+        val text = when (state) {
+            is Remaining.Accounts -> return card.also { accounts(it, state.rows, color, open(path("/widget/usage")), now) }
+            Remaining.NotConnected -> tr("Turn on usage in Ciaobot settings")
+            Remaining.NoneSelected -> tr("Choose accounts in Settings")
+            Remaining.NoReadings -> tr("No readings yet")
+            Remaining.Unavailable -> tr("Usage unavailable")
+        }
+        val width = size.width - dp(32f)
+        val scale = scaleToFit(15f, wordWidth(text, 15f), width)
+        var lines = (bodyHeight(footer = false) / sp(TITLE_LINE)).toInt()
+        if (lines * width < textWidth(text, 15f, medium = true) * scale * 1.25f) {
+            bare(card)
+            lines = (bareHeight() / sp(TITLE_LINE)).toInt()
+        }
+        card.add(message(text, "").also {
+            it.setInt(R.id.widget_row_title, "setMaxLines", lines.coerceIn(1, 4))
+            it.setTextViewTextSize(R.id.widget_row_title, TypedValue.COMPLEX_UNIT_PX, pixels(15f) * scale)
+        })
+        return card
+    }
+
+    private fun accounts(card: RemoteViews, rows: List<Account>, color: String?, tap: PendingIntent?, now: Instant) {
+        val percent = NumberFormat.getPercentInstance(Language.locale).apply { roundingMode = RoundingMode.HALF_UP }
+        val resetTime = DateTimeFormatter.ofPattern(DateFormat.getBestDateTimePattern(Language.locale,
+            if (DateFormat.is24HourFormat(context)) "MMMdHm" else "MMMdhm"), Language.locale)
+        val names = listOf(tr("Session"), tr("Weekly"))
+        fun current(reading: Reading?) = reading?.takeIf { !it.expired(now) }
+        fun isLow(reading: Reading?) = current(reading)?.low == true
+        fun value(reading: Reading?) = current(reading)?.let { percent.format(it.remaining / 100) } ?: "—"
+        fun lowText(reading: Reading?) = "${tr("Low")} ${value(reading)}"
+        fun reset(reading: Reading?) = when {
+            reading == null -> tr("Not reported")
+            reading.expired(now) -> tr("Out of date")
+            reading.resets == null -> tr("Reset time unavailable")
+            else -> tr("Resets {time}", "time" to resetTime.format(reading.resets.atZone(ZoneId.systemDefault())))
+        }
+        fun late(account: Account, age: String) = if (account.outdated(now)) "${tr("Out of date")} · $age" else ""
+        fun late(account: Account) = late(account,
+            (shortAge(account.fetched, now) ?: Language.ago(account.fetched, now)).replace(' ', '\u00a0'))
+
+        val width = size.width - dp(32f)
+        val readings = rows.flatMap { listOf(it.session, it.weekly) }
+        fun valueWidth(words: Boolean, text: Float) =
+            readings.maxOf { textWidth(if (words && isLow(it)) lowText(it) else value(it), text, medium = true) } + 2
+        // Session and Weekly side by side need room for a value each.
+        val cell = (width - sp(68f) - 2 * dp(12f)) / 2
+        val style = when {
+            size.width < 220 || cell < valueWidth(words = false, 13f) -> R.layout.widget_remaining_small
+            size.height >= 260 -> R.layout.widget_remaining_large
+            else -> R.layout.widget_remaining_medium
+        }
+        val column = (width - dp(16f)) / 2
+        val nameWidth = names.maxOf { textWidth(it, 12f) } + dp(6f)
+        // "Low" is written out where it fits for every account, and is an underline elsewhere.
+        val words = valueWidth(words = true, if (style == R.layout.widget_remaining_large) 14f else 13f) <= when (style) {
+            R.layout.widget_remaining_small -> width - nameWidth
+            R.layout.widget_remaining_large -> column - nameWidth
+            else -> cell - dp(44f)
+        }
+        val figures = valueWidth(words, 13f)
+        val resetLines = ceil(readings.maxOf { textWidth(reset(it), 11f) } * 1.1f / column).toInt().coerceIn(1, 3)
+        fun noteLines(account: Account) = ceil(textWidth(late(account), 11f) * 1.1f / width).toInt().coerceIn(1, 3)
+
+        fun height(account: Account) = when (style) {
+            R.layout.widget_remaining_small -> 3 * sp(16f) + if (account.outdated(now)) noteLines(account) * sp(14f) else 0f
+            R.layout.widget_remaining_large -> sp(20f) + sp(18f) + dp(12f) + resetLines * sp(15f)
+            else -> sp(22f) + if (account.outdated(now)) sp(14f) else 0f
+        }
+        val gap = dp(if (style == R.layout.widget_remaining_large) 12f else if (style == R.layout.widget_remaining_small) 6f else 3f)
+        val above = dp(if (style == R.layout.widget_remaining_small) 2f else 4f)
+        val more = sp(14f) + above
+        val head = if (style == R.layout.widget_remaining_medium) sp(16f) else 0f
+        val body = bodyHeight(footer = false)
+        var terse = false
+        var fits = wholeRows(rows.map(::height), body - head, gap, more)
+        if (fits == 0) {
+            // The accounts matter more than the widget's name.
+            bare(card)
+            fits = wholeRows(rows.map(::height), bareHeight() - head, gap, more)
+        }
+        if (fits == 0) {
+            terse = true
+            fits = wholeRows(rows.map { 2 * sp(16f) }, bareHeight(), gap, sp(14f))
+        }
+        val layout = if (terse) R.layout.widget_remaining_small else style
+        if (layout == R.layout.widget_remaining_medium) card.add(RemoteViews(context.packageName, R.layout.widget_remaining_head).also {
+            it.setTextViewText(R.id.widget_session_name, names[0])
+            it.setTextViewText(R.id.widget_weekly_name, names[1])
+            for (ids in listOf(SESSION, WEEKLY)) it.fit(ids.name, 11f, names.maxOf { name -> textWidth(name, 11f) }, cell)
+        })
+        for ((index, account) in rows.take(fits).withIndex()) {
+            val row = RemoteViews(context.packageName, layout)
+            val outdated = account.outdated(now)
+            val density = context.resources.displayMetrics.density
+            row.setViewPadding(R.id.widget_row, 0, if (index == 0) 0 else (gap * density).roundToInt(), 0, 0)
+            row.setOnClickPendingIntent(R.id.widget_row, tap)
+            val labelSize = if (layout == R.layout.widget_remaining_large) 14f else 13f
+            val labelRoom = if (layout == R.layout.widget_remaining_medium) sp(68f) else width
+            row.setTextViewText(R.id.widget_label, account.label)
+            row.fit(R.id.widget_label, labelSize, textWidth(account.label, labelSize, medium = true), labelRoom)
+            row.setTextViewText(R.id.widget_note, late(account))
+            if (layout == R.layout.widget_remaining_small) row.setInt(R.id.widget_note, "setMaxLines", noteLines(account))
+            else row.fit(R.id.widget_note, 11f, textWidth(late(account), 11f),
+                if (layout == R.layout.widget_remaining_medium) width else width - textWidth(account.label, 14f, medium = true) - dp(9f))
+            row.setViewVisibility(R.id.widget_note, if (outdated && !terse) View.VISIBLE else View.GONE)
+            for ((name, reading, ids) in listOf(Triple(names[0], account.session, SESSION), Triple(names[1], account.weekly, WEEKLY))) {
+                val low = isLow(reading)
+                row.setTextViewText(ids.name, name)
+                if (layout != R.layout.widget_remaining_medium) row.fit(ids.name, 12f, nameWidth - dp(6f),
+                    (if (layout == R.layout.widget_remaining_large) column else width) - valueWidth(words, if (layout == R.layout.widget_remaining_large) 14f else 13f) - dp(6f))
+                row.setTextViewText(ids.value, if (!low) value(reading) else if (words) lowText(reading) else underlined(value(reading)))
+                row.recolor(ids.value, if (low) R.color.ciao_error else if (outdated) R.color.ciao_secondary_text else R.color.ciao_text)
+                row.setTextViewText(ids.reset, reset(reading))
+                row.setInt(ids.reset, "setMaxLines", resetLines)
+                val shown = current(reading)
+                row.setViewVisibility(ids.bar, if (shown == null) View.INVISIBLE else View.VISIBLE)
+                row.setInt(ids.bar, "setImageLevel", ((shown?.remaining ?: 0.0) * 100).roundToInt())
+                row.tint(ids.bar, if (low) ERROR else if (outdated) NEUTRAL else ACCENTS[color] ?: NEUTRAL)
+                row.setViewPadding(ids.track, 0, 0, ((figures + dp(8f)) * density).roundToInt(), 0)
+                row.setViewVisibility(ids.track, if (cell - figures - dp(8f) < 16) View.GONE else View.VISIBLE)
+            }
+            if (terse) {
+                // No room for the names: TalkBack still reads them.
+                val both = listOf(account.session, account.weekly)
+                val line = if (outdated) tr("Out of date") else
+                    TextUtils.concat(*both.flatMap { listOf(" · ", if (isLow(it)) underlined(value(it)) else value(it)) }.drop(1).toTypedArray())
+                row.setTextViewText(R.id.widget_session_name, line)
+                row.fit(R.id.widget_session_name, 12f, textWidth(line.toString(), 12f), width)
+                row.recolor(R.id.widget_session_name, if (outdated || both.any(::isLow)) R.color.ciao_error else R.color.ciao_text)
+                row.setViewVisibility(R.id.widget_session_value, View.GONE)
+                row.setViewVisibility(R.id.widget_weekly, View.GONE)
+            }
+            row.setContentDescription(R.id.widget_row, listOf(
+                "${account.label}: " + names.zip(listOf(account.session, account.weekly)).joinToString { (name, reading) ->
+                    "$name: " + when {
+                        reading == null -> tr("Not reported")
+                        reading.expired(now) -> tr("Out of date")
+                        else -> value(reading) + (if (reading.low) " (${tr("Low")})" else "") +
+                            if (layout == R.layout.widget_remaining_large) ", ${reset(reading)}" else ""
+                    }
+                }, late(account, Language.ago(account.fetched, now))).filter(String::isNotEmpty).joinToString(". "))
+            card.add(row)
+        }
+        if (fits < rows.size) card.add(RemoteViews(context.packageName, R.layout.widget_remaining_more).also {
+            it.setViewPadding(R.id.widget_more, 0, if (terse) 0 else (above * context.resources.displayMetrics.density).roundToInt(), 0, 0)
+            it.setTextViewText(R.id.widget_more, tr("+{n} more", "n" to rows.size - fits))
+        })
+    }
+
     fun problem(title: String, headline: String, detail: String): RemoteViews =
         card(title, null, "/").also { it.add(message(headline, detail)) }
 
@@ -164,8 +326,31 @@ internal class WidgetViews(
         it.removeAllViews(R.id.widget_body)
         it.setInt(R.id.widget_body, "setGravity", android.view.Gravity.TOP)
         it.setViewVisibility(R.id.widget_footer, View.GONE)
+        it.setViewVisibility(R.id.widget_header, View.VISIBLE)
+        pad(it, top = 14f)
         it.setOnClickPendingIntent(android.R.id.background, open(path))
     }
+
+    private fun pad(card: RemoteViews, top: Float) {
+        fun pixels(value: Float) = (value * context.resources.displayMetrics.density).roundToInt()
+        card.setViewPadding(android.R.id.background, pixels(16f), pixels(top), pixels(16f), pixels(6f))
+    }
+
+    /** Gives the header's room to the body, which then has [bareHeight]. */
+    private fun bare(card: RemoteViews) {
+        card.setViewVisibility(R.id.widget_header, View.GONE)
+        pad(card, top = 6f)
+    }
+    private fun bareHeight() = bodyHeight(footer = false) + sp(22f) + dp(14f) - dp(6f)
+
+    private fun pixels(text: Float) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, text, context.resources.displayMetrics)
+
+    /** Large text shrinks before it is cut, but never below 9dp. */
+    private fun scaleToFit(text: Float, width: Float, room: Float) =
+        ((room - 1) / width).coerceIn((9 * context.resources.displayMetrics.density / pixels(text)).coerceIn(0.65f, 1f), 1f)
+
+    private fun RemoteViews.fit(id: Int, text: Float, width: Float, room: Float) =
+        setTextViewTextSize(id, TypedValue.COMPLEX_UNIT_PX, pixels(text) * scaleToFit(text, width, room))
 
     private fun RemoteViews.add(child: RemoteViews) = addView(R.id.widget_body, child)
 
@@ -244,8 +429,10 @@ internal class WidgetViews(
         views.tint(id, color)
     }
 
-    private fun RemoteViews.tint(id: Int, color: String?) {
-        val (dark, light) = ACCENTS[color] ?: NEUTRAL
+    private fun RemoteViews.tint(id: Int, color: String?) = tint(id, ACCENTS[color] ?: NEUTRAL)
+
+    private fun RemoteViews.tint(id: Int, pair: Pair<Int, Int>) {
+        val (dark, light) = pair
         if (Build.VERSION.SDK_INT >= 31) setColorInt(id, "setColorFilter", light, dark)
         else setInt(id, "setColorFilter", if (night()) dark else light)
     }
@@ -259,10 +446,16 @@ internal class WidgetViews(
         context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
 
     /** The longest word, which a second line would otherwise split. */
-    private fun wordWidth(text: String, size: Float) = TextPaint().run {
-        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-        textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, size, context.resources.displayMetrics)
-        text.split(' ').maxOf(::measureText) / context.resources.displayMetrics.density
+    private fun wordWidth(text: String, size: Float) = text.split(' ').maxOf { textWidth(it, size, medium = true) }
+
+    private fun textWidth(text: String, size: Float, medium: Boolean = false) = TextPaint().run {
+        typeface = Typeface.create(if (medium) "sans-serif-medium" else "sans-serif", Typeface.NORMAL)
+        textSize = pixels(size)
+        measureText(text) / context.resources.displayMetrics.density
+    }
+
+    private fun underlined(text: String) = SpannableString(text).apply {
+        setSpan(UnderlineSpan(), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
     }
 
     private fun medium(text: String) = SpannableString(text).apply {
@@ -279,12 +472,18 @@ internal class WidgetViews(
     private fun icon(task: TaskCard) = if (task.review) R.drawable.widget_dot else task.mark?.let(::icon)
     private fun markName(task: TaskCard) = if (task.review) tr("ready to review") else task.mark?.glyphName
 
+    private class WindowIds(val name: Int, val value: Int, val track: Int, val bar: Int, val reset: Int)
+
     private companion object {
+        val SESSION = WindowIds(R.id.widget_session_name, R.id.widget_session_value, R.id.widget_session_track, R.id.widget_session_bar, R.id.widget_session_reset)
+        val WEEKLY = WindowIds(R.id.widget_weekly_name, R.id.widget_weekly_value, R.id.widget_weekly_track, R.id.widget_weekly_bar, R.id.widget_weekly_reset)
         const val ROW = 42f
         const val HEADING = 21f
         const val GAP = 8f
         const val TITLE_LINE = 18f
 
+        /** --error-text, dark and light. */
+        val ERROR = 0xffff7f75.toInt() to 0xffb3201f.toInt()
         // The dark/light --accent pairs from web/src/styles/app.css.
         val NEUTRAL = 0xffb4b4c4.toInt() to 0xff5f607d.toInt()
         val ACCENTS = mapOf(

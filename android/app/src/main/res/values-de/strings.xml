@@ -7,9 +7,11 @@
     <string name="chats_widget">Ciaobot-Chats</string>
     <string name="tasks_widget">Ciaobot-Aufgaben</string>
     <string name="usage_widget">Ciaobot-Nutzung</string>
+    <string name="remaining_widget">Verbleibendes Kontingent</string>
     <string name="quick_widget">Schnellaktionen</string>
     <string name="chats_description">Was auf dich wartet, was läuft und wo du aufgehört hast, mit dem Projekt jedes Chats.</string>
     <string name="tasks_description">Zuerst Prüfungen, dann die nächste Aufgabe auf deinem Board.</string>
     <string name="usage_description">Heutige Aktivität in einem Arbeitsbereich.</string>
+    <string name="remaining_description">Verbleibendes KI-Kontingent deiner OpenUsage-Konten.</string>
     <string name="quick_description">Starte einen Chat, sprich mit Ciaobot oder diktiere einen Entwurf.</string>
 </resources>

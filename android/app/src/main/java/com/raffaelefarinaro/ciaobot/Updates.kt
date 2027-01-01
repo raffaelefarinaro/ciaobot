@@ -168,6 +168,7 @@ private class ForegroundEvents(val app: Application) : Application.ActivityLifec
 }
 
 internal class SignedOut : IOException()
+internal class Refused(val code: Int) : IOException()
 
 class UpdateWorker(context: Context, params: WorkerParameters) : Worker(context, params) {
     private val app = applicationContext
@@ -194,7 +195,7 @@ class UpdateWorker(context: Context, params: WorkerParameters) : Worker(context,
                     call = current
                     current.execute().use { response ->
                         if (response.code == 401 || response.code == 403) throw SignedOut()
-                        if (!response.isSuccessful) throw IOException()
+                        if (!response.isSuccessful) throw Refused(response.code)
                         val source = response.body?.source() ?: throw IOException()
                         if (source.request(MAX_RESPONSE + 1)) throw IOException()
                         val data = source.readUtf8()
