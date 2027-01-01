@@ -12,6 +12,7 @@ missing in one app and needs an issue or a recorded decision.
 | Pair by QR or address, several servers, switcher on Home | yes | yes | Same |
 | Interface language in native screens | yes | yes | Same |
 | Chats, Tasks, Usage and Quick Actions widgets, per server and workspace | yes | yes | Same |
+| Usage remaining widget (OpenUsage), per server and workspace | yes; after 24 hours without a refresh it drops the figures | yes; shows the server name on the small size too | Same |
 | New chat, Voice and Dictate system controls | Control Center, Lock Screen | Quick Settings tiles | Same |
 | Share text, links and files to a project | yes | yes | Same |
 | Haptics | yes | yes | Same |
