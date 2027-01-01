@@ -29,7 +29,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from starlette.types import Receive, Scope, Send
+from starlette.types import Message, Receive, Scope, Send
 from starlette.datastructures import FormData
 from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse
@@ -45,9 +45,13 @@ logger = logging.getLogger(__name__)
 # rather than queued behind a slow download.
 _OPERATION_LOCK = asyncio.Lock()
 
+# A half-open connection never reports a disconnect. Each send hands over at
+# most 64 KiB, so only a transfer slower than about 1 KiB/s looks stalled.
+_SEND_STALL_TIMEOUT_S = 60.0
+
 
 class _BackupDownload(FileResponse):
-    """Keep the update gate closed through the last byte, including disconnects."""
+    """Keep the update gate closed until the transfer ends, disconnects or stalls."""
 
     def __init__(self, request: Request, path: Path, **kwargs: Any):
         super().__init__(path, **kwargs)
@@ -55,8 +59,11 @@ class _BackupDownload(FileResponse):
         self.folder = path.parent
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        async def send_or_abort(message: Message) -> None:
+            await asyncio.wait_for(send(message), _SEND_STALL_TIMEOUT_S)
+
         try:
-            await super().__call__(scope, receive, send)
+            await super().__call__(scope, receive, send_or_abort)
         finally:
             self.state.server_recovery_busy = False
             shutil.rmtree(self.folder, ignore_errors=True)

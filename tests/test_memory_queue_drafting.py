@@ -76,6 +76,36 @@ async def test_unavailable_provider_keeps_evidence_and_stops_early(setup) -> Non
 
 
 @pytest.mark.asyncio
+async def test_signed_out_provider_does_not_block_a_working_one(setup, monkeypatch: pytest.MonkeyPatch) -> None:
+    config, workspace, capture, store, replies, calls, runs = setup
+    working = [capture(f"working {n}") for n in range(3)]
+    # More rows than one pass handles, all newer than the working provider's.
+    signed_out = [capture(f"signed out {n}", provider="claude", model="opus") for n in range(5)]
+    monkeypatch.setattr(drafting, "PASS_LIMIT", 4)
+    replies += [OneShotError("signed out", transient=False)] * 2
+    await drafting.draft_waiting(config, workspace)
+    assert [call["text"] for call in calls] == ["signed out 4", "signed out 3", "working 2", "working 1"]
+    assert {store().get(i).status for i in working[1:]} == {"empty"}
+    assert {store().get(i).status for i in [working[0], *signed_out]} == {"ready"}
+    assert runs[0].status == "ok"
+    assert runs[0].extra == {
+        "workspace": "personal", "checked": 2, "with_suggestions": 0, "unavailable_providers": ["claude"],
+    }
+
+
+@pytest.mark.asyncio
+async def test_failures_are_consecutive_per_provider(setup) -> None:
+    config, workspace, capture, _store, replies, calls, _runs = setup
+    for n in range(3):
+        capture(f"opencode {n}")
+        capture(f"claude {n}", provider="claude", model="opus")
+    failure = OneShotError("signed out", transient=False)
+    replies += [failure, NONE, failure, NONE, NONE]
+    await drafting.draft_waiting(config, workspace)
+    assert [call["text"] for call in calls] == ["claude 2", "opencode 2", "claude 1", "opencode 1", "opencode 0"]
+
+
+@pytest.mark.asyncio
 async def test_pass_is_bounded_and_skips_disabled_providers(setup, monkeypatch: pytest.MonkeyPatch) -> None:
     config, workspace, capture, _store, _replies, calls, _runs = setup
     for n in range(3):

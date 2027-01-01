@@ -55,6 +55,7 @@ import stat
 import struct
 import tarfile
 import tempfile
+import unicodedata
 import zlib
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
@@ -265,7 +266,11 @@ def _slug(text: str, *, fallback: str) -> str:
 
 
 def _safe_display_path(path: Path | str) -> str:
-    return "".join(ch if ch >= " " and ch != "\x7f" else "?" for ch in str(path))
+    """Escape control characters, and undecodable bytes that cannot be sent as JSON."""
+    return "".join(
+        ch.encode("unicode_escape").decode("ascii") if unicodedata.category(ch) in {"Cc", "Cs"} else ch
+        for ch in str(path)
+    )
 
 
 def _open_path_nofollow(path: Path, *, flags: int) -> int:
@@ -318,7 +323,9 @@ class _Collector:
         self.config = config
         self.install = install
         self.files: list[_PlannedFile] = []
-        self.seen: set[tuple[int, int]] = set()
+        # Directory entries (parent device, parent inode, name), not file inodes:
+        # every hard link to a file is a path of its own.
+        self.seen: set[tuple[int, int, str]] = set()
         self.categories: dict[str, dict[str, int]] = {}
         self.external_vaults: list[dict[str, str]] = []
         self.skipped_symlinks = 0
@@ -372,18 +379,21 @@ class _Collector:
         archive_name: str,
         category: str,
         info: os.stat_result,
+        *,
+        parent: os.stat_result,
+        entry_name: str,
     ) -> None:
         if not stat.S_ISREG(info.st_mode):
             return
-        inode = (int(info.st_dev), int(info.st_ino))
-        if inode in self.seen:
+        entry = (int(parent.st_dev), int(parent.st_ino), entry_name)
+        if entry in self.seen:
             return
         if info.st_size > MAX_FILE_BYTES:
             raise RecoveryError(
                 "backup_too_large",
                 f"A file is larger than the portable archive limit: {_safe_display_path(path)}",
             )
-        self.seen.add(inode)
+        self.seen.add(entry)
         self._record(path, archive_name, int(info.st_size), category, info)
 
     def _plan_file(self, path: Path, archive_name: str, category: str) -> None:
@@ -403,7 +413,15 @@ class _Collector:
             info = os.fstat(fd)
         finally:
             os.close(fd)
-        self._plan_regular(path, archive_name, category, info)
+        # A case-insensitive disk opens AGENTS.md as agents.md. Use the name the
+        # directory lists, so a tree walk and this lookup agree on the entry.
+        names = os.listdir(path.parent)
+        entry_name = path.name if path.name in names else next(
+            (name for name in names if name.casefold() == path.name.casefold()), path.name
+        )
+        self._plan_regular(
+            path, archive_name, category, info, parent=os.stat(path.parent), entry_name=entry_name
+        )
 
     def _plan_tree(
         self,
@@ -477,6 +495,7 @@ class _Collector:
     ) -> None:
         try:
             names = sorted(os.listdir(directory_fd))
+            directory_info = os.fstat(directory_fd)
         except OSError:
             self.skipped_unsafe.append(_safe_display_path(directory_path))
             return
@@ -497,7 +516,7 @@ class _Collector:
                 self.skipped_symlinks += 1
                 continue
             if stat.S_ISDIR(info.st_mode):
-                _validate_tar_name(archive_name)
+                _check_source_name(path, archive_name)
                 try:
                     child_fd = os.open(name, dir_flags, dir_fd=directory_fd)
                 except OSError as exc:
@@ -526,7 +545,9 @@ class _Collector:
                     os.close(child_fd)
                 continue
             if stat.S_ISREG(info.st_mode):
-                self._plan_regular(path, archive_name, category, info)
+                self._plan_regular(
+                    path, archive_name, category, info, parent=directory_info, entry_name=name
+                )
 
     # -- the install's explicit pieces --------------------------------------
 
@@ -934,6 +955,18 @@ def _snapshot_changed() -> RecoveryError:
     )
 
 
+def _check_source_name(source: Path, archive_name: str) -> str:
+    """Refuse a source that restore would reject, naming what the owner must rename."""
+    try:
+        return _validate_tar_name(archive_name)
+    except RecoveryError as exc:
+        raise RecoveryError(
+            exc.code,
+            "Rename this file or folder, then try the backup again. Its name has a backslash "
+            f"or control character, or its path is too long: {_safe_display_path(source)}",
+        ) from exc
+
+
 def _add_file_to_tar(tar: tarfile.TarFile, planned: _PlannedFile) -> None:
     nofollow = getattr(os, "O_NOFOLLOW", 0)
     try:
@@ -1007,7 +1040,7 @@ def _build_archive(config, password: str, now: datetime, *, is_idle: Callable[[]
         raise RecoveryError("unreadable_source", "Cannot safely read all backup sources. Check paths and permissions.")
     names: set[str] = set()
     for planned in collector.files:
-        name = _validate_tar_name(planned.archive_name)
+        name = _check_source_name(planned.source, planned.archive_name)
         if name in names or name != planned.archive_name:
             raise RecoveryError("invalid_archive", "Backup paths conflict. Check the configured vaults.")
         names.add(name)
