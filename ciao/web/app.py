@@ -212,6 +212,7 @@ from ciao.web.routes_welcome import (
     welcome_status,
 )
 from ciao.web.routes_onboarding import complete_onboarding, get_onboarding, patch_onboarding
+from ciao.web.routes_openusage import openusage_limits, openusage_preferences
 from ciao.web.routes_service_login import service_login_status, service_login_update
 from ciao.web.routes_tasks import (
     task_add_update,
@@ -599,6 +600,8 @@ def create_app(config, app_settings=None, mcp_service=None) -> Starlette:
         Route("/api/workspace-move/dirs", workspace_move_dirs_endpoint, methods=["GET"]),
         Route("/api/workspace-move/plan", workspace_move_plan_endpoint, methods=["POST"]),
         Route("/api/stats", usage_stats_endpoint, methods=["GET"]),
+        Route("/api/openusage", openusage_preferences, methods=["GET", "PATCH"]),
+        Route("/api/openusage/limits", openusage_limits, methods=["GET"]),
         # Push notifications
         Route("/api/push/public-key", push_public_key, methods=["GET"]),
         Route("/api/push/subscribe", push_subscribe, methods=["POST"]),

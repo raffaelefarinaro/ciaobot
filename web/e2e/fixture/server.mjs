@@ -969,6 +969,10 @@ const GET_ROUTES = {
   '/api/workspace-health': () => ({ status: 'ok', checks: [] }),
   '/api/runtime-issues': () => ({ workspace: 'alpha', count: 0 }),
   '/api/stats': (req, url) => usageStats(url.searchParams.get('range')),
+  '/api/openusage': () => ({
+    supported: false, installed: false, connected: false, today: true,
+    home: false, dismissed: false, selected: null,
+  }),
   '/api/artifacts': () => ({ artifacts: [] }),
   '/api/package/status': () => ({
     current_version: '0.0.0-e2e',

@@ -51,7 +51,8 @@ export function settingsSection(path: string, hash = '') {
   const base = path === '/settings/home' ? '/settings' : path
   const alias: Record<string, string> = {
     '#new-workspace': 'workspaces', '#settings-what-can-ciaobot-do': 'about',
-    '#install-app': 'devices', '#interface-language': 'appearance', '#settings-this-mac': 'mac', '#settings-start-at-sign-in': 'advanced',
+    '#install-app': 'devices', '#interface-language': 'appearance', '#home-usage': 'appearance',
+    '#settings-this-mac': 'mac', '#settings-start-at-sign-in': 'advanced',
   }
   return SETTINGS_NAV.find(entry => entry.to === base + hash || entry.id === alias[hash])
     ?? SETTINGS_NAV.find(entry => entry.to === base)
@@ -68,7 +69,7 @@ export const EXTENSION_SECTIONS = [
 
 // Settings scrolling and in-app Markdown navigation share these destinations.
 export const TAB_ANCHORS: Record<string, string[]> = {
-  home: ['#interface-language', '#settings-what-can-ciaobot-do', '#install-app', '#updates', '#appearance', '#settings-keyboard-shortcuts'],
+  home: ['#interface-language', '#home-usage', '#settings-what-can-ciaobot-do', '#install-app', '#updates', '#appearance', '#settings-keyboard-shortcuts'],
   devices: ['#other-devices', '#password'],
   advanced: ['#settings-start-at-sign-in', '#settings-this-mac', '#restart-host', '#voice-models', '#settings-source-checkout'],
   workspace: ['#workspace-health', '#settings-memory-backup'],

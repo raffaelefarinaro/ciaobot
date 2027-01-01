@@ -240,7 +240,9 @@ test('a direct chat stays below the cost of also loading Home', async ({ page },
   // Inline mentions (Node 26.15.1): 460,114 on e0ac372e4 and 465,746
   // with scoped resolution, live signals and detail dialogs. Carry forward
   // the existing overage and account for the measured 5,632-byte delta.
-  checkBundleBudget('direct chat', chatBytes, 462_632)
+  // Home settings anchor in shared navigation (Node 24.22.1): 471,865 on
+  // 08403e770 and 471,913 here. Keep the existing overage visible.
+  checkBundleBudget('direct chat', chatBytes, 462_680)
 })
 
 test('Home loads chat and file code only when the user needs it', async ({ page }, testInfo) => {
@@ -336,7 +338,9 @@ test('Home loads chat and file code only when the user needs it', async ({ page 
   // Node 24.22.1: 324,869 on 7570f9f5b, 325,647 with the guard (+778).
   // Home validates the failed turn before a swipe without loading chat.
   // Node 22.23.4: 325,647 on f8b46b9b2, 326,493 with Retry (+846).
-  checkBundleBudget('Home', compressedHomeBytes, 320_470)
+  // Workspace activity preferences (Node 24.22.1): 326,533 on 08403e770
+  // and 328,070 here (+1,537). Setup, limits and provider marks load on demand.
+  checkBundleBudget('Home', compressedHomeBytes, 322_007)
   await page.screenshot({ path: testInfo.outputPath('home.png'), fullPage: true })
 
   await page.getByRole('button', { name: /^Notifications,/ }).first().click()

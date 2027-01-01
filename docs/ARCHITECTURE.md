@@ -239,6 +239,7 @@ ciao/                          Python backend (Starlette).
     workspace/                 Agent-readable docs copied into installed workspaces (`AGENTS.md`, `CIAO_CUSTOMIZATION.md`).
     schedules.json             Per-workspace system schedules (Workspace care).
   web/                         PWA web server (Python routes) + static assets (built by web/).
+    routes_openusage.py         Signed-session Home preferences and OpenUsage limits. Workspace registry name and lifetime scope consent, account keys and selection in `.runtime/openusage-*.json`. A per-account PATCH verifies the key against the workspace's saved account order and updates the latest selection under the same lock as first-read initialization. Only opted-in requests use the host Mac's read-only helper; the five-minute in-memory cache holds sanitized v2 readings. Workspace activity totals stay independent.
     routes_artifacts.py        Library, Home preview, dedicated chats and archive/restore coordination.
     app.py                     Starlette app factory: middleware, route table, SPA catch-all.
     auth.py                    Session-cookie auth middleware and serializer.

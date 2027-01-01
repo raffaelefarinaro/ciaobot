@@ -200,7 +200,7 @@
           <SettingsAppearance />
           <p v-if="appearanceError" class="action-result" role="alert">{{ appearanceError }}</p>
         </div>
-
+        <SettingsHomeUsage />
       </template>
       <template v-if="selected === 'about'">
         <div id="settings-what-can-ciaobot-do" class="card">
@@ -1313,6 +1313,7 @@ import MacManagement from './settings/MacManagement.vue'
 import ServerRecovery from './settings/ServerRecovery.vue'
 import ProviderMcpButton from './ProviderMcpButton.vue'
 import SettingsAppearance from './settings/SettingsAppearance.vue'
+import SettingsHomeUsage from './settings/SettingsHomeUsage.vue'
 import SettingsLanguage from './settings/SettingsLanguage.vue'
 import SettingsRadioGroup from './settings/SettingsRadioGroup.vue'
 import SettingsMemoryBackup from './settings/SettingsMemoryBackup.vue'

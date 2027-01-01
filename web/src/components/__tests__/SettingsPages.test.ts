@@ -507,12 +507,22 @@ describe('Settings pages', () => {
       }
     })
 
+    it('#home-usage opens Appearance & language and scrolls to Home before preferences load', async () => {
+      const { wrapper } = await mountSettings('/settings#home-usage')
+      try {
+        expect(wrapper.get('h1').text()).toBe('Appearance & language')
+        expect(vi.mocked(Element.prototype.scrollIntoView).mock.contexts).toContain(wrapper.get('#home-usage').element)
+      } finally {
+        wrapper.unmount()
+      }
+    })
+
     it.each(['skills', 'subagents', 'commands', 'mcp', 'appearance', 'updates'])('#%s selects the section and keeps its heading in view', async id => {
       const base = ['appearance', 'updates'].includes(id) ? '/settings' : '/settings/extensions'
       const { wrapper } = await mountSettings(`${base}#${id}`)
       try {
         expect(wrapper.find(`#${id}`).exists()).toBe(true)
-        expect(wrapper.findAll('.settings-main > .card')).toHaveLength(1)
+        expect(wrapper.findAll('.settings-main > .card')).toHaveLength(id === 'appearance' ? 2 : 1)
         expect(wrapper.get('.pane-body').element.scrollTop).toBe(0)
       } finally {
         wrapper.unmount()

@@ -45,7 +45,12 @@
       </button>
     </div>
     <HomeMemoryGlance />
-    <HomeTodayStats />
+    <HomeTodayStats v-if="usage.prefs?.today" />
+    <SkeletonLoader v-else-if="!usage.prefs && !usage.prefsError" class="home-today" variant="custom" :label="t('Loading usage')">
+      <div v-for="n in 6" :key="n" class="rail-kv"><span class="sk-line" style="width: 46%"></span><span class="sk-line" style="width: 20%"></span></div>
+    </SkeletonLoader>
+    <OpenUsageOffer v-if="usage.prefs?.supported && !usage.prefs.connected && !usage.prefs.dismissed" placement="home" />
+    <OpenUsageLimits v-if="!closed && (usage.prefsError || (usage.prefs?.connected && usage.prefs.home))" :usage="usage" compact />
     <div role="status" aria-atomic="true">
       <div v-if="archiveStatus || projects.recentArchiveCount" class="home-archiving">
         <template v-if="archiveStatus"><ActivityGlyph kind="working" />{{ archiveStatus }}</template>
@@ -59,7 +64,7 @@
 <script setup lang="ts">
 import { t } from '@/i18n'
 import AppIcon from './AppIcon.vue'
-import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, h, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useProjectStore } from '../stores/projects'
 import { useTaskStore } from '../stores/tasks'
@@ -67,6 +72,8 @@ import { useTaskSignalsStore } from '../stores/taskSignals'
 import type { Schedule } from '../lib/types'
 import { scheduleInWorkspace, scheduleNeedsAttention } from '../lib/automationWorkspace'
 import HomeTodayStats from './HomeTodayStats.vue'
+import SkeletonLoader from './SkeletonLoader.vue'
+import { useOpenUsage } from '../stores/openUsage'
 import HomeMemoryGlance from './HomeMemoryGlance.vue'
 import { api } from '../lib/api'
 import CareGlyph from './CareGlyph.vue'
@@ -79,9 +86,17 @@ import { memorySectionPath } from '../stores/memoryMap'
 const props = defineProps<{ collapsible?: boolean }>()
 const collapsed = ref(props.collapsible === true)
 const closed = computed(() => props.collapsible === true && collapsed.value)
+const usage = useOpenUsage('home', () => !closed.value)
 watch(() => props.collapsible, isCollapsible => { if (isCollapsible) collapsed.value = true })
 
 const HomeRuntimeErrors = defineAsyncComponent(() => import('./HomeRuntimeErrors.vue'))
+const OpenUsageOffer = defineAsyncComponent(() => import('./OpenUsageOffer.vue'))
+const OpenUsageLimits = defineAsyncComponent({
+  loader: () => import('./OpenUsageLimits.vue'),
+  delay: 0,
+  loadingComponent: () => h(SkeletonLoader, { label: t('Checking OpenUsage…'), variant: 'custom' },
+    () => Array.from({ length: 3 }, () => h('div', { class: 'rail-kv' }, [h('span', { class: 'sk-line' })]))),
+})
 const runtimeIssues = ref<{ workspace: string; count: number } | null>(null)
 onMounted(async () => {
   if (!['localhost', '127.0.0.1', '[::1]', '0.0.0.0'].includes(window.location.hostname)) return

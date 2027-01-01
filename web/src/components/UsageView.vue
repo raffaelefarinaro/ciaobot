@@ -4,6 +4,9 @@ import { useRoute, useRouter } from 'vue-router'
 import { t } from '../i18n'
 import PaneHeader from './PaneHeader.vue'
 import UsageBreakdown from './UsageBreakdown.vue'
+import OpenUsageLimits from './OpenUsageLimits.vue'
+import OpenUsageOffer from './OpenUsageOffer.vue'
+import { useOpenUsage } from '../stores/openUsage'
 import SkeletonLoader from './SkeletonLoader.vue'
 import { errorMessage } from '../lib/errorMessage'
 import { useProjectStore } from '../stores/projects'
@@ -20,6 +23,7 @@ import type { StatsRange, UsageCounts, UsageStats } from '../lib/usageStats'
 const emit = defineEmits<{ 'open-sidebar': [] }>()
 
 const projects = useProjectStore()
+const usage = useOpenUsage('usage')
 const route = useRoute()
 const router = useRouter()
 const range = computed(() => STATS_RANGES.find(r => String(r) === route.query.range) ?? 30)
@@ -92,6 +96,8 @@ const kpis = computed(() => KPIS.map(k => {
     <PaneHeader :page-tag="t('Usage')" @open-sidebar="emit('open-sidebar')" />
     <div class="page-grid page-grid--single usage-grid">
       <div class="page-main" :aria-busy="loading ? 'true' : undefined">
+        <OpenUsageOffer v-if="usage.prefs && !usage.prefs.connected" placement="usage" />
+        <OpenUsageLimits v-if="!usage.prefs || usage.prefs.connected || usage.prefsError" :usage="usage" />
         <p class="usage-lede">{{ t('Chats and messages include recorded schedules, loops and webhooks, as well as your own activity.') }}</p>
         <div class="usage-range" role="group" :aria-label="t('Range')">
           <button
