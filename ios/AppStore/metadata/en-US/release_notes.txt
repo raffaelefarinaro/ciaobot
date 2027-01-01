@@ -5,3 +5,5 @@ In Servers, open App security to lock Ciaobot when you leave the app. Choose an 
 With the matching Ciaobot update on your computer, you can keep listening to a message when you switch apps or lock your iPhone. The microphone stays off until you return and resume.
 
 Voice mode reads progress updates and continues into the final answer without repeating the parts you already heard.
+
+Add the Usage remaining widget to your Home Screen to see how much of your Claude, Codex and other limits is left. The Ciaobot Usage widget shows today's activity. Usage remaining needs the free OpenUsage app on the Mac that runs Ciaobot.
