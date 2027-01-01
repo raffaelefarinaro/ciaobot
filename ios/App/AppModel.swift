@@ -190,7 +190,7 @@ final class AppModel: ObservableObject {
         let server = store.add(origin)
         reload()
         select(server.id)
-        WidgetReloads.request(QuickAction.widgetKind, UsageGlance.kind)
+        WidgetReloads.request(QuickAction.widgetKind, UsageGlance.kind, UsageLimits.kind)
         Haptic.success.play()
         return server
     }
@@ -200,7 +200,7 @@ final class AppModel: ObservableObject {
         selectedID = id
         store.selectedID = id
         if let language = reportedLanguages[id] { languageReported(language, by: id) }
-        WidgetReloads.request(QuickAction.widgetKind, UsageGlance.kind)
+        WidgetReloads.request(QuickAction.widgetKind, UsageGlance.kind, UsageLimits.kind)
         visibleChatID = nil
         Haptic.selection.play()
     }
@@ -216,7 +216,7 @@ final class AppModel: ObservableObject {
         guard NativeLanguage.report(body) else { return }
         language = NativeLanguage.current
         NotificationCenterDelegate.registerCategories()
-        WidgetReloads.request(WidgetSnapshot.kind, TaskGlance.kind, UsageGlance.kind, QuickAction.widgetKind)
+        WidgetReloads.request(WidgetSnapshot.kind, TaskGlance.kind, UsageGlance.kind, UsageLimits.kind, QuickAction.widgetKind)
     }
 
     func rename(_ id: UUID, to label: String) {
@@ -225,7 +225,7 @@ final class AppModel: ObservableObject {
            page.url.map(server.origin.matches) == true {
             WebViewPool.notifyServerRename(in: page)
         }
-        WidgetReloads.request(QuickAction.widgetKind, UsageGlance.kind)
+        WidgetReloads.request(QuickAction.widgetKind, UsageGlance.kind, UsageLimits.kind)
         reload()
     }
 
@@ -241,7 +241,7 @@ final class AppModel: ObservableObject {
         reportedLanguages[id] = nil
         pageState[id] = nil
         reload()
-        WidgetReloads.request(WidgetSnapshot.kind, TaskGlance.kind, UsageGlance.kind, QuickAction.widgetKind)
+        WidgetReloads.request(WidgetSnapshot.kind, TaskGlance.kind, UsageGlance.kind, UsageLimits.kind, QuickAction.widgetKind)
     }
 
     func move(from source: IndexSet, to destination: Int) {
@@ -271,6 +271,10 @@ final class AppModel: ObservableObject {
             guard servers.contains(where: { $0.id == server }) else { return }
             select(server)
             webViews.navigate(server, path: "/chat/\(chatID)")
+        case .usage(let server, let workspace, let settings):
+            guard servers.contains(where: { $0.id == server }) else { return }
+            select(server)
+            webViews.navigate(server, path: DeepLink.usagePath(workspace: workspace, settings: settings))
         case .advancedSettings(let server):
             guard servers.contains(where: { $0.id == server }) else { return }
             select(server)
@@ -303,7 +307,7 @@ final class AppModel: ObservableObject {
             SessionVault.save(session, serverID: serverID)
             if changed {
                 restartStream(serverID)
-                WidgetReloads.request(UsageGlance.kind)
+                WidgetReloads.request(UsageGlance.kind, UsageLimits.kind)
                 Task { await refreshFeed(serverID) }
                 Notifications.requestAuthorizationIfNeeded()
             }
@@ -312,7 +316,7 @@ final class AppModel: ObservableObject {
             SessionVault.remove(serverID: serverID)
             streams[serverID]?.stop()
             streams[serverID] = nil
-            WidgetReloads.request(WidgetSnapshot.kind, TaskGlance.kind, UsageGlance.kind)
+            WidgetReloads.request(WidgetSnapshot.kind, TaskGlance.kind, UsageGlance.kind, UsageLimits.kind)
         }
     }
 
@@ -495,7 +499,7 @@ final class AppModel: ObservableObject {
             if id == selected?.id { Notifications.setBadge(feed.attentionCount) }
             return feed
         } catch {
-            if case CiaoClientError.signedOut = error { WidgetReloads.request(WidgetSnapshot.kind, UsageGlance.kind) }
+            if case CiaoClientError.signedOut = error { WidgetReloads.request(WidgetSnapshot.kind, UsageGlance.kind, UsageLimits.kind) }
             return nil
         }
     }
