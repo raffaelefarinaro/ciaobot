@@ -14,7 +14,7 @@ let package = Package(
         // are packaged by scripts/build-app.sh and signed by
         // scripts/sign-sparkle.sh. Resolving the dependency needs network
         // access; Package.resolved records the resolved revision.
-        .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.10.1"),
+        .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.11.2"),
         // Keep swift-collections at 1.2.1 in Package.resolved. Later OutputSpan
         // builds link Xcode's unbundled libswiftCompatibilitySpan on macOS 14.
         .package(url: "https://github.com/altic-dev/FluidAudio.git",
