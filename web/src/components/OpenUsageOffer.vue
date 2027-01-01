@@ -13,7 +13,7 @@
       <template v-else>
         <a class="btn-small" :class="{ 'btn-primary': !downloading }"
           href="https://github.com/robinebers/openusage/releases/latest" target="_blank" rel="noopener noreferrer"
-          @click="downloading = true">{{ t('Download OpenUsage') }}</a>
+          @click="downloading = true">{{ placement === 'home' ? t('Download') : t('Download OpenUsage') }}</a>
         <button v-if="downloading || placement !== 'home'" type="button" class="btn-small"
           :class="{ 'btn-primary': downloading }" :disabled="busy" @click="check">
           {{ checking ? t('Checking…') : t('Check again') }}
@@ -82,4 +82,6 @@ p:empty { margin: 0; }
 p[role="alert"] { color: var(--error-text); }
 .offer-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-3); }
 .btn-small { min-height: var(--touch); max-width: 100%; white-space: normal; text-align: center; }
+/* The Home rail is narrow: tighter buttons share one row, and longer labels still wrap. */
+.home .btn-small { flex: 1 1 auto; padding-inline: var(--space-2); }
 </style>

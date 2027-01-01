@@ -20,7 +20,7 @@ test('dismissal leaves setup in Usage and reading limits requires opt-in', async
   })
   await boot(page, '/', '.openusage-offer')
   const offer = page.locator('.openusage-offer')
-  await expect(offer.getByRole('link', { name: 'Download OpenUsage' })).toHaveAttribute(
+  await expect(offer.getByRole('link', { name: 'Download' })).toHaveAttribute(
     'href', 'https://github.com/robinebers/openusage/releases/latest',
   )
   await offer.getByText('Not now').click()
@@ -39,6 +39,27 @@ test('dismissal leaves setup in Usage and reading limits requires opt-in', async
   await expect(page.locator('.open-usage')).toHaveCount(0)
   expect(reads).toBe(1)
 })
+
+for (const [installed, width] of [[true, 1550], [false, 1550], [true, 390]] as const) {
+  test(`the Home offer keeps its two actions on one row, ${installed ? 'detected' : 'not installed'}, ${width}px`, async ({ page }, info) => {
+    await isolate(page, `offer-row-${installed}-${width}-${info.workerIndex}`)
+    await page.setViewportSize({ width, height: 980 })
+    await page.route('**/api/openusage**', route => route.fulfill({ json: {
+      supported: true, installed, today: true, home: false, connected: false, dismissed: false, selected: null,
+    } }))
+    await boot(page, '/', '.home-review-summary')
+    const toggle = page.getByRole('button', { name: 'At a glance' })
+    if (await toggle.isVisible()) await toggle.click()
+    const offer = page.locator('.openusage-offer')
+    const actions = offer.locator('.offer-actions > *')
+    await expect(actions).toHaveCount(2)
+    const [first, second] = await Promise.all([actions.nth(0).boundingBox(), actions.nth(1).boundingBox()])
+    expect(second!.y).toBe(first!.y)
+    expect(Math.min(first!.height, second!.height)).toBeGreaterThanOrEqual(TOUCH_FLOOR)
+    expect((await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
+    await page.locator('.home-review-summary').screenshot({ path: info.outputPath('offer.png') })
+  })
+}
 
 for (const [width, theme] of [[390, 'light'], [1280, 'dark'], [640, 'dark']] as const) {
   test(`OpenUsage: Home to Usage, ${width}px ${theme}`, async ({ page }, info) => {
