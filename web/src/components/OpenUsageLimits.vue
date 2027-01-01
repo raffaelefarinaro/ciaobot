@@ -95,7 +95,7 @@ const summary = computed(() => accounts.value.map(account => {
       </span>
     </div>
     <template v-else-if="!compact && accounts.length">
-      <div class="source">{{ sourceName }}</div>
+      <div class="source"><a href="https://github.com/robinebers/openusage" target="_blank" rel="noopener noreferrer">{{ sourceName }}</a></div>
       <div v-for="account in accounts" :key="account.key" class="account">
         <div class="identity">
           <OpenUsageLogo :account="account" />

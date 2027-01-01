@@ -23,6 +23,9 @@ test('dismissal leaves setup in Usage and reading limits requires opt-in', async
   await expect(offer.getByRole('link', { name: 'Download' })).toHaveAttribute(
     'href', 'https://github.com/robinebers/openusage/releases/latest',
   )
+  await expect(offer.getByRole('link', { name: 'OpenUsage', exact: true })).toHaveAttribute(
+    'href', 'https://github.com/robinebers/openusage',
+  )
   await offer.getByText('Not now').click()
   await expect(offer).toHaveCount(0)
   await page.locator('.home-today-link').click()
