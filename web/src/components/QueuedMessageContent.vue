@@ -41,7 +41,8 @@
       ref="textEl"
       class="queued-text"
       :class="clamped && (expanded ? 'queued-text--full' : long === false ? 'queued-text--whole' : 'queued-text--clamped')"
-    >{{ parsed.text }}</span>
+      @focusin="long && (expanded = true)"
+    ><slot name="text" :text="parsed.text">{{ parsed.text }}</slot></span>
     <div v-if="clamped" class="queued-attachments">
       <slot />
       <button
@@ -56,7 +57,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onBeforeUnmount, ref } from 'vue'
 import { t } from '../i18n'
 import AppIcon from './AppIcon.vue'
 import ComposerAttachmentChip from './ComposerAttachmentChip.vue'
@@ -83,6 +84,14 @@ const WHOLE_LINES = 3
 const textEl = ref<HTMLElement>()
 const expanded = ref(false)
 const long = ref<boolean>()
+let resize: ResizeObserver | undefined
+let changes: MutationObserver | undefined
+let frame = 0
+onBeforeUnmount(() => {
+  resize?.disconnect()
+  changes?.disconnect()
+  if (frame) cancelAnimationFrame(frame)
+})
 onMounted(() => {
   const el = textEl.value
   if (!props.clamped || !el || !window.ResizeObserver) return
@@ -96,7 +105,14 @@ onMounted(() => {
   }
   measure()
   // On the next frame: the answer can resize the element this observer watches.
-  new ResizeObserver(() => requestAnimationFrame(measure)).observe(el)
+  const schedule = () => {
+    if (!frame) frame = requestAnimationFrame(() => { frame = 0; measure() })
+  }
+  resize = new ResizeObserver(schedule)
+  resize.observe(el)
+  // Resolving a title can change scrollHeight without resizing a clamped box.
+  changes = new MutationObserver(schedule)
+  changes.observe(el, { childList: true, characterData: true, subtree: true })
 })
 
 function imageSource(img: string): string {
@@ -137,6 +153,7 @@ function commentTitle(comment: QueuedComment): string {
   /* Explicit, because the script counts lines with it and `normal` has no number. */
   line-height: 1.2;
 }
+.queued-text :deep(code) { font: inherit; }
 .queued-text--clamped {
   display: -webkit-box;
   -webkit-box-orient: vertical;

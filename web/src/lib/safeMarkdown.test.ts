@@ -5,7 +5,22 @@ import { describe, expect, it, vi } from 'vitest'
 import { formatChatComments } from './commentContext'
 import * as loopback from './loopback'
 import { DEAD_LINK_OPENABLE_CLASS, DEAD_LINK_PATH_ATTR } from './openWorkspaceFile'
-import { collectAssistantFileMentions, renderFileMarkdown, renderMarkdown, renderUserMarkdown, replyFileLinks } from './safeMarkdown'
+import { collectAssistantFileMentions, queuedMentionHtml, renderFileMarkdown, renderMarkdown, renderUserMarkdown, replyFileLinks } from './safeMarkdown'
+
+it('keeps code and link labels literal in the queue and escapes draft HTML', () => {
+  const token = '@chat/chat-1234abcd'
+  const text = `\`${token}\` [${token}](https://example.org) <img src=x>\n\n~~~\n${token}\n~~~`
+  const el = document.createElement('div')
+  el.innerHTML = queuedMentionHtml(text, new Map())
+  expect(el.textContent).toBe(text)
+  expect(el.querySelector('img, a, .chat-mention-slot')).toBeNull()
+  expect(el.querySelectorAll('code')).toHaveLength(3)
+  for (const sample of [`    ${token}`, `> ~~~\n> ${token}\n> ~~~`]) {
+    el.innerHTML = queuedMentionHtml(sample, new Map())
+    expect(el.textContent).toBe(sample)
+    expect(el.querySelector('.chat-mention-slot')).toBeNull()
+  }
+})
 
 it('extracts only explicit workspace links, excluding encoded escapes, code samples and external URLs', () => {
   expect(replyFileLinks([

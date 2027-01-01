@@ -173,10 +173,15 @@ describe('ChatPanel queued messages', () => {
   afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
   it('moves a queued message and its images into the empty composer', async () => {
+    const text = 'Ask @chat/chat-1234abcd <img src=x> **draft**'
     const { wrapper, store } = await mountPanel((s) => {
       s.streaming['chat-1'] = true
-      queue(s, [{ id: 'a', text: 'edit me', images: ['shot.png'] }])
+      queue(s, [{ id: 'a', text, images: ['shot.png'] }])
     })
+    expect(wrapper.get('.queued-text .chat-mention-slot').attributes('data-chat-id')).toBe('chat-1234abcd')
+    expect(wrapper.get('.queued-text').text()).toContain('<img src=x> **draft**')
+    expect(wrapper.find('.queued-text img').exists()).toBe(false)
+    expect(store.queuedMessages['chat-1'][0].text).toBe(text)
     openSocket(store)
     wrapper.getComponent(QueuedMessageMenu).vm.$emit('edit')
     await nextTick()
@@ -184,9 +189,9 @@ describe('ChatPanel queued messages', () => {
     expect(wrapper.find('.queued-chip').exists()).toBe(true)
     const request = JSON.parse(send.mock.calls[0][0])
     expect(request).toMatchObject({ type: 'queue_take', entry_id: 'a' })
-    socket.onmessage?.({ data: JSON.stringify({ type: 'CUSTOM', name: 'ciao.queue_take_result', value: { request_id: request.request_id, entry_id: 'a', ok: true, text: 'edit me', images: ['shot.png'] } }) })
+    socket.onmessage?.({ data: JSON.stringify({ type: 'CUSTOM', name: 'ciao.queue_take_result', value: { request_id: request.request_id, entry_id: 'a', ok: true, text, images: ['shot.png'] } }) })
     await flushPromises()
-    expect((wrapper.get('.chat-input').element as HTMLTextAreaElement).value).toBe('edit me')
+    expect((wrapper.get('.chat-input').element as HTMLTextAreaElement).value).toBe(text)
     expect(store.pendingImagesFor('chat-1')).toEqual(['shot.png'])
     expect(JSON.parse(send.mock.calls[1][0])).toEqual({ type: 'queue_take_ack', entry_id: 'a' })
     expect(wrapper.find('.queued-chip').exists()).toBe(false)
