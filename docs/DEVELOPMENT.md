@@ -1038,18 +1038,25 @@ application operation.
 If cancellation wins before control enters the transport, the worker restores
 the attempt budget under the capture lease before releasing it.
 
-Register an adapter only once it can exclude native tools, MCP, and executable
-hooks or extensions **before** evidence enters the session and confirm the
-selected model. The worker's typed callback and output validator cannot provide
-that guarantee inside an agent process. OpenCode's experimental stateless text
-endpoint accepted the exact model and sent no tools in a clean synthetic
-profile, but provider request-body configuration added tools to an otherwise
-identical call. No supported production profile has been verified to exclude
-those overlays and executable extensions while reusing installed authentication
-without sharing its database. The engine-only `draft_captured_event` seam
-accepts a code-verified route registry for tests or a future integration.
-Production supplies no transport. Ordinary Care chats have general writing
-tools, so they are not given raw managed Queue evidence for automatic drafting.
+`ciao/memory_queue_drafting.py` supplies the production transports. After a
+clean Care run it drafts from the newest waiting evidence, at most 30 captures
+per run, one call at a time and detached from the run. A failed call gives the
+claim back and the evidence keeps waiting; two failures in a row end the pass.
+Results appear as the `memory_drafting` job. Care chats have general writing
+tools, so they never receive raw managed Queue evidence.
+
+Register a provider only once its requests exclude native tools, MCP, and
+executable hooks or extensions **before** evidence enters the session, and it
+confirms the selected model. Check it on the wire: point the provider at a
+loopback model, call `run_oneshot` with the transport's environment and read
+every request body, including title generation. On 2027-01-01 Claude Code
+2.1.358 and OpenCode 2.7.0 sent no tools. Claude uses its one-shot options and
+may send the text to its own small title model. OpenCode runs with an empty
+configuration home, a deny rule for every tool and no title agent, so user
+plugins and provider overrides are not loaded. A model that exists only in the
+user's OpenCode configuration is therefore not confirmed and its evidence
+waits. Codex and Antigravity have not been checked and stay manual. Organization
+managed Claude settings still apply.
 
 **Memory → Captured activity** (`/memory/activity`) is where people review
 excerpts and draft proposals. Managed proposals and questions that need a

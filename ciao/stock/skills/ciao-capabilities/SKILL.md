@@ -75,7 +75,7 @@ In Settings, find [Tool pairing](https://www.raffaelefarinaro.com/ciaobot/compan
 
 ## Privacy and trust posture
 
-Local-first: the server, vault, and runtime state live on the user's machine; traffic leaves only toward the configured model providers. Review excerpts in **Memory → Captured activity**. Proposals and questions that need your attention also appear in **Memory → Queue**. Existing Unsure decisions stay in their Markdown file. Queue approval alone does not change the vault. An existing notes folder is never discarded or rewritten during onboarding, and the vault stays portable plain markdown. Ciaobot does not limit an ordinary chat's file access; each CLI's permission mode does, and bypass gives full access to what the user account can reach (`references/workspaces-and-chats.md`).
+Local-first: the server, vault, and runtime state live on the user's machine; traffic leaves only toward the configured model providers. Excerpts wait in **Memory → Captured activity**. Daily care suggests facts worth keeping in **Memory → Queue**. Existing Unsure decisions stay in their Markdown file. Queue approval alone does not change the vault. An existing notes folder is never discarded or rewritten during onboarding, and the vault stays portable plain markdown. Ciaobot does not limit an ordinary chat's file access; each CLI's permission mode does, and bypass gives full access to what the user account can reach (`references/workspaces-and-chats.md`).
 
 ## Guided tour (new users)
 
