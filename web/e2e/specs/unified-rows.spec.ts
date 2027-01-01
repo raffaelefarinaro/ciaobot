@@ -131,8 +131,11 @@ test.describe('unified rows, desktop', () => {
     let release!: () => void
     const held = new Promise<void>(resolve => { release = resolve })
     await page.route('**/api/stats**', async route => { await held; await route.continue() })
+    await page.route('**/api/openusage?**', async route => { await held; await route.continue() })
     await page.goto('/stats')
-    await expect(page.locator('.usage-view .skeleton[role="status"]')).toHaveAttribute('aria-label', 'Loading usage')
+    const usage = page.locator('.usage-view')
+    await expect(usage.getByRole('status', { name: 'Checking OpenUsage…' })).toBeVisible()
+    await expect(usage.getByRole('status', { name: 'Loading usage' })).toBeVisible()
     // The placeholder is the page's own grid and panels, not a grid of dashes
     // or three generic cards.
     await expect(page.locator('.usage-view .skeleton .usage-kpi')).toHaveCount(8)
