@@ -101,7 +101,8 @@
               <HomeStalledChats v-if="entry.key === 'needsYou' && isActiveLane(lane) && entry.chats.some(chat => store.chatStalled(chat.chat_id))" :chats="entry.chats" />
               <div v-for="chat in hasTierLimit(lane, entry.key) && !showAll[entry.key]
                 ? entry.chats.slice(0, RECENT_LIMIT) : entry.chats" :key="chat.chat_id" :data-chat-id="chat.chat_id" class="chat-line">
-                <HomeChatActions :chat="chat" :working="store.chatIsRunning(chat.chat_id)" @act="runRowAction">
+                <HomeChatActions :chat="chat" :working="store.chatIsRunning(chat.chat_id)" :needs-you="entry.key === 'needsYou'"
+                  v-slot="{ replayWarning }" @act="runRowAction">
                   <ListRow
                     class="home-chat-item"
                     :class="[`home-chat-item--${entry.key}`, { remote: chat.local === false }]"
@@ -172,7 +173,7 @@
                         {{ store.chatPendingQuestion(chat.chat_id) }}
                       </span>
                       <span v-if="entry.key === 'needsYou' && store.chatNeedsManualRetry(chat)" class="home-chat-question">
-                        <template v-if="chat.last_error">{{ chat.last_error }} · </template>{{ t('Review') }}
+                        <template v-if="chat.last_error">{{ chat.last_error }} · </template>{{ replayWarning || t('Review') }}
                       </span>
                       <span v-if="(entry.key === 'unread' || entry.key === 'quiet') && store.chatLastSnippet(chat.chat_id)" class="home-chat-snippet">
                         {{ store.chatLastSnippet(chat.chat_id) }}

@@ -600,6 +600,50 @@ test.describe('on a touch screen wide enough for the tile', () => {
 test.describe('on a phone', () => {
   test.use({ viewport: { width: 375, height: 667 }, hasTouch: true, isMobile: true })
 
+  test('the drawer keeps the last row and keys above the home indicator or keyboard', async ({ page }) => {
+    await isolate(page, 'terminal-pane-insets')
+    await boot(page, CHAT_PATH, COMPOSER)
+    await page.addStyleTag({ content: ':root { --safe-top: 47px; --safe-bottom: 34px; }' })
+    await openChatDetails(page)
+    await page.locator('.chat-rail-terminal').getByRole('button', { name: 'Open terminal' }).click()
+    const pane = page.locator('.terminal-pane')
+    await expect(pane.locator('.tp-keys')).toBeVisible()
+    await expect(pane.locator('.xterm-rows > :last-child')).toBeVisible()
+    await pane.locator('.tp-surface').click()
+    await page.keyboard.type('echo Ready')
+    await page.keyboard.press('Enter')
+    await expect(pane.locator('.xterm-rows')).toContainText('Ready')
+
+    for (const height of [667, 350, 260, 667]) {
+      // WKWebView can keep reporting the home inset as the visual viewport shrinks.
+      await page.evaluate(h => {
+        const viewport = window.visualViewport!
+        Object.defineProperty(viewport, 'height', { configurable: true, value: h })
+        viewport.dispatchEvent(new Event('resize'))
+      }, height)
+      await expect.poll(() => pane.evaluate((el, short) => {
+        const rect = (selector: string) => el.querySelector(selector)!.getBoundingClientRect()
+        // When even the PTY's five rows cannot fit, the prompt must still be reachable.
+        const host = el.querySelector('.tp-surface')!
+        if (short) host.scrollTop = host.scrollHeight
+        const last = rect('.xterm-rows > :last-child')
+        const surface = rect('.tp-surface')
+        const keys = rect('.tp-keys')
+        return {
+          top: rect('.tp-head').top,
+          bottom: keys.bottom,
+          fitted: (!short || getComputedStyle(host).overflowY === 'auto')
+            && last.top >= surface.top - 1 && last.bottom <= surface.bottom + 1
+            && surface.bottom - last.bottom < last.height + 1,
+          aboveKeys: surface.bottom <= keys.top,
+        }
+      }, height === 260)).toEqual({ top: 47, bottom: height === 667 ? 633 : height, fitted: true, aboveKeys: true })
+      await page.screenshot({ path: test.info().outputPath(`terminal-phone-${height}.png`) })
+    }
+    await page.addStyleTag({ content: ':root { --safe-bottom: 0px; }' })
+    await expect(pane).toHaveCSS('padding-bottom', '12px')
+  })
+
   test('the terminal is a full-height drawer with 44px controls', async ({ page }) => {
     await isolate(page, 'terminal-pane-phone')
     await boot(page, CHAT_PATH, COMPOSER)

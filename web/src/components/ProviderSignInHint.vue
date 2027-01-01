@@ -100,11 +100,9 @@ async function onToggle(event: Event) {
 async function runInTerminal() {
   const cmd = activeCommand.value
   if (!cmd || !props.chatId || terminal.busy.value) return
-  const result = await terminal.run(cmd, { chatId: props.chatId })
+  const result = await terminal.run(cmd, { chatId: props.chatId, freshSession: true, paste: true, enter: false })
   runNote.value = result === 'typed'
-    ? (usesDeviceAuth.value
-        ? t("Follow the link and enter the code shown in this chat's terminal. Sign-in is checked automatically.")
-        : "Running in this chat's terminal. Finish signing in there.")
+    ? 'Review the command in the terminal, then press Enter to run it.'
     : result === 'copied'
       ? 'The terminal was not ready, so the command was copied. Paste it into a terminal on the computer running Ciaobot.'
       : 'Could not reach the terminal or the clipboard. Select the command above and run it on the computer running Ciaobot.'

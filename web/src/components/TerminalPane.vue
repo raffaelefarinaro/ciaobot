@@ -998,7 +998,23 @@ onBeforeUnmount(() => {
   height: auto;
   max-height: var(--app-h, 100dvh);
   min-height: 0;
-  padding-bottom: var(--safe-bottom);
+  padding: var(--chrome-top) var(--safe-right) var(--safe-bottom) var(--safe-left);
+}
+/* Embedded web views can report a zero inset with the keyboard closed. */
+@media (pointer: coarse) {
+  .terminal-pane--drawer.terminal-pane--open {
+    padding-bottom: max(var(--space-3), var(--safe-bottom));
+  }
+}
+/* --app-h already stops at the keyboard, even if WebKit still reports the
+   home indicator inset. Give that space back to the terminal grid. */
+:global(:root.keyboard-open .terminal-pane--drawer.terminal-pane--open) {
+  padding-bottom: 0;
+}
+/* Below the five-row PTY minimum the renderer keeps its previous grid.
+   Let the user scroll to the prompt in that case. */
+.terminal-pane--drawer .tp-surface {
+  overflow-y: auto;
 }
 @media (pointer: coarse) {
   .tp-hint-touch { display: inline; }

@@ -129,6 +129,17 @@ describe('useRunInTerminal', () => {
     expect(writeClipboard).not.toHaveBeenCalled()
   })
 
+  it('isolates sign-in prefills from each other and the remembered shell', async () => {
+    const { run } = useRunInTerminal(500)
+    await run('one', { chatId: 'c1' })
+    for (let i = 0; i < 2; i++) {
+      expect(await run('login', { chatId: 'c1', freshSession: true, enter: false })).toBe('typed')
+    }
+    await run('two', { chatId: 'c1' })
+    expect(terminal.createSessionId).toHaveBeenCalledTimes(3)
+    expect(terminal.selectSession).toHaveBeenCalledWith('s1')
+  })
+
   it('reuses its own session for a second run', async () => {
     const { run } = useRunInTerminal(500)
     expect(await run('one')).toBe('typed')

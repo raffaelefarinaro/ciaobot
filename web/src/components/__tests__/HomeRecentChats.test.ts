@@ -2,7 +2,7 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -10,7 +10,7 @@ import { api } from '../../lib/api'
 import { useProjectStore } from '../../stores/projects'
 import { useTaskStore } from '../../stores/tasks'
 import { useTaskSignalsStore } from '../../stores/taskSignals'
-import type { Task } from '../../lib/types'
+import type { ChatInfo, Task } from '../../lib/types'
 
 function timestamp(secondsAgo: number): string {
   return new Date(Date.now() - secondsAgo * 1000).toISOString()
@@ -98,6 +98,115 @@ describe('HomeRecentChats lanes and tiers', () => {
     // jsdom does not lay out flex items; check the Home-only ordering rule.
     const source = readFileSync(join(__dirname, '..', 'HomeRecentChats.vue'), 'utf8')
     expect(source).toMatch(/\.home-chat-item :deep\(\.chat-signal--working\)\s*\{\s*order: 1;/)
+    wrapper.unmount()
+  })
+
+  async function failedRow(flags: Partial<ChatInfo>) {
+    const wrapper = await mountHome()
+    const store = useProjectStore()
+    const chat = store.chats.find(c => c.chat_id === 'quiet')!
+    Object.assign(chat, { last_error: 'Provider failed', failure_id: 'f1' }, flags)
+    const read = vi.spyOn(api, 'get').mockResolvedValue({ ...chat })
+    const resume = vi.spyOn(store, 'continueRecovery').mockResolvedValue(chat)
+    const resend = vi.spyOn(store, 'resendFailedTurn').mockResolvedValue(chat)
+    await nextTick()
+    const row = wrapper.get('[data-chat-id="quiet"]')
+    return { wrapper, store, chat, row, read, resume, resend }
+  }
+
+  it('swipes right to recover once from Needs you and preserves Archive', async () => {
+    const { wrapper, row, read, resume, resend, chat } = await failedRow({ recovery_eligible: true })
+    expect(row.get('.home-chat-action').attributes('title')).toBe('Retry')
+    expect(row.find('[title="Archive"]').exists()).toBe(true)
+    let resolve!: (chat: ChatInfo) => void
+    read.mockReturnValueOnce(new Promise<ChatInfo>(done => { resolve = done }))
+    const item = row.get('.home-chat-item')
+    const touch = { clientX: 210, clientY: 60 }
+    await item.trigger('touchstart', { touches: [{ clientX: 100, clientY: 60 }] })
+    await item.trigger('touchmove', { touches: [touch] })
+    expect(row.get('.swipe-hint').text()).toBe('Retry')
+    await item.trigger('touchend', { touches: [], changedTouches: [touch] })
+    await row.get('.home-chat-action').trigger('click')
+    expect(read).toHaveBeenCalledExactlyOnceWith('/api/chats/quiet')
+    resolve(chat)
+    await flushPromises()
+    expect(resume).toHaveBeenCalledExactlyOnceWith('quiet', 'f1', true)
+    expect(resend).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it.each([false, true])('uses the saved request from hover, warning for replay=%s', async replay => {
+    const { wrapper, row, resend, resume } = await failedRow({ resend_eligible: !replay, replay_eligible: replay })
+    expect(row.text().includes('may repeat work')).toBe(replay)
+    await row.get('.home-chat-action').trigger('click')
+    await flushPromises()
+    expect(resend).toHaveBeenCalledExactlyOnceWith('quiet', 'f1', replay)
+    expect(resume).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('resolves eligibility after streaming-done without loading messages', async () => {
+    const { wrapper, row, read, chat } = await failedRow({ failure_id: '' })
+    read.mockResolvedValue({ ...chat, failure_id: 'f2', resend_eligible: true })
+    chat.failure_id = 'f2'
+    await flushPromises()
+    expect(read).toHaveBeenCalledExactlyOnceWith('/api/chats/quiet')
+    expect(row.get('.home-chat-action').attributes('title')).toBe('Retry')
+    wrapper.unmount()
+  })
+
+  it.each([{ failure_id: 'new' }, { replay_eligible: true }, { retry: { status: 'pending' } }])(
+    'rejects a changed failure, mode or pending retry: %o', async changed => {
+      const { wrapper, row, read, chat, resume, resend } = await failedRow({ recovery_eligible: true })
+      read.mockResolvedValue({ ...chat, ...changed })
+      await row.get('.home-chat-action').trigger('click')
+      await flushPromises()
+      expect(resume).not.toHaveBeenCalled()
+      expect(resend).not.toHaveBeenCalled()
+      if ('replay_eligible' in changed) {
+        expect(row.text()).toContain('may repeat work')
+        await row.get('.home-chat-action').trigger('click')
+        await flushPromises()
+        expect(resend).toHaveBeenCalledExactlyOnceWith('quiet', 'f1', true)
+      }
+      wrapper.unmount()
+    },
+  )
+
+  it('keeps read actions for unsafe outcomes and scheduled retries', async () => {
+    const { wrapper, store, chat } = await failedRow({ recovery_eligible: true })
+    store.unknownRecoveryOutcomes.quiet = true
+    await nextTick()
+    expect(wrapper.get('[data-chat-id="quiet"] .home-chat-action').attributes('title')).toBe('Mark unread')
+    delete store.unknownRecoveryOutcomes.quiet
+    Object.assign(chat, { retry: { status: 'pending' } })
+    await nextTick()
+    expect(wrapper.get('.home-tier--retry .home-chat-action').attributes('title')).toBe('Mark unread')
+    wrapper.unmount()
+  })
+
+  it('does not retry a different failure that arrived during the swipe', async () => {
+    const { wrapper, row, chat, read, resend } = await failedRow({ resend_eligible: true })
+    const item = row.get('.home-chat-item')
+    const touch = { clientX: 210, clientY: 60 }
+    await item.trigger('touchstart', { touches: [{ clientX: 100, clientY: 60 }] })
+    await item.trigger('touchmove', { touches: [touch] })
+    chat.failure_id = 'f2'
+    await nextTick()
+    await row.get('.home-chat-item').trigger('touchend', { touches: [], changedTouches: [touch] })
+    expect(read).not.toHaveBeenCalled()
+    expect(resend).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('keeps the row actionable after an unsuccessful retry', async () => {
+    const { wrapper, store, row, resend } = await failedRow({ resend_eligible: true })
+    const toast = vi.spyOn(store, 'pushErrorToast')
+    resend.mockRejectedValueOnce(new Error('Offline'))
+    await row.get('.home-chat-action').trigger('click')
+    await flushPromises()
+    expect(toast).toHaveBeenCalledWith('Could not retry', 'Offline', { source: { chatId: 'quiet' } })
+    expect(row.get('.home-chat-action').attributes('disabled')).toBeUndefined()
     wrapper.unmount()
   })
 

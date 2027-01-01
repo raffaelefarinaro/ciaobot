@@ -13,6 +13,8 @@
 
 ## Models and providers
 
+- When a chat reports an authentication failure, **Sign in via terminal** fills in the login command. Review it and press Enter. For OpenCode, the command selects a known integration from the chat model or lets you choose one. After signing in, tap **Retry** unless a retry is already scheduled.
+
 - **Could not switch model** means the provider reported a failed model change. Tap the warning for the original message. The turn can continue on another model, so check the model shown under the reply before sending the request again.
 
 - Backends: **Claude Code** (Claude account), **Codex** (`codex login`), **Antigravity** (`agy acp --login` for a personal Google Account) and **OpenCode**. Install and sign in from Settings → Providers.

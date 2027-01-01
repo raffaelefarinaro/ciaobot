@@ -355,10 +355,17 @@
                 <button
                   v-if="!hasPendingRetry && lastUserBefore(i) && !hasLaterItem(i)"
                   class="retry-btn"
-                  :disabled="!recoveryForError(i) || view.isStreaming"
+                  :disabled="!recoveryForError(i) || view.isStreaming || retrySubmitting || store.recoveryInFlight.has(chat.chat_id)"
                   :title="retryBlockedReason(i) || undefined"
                   @click="retryFromError(i)"
                 >{{ t('Retry') }}</button>
+                <ChatProviderLogin
+                  v-if="errorBubbleAction(i, item.msg.content) === 'sign-in'"
+                  :key="[chat.chat_id, chat.provider, chat.model, item.msg.timestamp, chat.failure_id].join(':')"
+                  :chat-id="chat.chat_id"
+                  :provider="chat.provider"
+                  :model="chat.model"
+                />
                 <!-- See errorBubbleAction for which fix a known error gets. -->
                 <button
                   v-if="errorBubbleAction(i, item.msg.content) === 'retry-hourly'"
@@ -560,6 +567,13 @@
               @continue="openRecoveryPicker(null)"
               @try-now="tryRetryNow"
               @stop="stopRetry"
+            />
+            <ChatProviderLogin
+              v-if="!chat.archived && offersProviderLogin(chat.retry.last_error)"
+              :key="[chat.chat_id, chat.provider, chat.model, chat.retry.failed_at, chat.failure_id].join(':')"
+              :chat-id="chat.chat_id"
+              :provider="chat.provider"
+              :model="chat.model"
             />
           </template>
         </InjectedPromptCard>
@@ -1741,6 +1755,7 @@ import MenuSelect from './MenuSelect.vue'
 import { ARCHIVE_ACTION_LABEL } from '../lib/archiveCopy'
 import AppIcon from './AppIcon.vue'
 import ProviderSignInHint from './ProviderSignInHint.vue'
+import ChatProviderLogin from './ChatProviderLogin.vue'
 import ChatRetryState from './ChatRetryState.vue'
 import { useTaskSignalsStore } from '../stores/taskSignals'
 import { isLiveAttemptState } from '../lib/taskBoard'
@@ -5767,12 +5782,12 @@ const retryPending = computed(() => hasPendingRetry.value && !view.isStreaming)
 // An error with no known fix of its own keeps its diagnosis chat on the retry card.
 const retryCoveredFixable = computed(() => {
   const msg = retryCoveredItem.value
-  return Boolean(msg) && errorQuickAction(msg!.content) === 'fix'
+  return !!msg && !offersProviderLogin(msg.content) && errorQuickAction(msg.content) === 'fix'
 })
 // How a verified failure is retried: 'resend' re-sends the original request
 // (the failed turn never reached the agent, so there is nothing to continue),
 // 'continue' resumes the provider session with "continue".
-// 'replay' requires confirmation because the original may have run.
+// 'replay' may repeat work. The explicit Retry button carries an inline warning.
 type RecoveryMode = 'resend' | 'continue' | 'replay'
 const readyRecovery = ref<{ chatId: string; failureId: string; rowIndex: number; mode: RecoveryMode } | null>(null)
 // True while the failure shown is being verified, so a disabled Retry says why.
@@ -5970,7 +5985,7 @@ function errorHasActions(errorIdx: number, content: string): boolean {
 // card and as the button's title, so a disabled Retry is never a silent no-op.
 function retryBlockedReason(errorIdx: number): string {
   if (view.isStreaming) return t('Retry is available when the current turn ends.')
-  if (store.recoveryInFlight.has(chat.value.chat_id)) return t('Retry in progress…')
+  if (retrySubmitting.value || store.recoveryInFlight.has(chat.value.chat_id)) return t('Retry in progress…')
   if (recoveryForError(errorIdx)) return ''
   if (recoveryChecking.value) return t('Checking this failure before Retry is offered…')
   if (recoverySentWithoutSession.value) {
@@ -5987,10 +6002,10 @@ function retryNote(errorIdx: number): string {
     ? t('The request never reached the agent. Retry sends the original request again.')
     : t('Retry sends “continue”, not the original request. The provider may no longer have the session.')
 }
-async function sendRecovery(ready: { chatId: string; failureId: string; mode: RecoveryMode }) {
+async function sendRecovery(ready: { chatId: string; failureId: string; mode: RecoveryMode }, explicitRetry = false) {
   if (ready.mode === 'continue') return store.continueRecovery(ready.chatId, ready.failureId, true)
   if (ready.mode === 'replay') {
-    if (!await askConfirm(t('The original request will run in a new session. Any actions already taken could happen twice.'), {
+    if (!explicitRetry && !await askConfirm(t('The original request will run in a new session. Any actions already taken could happen twice.'), {
       title: t('Retry the original request?'), confirmLabel: t('Retry request'),
     })) return
     if (chat.value?.chat_id !== ready.chatId || chat.value.failure_id !== ready.failureId
@@ -5999,15 +6014,20 @@ async function sendRecovery(ready: { chatId: string; failureId: string; mode: Re
   }
   await store.resendFailedTurn(ready.chatId, ready.failureId, ready.mode === 'replay')
 }
+const retrySubmitting = ref(false)
 async function retryFromError(errorIdx: number) {
   const ready = recoveryForError(errorIdx)
-  if (!ready || chat.value.archived || hasPendingRetry.value) return
+  if (!ready || chat.value.archived || hasPendingRetry.value || view.isStreaming
+      || retrySubmitting.value || store.recoveryInFlight.has(ready.chatId)) return
+  retrySubmitting.value = true
   try {
-    await sendRecovery(ready)
+    await sendRecovery(ready, !isHandoverItem(errorIdx))
   } catch (e) {
     errorToast(store, t => [ready.mode === 'continue' ? t('Could not continue') : t('Could not retry'), store.unknownRecoveryOutcomes[ready.chatId]
       ? t('The outcome is unknown. Check recovery status and reconcile the chat; do not retry yet.')
       : `${t('The failure may have changed or another retry is pending. Inspect the saved schedule.')} ${errorMessage(e)}`], { source: { chatId: ready.chatId } })
+  } finally {
+    retrySubmitting.value = false
   }
 }
 // Runs the failed request on the agent the chat was handed to; a double tap sends it once.
@@ -6029,7 +6049,12 @@ async function continueAfterHandover(idx: number) {
 // cannot run here (archived chat, no prior turn to resend), the notice falls
 // back to the "Fix this error" chat rather than offering nothing. A later
 // message supersedes the resend actions; "Fix this error" stays.
-function errorBubbleAction(errorIdx: number, content: string): 'retry-hourly' | 'switch-model' | 'fix' | null {
+function errorBubbleAction(errorIdx: number, content: string): 'retry-hourly' | 'switch-model' | 'fix' | 'sign-in' | null {
+  if (offersProviderLogin(content)) {
+    if (hasPendingRetry.value) return null
+    if (chat.value.archived) return 'fix'
+    return hasLaterItem(errorIdx) ? null : 'sign-in'
+  }
   const action = errorQuickAction(content)
   if (action === 'fix') return 'fix'
   if (hasPendingRetry.value) return null
@@ -6043,6 +6068,13 @@ function errorBubbleAction(errorIdx: number, content: string): 'retry-hourly' | 
   const recovery = recoveryForError(errorIdx)
   if (recovery && recovery.mode !== 'continue') return null
   return 'retry-hourly'
+}
+
+// ACP can also report an auth failure on timeout. Offer login without
+// asserting that the session expired or using any error text as shell input.
+function offersProviderLogin(content: string): boolean {
+  return ['claude', 'opencode', 'codex', 'agy'].includes(chat.value.provider)
+    && (isProviderAuthError(content) || /\bprovider authentication failed\b|\(provider: [^()]*, action: sign in again\)\s*$/i.test(content))
 }
 
 // Arm the chat's hourly deferred retry with the turn that hit the limit.
