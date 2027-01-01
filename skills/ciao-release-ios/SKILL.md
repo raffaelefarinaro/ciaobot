@@ -146,6 +146,10 @@ The operator confirms. A defect here stops the submission and becomes an issue.
 
 ## 5. App Store version
 
+Run `python3 scripts/upstream_pins.py` from the repository root. Report newer
+engines, models and libraries in this app, and stop for an advisory that affects it.
+Adopt updates through a separate `develop` PR.
+
 Use the [shared release coverage table](../ciao-upkeep/SKILL.md#release-coverage)
 for the tested build, including app, widgets, Share, Siri and permission prompts.
 Before running `prepare-version`, inspect the enabled App Store locales and
