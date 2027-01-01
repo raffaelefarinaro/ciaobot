@@ -114,17 +114,14 @@ export const routes: RouteRecordRaw[] = [
       ? { name: to.params.taskId ? 'task-detail' : 'tasks', params: to.params.taskId ? { taskId: to.params.taskId } : {}, query: to.query }
       : { name: 'widget-workspace-unavailable' },
   },
+  // Without a workspace, the empty one ends at widgetWorkspaceGuard's notice.
   {
     path: '/widget/usage',
-    redirect: to => typeof to.query.workspace === 'string' && to.query.workspace
-      ? { name: 'stats', query: { workspace: to.query.workspace, range: 'today' } }
-      : { name: 'widget-workspace-unavailable' },
+    redirect: to => ({ name: 'stats', query: { workspace: to.query.workspace ?? '', range: 'today' } }),
   },
   {
     path: '/widget/usage/settings',
-    redirect: to => typeof to.query.workspace === 'string' && to.query.workspace
-      ? { name: 'settings', query: { workspace: to.query.workspace }, hash: '#home-usage' }
-      : { name: 'widget-workspace-unavailable' },
+    redirect: to => ({ name: 'settings', query: { workspace: to.query.workspace ?? '' }, hash: '#home-usage' }),
   },
   {
     path: '/widget/workspace-unavailable',
