@@ -42,7 +42,7 @@ export type VoiceState = {
   revealReading?: (range: Range) => void
 }
 type NativeVoice = { postMessage: (message: Record<string, unknown>) => void }
-type VoiceEvent = { id: string; type: string; text?: string; mic?: number | string; output?: number | string; reason?: string }
+type VoiceEvent = { id: string; type: string; text?: string; mic?: number | string; output?: number | string; reason?: string; words?: string }
 function appendLevel(history: number[], value: number | string | undefined) {
   if (value === undefined || !Number.isFinite(Number(value))) return
   history.push(Math.max(0, Math.min(1, Number(value))))
@@ -204,6 +204,8 @@ export function createVoice(
   }
   let current = ''
   let capture = false
+  // Left without a cancel, e.g. when the page was hidden. Its words can arrive just after.
+  let interrupted = ''
   let inline: LiveDictation | undefined
   let composing = false
   let pendingFinal: VoiceEvent | undefined
@@ -893,6 +895,19 @@ export function createVoice(
       conversationActive = false
       if (voice.followUp) setConversation(true)
     }
+    // Android stopped early but kept its finished phrases. Never send them as a whole turn.
+    if (event.words && (id === current || id === interrupted)) {
+      interrupted = ''
+      if (current && inline) {
+        showDraft(inline.recognize(event.words))
+        saveDictation()
+      } else {
+        if (current) end()
+        draft(event.words, 'recover')
+      }
+      voice.error = text!
+      return
+    }
     if (!id || current !== id) return
     if (nativeQueue && !capture && type === 'chunk' && chunks.length > 1) {
       chunks.shift()
@@ -1304,7 +1319,11 @@ export function createVoice(
       return
     }
     if (!visible.value && pendingIosFinal()) return
-    if (!active() || state.blocked || state.loading) { leave(); return }
+    if (!active() || state.blocked || state.loading) {
+      interrupted = current || interrupted
+      leave()
+      return
+    }
     if (voice.open && !session) return
     if (state.hasDraft) {
       if (session) leave()

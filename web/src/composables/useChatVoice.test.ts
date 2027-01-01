@@ -2287,6 +2287,70 @@ test.each([false, true])('iOS Apple timeout cancels pending Send and preserves t
   p.close()
 })
 
+// Android has no live words. An error carries the phrases it finished.
+function stopped(words: string, id = last().id) {
+  window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id, type: 'error', text: 'Recognizer stopped', words } }))
+}
+
+test.each(['recording', 'stop', 'send'])('Android dictation that stops early keeps its words as an unsent draft: %s', stage => {
+  const p = pane('android-stopped')
+  p.voice.start(true, { text: 'For Sam:', start: 8, end: 8 })
+  const id = last().id
+  event('recording')
+  if (stage === 'stop') p.voice.submit()
+  if (stage === 'send') p.voice.sendDictation()
+  stopped('book the train', id)
+  stopped('book the train', id)
+  expect(draft.mock.calls).toEqual([['For Sam: book the train', 'recover']])
+  expect(send).not.toHaveBeenCalled()
+  expect(p.voice.open).toBe(false)
+  expect(p.voice.error).toBe('Recognizer stopped')
+  p.close()
+})
+
+test.each([false, true])('an Android voice turn that stops early is not sent (after Send: %s)', sent => {
+  const p = pane('android-turn')
+  p.voice.start()
+  event('recording')
+  if (sent) p.voice.submit()
+  stopped('book the train')
+  expect(send).not.toHaveBeenCalled()
+  expect(draft.mock.calls).toEqual([['book the train', 'recover']])
+  expect(p.voice.open).toBe(false)
+  expect(p.voice.error).toBe('Recognizer stopped')
+  p.close()
+})
+
+test.each([true, false])('words that arrive after Android hides the page are kept once (dictation: %s)', async dictation => {
+  const p = pane('android-hidden')
+  p.voice.start(dictation)
+  const id = last().id
+  event('recording')
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+  document.dispatchEvent(new Event('visibilitychange'))
+  await nextTick()
+  expect(draft).not.toHaveBeenCalled()
+  stopped('book the train', id)
+  stopped('book the train', id)
+  expect(draft.mock.calls).toEqual([['book the train', 'recover']])
+  expect(send).not.toHaveBeenCalled()
+  hidden.mockRestore()
+  p.close()
+})
+
+test('an explicit cancel discards words that arrive late', () => {
+  const p = pane('android-cancel')
+  p.voice.start(true)
+  const id = last().id
+  event('recording')
+  p.voice.end()
+  expect(post).toHaveBeenCalledWith({ op: 'cancel', id })
+  stopped('book the train', id)
+  expect(draft).not.toHaveBeenCalled()
+  expect(p.voice.error).toBe('')
+  p.close()
+})
+
 test('a failed finish drops partial words without sending', () => {
   const p = pane('failed-finish')
   p.voice.start(true)

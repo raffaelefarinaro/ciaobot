@@ -2,7 +2,10 @@ package com.raffaelefarinaro.ciaobot
 
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
+import android.view.MotionEvent
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -38,6 +41,7 @@ class ShareActivity : ComponentActivity() {
             finish()
             return
         }
+        if (Build.VERSION.SDK_INT >= 31) window.setHideOverlayWindows(true)
         enableEdgeToEdge()
         review.load(applicationContext, intent)
         setContent {
@@ -53,7 +57,20 @@ class ShareActivity : ComponentActivity() {
             }
         }
     }
+
+    // Any app can open this screen with its own text, then cover all but Send to lure a tap.
+    // View.filterTouchesWhenObscured misses a window that leaves the button itself uncovered.
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (!obscured(event.flags)) return super.dispatchTouchEvent(event)
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            Toast.makeText(this, tr("Another app is drawing over Ciaobot. Close it, then try again."), Toast.LENGTH_LONG).show()
+        }
+        return true
+    }
 }
+
+internal fun obscured(flags: Int) =
+    flags and (MotionEvent.FLAG_WINDOW_IS_OBSCURED or MotionEvent.FLAG_WINDOW_IS_PARTIALLY_OBSCURED) != 0
 
 // Retain the reviewed bytes, edits and in-flight delivery across configuration changes.
 internal class ShareReview : ViewModel() {

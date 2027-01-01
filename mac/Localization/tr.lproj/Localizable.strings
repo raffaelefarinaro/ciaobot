@@ -721,6 +721,7 @@
 "Reading share…" = "Paylaşılan içerik okunuyor…";
 "Record" = "Kaydet";
 "Recording stopped" = "Kayıt durdu";
+"Another app is drawing over Ciaobot. Close it, then try again." = "Başka bir uygulama Ciaobot’un üzerinde görüntüleniyor. Kapatıp tekrar dene.";
 "Remove Fluid Speech Pro and use Android dictation?" = "Fluid Speech Pro kaldırılıp Android dikte kullanılsın mı?";
 "Remove unreadable items to send the rest." = "Kalanları göndermek için okunamayan öğeleri kaldır.";
 "Remove {server} and its sign-in from this device. Chats on your computer will stay there." = "{server} ve oturum bilgileri bu cihazdan kaldırılır. Bilgisayarındaki sohbetler orada kalır.";
