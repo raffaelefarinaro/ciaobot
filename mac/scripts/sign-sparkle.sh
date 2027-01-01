@@ -4,7 +4,7 @@
 # usage: scripts/sign-sparkle.sh --adhoc FRAMEWORK
 #        scripts/sign-sparkle.sh --distribution IDENTITY FRAMEWORK
 #
-# Sparkle 2.10.1 ships Installer.xpc, Downloader.xpc, Autoupdate and
+# Sparkle 2.11.2 ships Installer.xpc, Downloader.xpc, Autoupdate and
 # Updater.app inside Sparkle.framework/Versions/B. Signing order follows
 # https://sparkle-project.org/documentation/sandboxing/#code-signing: each
 # helper first, then the enclosing framework. --deep is never used to sign:

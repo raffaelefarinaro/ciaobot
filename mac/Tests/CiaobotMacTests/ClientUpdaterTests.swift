@@ -251,7 +251,7 @@ final class ClientUpdaterTests: XCTestCase {
         let delegate = makeInstallDelegate(drainer: ScriptedEngineDrainer())
         XCTAssertTrue(
             delegate.responds(to: ClientUpdateInstallDelegate.immediateInstallSelector),
-            "The Swift signature must map to Sparkle 2.10.1's updater:willInstallUpdateOnQuit:immediateInstallationBlock:, or Sparkle will silently wait for quit."
+            "The Swift signature must map to Sparkle 2.11.2's updater:willInstallUpdateOnQuit:immediateInstallationBlock:, or Sparkle will silently wait for quit."
         )
         XCTAssertTrue(delegate.conforms(to: SPUUpdaterDelegate.self))
         XCTAssertTrue(delegate.responds(to: NSSelectorFromString("updaterWillRelaunchApplication:")))

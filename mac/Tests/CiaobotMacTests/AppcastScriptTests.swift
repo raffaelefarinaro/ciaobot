@@ -141,7 +141,7 @@ final class AppcastScriptTests: XCTestCase {
     // MARK: - The happy path
 
     /// The appcast is produced by Sparkle's own tool with exactly the arguments
-    /// the pinned 2.10.1 binary documents, and a published URL prefix.
+    /// the pinned 2.11.2 binary documents, and a published URL prefix.
     func testGeneratesTheAppcastWithTheExpectedSparkleArguments() throws {
         let archive = try makeArchive(version: "0.1.2")
         let output = try outputPath()
