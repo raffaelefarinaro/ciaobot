@@ -54,6 +54,7 @@ targets:
       # Also in the app for its Debug widget preview (-CiaobotDebugWidgets).
       - path: Widgets/ChatsWidgetView.swift
       - path: Widgets/QuickActionsView.swift
+      - path: Widgets/UsageRemainingView.swift
     preBuildScripts:
       - name: Embed Swift dependency notices
         basedOnDependencyAnalysis: false

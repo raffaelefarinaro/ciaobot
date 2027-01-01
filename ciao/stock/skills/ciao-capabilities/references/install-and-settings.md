@@ -29,7 +29,7 @@ In the native Mac or iPhone app, open **Settings → Voice**.
 
 ## Widgets
 
-On iPhone, the Chats widget checks which chats are still working each time it refreshes. iOS chooses when to refresh. Offline, the widget shows cached conversations without a live Working indicator.
+On iPhone, the Chats widget checks which chats are still working each time it refreshes. iOS chooses when to refresh. Offline, the widget shows cached conversations without a live Working indicator. **Usage remaining** is a separate iPhone widget in small, medium and large that shows the session and weekly usage left in your OpenUsage accounts. Connect OpenUsage and choose accounts in **Settings → Appearance & language → Home** first.
 
 Open the widget gallery on the Mac desktop or iPhone Home Screen and search for Ciaobot. **Ciaobot Usage** shows today's workspace activity in small, medium or large sizes. **Ciaobot Tasks** puts reviews first, **Ciaobot Chats** shows conversations needing attention and **Quick Actions** starts a chat, voice conversation or dictated draft. On Mac, open **Settings** from the Ciaobot menu bar icon and choose **Widget Workspace**.
 

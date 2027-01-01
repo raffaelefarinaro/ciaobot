@@ -61,13 +61,14 @@ struct CiaoClient {
     }
 
     func usageGlance(workspace: String?) async throws -> (UsageResponse, String?) {
-        let choices = try await workspaces()
-        guard let choice = choices.first(where: { workspace == nil || $0.name == workspace }) else {
-            throw CiaoClientError.invalidResponse
-        }
+        let choice = try await self.workspace(workspace)
         let usage: UsageResponse = try await get("/api/stats", query: UsageGlance.query(choice.name))
         guard usage.glance.workspace == choice.name else { throw CiaoClientError.invalidResponse }
         return (usage, choice.color)
+    }
+
+    func usageLimits(workspace: String) async throws -> UsageLimits {
+        try await get("/api/openusage/limits", query: UsageLimits.query(workspace))
     }
 
     func taskGlance(workspace: String?) async throws -> TaskGlance {
@@ -89,6 +90,14 @@ struct CiaoClient {
         struct ListResponse: Decodable { let workspaces: [Workspace] }
         let response: ListResponse = try await get("/api/workspaces")
         return response.workspaces
+    }
+
+    /// The named workspace, or the first when a widget has no choice yet.
+    func workspace(_ name: String?) async throws -> Workspace {
+        guard let choice = try await workspaces().first(where: { name == nil || $0.name == name }) else {
+            throw CiaoClientError.invalidResponse
+        }
+        return choice
     }
 
     func projects() async throws -> [ProjectSummary] {

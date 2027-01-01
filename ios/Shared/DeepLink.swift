@@ -8,11 +8,22 @@ enum DeepLink: Equatable {
     case newChat(server: UUID?)
     case chat(server: UUID, chatID: String)
     case task(server: UUID, workspace: String, id: String?)
+    case usage(server: UUID, workspace: String?, settings: Bool)
     case advancedSettings(server: UUID)
     case addServer
 
     static let scheme = "ciaobot"
     static let advancedSettingsPath = "/settings/advanced"
+
+    /// The `/widget` routes switch the page to the widget's workspace first.
+    /// Without one (signed out before the first load) the page keeps its own.
+    static func usagePath(workspace: String?, settings: Bool) -> String {
+        guard let workspace else { return settings ? "/settings#home-usage" : "/stats?range=today" }
+        var parts = URLComponents()
+        parts.path = settings ? "/widget/usage/settings" : "/widget/usage"
+        parts.queryItems = [URLQueryItem(name: "workspace", value: workspace)]
+        return parts.string!
+    }
 
     init?(url: URL) {
         guard url.scheme == Self.scheme else { return nil }
@@ -29,6 +40,12 @@ enum DeepLink: Equatable {
                   let workspace = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "workspace" })?.value,
                   !workspace.isEmpty, parts.count == 1 || TaskGlance.validDestination(parts[1]) else { return nil }
             self = .task(server: server, workspace: workspace, id: parts.count == 2 ? parts[1] : nil)
+        case "usage":
+            guard (1...2).contains(parts.count), let server = UUID(uuidString: parts[0]),
+                  parts.count == 1 || parts[1] == "settings" else { return nil }
+            let workspace = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "workspace" })?.value
+            guard workspace?.isEmpty != true else { return nil }
+            self = .usage(server: server, workspace: workspace, settings: parts.count == 2)
         case "chat":
             guard parts.count == 2, let server = UUID(uuidString: parts[0]), ChatSummary.isValidID(parts[1]) else { return nil }
             self = .chat(server: server, chatID: parts[1])
@@ -46,6 +63,11 @@ enum DeepLink: Equatable {
             var parts = URLComponents()
             parts.scheme = Self.scheme; parts.host = "tasks"; parts.path = "/" + server.uuidString + (id.map { "/" + $0 } ?? "")
             parts.queryItems = [.init(name: "workspace", value: workspace)]
+            return parts.url!
+        case .usage(let server, let workspace, let settings):
+            var parts = URLComponents()
+            parts.scheme = Self.scheme; parts.host = "usage"; parts.path = "/" + server.uuidString + (settings ? "/settings" : "")
+            parts.queryItems = workspace.map { [.init(name: "workspace", value: $0)] }
             return parts.url!
         case .addServer: return URL(string: "ciaobot://add-server")!
         case .newChat(let server): return URL(string: "ciaobot://new" + (server.map { "/\($0.uuidString)" } ?? ""))!

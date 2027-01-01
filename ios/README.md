@@ -245,6 +245,20 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
   decides when to honour the 15-minute refresh request. Figures expire
   after 30 minutes or at device midnight, whichever comes first. Preview all sizes
   with `-CiaobotDebugWidgets YES -CiaobotDebugUsage YES` in Debug.
+- **Usage remaining.** A separate Home Screen widget for what is left in the
+  OpenUsage accounts chosen for a workspace, from `GET /api/openusage/limits`.
+  It takes the same server and workspace choice as Usage. Small shows
+  percentages, medium adds bars and large adds reset times. Each size keeps as
+  many whole accounts as fit and counts the rest as "+N more". 10% or less is
+  Low, in red with the word or a dotted underline. A window past its reset
+  shows "—". An account is marked **Out of date**, with its age, when
+  OpenUsage says so, when a window has reset, or when the widget has gone an
+  hour without a refresh; after 24 hours the figures go. A failed refresh shows
+  **Usage unavailable** instead of old figures. A tap opens `/widget/usage`, or
+  `/widget/usage/settings` when usage is off or no account is chosen, so the
+  page switches to the widget's workspace first. Preview all sizes with
+  `-CiaobotDebugWidgets YES -CiaobotDebugUsageRemaining example` in Debug
+  (also `many`, `low`, `stale` or a message such as `notConnected`).
 - **Mac gallery.** The iPhone widgets mark Mac placement as disfavored so
   macOS can list them under Other. Choose the native Mac widgets for the
   Mac's server and Quick Actions. WidgetKit controls gallery grouping.

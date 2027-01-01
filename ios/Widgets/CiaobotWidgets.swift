@@ -7,6 +7,7 @@ struct CiaobotWidgetBundle: WidgetBundle {
         ChatsWidget()
         TasksWidget()
         UsageWidget()
+        UsageRemainingWidget()
         QuickActionsWidget()
         NewChatControl()
         VoiceControl()
