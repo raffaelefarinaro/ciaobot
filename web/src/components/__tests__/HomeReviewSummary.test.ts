@@ -108,10 +108,7 @@ describe('HomeReviewSummary', () => {
     get.mockImplementation(async path => path.includes('/limits')
       ? { accounts, selected: accounts.slice(0, 4).map(a => a.key) }
       : path.startsWith('/api/openusage?') ? prefs : {})
-    const wrapper = mountSummary({ props: { collapsible: true } })
-    await flushPromises()
-    expect(get.mock.calls.some(([url]) => url.includes('/limits'))).toBe(false)
-    await wrapper.get('.home-sidebar-toggle').trigger('click')
+    const wrapper = mountSummary()
     await flushPromises()
     await vi.dynamicImportSettled()
     const readings = wrapper.get('.open-usage [role="img"]')
@@ -162,37 +159,16 @@ describe('HomeReviewSummary', () => {
     wrapper.unmount()
   })
 
-  it('keeps Memory and Today in the always-open desktop summary without a collapse toggle', async () => {
+  it('keeps Memory and Today in the always-open summary without a collapse toggle', async () => {
     useTaskStore().schedules = []
     const wrapper = mountSummary()
     const root = wrapper.get('.home-review-summary')
-    expect(root.find('h2').exists()).toBe(false)
-    expect(root.find('.dock-toggle').exists()).toBe(false)
+    expect(root.get('h2').text()).toBe('At a glance')
+    expect(root.find('[aria-expanded]').exists()).toBe(false)
     expect(root.find('.home-memory').exists()).toBe(true)
     expect(root.find('.home-today').exists()).toBe(true)
     const html = wrapper.html()
     expect(html.indexOf('home-memory')).toBeLessThan(html.indexOf('home-today'))
-    wrapper.unmount()
-  })
-
-  it('collapses a stacked summary by default and expands from its chevron', async () => {
-    useTaskStore().schedules = []
-    const wrapper = mountSummary({ props: { collapsible: true } })
-    const root = wrapper.get('.home-review-summary')
-    const toggle = root.get('.home-sidebar-toggle')
-    const body = root.get('.home-review-body')
-    expect(toggle.attributes('aria-expanded')).toBe('false')
-    expect(toggle.attributes('aria-controls')).toBe(body.attributes('id'))
-    expect(body.attributes('hidden')).toBeDefined()
-    await toggle.trigger('click')
-    expect(toggle.attributes('aria-expanded')).toBe('true')
-    expect(body.attributes('hidden')).toBeUndefined()
-    await wrapper.setProps({ collapsible: false })
-    expect(root.find('.home-sidebar-toggle').exists()).toBe(false)
-    expect(body.attributes('hidden')).toBeUndefined()
-    await wrapper.setProps({ collapsible: true })
-    expect(root.get('.home-sidebar-toggle').attributes('aria-expanded')).toBe('false')
-    expect(root.get('.home-review-body').attributes('hidden')).toBeDefined()
     wrapper.unmount()
   })
 

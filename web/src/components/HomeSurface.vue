@@ -14,7 +14,7 @@
         <HomePins v-if="projects.bootstrapped && projects.activeWorkspace"
           :key="projects.activeWorkspace" :workspace="projects.activeWorkspace" @pins="chatPins = $event" />
         <HomeResourceAlert />
-        <HomeReviewSummary :collapsible="stacked" />
+        <HomeReviewSummary />
       </aside>
     </div>
   </div>
@@ -51,16 +51,12 @@ const housekeeping = useHousekeepingStore()
 const projects = useProjectStore()
 const root = ref<HTMLElement>()
 const phone = ref(typeof window !== 'undefined' && window.innerWidth > 0 && window.innerWidth <= 700)
-// The sidebar stacks below the chats at the same pane width as the CSS
-// container query; its At a glance section then folds like the phone sidebar.
-const stacked = ref(typeof window !== 'undefined' && window.innerWidth > 0 && window.innerWidth <= 940)
 const chatPins = ref<string[]>([])
 watch(() => projects.activeWorkspace, () => { chatPins.value = [] }, { flush: 'sync' })
 let paneObserver: ResizeObserver | undefined
 function measurePane(width: number) {
   if (width <= 0) return
   phone.value = width <= 700
-  stacked.value = width <= 940
 }
 onBeforeUnmount(() => {
   paneObserver?.disconnect()

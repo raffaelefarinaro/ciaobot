@@ -51,8 +51,6 @@ for (const [installed, width] of [[true, 1550], [false, 1550], [true, 390]] as c
       supported: true, installed, today: true, home: false, connected: false, dismissed: false, selected: null,
     } }))
     await boot(page, '/', '.home-review-summary')
-    const toggle = page.getByRole('button', { name: 'At a glance' })
-    if (await toggle.isVisible()) await toggle.click()
     const offer = page.locator('.openusage-offer')
     const actions = offer.locator('.offer-actions > *')
     await expect(actions).toHaveCount(2)
@@ -98,11 +96,6 @@ for (const [width, theme] of [[390, 'light'], [1280, 'dark'], [640, 'dark']] as 
     })
     await boot(page, '/', '.home-review-summary')
     const glance = page.locator('.home-review-summary')
-    const toggle = glance.getByRole('button', { name: 'At a glance' })
-    if (await toggle.isVisible()) {
-      expect(reads).toBe(0)
-      await toggle.click()
-    }
     try {
       await expect.poll(() => reads).toBe(1)
       await expect(glance.locator('.home-today')).toBeVisible()
@@ -156,7 +149,6 @@ for (const [width, theme] of [[390, 'light'], [1280, 'dark'], [640, 'dark']] as 
       await expect(control).not.toBeChecked()
     }
     await boot(page, '/', '.home-review-summary')
-    if (await toggle.isVisible()) await toggle.click()
     await expect(glance.locator('.home-today')).toHaveCount(0)
     await expect(glance.locator('.open-usage')).toHaveCount(0)
     expect(reads).toBe(1)
