@@ -1,6 +1,6 @@
 # Files, previews and annotations
 
-**Search** at the top of the sidebar or on Home on a phone starts in **All**. Switch to **Chats**, **Artifacts**, **Automations** or **Actions** without retyping. In All, type `>` to see only actions. The search buttons in Artifacts and Automations start in their own lists.
+**Search** at the top of the sidebar, or on a phone on Home and the page itself, starts in the filter for the current page and in **All** elsewhere. Switch between **Chats**, **Artifacts**, **Automations**, **Settings**, **Memory** and **Actions** without retyping. In All, type `>` to see only actions.
 
 **Open a saved artifact** from Home, Artifacts or search to preview it. Choose **Open chat** or **Start chat** to discuss it. In Artifacts, swipe right to pin or unpin it on Home, or left to archive it. The **…** menu offers the same actions.
 

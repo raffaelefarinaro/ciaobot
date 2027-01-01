@@ -1,3 +1,4 @@
+import { t } from '../i18n'
 import type { MemoryGraphEdge, MemoryGraphNode } from '../stores/memoryMap'
 
 export interface MemoryTopic {
@@ -165,4 +166,20 @@ export function memoryTopics(
   if (other.length) result.push({ id: 'other', title: '', kind: 'other', nodes: other.map(i => notes[i]) })
   if (unlinked.length) result.push({ id: 'unlinked', title: '', kind: 'unlinked', nodes: unlinked })
   return result
+}
+
+/** The topics as Memory names them. `hasLinks` may know of links outside `edges`. */
+export function namedTopics(
+  nodes: readonly MemoryGraphNode[], edges: readonly MemoryGraphEdge[], hasLinks: (node: MemoryGraphNode) => boolean,
+): MemoryTopic[] {
+  const topics = memoryTopics(nodes, edges)
+  for (const item of topics) {
+    if (item.kind === 'other') item.title = t('Other topics')
+    if (item.kind === 'unlinked') item.title = item.nodes.some(hasLinks) ? t('Other notes') : t('Unlinked')
+  }
+  return topics
+}
+
+export function noteMatches(node: MemoryGraphNode, term: string): boolean {
+  return [node.title, ...node.aliases, ...node.tags, node.description].some(text => text.toLocaleLowerCase().includes(term))
 }

@@ -193,11 +193,11 @@ version and offers **See what’s possible now** in a new tab. **Dismiss** has
 initial focus. Setup and active dialogs take priority; the notice appears at
 most once per release in each browser.
 
-Settings uses one searchable list and one detail pane. Preferences, AI & tools,
+Settings uses one list and one detail pane, with no search field of its own. Preferences, AI & tools,
 the named workspace, System and Help & resources appear in that order. Show
-each resource once. Search results name each matching control and its path.
+each resource once. The general Search names each matching control and its path.
 Open enclosing disclosures, focus the match and highlight it briefly. On narrow
-panes keep the path back to the filtered list visible. Preserve old section links.
+panes keep the path back to the list and the Search button visible. Preserve old section links.
 
 Appearance & language distinguishes shared display preferences from the
 device's interface language. The dark, light and system previews are one
@@ -270,7 +270,7 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
 - In a sent message, separate the last chat or document comment from the
   user's new text with one thin rule. Omit it when comments stand alone.
 - **Search** comes first in the sidebar and collapsed rail. Match the Home row size. Show the configured shortcut on the right inside the expanded search input and in the rail tooltip. Open the same dialog on mobile. Put focused chat or project commands first, then creation, view and navigation. Keep the dialog top fixed while results change. While the terminal is open, Close terminal replaces Open terminal; it detaches like the pane's ×. Preserve the invoking focus on dismissal. The Projects heading keeps New project (+) and Completed projects.
-- In **All**, start a query with `>` to select **Actions**. A bare `>` lists all available commands. Skip chat search in this mode. Treat the prefix literally in second-step inputs.
+- In **All**, or the filter preselected for the page, start a query with `>` to select **Actions**. A bare `>` lists all available commands. Skip chat search in this mode. Treat the prefix literally in second-step inputs.
 - An ellipsis opens a second step in Search. A text step (Rename, New project) has no submit button: Enter saves, and the field asks phone keyboards for a Done key. Backspace from an empty field returns to the previous query. Rank recent commands among matches only. Store only command IDs locally. Keep tasks and automations scoped to the active workspace.
 
 - Show assistant images only in the file viewer. Use the image description
@@ -309,12 +309,19 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
   warning. Project pages open the library with their project filter selected.
 - Only on phones, Home pairs the search icon with **Search** on the first populated heading. Working and Recent chats each show three by default. **Show all (N)** counts the whole group, including visible chats, and expands only that group. Keep both touch targets full height; omit the Search label when space is tight.
 - When activity brings a chat to the top of its group on Home or in the sidebar, move it into place over 320ms and shift its neighbors over 260ms. Fade a 13% accent tint by 650ms. Enter from 10px below when previously hidden. Skip motion for reduced motion, changes of view, archiving and updates in place.
-- Sidebar Search, its shortcut and phone Home open **Search** with **All**
-  selected and the placeholder **Search or run an action**. Show recent chats,
-  quick actions and recent artifacts before typing. Order the filters **All**,
-  **Chats**, **Artifacts**, **Automations**, **Actions**. Search in Artifacts
-  or Automations starts with that list selected. Keep the query when switching
-  filters. Search the active workspace; opening an automation shows its details
+- Use one **Search** for every page; do not add a search field to a page. A
+  field that narrows the visible view, a form picker and the task filters are
+  not search. Sidebar Search and its shortcut select the filter of the current
+  page: Settings, Artifacts, Automations, Memory, or Chats on a project page.
+  Elsewhere, and on phone Home, select **All** with the placeholder **Search or
+  run an action**, and show recent chats, quick actions and recent artifacts
+  before typing. Where phones hide the sidebar, give the page a Search button.
+- Order the filters **All**, **Chats**, **Artifacts**, **Automations**,
+  **Settings**, **Memory**, **Actions**, on one row that scrolls sideways and
+  keeps the selected filter in view. Settings lists its sections before typing.
+  In All, place settings last, at most three, with **Show all (N)**. Show a
+  project limit as a removable chip under the filters. Keep the query when
+  switching filters. Search the active workspace; opening an automation shows its details
   without running it.
 - Swipe right to toggle read status, Home pin or schedule pause. Swipe left
   to archive a chat or artifact, or delete a removable automation. Leave edge

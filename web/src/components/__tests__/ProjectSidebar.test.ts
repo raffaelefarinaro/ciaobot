@@ -344,6 +344,17 @@ describe('ProjectSidebar chat actions', () => {
     wrapper.unmount()
   })
 
+  it.each([
+    ['settings', 'settings'], ['artifacts', 'artifacts'], ['schedules', 'automations'], ['memory', 'memory'], ['tasks', 'all'],
+  ] as const)('opens search from %s on the %s tab', async (mode, scope) => {
+    const wrapper = await mountSidebar()
+    await wrapper.setProps({ mode })
+    await wrapper.setProps({ quickOpen: true })
+    await vi.waitFor(() => expect(wrapper.findComponent({ name: 'ChatSearchDialog' }).exists()).toBe(true))
+    expect(wrapper.getComponent({ name: 'ChatSearchDialog' }).props()).toMatchObject({ initialScope: scope, project: undefined })
+    wrapper.unmount()
+  })
+
   it('keeps one search shortcut when the Projects heading collapses', async () => {
     const wrapper = await mountSidebar()
     await wrapper.setProps({ collapsed: true })

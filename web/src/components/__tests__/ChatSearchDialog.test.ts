@@ -16,11 +16,13 @@ async function settle() {
 }
 
 async function searchFor(q: string) {
+  await nextTick()
   const input = document.querySelector<HTMLInputElement>('#chat-search-input')!
   input.value = q
   input.dispatchEvent(new Event('input', { bubbles: true }))
   await nextTick()
   await vi.advanceTimersByTimeAsync(250)
+  await vi.dynamicImportSettled()
   await settle()
   return input
 }
@@ -530,7 +532,7 @@ describe('ChatSearchDialog', () => {
     await flushPromises()
     expect(post).toHaveBeenCalledTimes(1)
     expect(get).toHaveBeenCalledTimes(3)
-    expect(document.querySelectorAll('[role="option"]')).toHaveLength(3)
+    expect(document.querySelectorAll('[aria-label="Chats"] [role="option"], [aria-label="Artifacts"] [role="option"]')).toHaveLength(3)
     await press(field, { key: 'Enter' })
     expect(wrapper.emitted('navigate')).toEqual([['/artifacts/one']])
     wrapper.unmount()
@@ -542,7 +544,7 @@ describe('ChatSearchDialog', () => {
     const wrapper = mount(ChatSearchDialog, { attachTo: document.body, props: { open: true, workspace: 'work', rows } })
     await settle()
     const scopes = document.querySelectorAll<HTMLButtonElement>('.search-scopes button')
-    scopes[4]!.click()
+    scopes[6]!.click()
     const field = await searchFor('shell')
     expect(document.querySelector('[role="option"]')?.textContent).toBe('Open terminal')
     expect(post).not.toHaveBeenCalled()
@@ -782,7 +784,7 @@ describe('ChatSearchDialog', () => {
     await vi.advanceTimersByTimeAsync(20)
     const input = await searchFor('match')
     const tabbable = () => [...document.querySelectorAll<HTMLElement>('input, button, [tabindex]')].filter(el => el.tabIndex >= 0)
-    expect(tabbable().map(el => el.getAttribute('aria-label') || el.textContent?.trim() || el.id)).toEqual(['chat-search-input', 'Clear search', 'Close', 'All', 'Chats', 'Artifacts', 'Automations', 'Actions', 'Try again'])
+    expect(tabbable().map(el => el.getAttribute('aria-label') || el.textContent?.trim() || el.id)).toEqual(['chat-search-input', 'Clear search', 'Close', 'All', 'Chats', 'Artifacts', 'Automations', 'Settings', 'Memory', 'Actions', 'Try again'])
     expect(document.querySelector('[role="option"]')!.hasAttribute('tabindex')).toBe(false)
     const scroll = vi.mocked(Element.prototype.scrollIntoView)
     await press(input, { key: 'ArrowDown' })
@@ -801,6 +803,157 @@ describe('ChatSearchDialog', () => {
     expect(input.hasAttribute('aria-controls')).toBe(false)
     await searchFor('match')
     expect(input.getAttribute('aria-controls')).toBe(document.querySelector('[role="listbox"]')!.id)
+    wrapper.unmount()
+  })
+
+  const scopes = () => [...document.querySelectorAll<HTMLButtonElement>('.search-scopes button')]
+  const pressed = () => scopes().find(button => button.ariaPressed === 'true' || button.getAttribute('aria-pressed') === 'true')?.textContent
+  const options = () => [...document.querySelectorAll<HTMLElement>('[role="option"]')]
+
+  it('lists the settings sections, finds a loaded row and hands over its control', async () => {
+    vi.useFakeTimers()
+    get.mockImplementation(async (url: string) => url.startsWith('/api/admin/skills')
+      ? { skills: [{ name: 'monthly-summary', label: 'custom' }] } : {})
+    const wrapper = mount(ChatSearchDialog, { attachTo: document.body, props: { open: true, workspace: 'work', initialScope: 'settings' } })
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.dynamicImportSettled()
+    await vi.waitFor(() => expect(options()[0]?.textContent).toContain('Appearance & language'))
+    expect(get).not.toHaveBeenCalled()
+    await searchFor('monthly')
+    await vi.waitFor(() => expect(options()).toHaveLength(1))
+    expect(options()[0].textContent).toContain('AI & tools › Skills')
+    options()[0].click()
+    expect(wrapper.emitted('navigate')).toEqual([['/settings/extensions#skills', { kind: 'setting', section: 'skills', selector: '#asset-customSkills-0' }]])
+    expect(post).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('offers a retry when some settings cannot be read, keeping the ones that can', async () => {
+    vi.useFakeTimers()
+    let offline = true
+    get.mockImplementation(async (url: string) => {
+      if (url.startsWith('/api/admin/skills') && offline) throw new Error('offline')
+      return url.startsWith('/api/admin/skills') ? { skills: [{ name: 'font-audit', label: 'custom' }] } : {}
+    })
+    const wrapper = mount(ChatSearchDialog, { attachTo: document.body, props: { open: true, workspace: 'work', initialScope: 'settings' } })
+    await searchFor('font')
+    await vi.waitFor(() => expect(document.querySelector('.chat-search-retry')).not.toBeNull())
+    const before = options().length
+    expect(before).toBeGreaterThan(0)
+    offline = false
+    document.querySelector<HTMLButtonElement>('.chat-search-retry')!.click()
+    await vi.waitFor(() => expect(options()).toHaveLength(before + 1))
+    wrapper.unmount()
+  })
+
+  it('closes All with a few settings, after the chats, and opens the rest on their tab', async () => {
+    vi.useFakeTimers()
+    post.mockResolvedValue({ items: [{ chat_id: 'one', title: 'Workspace plan' }], next_cursor: null })
+    const wrapper = mount(ChatSearchDialog, { attachTo: document.body, props: { open: true, workspace: 'work' } })
+    const input = await searchFor('workspace')
+    await vi.dynamicImportSettled()
+    await vi.waitFor(() => expect(options()).toHaveLength(5))
+    expect(options()[0].textContent).toContain('Workspace plan')
+    expect(options()[4].textContent).toMatch(/^Show all \(\d+\)$/)
+    expect(get.mock.calls.map(call => call[0])).not.toContain('/api/package/status')
+    for (let i = 0; i < 5; i++) input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+    await nextTick()
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    await nextTick()
+    expect(pressed()).toBe('Settings')
+    expect(input.value).toBe('workspace')
+    expect(document.activeElement).toBe(input)
+    wrapper.unmount()
+  })
+
+  it('limits Chats to a project, including status and archive matches, until the filter is removed', async () => {
+    vi.useFakeTimers()
+    const store = useProjectStore()
+    store.chats = [
+      { chat_id: 'active', title: 'Another plan', project_id: 'p', created_at: '2026-12-01' },
+      { chat_id: 'elsewhere', title: 'Plan elsewhere', project_id: 'q', created_at: '2026-12-01' },
+    ] as typeof store.chats
+    const archive = Array.from({ length: 101 }, (_, i) => ({ chat_id: `old-${i}`, title: i === 100 ? 'Previous plan' : `Report ${i}` }))
+    get.mockImplementation(async (path: string) => {
+      const url = new URL(path, 'https://example.test')
+      const offset = Number(url.searchParams.get('offset'))
+      return { items: archive.slice(offset, offset + 100), total: archive.length }
+    })
+    post.mockResolvedValue({ items: [
+      { chat_id: 'active', title: 'Another plan', snippet: 'the plan' }, { chat_id: 'old-3', title: 'Report 3', snippet: 'a plan', archived: true },
+      { chat_id: 'elsewhere', title: 'Plan elsewhere' },
+    ], next_cursor: null })
+    const wrapper = mount(ChatSearchDialog, { attachTo: document.body, props: {
+      open: true, workspace: 'work', initialScope: 'chats', project: { id: 'p', name: 'Garden' },
+    } })
+    const input = await searchFor('plan')
+    await vi.waitFor(() => expect(options()).toHaveLength(3))
+    expect(options().map(row => row.querySelector('.chat-search-result-title')!.textContent)).toEqual(['Another plan', 'Previous plan', 'Report 3'])
+    expect(options()[0].textContent).toContain('the plan')
+    await searchFor('no new activity')
+    await vi.waitFor(() => expect(options()[0]?.textContent).toContain('Another plan'))
+    post.mockClear()
+    await searchFor('p')
+    await vi.waitFor(() => expect(options().length).toBeGreaterThan(1))
+    expect(post).not.toHaveBeenCalled()
+
+    const filter = document.querySelector<HTMLButtonElement>('#chat-search-filter')!
+    expect(filter.textContent).toContain('Garden')
+    expect(input.getAttribute('aria-describedby')).toBe(filter.id)
+    filter.click()
+    await nextTick()
+    expect(document.querySelector('#chat-search-filter')).toBeNull()
+    expect(document.activeElement).toBe(input)
+    await searchFor('plan')
+    await vi.waitFor(() => expect(options().at(-1)?.textContent).toContain('Plan elsewhere'))
+    wrapper.unmount()
+  })
+
+  it('finds notes by every field the map knows, plus topics, and retries a missing shared brain', async () => {
+    vi.useFakeTimers()
+    useProjectStore().activeWorkspace = 'work'
+    const note = (id: string, extra = {}) => ({ id, title: id, type: 'note', degree: 1, ...extra })
+    let offline = true
+    get.mockImplementation(async (url: string) => {
+      if (url.startsWith('/api/vault/graph')) return {
+        nodes: [note('Roof', { aliases: ['Attic'] }), note('Tiles', { tags: ['attic'] }), note('Day', { type: 'journal', description: 'attic visit' })],
+        edges: [{ source: 'Roof', target: 'Tiles' }],
+      }
+      if (offline) throw new Error('offline')
+      return { workspace: 'work', brains: [{ id: 's', name: 'Studio', status: 'available', nodes: [note('Attic lamp')], edges: [] }], citations: [] }
+    })
+    const wrapper = mount(ChatSearchDialog, { attachTo: document.body, props: { open: true, workspace: 'work', initialScope: 'memory' } })
+    await nextTick()
+    expect(document.body.textContent).toContain('Type to search.')
+    expect(get).not.toHaveBeenCalled()
+    await searchFor('attic')
+    await vi.dynamicImportSettled()
+    await vi.waitFor(() => expect(document.querySelector('.chat-search-retry')).not.toBeNull())
+    expect(options()).toHaveLength(3)
+    offline = false
+    document.querySelector<HTMLButtonElement>('.chat-search-retry')!.click()
+    await vi.waitFor(() => expect(options()).toHaveLength(4))
+    expect(options()[3].textContent).toContain('Studio · Note')
+    await searchFor('roof')
+    await vi.waitFor(() => expect(options()).toHaveLength(2))
+    expect(options()[1].textContent).toContain('Topic')
+    options()[1].click()
+    expect(wrapper.emitted('navigate')![0]).toMatchObject(['/memory/map', { kind: 'memory', topic: true }])
+    wrapper.unmount()
+  })
+
+  it('runs commands by prefix from the tab a page opened, but not from a picked tab', async () => {
+    vi.useFakeTimers()
+    const wrapper = mount(ChatSearchDialog, { attachTo: document.body, props: {
+      open: true, workspace: 'work', initialScope: 'settings', rows: [{ id: 'new', label: 'New chat', group: 'Create' }],
+    } })
+    await searchFor('>new')
+    expect(pressed()).toBe('Actions')
+    expect(options().map(row => row.textContent)).toEqual(['New chat'])
+    scopes().find(button => button.textContent === 'Settings')!.click()
+    await nextTick()
+    expect(pressed()).toBe('Settings')
+    expect(document.querySelector<HTMLInputElement>('#chat-search-input')!.value).toBe('>new')
     wrapper.unmount()
   })
 })

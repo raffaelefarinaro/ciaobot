@@ -187,7 +187,6 @@ const demoParameters = { fixture: { routes: mapRoutes({ graph: 'loaded', topics:
 const checkTopics: NonNullable<Story['play']> = async ({ canvas }) => {
   expect(await canvas.findByRole('button', { name: 'Connections only' })).toBeEnabled()
   expect(canvas.getByRole('checkbox', { name: 'Journals' })).not.toBeChecked()
-  expect(canvas.getByRole('searchbox', { name: 'Search notes and topics' })).toBeVisible()
   await assertSettled(canvas)
 }
 
