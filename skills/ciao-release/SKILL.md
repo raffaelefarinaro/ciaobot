@@ -64,7 +64,7 @@ release PR opens. Keep the same version and update the existing PR in place.
 
 The Mac app in `mac/` is released separately with **`/release-mac`** (`skills/release-mac/`); this skill never builds, signs or publishes it.
 
-The iOS app in `ios/` ships with **`/ciao-release-ios`** (`skills/ciao-release-ios/`) whenever the release range touches `ios/`; see Step 6 item 5.
+The phone apps are part of the release. When the range touches them, `ios/` ships with **`/ciao-release-ios`** (`skills/ciao-release-ios/`) and `android/` with **`/ciao-release-android`** (`skills/ciao-release-android/`). Their new builds go to testers before the cut is merged and are published with the release; see "Phone app builds" in Step 4 and Step 6 items 5 and 6.
 
 Everything runs in **this checkout, in one session**. There is no worktree, no
 external tree, and no separate reviewer process. If you find yourself wanting a
@@ -242,6 +242,20 @@ Also read the **Provider versions** block. It shows the OpenCode binary on this
 machine and the `claude` CLI on PATH, each next to the latest published version. If it warns that OpenCode is behind latest, the
 maintainer decides: update OpenCode first and re-run the plan, or cut with the
 installed version recorded as tested.
+
+**Phone app builds.** Before the cut, compare each app with its last uploaded
+build, not only with the last tag: a test build can predate later fixes.
+
+```bash
+rtk proxy git diff --stat <last-tag>..origin/develop -- ios/ android/ mac/Localization/ mac/Phonon/
+```
+
+For each app that changed, merge its version bump into `develop`, upload the
+iPhone build to TestFlight (`/ciao-release-ios` steps 1–4) and the Android build
+to Play internal testing (`/ciao-release-android` steps 1–4). Both must be with
+the operator for the Step 5 test. Record version, build and commit in the
+release coverage table. An app that changed without a new build blocks the merge
+unless the maintainer defers it.
 
 **Write the release notes.** The plan's changelog is the raw commit list; users
 read the notes. Run **`/ciao-release-notes`** for the range
@@ -458,8 +472,14 @@ findings land as inline comments.
    `git diff --stat <last-tag>..origin/develop -- ios/`. If it lists files, the
    release also ships the iOS app with **`/ciao-release-ios`**: start it once
    `develop` is final, upload to TestFlight, then submit the App Store version
-   for review. The release is not done until that version is submitted.
-6. A follow-up job merges `main` back into `develop`.
+   for review. The release is not done until that version is submitted. Apple
+   decides when it is approved; release it then (`/ciao-release-ios` step 6).
+6. **The Android app, when the range touches `android/`.** After the engine is
+   GitHub's `latest`, publish the tested build with **`/ciao-release-android`**
+   step 5: closed testing until Google grants production access, then
+   production. The release is not done until Play shows it in review or
+   available.
+7. A follow-up job merges `main` back into `develop`.
 
 After Mac promotion, verify the live demos and availability text against the
 downloadable build. For a platform still in review, include a handoff in the
@@ -558,6 +578,9 @@ Release-cutting traps. Bugs in the code are not here — file them.
   as green this way. Redirect to a file and grep it (Step 4 shows the shape).
   For workflow runs, `gh run watch --exit-status` unpiped, or re-check with
   `gh run view <id> --json conclusion`.
+- **Cut from a clean environment, not from inside a Ciaobot chat.** A chat's
+  shell carries `CIAO_*` and `PWA_*` variables that fail terminal tests. Run the
+  tool through `env -i` with only `HOME`, `PATH`, `TMPDIR` and a UTF-8 locale.
 - **Put Node 22 on PATH in the shell that runs the tool.** `_run_checks` shells
   out to `npm run test` in `web/`, where `scripts/check-node.mjs` hard-fails
   below `^22.22.2 || ^24.15.0 || >=26`. The failure lands *after* the version files

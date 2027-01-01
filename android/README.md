@@ -33,6 +33,7 @@ and cancellation followed by playback.
 The debug APK is `app/build/outputs/apk/debug/app-debug.apk`. For a Play
 bundle use `./gradlew bundleRelease` and sign with the operator's upload key
 outside the repository. The repository contains no Play credentials or keys.
+The release steps are in `skills/ciao-release-android/`.
 
 ## Pairing and privacy
 

@@ -31,7 +31,8 @@ rtk proxy git diff --stat <last-tag>..origin/develop -- ios/
 
 Empty output: the release ships no iOS update; stop here. Otherwise
 `/ciao-release` is not done until this skill has submitted the version for
-review. Start once `develop` is final for the release, so the build carries
+review. An earlier TestFlight build does not count if `ios/` changed after it:
+upload a new one. Start once `develop` is final for the release, so the build carries
 exactly what the engine release carries.
 
 The iOS version is independent of the engine version.
@@ -74,7 +75,8 @@ In `ios/project.yml`, `settings.base`:
 
 - `CURRENT_PROJECT_VERSION`: one above the highest build number `asc state`
   shows, on **every** upload. Apple refuses a reused build number, so a rejected
-  build needs a new number too.
+  build needs a new number too. Commit the number you upload; TestFlight can be
+  ahead of the repository when a build was numbered on the command line.
 - `MARKETING_VERSION`: once per App Store version. Patch for fixes, minor for
   features, judged on the `ios/` diff alone.
 
