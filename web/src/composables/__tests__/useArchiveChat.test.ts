@@ -97,6 +97,87 @@ describe('useArchiveChat', () => {
     expect(store.toasts.map(t => t.title)).toEqual(['Could not archive chat'])
   })
 
+  describe('when the page goes away inside the undo window', () => {
+    const json = () => new Response('{"ok":true}', { headers: { 'content-type': 'application/json' } })
+    let sent: ReturnType<typeof vi.fn>
+    function hide(userAgent: string) {
+      vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(userAgent)
+      vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+      document.dispatchEvent(new Event('visibilitychange'))
+    }
+    const archives = () => sent.mock.calls.filter(([url]) => url === '/api/chats/other/archive')
+
+    beforeEach(() => {
+      vi.useFakeTimers()
+      sent = vi.fn(async () => json())
+      vi.stubGlobal('fetch', sent)
+    })
+    afterEach(() => { vi.unstubAllGlobals() })
+
+    it('sends the archive once, before pagehide returns, as a keepalive request', async () => {
+      await useArchiveChat().archiveChatWithTaskCheck(other, { archive_if_unchanged: '2025-01-01' })
+      window.dispatchEvent(new Event('pagehide'))
+      expect(archives()).toEqual([['/api/chats/other/archive', expect.objectContaining({
+        method: 'POST', keepalive: true, body: '{"archive_if_unchanged":"2025-01-01"}',
+      })]])
+      window.dispatchEvent(new Event('pagehide'))
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(archives()).toHaveLength(1)
+      expect(useProjectStore().chatById('other')?.archived).toBe(true)
+      await api.post('/api/other')
+      expect(sent).toHaveBeenLastCalledWith('/api/other', expect.objectContaining({ keepalive: false }))
+    })
+
+    it.each([
+      ['iPhone', 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)'],
+      ['Android', 'Mozilla/5.0 (Linux; Android 15; Pixel 9) Mobile'],
+    ])('sends it when %s hides the app, then not again on pagehide', async (_, userAgent) => {
+      await useArchiveChat().archiveChatWithTaskCheck(other)
+      hide(userAgent)
+      expect(archives()).toHaveLength(1)
+      window.dispatchEvent(new Event('pagehide'))
+      expect(archives()).toHaveLength(1)
+    })
+
+    it.each([true, false])('asks the server when suspension loses the response (archived: %s)', async archived => {
+      const store = useProjectStore()
+      sent.mockImplementation(async (_url: string, init: RequestInit) => {
+        if (init.method === 'POST') throw new TypeError('Load failed')
+        return new Response(JSON.stringify({ ...other, archived }), { headers: { 'content-type': 'application/json' } })
+      })
+      await useArchiveChat().archiveChatWithTaskCheck(other)
+      window.dispatchEvent(new Event('pagehide'))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(archives()).toHaveLength(1)
+      expect(store.chatById('other')?.archived).toBe(archived)
+      expect(store.isArchiving('other')).toBe(false)
+      expect(store.toasts.map(t => t.title)).toEqual(archived ? [] : ['Could not archive chat'])
+    })
+
+    it('keeps Undo when a desktop tab is hidden', async () => {
+      const store = useProjectStore()
+      await useArchiveChat().archiveChatWithTaskCheck(other)
+      hide('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)')
+      expect(archives()).toHaveLength(0)
+      store.toasts[0].onAction!()
+      window.dispatchEvent(new Event('pagehide'))
+      expect(archives()).toHaveLength(0)
+      expect(store.chatById('other')?.archived).toBe(false)
+    })
+
+    it('still refuses a chat that started running or is no longer eligible', async () => {
+      const store = useProjectStore()
+      await useArchiveChat().archiveChatWithTaskCheck(other)
+      store.streaming.other = true
+      window.dispatchEvent(new Event('pagehide'))
+      store.streaming.other = false
+      await useArchiveChat().archiveChatWithTaskCheck(other, { eligible: () => false })
+      window.dispatchEvent(new Event('pagehide'))
+      expect(archives()).toHaveLength(0)
+      expect(store.chatById('other')?.archived).toBe(false)
+    })
+  })
+
   it('does not end work started inside the undo window', async () => {
     const store = useProjectStore()
     const post = vi.spyOn(api, 'post').mockResolvedValue({})

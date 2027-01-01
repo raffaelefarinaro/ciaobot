@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import UTC, datetime
 from pathlib import Path
@@ -17,6 +18,7 @@ from starlette.testclient import TestClient
 from ciao import server_recovery
 from ciao.config import CiaoConfig, WorkspaceConfig
 from ciao.web.auth import SESSION_COOKIE, AuthMiddleware
+from ciao.web import routes_server_recovery
 from ciao.web.request_limits import UPLOAD_BODY_LIMIT, _route_limit
 from ciao.web.routes_server_recovery import (
     _BackupDownload,
@@ -50,6 +52,53 @@ async def test_download_disconnect_cleans_up_and_releases_update_gate(tmp_path):
     await response({"type": "http", "method": "GET", "headers": []}, disconnected, send)
     assert not folder.exists()
     assert not state.server_recovery_busy
+
+
+def _download(tmp_path):
+    state = SimpleNamespace(server_recovery_busy=True)
+    folder = tmp_path / "private"
+    folder.mkdir()
+    archive = folder / "copy.ciaobak"
+    archive.write_bytes(b"example-bytes")
+    response = _BackupDownload(SimpleNamespace(app=SimpleNamespace(state=state)), archive)
+    response.chunk_size = 1
+    return state, folder, response
+
+
+async def _connected():
+    await asyncio.Event().wait()
+
+
+async def test_stalled_download_is_aborted_and_releases_update_gate(tmp_path, monkeypatch):
+    monkeypatch.setattr(routes_server_recovery, "_SEND_STALL_TIMEOUT_S", 0.05, raising=False)
+    state, folder, response = _download(tmp_path)
+
+    async def send(message):
+        if message["type"] == "http.response.body":
+            await asyncio.Event().wait()
+
+    task = asyncio.create_task(response({"type": "http", "method": "POST", "headers": []}, _connected, send))
+    done, _ = await asyncio.wait({task}, timeout=3)
+    still_busy, folder_left = state.server_recovery_busy, folder.exists()
+    task.cancel()
+    result = (await asyncio.gather(task, return_exceptions=True))[0]
+    assert done and isinstance(result, TimeoutError)
+    assert not still_busy and not folder_left
+
+
+async def test_slow_download_that_keeps_progressing_is_not_cut_off(tmp_path, monkeypatch):
+    monkeypatch.setattr(routes_server_recovery, "_SEND_STALL_TIMEOUT_S", 0.5, raising=False)
+    state, folder, response = _download(tmp_path)
+    received = bytearray()
+
+    async def send(message):
+        assert state.server_recovery_busy
+        await asyncio.sleep(0.06)  # 15 sends: longer in total than one send may take
+        received.extend(message.get("body", b""))
+
+    await response({"type": "http", "method": "POST", "headers": []}, _connected, send)
+    assert received == b"example-bytes"
+    assert not folder.exists() and not state.server_recovery_busy
 
 
 def _workspace(tmp_path: Path) -> tuple[CiaoConfig, Path]:

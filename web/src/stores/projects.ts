@@ -29,7 +29,7 @@ import {
   restartMessageForDisplay,
 } from '../lib/serverRestart'
 import { apiErrorMessage, errorMessage, errorPayload } from '../lib/errorMessage'
-import { nativeHaptic } from '../lib/pwaPlatform'
+import { isMobileDevice, nativeHaptic } from '../lib/pwaPlatform'
 import { foregroundPushDecision } from '../lib/foregroundPush'
 import { notificationOnScreen, type ForegroundNotice } from '../lib/notificationSurface'
 import { applyKeyboardSettings } from '../composables/useKeyboardSettings'
@@ -1670,6 +1670,11 @@ export const useProjectStore = defineStore('projects', () => {
   function dismissOverdueToasts(): void {
     const now = Date.now()
     for (const [id, deadline] of [...toastDeadlines]) if (deadline <= now) dismissToast(id)
+  }
+
+  // A page that goes away cannot send a deferred write later, so send it now.
+  function commitDeferredToasts(): void {
+    for (const toast of [...toasts.value]) if (toast.undo?.deferred) dismissToast(toast.id)
   }
 
   // Native and browser handoffs carry the same engine occurrence ID.
@@ -3860,13 +3865,26 @@ export const useProjectStore = defineStore('projects', () => {
     }
   }
 
+  async function postArchive(chatId: string, options: ArchiveOptions): Promise<ArchiveChatResponse> {
+    const url = `/api/chats/${chatId}/archive`
+    try {
+      return options.archive_if_unchanged
+        ? await api.post<ArchiveChatResponse>(url, { archive_if_unchanged: options.archive_if_unchanged })
+        : await api.post<ArchiveChatResponse>(url)
+    } catch (e) {
+      // A phone sends this as it goes to the background and can lose the
+      // response while suspended. Ask before reporting a failure.
+      if ((e as { status?: number })?.status !== undefined) throw e
+      const current = await api.get<ChatInfo>(`/api/chats/${encodeURIComponent(chatId)}`).catch(() => null)
+      if (!current?.archived) throw e
+      return { postprocess: current.postprocess }
+    }
+  }
+
   async function submitArchive(chatId: string, options: ArchiveOptions, archiveWorkspace: string | undefined, rollback: () => Promise<void>) {
     let res: ArchiveChatResponse
     try {
-      const url = `/api/chats/${chatId}/archive`
-      res = options.archive_if_unchanged
-        ? await api.post<ArchiveChatResponse>(url, { archive_if_unchanged: options.archive_if_unchanged })
-        : await api.post<ArchiveChatResponse>(url)
+      res = await postArchive(chatId, options)
     } catch (e) {
       await rollback()
       const c = chatById(chatId)
@@ -5366,10 +5384,18 @@ export const useProjectStore = defineStore('projects', () => {
         })()
         if (chatId) void openChatFromDeepLink(chatId)
       } else {
-        // Visibility → hidden: just notify the server of focus state.
+        // Phones and tablets can kill a hidden page without `pagehide`. A
+        // hidden desktop tab keeps its timers, and so its Undo.
+        if (isMobileDevice()) commitDeferredToasts()
+        // Notify the server of focus state.
         for (const id of viewedChatIds()) sendFocus(id)
       }
     })
+
+    listen(window, 'pagehide', commitDeferredToasts)
+    // Safari closes a tab without firing `pagehide` unless the page listens
+    // for `beforeunload`. Nothing is sent here: the close can still be refused.
+    listen(window, 'beforeunload', () => {})
 
     // pageshow fires when the PWA is restored from the bfcache (iOS
     // home→back pattern). visibilitychange often doesn't fire in that

@@ -723,7 +723,8 @@ export interface InAppToast {
   actionLabel?: string
   onAction?: () => void
   // List actions settle when their Undo window closes, including an explicit dismissal.
-  undo?: { key: string; workspace: string; duration: number; finish: () => void }
+  // `deferred` marks a write that has not been sent yet.
+  undo?: { key: string; workspace: string; duration: number; deferred: boolean; finish: () => void }
   // When set, "Fix" becomes "Restore draft": reopens `text` as a fresh chat
   // draft in `projectId` (falling back to General if that project is gone)
   // instead of the error/fixRoute flow. `originalChatId` is the dead chat's

@@ -168,8 +168,55 @@ def test_backup_is_scoped_encrypted_and_restorable(tmp_path: Path) -> None:
     assert outside.read_text() == "outside\n"
 
 
-@pytest.mark.parametrize("name", ["bad\\name.md", "bad\nname.md", "a/" * 64 + "note.md"])
-def test_backup_rejects_paths_that_restore_cannot_read(tmp_path, name):
+def test_every_hard_linked_path_is_backed_up_once_and_restored(tmp_path: Path) -> None:
+    config, workspace, external, _ = _install(tmp_path)
+    vault = workspace / "personal" / "memory-vault"
+    os.link(vault / "Notes" / "day.md", vault / "Notes" / "same-day.md")
+    os.link(vault / "Notes" / "day.md", external / "day.md")
+    # The guide is reached by the vault walk and again by name, and a nested
+    # vault overlaps its parent: neither may be collected twice.
+    config.workspaces["personal"] = WorkspaceConfig(name="personal", vault_root="personal")
+    config.workspaces["nested"] = WorkspaceConfig(name="nested", vault_root="personal/memory-vault/Notes")
+    os.link(workspace / "personal" / "AGENTS.md", vault / "guide-copy.md")
+    collector = server_recovery._Collector(config, install=workspace.resolve())
+    collector.plan()
+    sources = [planned.source for planned in collector.files]
+    assert len(sources) == len(set(sources))
+    assert sources.count((workspace / "personal" / "AGENTS.md").resolve()) == 1
+
+    archive = tmp_path / "backup.ciaobak"
+    summary = server_recovery.create_backup_file(config, PASSWORD, archive)
+    result = server_recovery.restore_backup(
+        archive, PASSWORD, config=config, restore_root=tmp_path / "restore-root"
+    )
+    restored = Path(result.restored_to)
+    notes = restored / "install" / "personal" / "memory-vault" / "Notes"
+    assert (notes / "day.md").read_text() == "hello note\n"
+    assert (notes / "same-day.md").read_text() == "hello note\n"
+    assert (restored / "external-vaults" / "client" / "day.md").read_text() == "hello note\n"
+    assert (notes.parent / "guide-copy.md").read_text() == "guide\n"
+    assert result.file_count == summary.file_count == len(sources)
+
+
+def test_guide_listed_in_another_case_is_collected_once(tmp_path: Path) -> None:
+    config, workspace, _, _ = _install(tmp_path)
+    config.workspaces["personal"] = WorkspaceConfig(name="personal", vault_root="personal")
+    (workspace / "personal" / "AGENTS.md").rename(workspace / "personal" / "agents.md")
+    if not (workspace / "personal" / "AGENTS.md").exists():
+        pytest.skip("case-sensitive filesystem")
+    collector = server_recovery._Collector(config, install=workspace.resolve())
+    collector.plan()
+    names = [planned.archive_name.casefold() for planned in collector.files]
+    assert names.count("install/personal/agents.md") == 1
+
+
+@pytest.mark.parametrize(("name", "shown"), [
+    ("bad\\name.md", "bad\\name.md"),
+    ("bad\nname.md", "bad\\nname.md"),
+    ("bad\x1b\x85dir/note.md", "bad\\x1b\\x85dir"),
+    ("a/" * 64 + "note.md", "a/a/a"),
+])
+def test_backup_names_the_path_that_restore_cannot_read(tmp_path, name, shown):
     config, _, external, _ = _install(tmp_path)
     path = external / name
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -177,6 +224,9 @@ def test_backup_rejects_paths_that_restore_cannot_read(tmp_path, name):
     with pytest.raises(server_recovery.RecoveryError) as err:
         server_recovery.create_backup_bytes(config, PASSWORD)
     assert err.value.code == "invalid_archive"
+    assert f"{external.resolve()}/{shown}" in err.value.message
+    assert "Rename" in err.value.message
+    assert err.value.message.isprintable()
 
 
 def test_backup_counts_manifest_against_restore_limit(tmp_path, monkeypatch):

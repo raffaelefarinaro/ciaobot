@@ -86,11 +86,16 @@ it('opens Today from Settings only after Usage-only opt-in succeeds', async () =
 
 it('links to the release, cancels without enabling and rechecks installation without reading accounts', async () => {
   const { wrapper, prefs, patch, get } = await setup({ installed: false })
-  const download = wrapper.get('a')
+  const project = wrapper.get('.openusage-offer p a')
+  expect(project.text()).toBe('OpenUsage')
+  expect(project.attributes('href')).toBe('https://github.com/robinebers/openusage')
+  const download = wrapper.get('.offer-actions a')
   expect(download.attributes('href')).toBe('https://github.com/robinebers/openusage/releases/latest')
   download.element.addEventListener('click', event => event.preventDefault())
   await download.trigger('click')
   expect(wrapper.text()).toContain('Finish setup')
+  expect(wrapper.get('.openusage-offer p').text()).toBe(
+    'Install OpenUsage on the Mac running Ciaobot, open it and add an account. Then check again.')
   await wrapper.findAll('.openusage-offer button')[1].trigger('click')
   expect(wrapper.text()).not.toContain('Finish setup')
   await wrapper.get('.openusage-offer button').trigger('click')
