@@ -56,18 +56,18 @@ function freshness(account: OpenUsageAccount) {
     ? [t('Out of date'), age].filter(Boolean).join(' · ')
     : t('Updated {age}').replace('{age}', age)
 }
-const summary = computed(() => [t('Usage remaining'), t('Details'), t('Open Usage'), ...accounts.value.map(account => {
+const summary = computed(() => accounts.value.map(account => {
   const values = windows.value.map(({ key, label }) => {
     const reading = account[key]
     return `${label}: ${reading ? percent(reading) : t('Not reported')}${low(reading) ? ` (${t('Low')})` : ''}`
   })
   return `${account.label}: ${values.join(', ')}`
-})].join('. '))
+}).join('. '))
 </script>
 
 <template>
   <section class="open-usage" :class="{ compact }" :aria-label="t('Usage remaining')">
-    <div v-if="!compact || !accounts.length" class="heading">
+    <div class="heading">
       <h3 class="rail-title">{{ t('Usage remaining') }}</h3>
       <router-link v-if="!compact" to="/settings#home-usage">{{ t('Manage') }}</router-link>
       <router-link v-else to="/stats?range=today">{{ t('Details') }}</router-link>
@@ -83,12 +83,7 @@ const summary = computed(() => [t('Usage remaining'), t('Details'), t('Open Usag
         </div>
       </div>
     </SkeletonLoader>
-    <router-link v-else-if="compact && accounts.length" class="overview"
-      :aria-label="summary" to="/stats?range=today">
-      <span class="heading">
-        <span class="rail-title">{{ t('Usage remaining') }}</span>
-        <span class="detail">{{ t('Details') }} ›</span>
-      </span>
+    <div v-else-if="compact && accounts.length" role="img" :aria-label="summary">
       <span v-for="group in groups" :key="group[0].key" class="mini"
         :style="{ '--count': group.length }">
         <span></span>
@@ -98,7 +93,7 @@ const summary = computed(() => [t('Usage remaining'), t('Details'), t('Open Usag
           <b v-for="account in group" :key="account.key" :class="{ low: low(account[key]) }">{{ percent(account[key]) }}</b>
         </template>
       </span>
-    </router-link>
+    </div>
     <template v-else-if="!compact && accounts.length">
       <div class="source">{{ sourceName }}</div>
       <div v-for="account in accounts" :key="account.key" class="account">
@@ -147,7 +142,6 @@ const summary = computed(() => [t('Usage remaining'), t('Details'), t('Open Usag
 }
 .compact { margin: var(--space-2) 0 0; padding: 0; border: none; background: none; }
 .heading { min-height: var(--touch); }
-.detail { color: var(--fg2); }
 .heading, .line, .notice { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); flex-wrap: wrap; }
 .rail-title { margin: 0; }
 a, button { color: var(--fg2); font: inherit; background: none; border: none; padding: 0; cursor: pointer; }
@@ -155,8 +149,7 @@ a, .notice button { display: inline-flex; align-items: center; min-height: var(-
 a:hover, .notice button:enabled:hover { color: var(--accent); }
 button:disabled { color: var(--fg3); cursor: not-allowed; }
 a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.overview { display: block; width: 100%; color: inherit; text-decoration: none; border-radius: var(--radius-sm); }
-.overview:hover { background: var(--bg3); }
+.compact .heading a { justify-content: flex-end; font-weight: 500; }
 .mini {
   display: grid;
   grid-template-columns: minmax(0, 32%) repeat(var(--count, 3), minmax(0, 1fr));

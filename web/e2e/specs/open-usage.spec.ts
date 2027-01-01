@@ -105,7 +105,7 @@ for (const [width, theme] of [[390, 'light'], [1280, 'dark'], [640, 'dark']] as 
       await expect(glance.locator('.home-today')).toBeVisible()
       await expect(glance).not.toContainText('74%')
     } finally { release() }
-    const counters = glance.locator('a').filter({ hasText: '74%' })
+    const counters = glance.getByRole('img', { name: /Claude: .*74%/ })
     await expect(counters).toBeVisible()
     const alignment = await counters.evaluate(el => {
       const mark = el.querySelector('.mark')!.getBoundingClientRect()
@@ -115,12 +115,21 @@ for (const [width, theme] of [[390, 'light'], [1280, 'dark'], [640, 'dark']] as 
       return Math.abs(mark.x + mark.width / 2 - value.x - value.width / 2)
     })
     expect(alignment).toBeLessThan(2)
-    await counters.focus()
-    await expect(counters).toBeFocused()
-    expect((await counters.boundingBox())!.height).toBeGreaterThanOrEqual(TOUCH_FLOOR)
+    // Only the link opens Usage, and it looks like the one beside Today.
+    const details = glance.getByRole('link', { name: 'Details' })
+    const look = (el: Element) => {
+      const { color, fontSize, fontWeight, textDecorationLine } = getComputedStyle(el)
+      return { color, fontSize, fontWeight, textDecorationLine, right: el.getBoundingClientRect().right }
+    }
+    expect(await details.evaluate(look)).toEqual(await glance.locator('.home-today-link').evaluate(look))
+    await counters.click()
+    await expect(page).not.toHaveURL(/\/stats/)
+    await details.focus()
+    await expect(details).toBeFocused()
+    expect((await details.boundingBox())!.height).toBeGreaterThanOrEqual(TOUCH_FLOOR)
     expect((await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
     await glance.screenshot({ path: info.outputPath(`home-${width}.png`) })
-    await counters.press('Enter')
+    await details.press('Enter')
     await expect(page).toHaveURL(/\/stats\?range=today/)
     const usage = page.locator('.usage-view')
     await expect(usage).toContainText('Ollama')
