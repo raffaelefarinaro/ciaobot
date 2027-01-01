@@ -1,5 +1,6 @@
 import { t } from '../i18n'
 import { useProjectStore } from '../stores/projects'
+import { withKeepalive } from './api'
 import { apiErrorMessage } from './errorMessage'
 
 export const UNDO_WINDOW_MS = 5_000
@@ -10,6 +11,8 @@ interface ListUndo {
   title: string
   body: string
   undo: Action
+  /** The deferred write. It can run while the page closes, so it must start its
+   *  request before its first await. */
   commit?: Action
 }
 
@@ -33,6 +36,9 @@ export function offerUndo({ key, title, body, undo, commit }: ListUndo) {
   store.pushToast({
     chat_id: '', title, body, actionLabel: t('Undo'),
     onAction: () => { if (store.activeWorkspace === workspace) void settle(undo) },
-    undo: { key, workspace, duration: UNDO_WINDOW_MS, finish: () => { void settle(commit) } },
+    undo: {
+      key, workspace, duration: UNDO_WINDOW_MS, deferred: !!commit,
+      finish: () => { void settle(commit && (() => withKeepalive(commit))) },
+    },
   })
 }

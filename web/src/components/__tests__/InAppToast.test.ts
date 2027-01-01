@@ -108,6 +108,16 @@ describe('info toast action', () => {
       vi.useRealTimers()
     }
   })
+  it('pagehide settles deferred writes and keeps Undo for changes already saved', () => {
+    const { wrapper, store } = mountToast()
+    const commit = vi.fn()
+    offerUndo({ key: 'a', title: 'Archived', body: 'A', undo: vi.fn(), commit })
+    offerUndo({ key: 'b', title: 'Pinned', body: 'B', undo: vi.fn() })
+    window.dispatchEvent(new Event('pagehide'))
+    expect(commit).toHaveBeenCalledOnce()
+    expect(store.toasts.map(item => item.body)).toEqual(['B'])
+    wrapper.unmount()
+  })
   it('settles an overdue toast when the page returns from the background', async () => {
     vi.useFakeTimers()
     const { wrapper, store } = mountToast()

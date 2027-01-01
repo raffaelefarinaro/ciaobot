@@ -323,7 +323,8 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
   use the existing toast for five seconds of **Undo**, with a filled 44px
   action beside the text on one row. On phones it sits below the header. Time spent in the background counts. Ordinary
   archive and automation deletion hide the row immediately and defer the
-  request until dismissal or timeout. Keep task decisions, running-chat
+  request until dismissal, timeout or the page closing; on phones and tablets
+  also until the app goes to the background. Keep task decisions, running-chat
   safeguards and permanent artifact deletion separate.
 - Label the timestamp **Last updated** and link the folder badge to the
   project when one is assigned. **Create artifact** in chat saves a copy,

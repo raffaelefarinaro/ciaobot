@@ -242,7 +242,10 @@ test('a direct chat stays below the cost of also loading Home', async ({ page },
   // the existing overage and account for the measured 5,632-byte delta.
   // Home settings anchor in shared navigation (Node 24.22.1): 471,865 on
   // 08403e770 and 471,913 here. Keep the existing overage visible.
-  checkBundleBudget('direct chat', chatBytes, 462_680)
+  // Sending deferred writes when the page closes (Node 22.23.4): 471,917 on
+  // 2f70d1cc5, 16 bytes under the limit, and 472,117 here on a newer develop.
+  // It must load with the shell, so the budget moves to 463,000.
+  checkBundleBudget('direct chat', chatBytes, 463_000)
 })
 
 test('Home loads chat and file code only when the user needs it', async ({ page }, testInfo) => {

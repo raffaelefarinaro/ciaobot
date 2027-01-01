@@ -1431,7 +1431,9 @@ const server = http.createServer(async (req, res) => {
         || GET_PATTERNS.find(([pattern]) => pattern.test(pathname))?.[1]
       return sendJson(res, handler ? handler(req, url) : {})
     }
-    const body = await readBody(req)
+    // A page that closes mid-request never sent this write.
+    const body = await readBody(req).catch(() => null)
+    if (!body) return
     const writer = sessionOf(req)
     if (req.method === 'POST' && pathname === '/api/chats/search') {
       const projects = new Map((writer.projects || PROJECTS)
@@ -1461,6 +1463,12 @@ const server = http.createServer(async (req, res) => {
     const scheduleDelete = req.method === 'DELETE' ? /^\/api\/schedules\/([^/]+)$/.exec(pathname) : null
     if (scheduleDelete) {
       writer.removedSchedules.add(decodeURIComponent(scheduleDelete[1]))
+      return sendJson(res, { ok: true })
+    }
+    const archiveMatch = req.method === 'POST' ? /^\/api\/chats\/([^/]+)\/archive$/.exec(pathname) : null
+    if (archiveMatch) {
+      const chatId = decodeURIComponent(archiveMatch[1])
+      writer.chatPatches.set(chatId, { ...writer.chatPatches.get(chatId), archived: true })
       return sendJson(res, { ok: true })
     }
     // Reading a chat: stamp it read and tell every device of the install.
