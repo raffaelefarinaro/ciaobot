@@ -50,5 +50,7 @@ test('a direct retry warns inline and submits exactly one verified replay', asyn
     await expect(page.getByText('Retry the original request?')).toHaveCount(0)
   } finally {
     release()
+    // Let the retry handler read the fixture and fulfill before page teardown.
+    await page.unrouteAll({ behavior: 'wait' })
   }
 })
