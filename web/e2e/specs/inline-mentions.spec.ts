@@ -75,6 +75,30 @@ for (const phone of [false, true]) {
       await boot(page, '/chat/alpha-chat-1', COMPOSER)
     })
 
+    test('queued mentions show titles, signals and inline controls without sending', async ({ page }, info) => {
+      const text = `Check @chat/${working} with @reviewer and share the results in @project/alpha-notes.`
+      await seedInbox(page, { chats: { 'alpha-chat-1': { pending_queue: [{ id: 'q1', text }] } } })
+      await page.reload()
+      const row = page.locator('.queued-text')
+      const link = row.getByRole('link', { name: /Navigation fix/i })
+      await expect(link).toHaveAccessibleName(/working/i)
+      await expect(row).not.toContainText('@chat/')
+      const more = page.locator('.queued-expand')
+      await settled(row)
+      if (await more.isVisible()) await more.click()
+      await expect(row.getByRole('button', { name: /Mobile app/ })).toBeVisible()
+      await expect.poll(() => row.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+      await page.screenshot({ path: info.outputPath(`${mode}-queue.png`) })
+      await row.getByRole('button', { name: /reviewer/ }).click()
+      await expect(page.getByRole('dialog')).toContainText('Review the changes.')
+      await page.keyboard.press('Escape')
+      await expect(row).toBeVisible()
+      await link.click()
+      await expect(page).toHaveURL(`/chat/${working}`)
+      await page.goBack()
+      await expect(link).toBeFocused()
+    })
+
     test('the picker inserts a stable task token without sending', async ({ page }) => {
       const input = page.locator(COMPOSER)
       await input.fill('Review @check')

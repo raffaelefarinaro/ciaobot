@@ -695,6 +695,10 @@ inert copy inside that pane. The real bubble stays in the transcript and
 takes over immediately if the target moves. `chat-open-scroll.spec.ts`
 checks the text and attachment paths, clipped trays and reduced motion.
 
+Queued messages share the sent bubble’s chat links, activity marks and inline
+mention controls. Edit and send use the original queue entry. The preview
+keeps Markdown literal and remeasures wrapping when a title resolves.
+
 For queued turns, `lastQueueStart` connects the departing queue entry to
 the turn index from the live user echo. Only the pane following that turn
 can lift its visible chip. `queued-chip-type.spec.ts` covers automatic and

@@ -635,6 +635,35 @@ const userMarkdownParser = new Marked({
   renderer: userMarkdownRenderer,
 })
 
+// Queues show literal draft text. Keep Markdown delimiters visible, but
+// exclude code and link labels from the same mention pass as sent messages.
+export function queuedMentionHtml(text: string, chats: ReadonlyMap<string, string>): string {
+  let html = escapeAttr(text)
+  if (/[`~\[]|^(?: {4}|\t|>)/m.test(text)) {
+    try {
+      const tokens = userMarkdownParser.lexer(text)
+      let output = ''
+      for (const block of tokens) {
+        let offset = 0
+        let body = ''
+        // Marked strips quote/list prefixes in nested code. If the literal
+        // cannot be located, keep that block inert without hiding other rows.
+        let literal = false
+        userMarkdownParser.walkTokens([block], token => {
+          if (!['code', 'codespan', 'link', 'image'].includes(token.type)) return
+          const start = block.raw.indexOf(token.raw, offset)
+          if (start < 0) { literal = true; return }
+          body += escapeAttr(block.raw.slice(offset, start)) + `<code>${escapeAttr(token.raw)}</code>`
+          offset = start + token.raw.length
+        })
+        output += literal ? `<code>${escapeAttr(block.raw)}</code>` : body + escapeAttr(block.raw.slice(offset))
+      }
+      html = output
+    } catch { return `<code>${html}</code>` }
+  }
+  return linkifyChatIds(html, chats, true)
+}
+
 /**
  * Render a typed message. `openLocal` opts this surface into the openable
  * dead link; see `renderMarkdown` for who may opt in.

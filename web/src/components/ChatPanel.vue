@@ -1071,6 +1071,9 @@
         >
           <div class="queued-body">
             <QueuedMessageContent :text="q.text" :images="q.images" :chat-id="chat.chat_id" clamped>
+              <template v-if="/[@/]|chat-/.test(q.text)" #text="{ text }">
+                <span v-chat-mentions v-html="renderQueuedText(text)"></span>
+              </template>
               <span v-if="q.settling" class="queued-state" role="status">{{ t('Waiting for the agent to finish replying') }}</span>
               <span v-else-if="view.isStreaming" class="queued-state">{{ q.held ? t('Waiting for you') : t('Sends after this reply') }}</span>
               <span v-else class="queued-state">{{ t('Waiting') }}</span>
@@ -1752,7 +1755,7 @@ import { linkifyText, type FileMentionTargets } from '../lib/filePaths'
 import { isChatId } from '../lib/chatLinks'
 import { AGENT_DEFAULT_MODEL, agentPickLabel, displayedModel, modelName, providerForModelSection, providerShortLabel, sectionKeyForProvider, sectionsFromModelsResponse } from '../lib/modelSections'
 import { isBridgeMode, type BridgeMode } from '../lib/permissionModes'
-import { isChatImageSource, renderMarkdown as renderSafeMarkdown, renderUserMarkdown as renderSafeUserMarkdown, replyFileLinks } from '../lib/safeMarkdown'
+import { isChatImageSource, queuedMentionHtml, renderMarkdown as renderSafeMarkdown, renderUserMarkdown as renderSafeUserMarkdown, replyFileLinks } from '../lib/safeMarkdown'
 import { managedArtifactId } from '../lib/artifacts'
 import { useArtifactIndexes } from '../composables/useArtifactIndex'
 import { handleCodeCopyClick, writeClipboard } from '../lib/codeCopy'
@@ -4498,6 +4501,12 @@ function renderAssistantMarkdown(text: string): string {
 function userAttachments(content: string) { return splitAttachmentBlock(content || '').attachments }
 function userText(content: string) { return splitAttachmentBlock(content || '').text }
 
+// Preserve the literal draft (including line breaks and Markdown). Only the
+// same trusted mention controls as the sent bubble may add markup here.
+function renderQueuedText(text: string): string {
+  return inlineMentions.decorate(queuedMentionHtml(text, knownChatLinks.value), text)
+}
+
 function renderUserMessage(text: string): string {
   if (!text) return ''
   void mdCacheEpoch.value
@@ -4591,7 +4600,7 @@ function handlePanelClick(e: MouseEvent): void {
   if (inlineMentions.handleClick(e)) return
   if (handleCodeCopyClick(e)) return
   if (handleAppLinkClick(e)) {
-    if (messagesEl.value) rememberMention(messagesEl.value, props.chatId, e.target)
+    if (panelEl.value) rememberMention(panelEl.value, props.chatId, e.target)
     return
   }
   if (handleOpenLocalFileClick(e, (m) => errorToast(store, t => [t('Could not open file'), m]))) return
@@ -5362,11 +5371,11 @@ watch([messagesEl, () => props.chatId, blockingHistoryLoad], async ([root, id, l
   onCleanup(() => { current = false; stop?.() })
   await nextTick()
   if (!current) return
-  stop = restoreMention(root, id, () => {
+  stop = restoreMention(panelEl.value || root, id, () => {
     cancelStartupFocus()
     lastScrollTop = root.scrollTop
     isNearBottom.value = root.scrollHeight - root.clientHeight - root.scrollTop <= 1
-  })
+  }, () => { dockExpanded.value = true })
 }, { flush: 'post' })
 
 watch(() => view.isStreaming, (streaming) => {
