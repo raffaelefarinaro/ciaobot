@@ -231,7 +231,7 @@ def test_replay_uses_only_earlier_distinct_chats_and_counts_counterexamples():
 
 @pytest.mark.parametrize(("label", "kept"), [
     ("reconcile-invoices", "reconcile-invoices"),
-    ("fix-mobile-sidebar-layout", "fix-mobile"),
+    ("fix-mobile-sidebar-layout", "fix-mobile-sidebar-layout"), ("fix-acme-sidebar", "fix-sidebar"),
     ("email-alice-smith", ""), ("private-address", ""), ("raw text", ""), ("", ""), (None, ""),
     ("draft-email-alice-smith", "draft-email"),
     ("review-" * 30, ""),
