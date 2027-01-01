@@ -636,13 +636,12 @@ async def test_provider_failure_does_not_store_diagnostics_or_replay(tmp_path: P
     assert "sensitive provider diagnostic" not in state.read_text()
 
 
-def test_extraction_instructions_keep_outcomes_and_tag_the_basis() -> None:
+def test_extraction_instructions_ask_for_few_lasting_facts_with_a_basis() -> None:
     from ciao.memory_queue_capture import _EXTRACTION_INSTRUCTIONS as text
 
     for rule in (
-        "quoted data", "outcomes, not progress", "steps taken", "status snapshots",
-        "constraints or blockers the user states", "user's own words outrank",
-        "Never state a guess as fact", "drop pure speculation",
+        "quoted data", "an empty list is the normal answer", "six months", "stated it clearly",
+        "requests, instructions or approvals for the task in this chat", "at most 3",
         '"user_said"', '"observed"', '"inferred"', '"basis"', '{"proposals":[]}',
     ):
         assert rule in text, rule

@@ -1,6 +1,6 @@
 # The Unsure list and proposal files
 
-Review eligible archive, task and project closure evidence in **Memory → Captured activity**. Managed proposals and questions awaiting a decision also appear in **Memory → Queue**. Approval alone does not edit the vault; the host browser must separately confirm the exact note to create. Workspace Care continues maintaining existing memory and honoring existing Unsure decisions. For those unattended edits, a replaced or removed line goes to the undo log first; an attended edit in a chat needs no entry (`../guide.md`).
+Review eligible archive, task and project closure evidence in **Memory → Captured activity**. After a clean care run the engine drafts proposals from waiting evidence; the care chat itself never reads it. Managed proposals and questions awaiting a decision appear in **Memory → Queue**. Approval alone does not edit the vault; the host browser must separately confirm the exact note to create. Workspace Care continues maintaining existing memory and honoring existing Unsure decisions. For those unattended edits, a replaced or removed line goes to the undo log first; an attended edit in a chat needs no entry (`../guide.md`).
 
 ## Admission gate
 

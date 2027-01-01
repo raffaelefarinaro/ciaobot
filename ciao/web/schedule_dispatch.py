@@ -25,7 +25,7 @@ import logging
 import re
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Coroutine, Iterator
 from contextlib import AbstractContextManager, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -39,6 +39,7 @@ from ciao.care_report import fresh_report_stamp, publish_shared_health, read_car
 from ciao.config import CiaoConfig
 from ciao.error_log import clear_error_log, tail_error_log
 from ciao.fts_search import ConnectedWorkspaceChanged
+from ciao.memory_queue_drafting import draft_waiting
 from ciao.memory_queue_external_care import capture_external_care
 from ciao.memory_queue_intake import registered_queue
 from ciao.models import BridgeMode, ImageAttachment
@@ -381,6 +382,8 @@ class ScheduleDispatchHost(Protocol):
     def _follow_up_pending(self, chat_id: str) -> bool: ...
 
     def _stop_count(self, chat_id: str) -> int: ...
+
+    def _spawn_detached(self, coro: Coroutine[object, object, object], name: str) -> asyncio.Task[object]: ...
 
     def announce_schedule_run_end(self, chat_id: str, text: str) -> None: ...
 
@@ -1395,6 +1398,11 @@ class ScheduleDispatcher:
                             _review_managed_queue, self._host._config, queue_workspace, _sched_dispatch_id, still_current,
                             tuple(self._host._projects.values()), tuple(self._host._chats.values()),
                         )
+                        if queue_extra.get("managed_queue_review") == "completed":
+                            # Detached: the care run must not wait for one model call per excerpt.
+                            self._host._spawn_detached(
+                                draft_waiting(self._host._config, queue_workspace), name="memory-drafting",
+                            )
                     except asyncio.CancelledError:
                         cancelled.set()
                         raise

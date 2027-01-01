@@ -89,7 +89,12 @@ class _ScheduleHost:
     def chat_stream_active(self, chat_id: str) -> bool:
         return False
 
+    def _spawn_detached(self, coro, name: str) -> None:
+        coro.close()
+        self.detached.append(name)
+
     def __init__(self, tmp_path: Path, events: list[dict[str, object]]) -> None:
+        self.detached: list[str] = []
         self.loop_dispatches: list[tuple[str, str]] = []
         self.vault_root_calls: list[str | None] = []
         self._config = cast(
@@ -1735,6 +1740,7 @@ async def test_managed_queue_review_is_scoped_to_clean_workspace_care(
         assert proposal.care_review is None
         assert "managed_queue_review" not in records[0].extra
         assert not external_checks
+    assert host.detached == (["memory-drafting"] if mode in {"clean", "follow-up"} else [])
     other_store, other_source = queues["work"]
     assert other_store.get(other_source.capture_id).proposals[0].care_review is None
 

@@ -97,7 +97,7 @@ They are excellent agents. Ciaobot gives them a persistent personal workspace: s
 
 ### See what it remembered. Decide what stays.
 
-Eligible archived chats, completed tasks and closed projects can leave excerpts in **Memory → Captured activity**. Review an excerpt there and draft a proposal or discard it. Proposals and questions that need your attention also appear in **Memory → Queue**. After approving a proposal, confirm the exact note before saving it.
+Eligible archived chats, completed tasks and closed projects can leave excerpts in **Memory → Captured activity**. After daily Workspace care, Ciaobot suggests the few facts worth keeping in **Memory → Queue**. You can also draft a proposal from an excerpt yourself or discard it. After approving a proposal, confirm the exact note before saving it.
 
 Every change to a note is in the workspace's Git history, so it can be reverted. Daily curation consolidates existing core memory. Old or unused notes are never deleted automatically.
 
