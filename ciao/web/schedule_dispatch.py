@@ -386,6 +386,10 @@ class ScheduleDispatchHost(Protocol):
 
     def begin_care_run(self, chat_id: str) -> None: ...
 
+    def _begin_archive_decision(self, chat_id: str) -> object: ...
+
+    def _end_archive_decision(self, chat_id: str, token: object) -> None: ...
+
     def end_care_run(self, chat_id: str) -> None: ...
 
     async def archive_chat(
@@ -1152,6 +1156,7 @@ class ScheduleDispatcher:
                 queue_workspace = dataclasses.replace(workspace, shared_brains=list(workspace.shared_brains))
         if care_run:
             self._host.begin_care_run(target_id)
+        decision = None
         watch = None
         try:
             if queue_workspace is not None:
@@ -1219,6 +1224,8 @@ class ScheduleDispatcher:
                     stream = self._host.start_stream(
                         target_id, prompt, unattended=True, origin=stream_origin, hops=hops,
                     )
+                if not care_run and not loop_owned and getattr(entry, "archive_policy", "manual") == "auto":
+                    decision = self._host._begin_archive_decision(target_id)
                 admitted_turn = stream.admitted_turn if care_token is not None and stream.care_dispatch_token is care_token else None
                 if watch is not None:
                     watch.discard_initial(stream)
@@ -1335,6 +1342,7 @@ class ScheduleDispatcher:
                 classifying = True
                 self._stamp_row_outcome(_sched_schedule_id, _sched_dispatch_id, "ok", classifying=True)
 
+            decision_turn = self._current_turn(target_id) if decision is not None else None
             counts, needs = await self._care_report_progress(_sched_exec_workspace, _sched_started) if care_run else (None, 0)
             # A fresh, finished checklist owns its review items. The generic
             # classifier can mistake those decisions for questions in chat.
@@ -1421,6 +1429,10 @@ class ScheduleDispatcher:
                     # Close the classification window before archive awaits.
                     self._stamp_row_outcome(_sched_schedule_id, _sched_dispatch_id, "ok")
                     row_settled = True
+            if decision is not None and (
+                self._host._chats.get(target_id) is not start_revision or self._current_turn(target_id) != decision_turn
+            ):
+                needs_user = True
             if chat_service._should_auto_archive_schedule_run(entry, outcome, needs_user=needs_user):
                 chat_meta = self._host._chats.get(target_id)
                 project_meta = (
@@ -1529,6 +1541,8 @@ class ScheduleDispatcher:
                 self._host._broker.release_dispatch_watch(target_id, watch)
             if care_run:
                 self._host.end_care_run(target_id)
+            if decision is not None:
+                self._host._end_archive_decision(target_id, decision)
         job_runs.record_run(job_runs.JobRun(
             job="schedule_dispatch",
             label="Scheduled dispatch",

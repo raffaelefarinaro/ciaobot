@@ -272,6 +272,12 @@ class _ScheduleHost:
         assert chat_id in self.care_in_flight
         self.run_end_notices.append((chat_id, text))
 
+    def _begin_archive_decision(self, chat_id: str) -> object:
+        return object()
+
+    def _end_archive_decision(self, chat_id: str, token: object) -> None:
+        pass
+
     def begin_care_run(self, chat_id: str) -> None:
         self.care_in_flight.add(chat_id)
         self.care_calls.append(("begin", chat_id))

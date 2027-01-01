@@ -34,6 +34,7 @@ async def test_schedule_retry_classifies_recovered_answer(
     store.replace(entry)
     prompts: list[str] = []
     classified: list[str] = []
+    pending_during_classification = []
 
     async def agent(self, request):
         prompts.append(request.prompt)
@@ -45,6 +46,10 @@ async def test_schedule_retry_classifies_recovered_answer(
     async def helper(prompt, **kwargs):
         if "<run-output>" in prompt:
             classified.append(prompt)
+            pending_during_classification.append((
+                pcm.result_pending(chat.chat_id),
+                any(e["type"] == "chat_result_pending" and not e["pending"] for e in events),
+            ))
             if background_reply:
                 # A background drain can finish before the classifier returns.
                 chat.archive_drain_generation += 1
@@ -69,12 +74,22 @@ async def test_schedule_retry_classifies_recovered_answer(
     assert chat.retry_status == "pending" and not chat.archived
     assert not classified
 
+    events = []
+    monkeypatch.setattr(pcm._events, "publish", events.append)
+    pushes = []
+    pcm._push_delay_seconds = 0
+    pcm.notify_result_cb = lambda *args: pushes.append(args)
     stream = pcm.try_chat_retry_now(chat.chat_id)
     assert stream is not None
     # Subscribers finish before the driver classifies and archives the answer.
     driver = pcm._streaming.drive_task(chat.chat_id, stream)
     assert driver is not None
     await asyncio.wait_for(driver, timeout=10)
+    await asyncio.sleep(0)
+    expected = [chat.chat_id] if needs_user or background_reply else []
+    assert [e["chat_id"] for e in events if e["type"] == "chat_result_ready"] == expected
+    assert [p[0] for p in pushes] == expected
+    assert not pcm.result_pending(chat.chat_id)
     assert len(prompts) == 2 and all(p.endswith(entry.prompt) for p in prompts)
     settled = store.get(entry.schedule_id)
     assert settled.last_dispatch_id == running.last_dispatch_id
@@ -82,6 +97,7 @@ async def test_schedule_retry_classifies_recovered_answer(
     assert settled.last_status == "ok"
     assert settled.last_completed_on == "2026-09-02"
     assert len(classified) == 1 and reply in classified[0]
+    assert pending_during_classification == [(True, False)]
     saved = _make_manager(tmp_path, schedule_store=store).get_chat(chat.chat_id)
     assert not saved.retry_status
     if needs_user or background_reply:
