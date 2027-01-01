@@ -2,6 +2,7 @@ import type { Meta, StoryObj } from '@storybook/vue3-vite'
 import { expect } from 'storybook/test'
 import { defineComponent, h, onBeforeUnmount, onMounted, ref } from 'vue'
 import SettingsView from '../components/SettingsView.vue'
+import { openUsageRoute } from './homeTodayStatsFixture'
 import { appearanceFixturePayload, seedAppearance } from './appearanceFixture'
 import { assertNoFixtureViolations, type FixtureRoute } from './fixtureBoundary'
 import { mountConnected, type ConnectedFixture } from './mountConnected'
@@ -83,6 +84,7 @@ const healthRoutes = [
   read('/api/housekeeping', { actions: [] }),
 ]
 const generalRoutes = [
+  openUsageRoute(WORKSPACE),
   read('/api/package/status', { mode: 'dev', current_version: '2.0.0', latest_version: '2.0.1', update_available: true }),
   read('/api/service/login', { supported: true, installed: true, enabled: true, can_change: true }),
   read('/api/settings/keyboard', { keyboard_shortcuts: {}, keyboard_send_mode: 'modifier', revision: 'storybook-1' }),

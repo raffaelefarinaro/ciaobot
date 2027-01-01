@@ -2,11 +2,13 @@ import { shallowReactive } from 'vue'
 import { STATS_RANGES } from '../lib/usageRanges'
 import type { StatsRange } from '../lib/usageStats'
 import { declaredUsagePath, syntheticUsageRaw, usageWorkspaces } from './usageFixtures'
+import { openUsageRoute } from './homeTodayStatsFixture'
 
 export type UsageFixtureState = 'loaded' | 'initial-loading' | 'failed' | 'refresh-loading'
 export { usageWorkspaces }
 
 const paths = usageWorkspaces.flatMap(workspace => STATS_RANGES.map(range => declaredUsagePath(workspace, range)))
+const preferences = usageWorkspaces.map(openUsageRoute)
 
 let active = false
 const lifecycleEvents = new Set([
@@ -121,9 +123,15 @@ export function installUsageBoundary(state: UsageFixtureState) {
     const body = init?.body ?? (input instanceof Request ? input.body : null)
     const path = `${url.pathname}${url.search}${url.hash}`
     const declared = parseDeclaredPath(path)
-    if (url.origin !== location.origin || url.username || url.password || method !== 'GET' || body != null || !declared) {
+    if (url.origin !== location.origin || url.username || url.password || method !== 'GET' || body != null) {
       return reject('fetch', `${method} ${url.href}`)
     }
+    const settings = preferences.find(route => route.path === path)
+    if (settings) {
+      requests.push(path)
+      return settings.respond()
+    }
+    if (!declared) return reject('fetch', `${method} ${url.href}`)
     requests.push(path)
     answered += 1
     if (state === 'initial-loading') return hold()

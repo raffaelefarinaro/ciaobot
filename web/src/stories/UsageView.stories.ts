@@ -91,7 +91,7 @@ export const LoadFailed: Story = {
     await assertFenceQuiet(canvas)
     const retry = canvas.getByRole('button', { name: 'Try again' })
     await userEvent.click(retry)
-    await waitFor(() => expect(canvas.getByText(/Fixture requests: 2/)).toBeTruthy())
+    await waitFor(() => expect(canvas.getByText(/Fixture requests: 3/)).toBeTruthy())
     expect(canvas.getByText(/Could not load usage/)).toBeTruthy()
   },
 }
