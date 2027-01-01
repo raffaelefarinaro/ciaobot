@@ -59,7 +59,7 @@ async function openLogin() {
 
 <template>
   <div class="chat-login">
-    <button type="button" class="btn-small" :disabled="busy" @click="openLogin"
+    <button type="button" class="login-btn" :disabled="busy" @click="openLogin"
       :title="t(`Opens this chat's terminal with the command at the prompt. Nothing runs until you press Enter.`)"
     >{{ t('Sign in via terminal') }}</button>
     <code v-if="manual">{{ manual }}</code>
@@ -68,10 +68,8 @@ async function openLogin() {
 </template>
 
 <style scoped>
-.chat-login { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); margin-top: 6px; }
+.chat-login { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); }
+.chat-login > :is(code, span) { flex-basis: 100%; min-width: 0; }
 .chat-login code { overflow-wrap: anywhere; user-select: all; }
 .chat-login span { color: var(--fg2); font-size: var(--text-sm); }
-@media (pointer: coarse) {
-  .chat-login button { min-height: var(--touch); }
-}
 </style>

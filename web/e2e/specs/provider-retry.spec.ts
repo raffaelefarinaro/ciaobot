@@ -32,7 +32,15 @@ test('a direct retry warns inline and submits exactly one verified replay', asyn
   await expect(button).toBeEnabled()
   const login = page.getByRole('button', { name: 'Sign in via terminal' })
   await expect(login).toBeVisible()
-  expect((await login.boundingBox())!.height).toBeGreaterThanOrEqual(44)
+  for (const width of [320, 390]) {
+    await page.setViewportSize({ width, height: 844 })
+    const retryBox = (await button.boundingBox())!
+    const loginBox = (await login.boundingBox())!
+    expect(loginBox.height).toBeGreaterThanOrEqual(44)
+    for (const key of ['y', 'height', 'width'] as const) {
+      expect(Math.abs(loginBox[key] - retryBox[key])).toBeLessThan(1)
+    }
+  }
   await expect(page.getByText(/Retrying the original request may repeat work/)).toBeVisible()
   await page.screenshot({ path: info.outputPath('provider-retry.png') })
   try {

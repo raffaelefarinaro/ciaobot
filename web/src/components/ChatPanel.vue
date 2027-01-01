@@ -7548,7 +7548,7 @@ onMounted(() => {
   white-space: pre-wrap;
 }
 
-.retry-btn {
+.retry-btn, .chat-login :deep(.login-btn) {
   margin-top: 6px;
   padding: 8px 16px;
   background: var(--bg3);
@@ -7560,11 +7560,11 @@ onMounted(() => {
   font-weight: 600;
   cursor: pointer;
 }
-.retry-btn:hover:not(:disabled) { background: var(--border-strong); border-color: var(--fg2); }
-.retry-btn:active:not(:disabled) { transform: scale(0.97); }
+.retry-btn:hover:not(:disabled), .chat-login :deep(.login-btn:hover:not(:disabled)) { background: var(--border-strong); border-color: var(--fg2); }
+.retry-btn:active:not(:disabled), .chat-login :deep(.login-btn:active:not(:disabled)) { transform: scale(0.97); }
 /* A disabled action reads as unavailable (same treatment as .btn-primary);
    the note under the card says why. */
-.retry-btn:disabled {
+.retry-btn:disabled, .chat-login :deep(.login-btn:disabled) {
   background: transparent;
   border-color: var(--border);
   color: var(--fg3);
@@ -7572,12 +7572,24 @@ onMounted(() => {
   transform: none;
 }
 @media (pointer: coarse) {
-  .retry-btn { min-height: var(--touch); }
+  .retry-btn, .chat-login :deep(.login-btn) { min-height: var(--touch); }
 }
 .error-actions {
   display: flex;
   gap: var(--space-2);
   flex-wrap: wrap;
+}
+.error-actions > .chat-login { display: contents; }
+.error-actions:has(> .retry-btn + .chat-login) {
+  max-width: 24rem;
+}
+.error-actions:has(> .retry-btn + .chat-login) > .retry-btn,
+.error-actions > .retry-btn + .chat-login :deep(.login-btn) {
+  flex: 1 1 0;
+  min-width: 0;
+  margin: 0;
+  padding-inline: var(--space-2);
+  overflow-wrap: anywhere;
 }
 
 .fix-btn { color: var(--accent); border-color: var(--accent); }
