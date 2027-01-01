@@ -2987,6 +2987,7 @@ export default {
   "Task unavailable": "Attività non disponibile",
   "Tasks": "Attività",
   "Tasks completed": "Attività completate",
+  "Tasks created": "Attività create",
   "Tasks on this board": "Attività della bacheca",
   "Terminal": "Terminale",
   "Terminal opening requested. Check the terminal pane for availability.": "Apertura del terminale richiesta. Controlla la disponibilità nel pannello del terminale.",

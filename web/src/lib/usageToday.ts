@@ -5,9 +5,9 @@ import { api } from './api'
 import type { StatsRange } from './usageRanges'
 
 const TODAY_KEYS = [
-  'chats_opened', 'messages_sent', 'chats_archived', 'projects_worked_on', 'tasks_completed', 'tokens',
+  'chats_opened', 'messages_sent', 'chats_archived', 'projects_worked_on', 'tasks_completed', 'tasks_created', 'tokens',
   'avg_chats_opened_30d', 'avg_messages_sent_30d', 'avg_chats_archived_30d',
-  'avg_projects_worked_on_30d', 'avg_tasks_completed_30d', 'avg_tokens_30d',
+  'avg_projects_worked_on_30d', 'avg_tasks_completed_30d', 'avg_tasks_created_30d', 'avg_tokens_30d',
 ] as const
 
 export type UsageToday = Record<typeof TODAY_KEYS[number], number | null>

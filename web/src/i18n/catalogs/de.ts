@@ -3007,6 +3007,7 @@ export default {
   "Task unavailable": "Aufgabe nicht verfügbar",
   "Tasks": "Aufgaben",
   "Tasks completed": "Erledigte Aufgaben",
+  "Tasks created": "Erstellte Aufgaben",
   "Tasks on this board": "Aufgaben auf diesem Board",
   "Terminal": "Terminal",
   "Terminal opening requested. Check the terminal pane for availability.": "Öffnen des Terminals angefordert. Prüfe die Verfügbarkeit im Terminalbereich.",

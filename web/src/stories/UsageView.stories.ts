@@ -68,7 +68,7 @@ export const InitialLoading: Story = {
     expect(canvas.getByRole('status', { name: 'Loading usage' })).toBeTruthy()
     expect(canvas.queryByText('Chats opened')).toBeNull()
     // The grid and the four panels under it, not three generic cards.
-    expect(canvasElement.querySelectorAll('.usage-kpi')).toHaveLength(7)
+    expect(canvasElement.querySelectorAll('.usage-kpi')).toHaveLength(8)
     expect(canvasElement.querySelectorAll('.usage-skeleton-panels .usage-card')).toHaveLength(4)
   },
 }

@@ -33,6 +33,8 @@ machine-readable dates and protocol values independent of the UI locale.
 
 Usage offers Today and Yesterday as local calendar days, plus the existing rolling
 ranges; comparisons use the preceding calendar day or equally long period.
+The eighth total, Tasks created, counts each task once by its creation date.
+Tasks completed counts completions separately, including recurring ones.
 Its activity heatmap remains a fixed 52-week window. Chats and messages include
 recorded schedule, loop and webhook turns. Usage counts user-confirmed Queue
 notes from committed receipts in the selected period. The count does not include

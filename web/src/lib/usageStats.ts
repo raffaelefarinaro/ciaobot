@@ -12,6 +12,7 @@ export interface UsageCounts {
   messages_sent: number | null
   chats_archived: number | null
   tasks_completed: number | null
+  tasks_created: number | null
   projects_worked_on: number | null
   automation_runs: number | null
   tokens: number | null
@@ -34,7 +35,7 @@ export interface UsageStats {
   managed_note_count: number | null
 }
 
-const COUNT_KEYS = ['chats_opened', 'messages_sent', 'chats_archived', 'tasks_completed', 'projects_worked_on', 'automation_runs', 'tokens'] as const
+const COUNT_KEYS = ['chats_opened', 'messages_sent', 'chats_archived', 'tasks_completed', 'projects_worked_on', 'automation_runs', 'tokens', 'tasks_created'] as const
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
 
 function str(v: unknown): string { return typeof v === 'string' ? v : '' }

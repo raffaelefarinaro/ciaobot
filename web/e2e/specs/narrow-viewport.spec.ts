@@ -219,8 +219,13 @@ test.describe('narrow viewport', () => {
     expect(strip!.width).toBeLessThanOrEqual(card!.width)
 
     await page.locator('.usage-range').getByRole('button', { name: 'Today', exact: true }).click()
-    await expect(page.locator('.usage-kpi-value').last()).toHaveText('1,234,600')
-    await expect(page.locator('.usage-kpi-average').last()).toHaveText('30-day average: 842,300')
+    const tokens = page.locator('.usage-kpi').filter({ hasText: 'Tokens processed' })
+    await expect(tokens.locator('.usage-kpi-value')).toHaveText('1,234,600')
+    await expect(tokens.locator('.usage-kpi-average')).toHaveText('30-day average: 842,300')
+    const created = page.locator('.usage-kpi').last()
+    await expect(created.locator('.usage-kpi-label')).toHaveText('Tasks created')
+    await expect(created.locator('.usage-kpi-value')).toHaveText('5')
+    await expect(created.locator('.usage-kpi-average')).toHaveText('30-day average: 2.8')
     expect((await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
   })
 
