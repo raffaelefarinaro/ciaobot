@@ -1041,7 +1041,8 @@ the attempt budget under the capture lease before releasing it.
 `ciao/memory_queue_drafting.py` supplies the production transports. After a
 clean Care run it drafts from the newest waiting evidence, at most 30 captures
 per run, one call at a time and detached from the run. A failed call gives the
-claim back and the evidence keeps waiting; two failures in a row end the pass.
+claim back and the evidence keeps waiting; two failures in a row skip that
+provider for the rest of the pass, and the other providers continue.
 Results appear as the `memory_drafting` job. Care chats have general writing
 tools, so they never receive raw managed Queue evidence.
 
