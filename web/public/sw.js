@@ -445,7 +445,7 @@ self.addEventListener('fetch', (event) => {
   // Only the public app shell and assets belong in CacheStorage. Never store
   // arbitrary pages or cross-origin responses from a controlled client.
   if (url.origin !== self.location.origin) return
-  if (url.pathname.startsWith('/api') || url.pathname.startsWith('/ws')) return
+  if (url.pathname.startsWith('/api') || url.pathname.startsWith('/ws') || url.pathname === '/frontend-build.txt') return
 
   // Hashed / immutable UI assets (vite outputs /assets/* with content hash,
   // plus icons) — serve cache-first so they are not re-fetched every

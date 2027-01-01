@@ -3,6 +3,12 @@ import { getCurrentScope, onScopeDispose, ref, type Ref } from 'vue'
 import type { UploadProgressHandler } from '../lib/chatAttachments'
 import { clearNativeDropCapture, dropHost, requestNativeDropGrant, type DropZone, type NativeDropGrant } from '../lib/nativeDrop'
 
+// A composer can unmount before the file operation finishes or the user
+// returns to their Home draft. Neither lifetime belongs to the active pane.
+export const retainedHomeDrafts = new WeakMap<object, () => boolean>()
+let fileOperations = 0
+export function composerFilesPending() { return fileOperations > 0 }
+
 interface ComposerInputOptions {
   files: (files: File[]) => void | Promise<void>
   native: (grant: NativeDropGrant) => void | Promise<void>
@@ -42,6 +48,7 @@ export function useComposerFileInputs(options: ComposerInputOptions) {
   async function useInPlace(op: 'grant' | 'pick'): Promise<void> {
     const applyGrant = options.beginInPlace()
     inPlacePending.value++
+    fileOperations++
     try {
       const grant = await requestNativeDropGrant(op, hostWindow)
       if (!grant) {
@@ -53,6 +60,7 @@ export function useComposerFileInputs(options: ComposerInputOptions) {
       options.error(t('Could not use the file in place'), error instanceof Error ? error.message : String(error))
     } finally {
       inPlacePending.value--
+      fileOperations--
     }
   }
 
@@ -280,9 +288,11 @@ export function useComposerUploads() {
     const onProgress: UploadProgressHandler = (loaded, nextTotal) => {
       uploads.value = uploads.value.map(upload => upload.id === id ? { ...upload, loaded, total: nextTotal } : upload)
     }
+    fileOperations++
     try {
       return await run(onProgress)
     } finally {
+      fileOperations--
       uploads.value = uploads.value.filter(upload => upload.id !== id)
     }
   }

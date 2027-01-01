@@ -108,7 +108,7 @@ describe('service worker offline navigation', () => {
     expect(caches.match).not.toHaveBeenCalled()
   })
 
-  it.each(['/api/startup-status', '/ws/events'])('leaves %s outside service worker interception', async path => {
+  it.each(['/api/startup-status', '/ws/events', '/frontend-build.txt'])('leaves %s outside service worker interception', async path => {
     const fetchMock = vi.fn(async () => new Response('network response', { status: 200 }))
     const { handler, caches } = loadFetchHandler(fetchMock as unknown as typeof fetch, new Response('shell'))
     const response = dispatch(handler, {

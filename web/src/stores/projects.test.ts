@@ -1014,7 +1014,7 @@ const apiDel = vi.hoisted(() => vi.fn())
 const reloadWhenServerReady = vi.hoisted(() =>
   // Signature mirrors the real one so a caller can be checked for the signal
   // it hands over.
-  vi.fn((_timeoutMs?: number, _signal?: AbortSignal) => Promise.resolve())
+  vi.fn((_timeoutMs?: number, _signal?: AbortSignal, _ready?: () => void) => Promise.resolve())
 )
 
 vi.mock('../lib/api', () => ({
@@ -7468,6 +7468,32 @@ describe('chat_streaming_done clears stale streaming for inactive chats', () => 
 })
 
 describe('server restart overlay', () => {
+  test('a hidden device waits for foreground recovery before reconnecting chats', () => {
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+    try {
+      const store = useProjectStore()
+      store.connectEventsWs()
+      fakeSockets.at(-1)?.onmessage?.({ data: JSON.stringify({ type: 'server_restarting' }) })
+      const count = fakeSockets.length
+      reloadWhenServerReady.mock.calls.at(-1)?.[2]?.()
+      expect(store.serverRestarting).toBe(false)
+      expect(fakeSockets).toHaveLength(count)
+    } finally {
+      hidden.mockRestore()
+    }
+  })
+
+  test('a restart from another device releases the notice and requests a safe build check', () => {
+    const store = useProjectStore()
+    const check = vi.fn()
+    window.addEventListener('ciao:server-ready', check, { once: true })
+    store.connectEventsWs()
+    fakeSockets.at(-1)?.onmessage?.({ data: JSON.stringify({ type: 'server_restarting' }) })
+    reloadWhenServerReady.mock.calls.at(-1)?.[2]?.()
+    expect(store.serverRestarting).toBe(false)
+    expect(check).toHaveBeenCalledOnce()
+  })
+
   test('server_restarting over /ws/events flips the global overlay', () => {
     const store = useProjectStore()
     store.connectEventsWs()
