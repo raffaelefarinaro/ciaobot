@@ -40,6 +40,7 @@ struct UsageRemainingView: View {
     @Environment(\.colorScheme) private var scheme
     /// Three columns fit the smallest iPhone widget only with headings below caption2.
     @ScaledMetric(relativeTo: .caption2) private var smallHeading = 9.5
+    @ScaledMetric(relativeTo: .caption) private var smallName = 43.0
     let entry: UsageRemainingEntry
     /// The app's Debug preview draws every family on one screen.
     var familyOverride: WidgetFamily?
@@ -50,7 +51,7 @@ struct UsageRemainingView: View {
     private var error: Color { Color(hex: scheme == .dark ? "#FF7F75" : "#B3201F") }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: family == .systemLarge ? 12 : 6) {
+        VStack(alignment: .leading, spacing: family == .systemLarge ? 10 : 4) {
             header
             switch entry.content {
             case .message(let message):
@@ -63,6 +64,8 @@ struct UsageRemainingView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        // Beyond this size not even one account would fit.
+        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
         .widgetURL(entry.url)
     }
 
@@ -100,7 +103,7 @@ struct UsageRemainingView: View {
         ViewThatFits(in: .vertical) {
             ForEach(Array(stride(from: min(all.count, UsageLimits.maximumShown), through: 1, by: -1)), id: \.self) { count in
                 let page = UsageLimits.page(all, fitting: count)
-                VStack(alignment: .leading, spacing: family == .systemLarge ? 10 : 5) {
+                VStack(alignment: .leading, spacing: family == .systemLarge ? 8 : 3) {
                     rows(page.shown)
                     if page.more > 0 {
                         Text(tr("+{n} more", ["n": page.more])).font(.caption2).foregroundStyle(.secondary)
@@ -119,7 +122,7 @@ struct UsageRemainingView: View {
     private func columns(_ rows: [UsageLimits.Account], loaded: Date, bars: Bool) -> some View {
         let readings = rows.map { [$0.reading($0.session, at: entry.date), $0.reading($0.weekly, at: entry.date)] }
         let low = bars && readings.joined().contains { $0.window?.isLow == true }
-        return Grid(alignment: .leading, horizontalSpacing: bars ? 14 : 4, verticalSpacing: bars ? 6 : 5) {
+        return Grid(alignment: .leading, horizontalSpacing: bars ? 14 : 4, verticalSpacing: 4) {
             GridRow {
                 Color.clear.frame(width: 1, height: 1)
                 Text(tr("Session")).gridColumnAlignment(bars ? .leading : .trailing)
@@ -128,7 +131,13 @@ struct UsageRemainingView: View {
             .font(bars ? .caption2 : .system(size: smallHeading)).foregroundStyle(.secondary).lineLimit(1).accessibilityHidden(true)
             ForEach(Array(rows.enumerated()), id: \.element.id) { index, account in
                 GridRow {
-                    name(account, loaded: loaded)
+                    if bars {
+                        name(account, loaded: loaded)
+                    } else {
+                        // A numbered name may shrink a little before the columns give way.
+                        name(account, loaded: loaded).minimumScaleFactor(0.8)
+                            .frame(minWidth: 0, idealWidth: smallName, maxWidth: .infinity, alignment: .leading)
+                    }
                     ForEach([0, 1], id: \.self) { column in
                         let reading = readings[index][column]
                         if bars {
@@ -170,7 +179,7 @@ struct UsageRemainingView: View {
     }
 
     private func blocks(_ rows: [UsageLimits.Account], loaded: Date) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             ForEach(rows) { account in
                 VStack(alignment: .leading, spacing: 5) {
                     Divider()
