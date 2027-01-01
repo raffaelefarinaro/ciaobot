@@ -1,5 +1,5 @@
 Phonon Rust dependencies
-Cargo.lock SHA-256: 2674d672a9d25f271813230eb1145a4aded97bde3f46ac1bf1658ab5a2b2531c
+Cargo.lock SHA-256: 1deff81749d85ef671d71f5cccc96f3411758d3c6de83f93775856566af6c5f0
 
 dasp_frame, dasp_sample and xn are used under the Apache-2.0 option.
 pulp-wasm-simd-flag uses the MIT licence from the same pulp revision.
@@ -54,7 +54,7 @@ num_cpus v1.17.0 | MIT OR Apache-2.0 | 1, 53
 once_cell v1.21.4 | MIT OR Apache-2.0 | 1, 7
 pin-project-lite v0.2.19 | Apache-2.0 OR MIT | 35, 7
 ppv-lite86 v0.2.21 | MIT OR Apache-2.0 | 54, 55
-ptts v0.9.0 | MIT OR Apache-2.0 | 25, 7
+ptts v0.10.2 | MIT OR Apache-2.0 | 25, 7
 pulp v0.22.3 | MIT | 56
 pulp-wasm-simd-flag v0.1.1 | MIT | 56
 rand v0.9.5 | MIT OR Apache-2.0 | 57, 58, 59
