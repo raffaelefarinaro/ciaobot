@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { boot, isolate, longPress, settled } from '../support/app'
+import { boot, isolate, longPress, seedInbox, settled } from '../support/app'
 
 /**
  * Home's chat rows offer Mark read/unread and Archive while hovered or focused
@@ -148,6 +148,27 @@ test.describe('phone rows', () => {
     expect(await returnedTrigger.evaluate(el => el.matches(':focus-visible'))).toBe(false)
     await page.screenshot({ path: info.outputPath('phone-returned.png') })
   })
+})
+
+test('failed Home rows offer Retry on hover and keyboard focus at larger text sizes', async ({ page }, info) => {
+  await isolate(page, info.testId)
+  await seedInbox(page, { chats: { 'alpha-chat-1': {
+    failure_id: 'failed', last_error: 'Provider authentication failed.', resend_eligible: true, session_id: '',
+  } } })
+  await boot(page, '/', '.home-chat-row')
+  await page.addStyleTag({ content: ':root { font-size: 150% !important }' })
+  const row = page.locator('[data-chat-id="alpha-chat-1"] .home-chat-row')
+  const item = row.locator('.home-chat-item')
+  await item.hover()
+  await expect(row.locator('.home-chat-actions')).toHaveCSS('opacity', '1')
+  const retry = row.getByRole('button', { name: /^Retry ·/ })
+  await expect(retry).toBeVisible()
+  await page.mouse.move(0, 0)
+  await item.focus()
+  await page.keyboard.press('Tab')
+  await expect(retry).toBeFocused()
+  await expect(row.locator('.home-chat-actions')).toHaveCSS('opacity', '1')
+  await page.screenshot({ path: info.outputPath('retry-focus.png') })
 })
 
 test('hovering a row swaps the time for its actions without moving anything', async ({ page }, info) => {

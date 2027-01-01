@@ -272,7 +272,7 @@ describe('ChatPanel retry from error bubble', () => {
     wrapper.unmount()
   })
 
-  it.each([false, true])('re-sends the verified request, requiring confirmation if ambiguous: %s', async (ambiguous) => {
+  it.each([false, true])('retries the verified request once with an inline warning and no extra dialog: %s', async (ambiguous) => {
     // A schedule run whose session never opened (the network was down on wake):
     // no session, so nothing to continue. Retry must re-send the request.
     const failed = makeChat('chat-1', {
@@ -298,15 +298,11 @@ describe('ChatPanel retry from error bubble', () => {
     expect(wrapper.text()).not.toContain('continue')
     // Hourly recovery would send "continue": not offered for an unsent request.
     expect(wrapper.findAll('button').some(button => button.text() === 'Retry every hour')).toBe(false)
-    if (ambiguous) {
-      askConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(true)
-      await retry.trigger('click')
-      await flushPromises()
-      expect(resend).not.toHaveBeenCalled()
-    }
-    await retry.trigger('click')
+    askConfirm.mockClear()
+    await Promise.all([retry.trigger('click'), retry.trigger('click')])
     await flushPromises()
-    expect(resend).toHaveBeenCalledWith('chat-1', 'failure-1', ambiguous)
+    expect(askConfirm).not.toHaveBeenCalled()
+    expect(resend).toHaveBeenCalledExactlyOnceWith('chat-1', 'failure-1', ambiguous)
     expect(recover).not.toHaveBeenCalled()
     expect(sendMessage).not.toHaveBeenCalled()
     wrapper.unmount()
@@ -1419,6 +1415,26 @@ describe('ChatPanel retry from error bubble', () => {
     wrapper.unmount()
   })
 
+  it.each([
+    'opencode could not complete the turn. Provider authentication failed. Try again. If the error persists, reconnect the provider.',
+    'Encountered invalidated oauth token for user, failing request (provider: opencode openai, action: sign in again)',
+  ])('offers terminal login only on the current failure: %s', async content => {
+    const { wrapper, store } = await mountPanel({ chat: { provider: 'opencode', model: 'openai/gpt-5.6' } })
+    store.messages['chat-1'] = [
+      { role: 'user', content: 'Hi', timestamp: '2026-10-05T15:44:00Z' },
+      { role: 'assistant', content, timestamp: '2026-10-05T15:44:01Z', is_error: true },
+    ]
+    await flushPromises()
+    expect(wrapper.getComponent({ name: 'ChatProviderLogin' }).props()).toMatchObject({
+      provider: 'opencode', model: 'openai/gpt-5.6', chatId: 'chat-1',
+    })
+    expect(wrapper.find('.fix-btn').exists()).toBe(false)
+    store.messages['chat-1'].push({ role: 'user', content: 'continue', timestamp: '2026-10-05T15:45:00Z' })
+    await flushPromises()
+    expect(wrapper.findComponent({ name: 'ChatProviderLogin' }).exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it('offers sign-in steps under a signed-out error and retries from them', async () => {
     const { wrapper, store, sendMessage } = await mountPanel()
     store.messages['chat-1'] = [
@@ -1468,6 +1484,7 @@ describe('ChatPanel retry from error bubble', () => {
     await flushPromises()
 
     expect(wrapper.find('.retry-state-title').text()).toBe('Signed out — retrying this turn')
+    expect(wrapper.findAllComponents({ name: 'ChatProviderLogin' })).toHaveLength(1)
     const hint = wrapper.findComponent({ name: 'ProviderSignInHint' })
     expect(hint.props('actionLabel')).toBe('Try now')
     hint.vm.$emit('action')

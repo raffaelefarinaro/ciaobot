@@ -81,8 +81,8 @@ describe('ProviderSignInHint', () => {
 
     await wrapper.find('.signin-hint-run').trigger('click')
     await flushPromises()
-    expect(runMock).toHaveBeenCalledWith("'/Applications/Ciaobot.app/claude' auth login", { chatId: 'chat-1' })
-    expect(wrapper.find('[role="status"]').text()).toContain('this chat\'s terminal')
+    expect(runMock).toHaveBeenCalledWith("'/Applications/Ciaobot.app/claude' auth login", { chatId: 'chat-1', freshSession: true, paste: true, enter: false })
+    expect(wrapper.find('[role="status"]').text()).toContain('press Enter')
   })
 
   it('copies when the terminal is not ready', async () => {
@@ -129,8 +129,8 @@ describe('ProviderSignInHint', () => {
 
     await wrapper.find('.signin-hint-run').trigger('click')
     await flushPromises()
-    expect(runMock).toHaveBeenCalledWith('/opt/codex login --device-auth', { chatId: 'chat-1' })
-    expect(wrapper.find('[role="status"]').text()).toContain('checked automatically')
+    expect(runMock).toHaveBeenCalledWith('/opt/codex login --device-auth', { chatId: 'chat-1', freshSession: true, paste: true, enter: false })
+    expect(wrapper.find('[role="status"]').text()).toContain('press Enter')
 
     await vi.advanceTimersByTimeAsync(2500)
     await flushPromises()

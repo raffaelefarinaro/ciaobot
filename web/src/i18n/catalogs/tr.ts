@@ -1873,6 +1873,7 @@ export default {
   "Looking for repositories…": "Depolar aranıyor…",
   "Looking for the original proposal…": "Özgün öneri aranıyor…",
   "Looking up addresses…": "Adresler aranıyor…",
+  "Sign in via terminal": "Terminalden oturum aç",
   "Looking up the sign-in command…": "Oturum açma komutu aranıyor…",
   "Loop prompt": "Döngü istemi",
   "Loop run {n} failed at {time}": "Döngünün {n}. çalışması başarısız oldu: {time}",

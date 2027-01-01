@@ -162,11 +162,20 @@ chat; a fixed target reuses its chat. Pending retries block a new run.
 Bulk starts include only missed slots that did not run.
 
 In the failed chat, **Retry** resumes a session or resends an unsent request.
-If no session survived and the request may have run, Retry asks before
-replaying the saved request. After a handover that follows a failure, the
-**Handed over** card offers **Continue**, which runs that request on the new
-agent with the same check. A successful replay clears the failed slot;
+If no session survived and the request may have run, warn inline that Retry
+can repeat work. A direct Retry needs only one tap. Keep the stable failure ID
+and server eligibility checks. After a handover that follows a failure, the
+**Handed over** card offers **Continue**, which still asks before replaying
+a request that may already have run. A successful replay clears the failed slot;
 an unrelated reply does not count as recovery.
+
+On Home, eligible failed chats in **Needs you** replace the read toggle
+with **Retry**. Recheck the failure ID and recovery mode before submitting.
+If the mode changed, show the new action and wait for another gesture.
+
+For provider authentication errors, **Sign in via terminal** opens a fresh
+shell and prefills the engine's login command. Only a known integration ID
+can be appended for OpenCode. The user reviews the command and presses Enter.
 
 The chat panel and pinned-file panel load when their views need them; a direct
 chat link starts the chat download alongside bootstrap data. The

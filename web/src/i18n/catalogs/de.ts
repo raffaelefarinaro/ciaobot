@@ -1873,6 +1873,7 @@ export default {
   "Looking for repositories…": "Repositorys werden gesucht…",
   "Looking for the original proposal…": "Ursprünglicher Vorschlag wird gesucht…",
   "Looking up addresses…": "Adressen werden gesucht…",
+  "Sign in via terminal": "Über das Terminal anmelden",
   "Looking up the sign-in command…": "Anmeldebefehl wird gesucht…",
   "Loop prompt": "Schleifenanfrage",
   "Loop run {n} failed at {time}": "Schleifenlauf {n} fehlgeschlagen um {time}",

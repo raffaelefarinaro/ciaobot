@@ -8,6 +8,8 @@ export type RunInTerminalResult = 'typed' | 'copied' | 'copied_multiline' | 'fai
 export interface RunInTerminalOptions {
   copyFallback?: boolean
   enter?: boolean
+  /** Isolate login input from unfinished commands and interactive programs. */
+  freshSession?: boolean
   chatId?: string
   paste?: boolean
   /** Typed as a separate line after the command's program has started (not in paste mode). */
@@ -169,7 +171,7 @@ export function useRunInTerminal(
         || !store.target || !('workspace' in store.target) || store.target.workspace !== opts.workspace
         || store.error || store.phase === 'loading')) return await copyIfCurrent()
       if (store.phase === 'locked' || store.phase === 'error') return await copyIfCurrent()
-      const remembered = opts?.workspace ? undefined : ownSessions.get(key)
+      const remembered = opts?.workspace || opts?.freshSession ? undefined : ownSessions.get(key)
       const own = remembered ? store.sessions.find(entry => entry.session_id === remembered) : undefined
       let ownId: string
       if (own && !own.exited) {
@@ -181,7 +183,7 @@ export function useRunInTerminal(
         if (!current()) return 'stale'
         if (!createdId || store.activeSession?.session_id !== createdId) return await copyIfCurrent()
         ownId = createdId
-        if (!opts?.workspace) ownSessions.set(key, ownId)
+        if (!opts?.workspace && !opts?.freshSession) ownSessions.set(key, ownId)
       }
       if (!(await waitLive(ownId))) return await copyIfCurrent()
       if (!current()) return 'stale'

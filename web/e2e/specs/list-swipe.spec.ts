@@ -36,6 +36,35 @@ async function undoSwipe(page: Page) {
   await expect(undo(page)).toBeHidden()
 }
 
+test('swiping right on a failed Home row retries the saved turn once', async ({ page }, info) => {
+  await isolate(page, `retry-${info.testId}`)
+  await page.addInitScript(() => {
+    localStorage.setItem('ciao-setup-card-dismissed', '1')
+    localStorage.setItem('ciao-theme', 'dark')
+  })
+  const failure = {
+    title: 'Weekly report', failure_id: 'failed-week', last_error: 'Provider authentication failed.',
+    replay_eligible: true, session_id: '', user_turn_count: 1,
+  }
+  await seedInbox(page, { chats: { 'alpha-chat-1': failure } })
+  const sent: unknown[] = []
+  await page.route('**/api/chats/alpha-chat-1/retry', async route => {
+    sent.push(route.request().postDataJSON())
+    const current = await (await page.request.get('/api/chats/alpha-chat-1')).json()
+    await route.fulfill({ json: { ...current, failure_id: '', replay_eligible: false, last_error: '' } })
+  })
+  await boot(page, '/', '.home-chat-row')
+  const row = page.locator('.home-chat-item', { hasText: failure.title })
+  await expect(row).toContainText('may repeat work')
+  await longPress(row)
+  await expect(page.getByRole('menuitem', { name: 'Retry' })).toBeVisible()
+  await page.screenshot({ path: info.outputPath('home-retry.png') })
+  await page.keyboard.press('Escape')
+  await swipe(row, 'right', 'Retry')
+  await expect.poll(() => sent).toEqual([{ action: 'confirm_replay', failure_id: failure.failure_id }])
+  await expect(page).toHaveURL(/\/$/)
+})
+
 test('Home swipes change read state and archive without opening the chat', async ({ page }, info) => {
   await isolate(page, `swipe-chat-${info.testId}`)
   const title = 'Shipping forecast'

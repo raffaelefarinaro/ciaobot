@@ -1870,6 +1870,7 @@ export default {
   "Looking for repositories…": "Recherche de dépôts…",
   "Looking for the original proposal…": "Recherche de la proposition d’origine…",
   "Looking up addresses…": "Recherche d’adresses…",
+  "Sign in via terminal": "Se connecter via le terminal",
   "Looking up the sign-in command…": "Recherche de la commande de connexion…",
   "Loop prompt": "Requête de la boucle",
   "Loop run {n} failed at {time}": "Échec de l’exécution {n} de la boucle à {time}",

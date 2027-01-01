@@ -1873,6 +1873,7 @@ export default {
   "Looking for repositories…": "Ricerca di repository…",
   "Looking for the original proposal…": "Ricerca della proposta originale…",
   "Looking up addresses…": "Ricerca indirizzi…",
+  "Sign in via terminal": "Accedi dal terminale",
   "Looking up the sign-in command…": "Ricerca del comando di accesso…",
   "Loop prompt": "Prompt del ciclo",
   "Loop run {n} failed at {time}": "Esecuzione {n} del ciclo non riuscita alle {time}",

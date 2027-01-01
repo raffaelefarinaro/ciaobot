@@ -1,18 +1,20 @@
 <template>
   <div ref="host" class="home-chat-row">
-    <SwipeRow :label="chat.title" :right-label="readLabel" :left-label="working ? '' : t('Archive')"
-      :right-icon="unread ? 'check' : 'unread'" left-icon="archive" :disabled="chat.local === false"
-      long-press-menu @right="act(toggleRead)" @left="act(archive)">
-      <slot />
+    <SwipeRow :key="mode ? `${chat.failure_id}:${mode}` : 'read'"
+      :label="chat.title" :right-label="rightLabel" :left-label="working ? '' : t('Archive')"
+      :right-icon="rightIcon" left-icon="archive" :disabled="chat.local === false"
+      long-press-menu @right="act(primary)" @left="act(archive)">
+      <slot :replay-warning="replayWarning" />
       <template #desktop>
         <div class="home-chat-actions">
           <button
             type="button"
             class="home-chat-action"
-            :title="readLabel"
-            :aria-label="`${readLabel} · ${chat.title}`"
-            @click="act(toggleRead, $event)"
-          ><AppIcon :name="unread ? 'check' : 'unread'" /></button>
+            :title="replayWarning ? `${rightLabel} · ${replayWarning}` : rightLabel"
+            :aria-label="[rightLabel, chat.title, replayWarning].filter(Boolean).join(' · ')"
+            :disabled="busy"
+            @click="act(primary, $event)"
+          ><AppIcon :name="rightIcon" /></button>
           <button
             v-if="!working"
             type="button"
@@ -39,24 +41,28 @@ import { computed, ref } from 'vue'
 import { t } from '../i18n'
 import type { ChatInfo } from '../lib/types'
 import { useArchiveChat } from '../composables/useArchiveChat'
+import { useHomeRetry } from '../composables/useHomeRetry'
 import { useProjectStore } from '../stores/projects'
 import AppIcon from './AppIcon.vue'
 import SwipeRow from './SwipeRow.vue'
 
-const props = defineProps<{ chat: ChatInfo; working?: boolean }>()
+const props = defineProps<{ chat: ChatInfo; working?: boolean; needsYou?: boolean }>()
 const emit = defineEmits<{ act: [host: HTMLElement | null, run: () => Promise<unknown>] }>()
 const host = ref<HTMLElement | null>(null)
 const store = useProjectStore()
 const { archiveChatWithTaskCheck, toggleChatRead } = useArchiveChat()
 const unread = computed(() => store.chatUnread(props.chat.chat_id) > 0)
-const readLabel = computed(() => unread.value ? t('Mark read') : t('Mark unread'))
+const { mode, busy, retry } = useHomeRetry(props)
+const replayWarning = computed(() => mode.value === 'replay' ? t('The session ended. Retrying the original request may repeat work.') : '')
+const rightLabel = computed(() => busy.value ? t('Retrying…') : mode.value ? t('Retry') : unread.value ? t('Mark read') : t('Mark unread'))
+const rightIcon = computed(() => mode.value || busy.value ? 'refresh' : unread.value ? 'check' : 'unread')
 
 function act(run: () => Promise<unknown>, event?: MouseEvent) {
   const keyboard = event ? event.detail === 0 : document.activeElement?.matches('[role="menuitem"]:focus-visible')
   emit('act', keyboard ? host.value : null, run)
 }
 
-const toggleRead = () => toggleChatRead(props.chat)
+const primary = computed(() => mode.value || busy.value ? retry : () => toggleChatRead(props.chat))
 // A failed archive already put the row back and showed a toast.
 const archive = () => archiveChatWithTaskCheck(props.chat).catch(() => {})
 </script>
