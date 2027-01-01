@@ -1,6 +1,6 @@
 ---
 name: ciao-upkeep
-description: Keep Ciaobot current between releases — check every dependency and pin we install and whether its upstream is still alive (Python, npm, GitHub Actions, the Node floor, Playwright), keep the stock skill catalog, ciao-capabilities and the marketing site in sync with the code, sweep doc rot (README, docs/CREDITS.md, docs/), scan OpenClaw and Hermes releases for features worth copying, and maintain the watchlist in docs/UPKEEP.md. Trigger on "keep ciao up to date", "check dependencies", "any updates", "check the site", "watchlist", "upkeep", "what did OpenClaw or Hermes ship", or after a feature ships that adds a user-facing capability.
+description: Keep Ciaobot current between releases — check every dependency and pin we install and whether its upstream is still alive (Python, npm, GitHub Actions, the Node floor, Playwright), keep the stock skill catalog, ciao-capabilities and the marketing site in sync with the code, sweep doc rot (README, docs/CREDITS.md, docs/), scan OpenClaw and Hermes releases for features worth copying, check Storybook coverage and design consistency, translations on every surface and iOS/Android parity, and maintain the watchlist in docs/UPKEEP.md. Trigger on "keep ciao up to date", "check dependencies", "any updates", "check the site", "watchlist", "upkeep", "what did OpenClaw or Hermes ship", "storybook coverage", "is the design consistent", "missing translations", "Android and iOS parity", or after a feature ships that adds a user-facing capability.
 ---
 
 # Ciaobot upkeep
@@ -254,8 +254,8 @@ and `git diff --stat <base>..<head>` from the last release. Include direct
 commits, renames, removals and changes to defaults. Cross-check the changelog
 even if it is empty. Add one row per user-facing change; explain an empty range.
 
-| Change / PR | Help and docs | PWA | Mac | iOS | Widgets, Share, Siri, permissions | Website and media | Changelog, GitHub and PR | App Store | Language and layout review |
-|---|---|---|---|---|---|---|---|---|---|
+| Change / PR | Help and docs | PWA and Storybook | Mac | iOS | Android | Widgets, Share, Siri, tiles, permissions | Website and media | Changelog, GitHub and PR | App Store and Play | Language and layout review |
+|---|---|---|---|---|---|---|---|---|---|---|
 
 Use **Verified** with evidence, **N/A** with a reason, or **Deferred** with
 explicit maintainer approval, scope and follow-up. Blank, failed or unverified
@@ -272,8 +272,8 @@ unavailable devices and missing reviewers. Never infer approval from silence.
    Compare each app's supported locales with its catalogs and packaged resources.
    Check English and every supported translation, including placeholders,
    plurals, dynamic labels, accessibility text and unintended English fallbacks.
-   Include Mac and iOS widgets, Share extensions, Siri phrases and permission
-   prompts. Use the native release tests for each affected build, including
+   Include Mac, iOS and Android widgets, sharing, Siri phrases, Quick Settings
+   tiles and permission prompts. Follow §7 for Storybook, design and phone parity. Use the native release tests for each affected build, including
    iOS app and extension bundle checks outside normal CI.
 3. **Website and media.** Follow §3 across all affected pages, including
    installation, migration, memory, integrations and built-ins. Check navigation,
@@ -415,6 +415,89 @@ Report each candidate in one line: what it is, the release and PR link, fit
 something close. Rejected ideas go in "Considered and rejected" so they are not
 proposed again. Both projects are MIT. If the maintainer approves copying
 code, keep the notice and add the credit to `docs/CREDITS.md`.
+
+## 7. Design, translations and phone parity
+
+Three standing rules: few elements, always the same ones; every surface in
+every app language; the same features on iPhone and Android. CI enforces only
+parts of them, so check the rest here. Fix clear slips on a normal PR. File an
+issue for larger work, and show screenshots before merging a visual change.
+
+### Storybook and design consistency
+
+`npm run build-storybook` and `npm run test-storybook` prove that existing
+stories render. They do not notice a component without one, or a new button
+that looks almost like an old one. List both:
+
+```bash
+python3 skills/ciao-upkeep/references/ui-inventory.py
+```
+
+1. **Coverage.** Every component a person sees needs a story, or a parent story
+   that shows its states. Judge the `no story` and `parent only` lists: mounting
+   a parent does not show a child's empty, error, loading or disabled state.
+   Exempt route shells and live connections, and say why. Start with components
+   added or changed since the last release. Follow the coverage rules in
+   `web/README.md`.
+2. **Fewest elements.** The vocabulary is fixed in `docs/DESIGN_SYSTEM.md` §2 and
+   `DESIGN.md` Components. For each button class, dialog, menu, chip, badge, empty
+   state or row outside it, ask which existing element does the same job. Merge
+   into that one and delete the other. Add a variant only when the meaning
+   differs, declare it once, and give it a story. Some listed classes only
+   position an element or mark its state; those are fine.
+3. **Same look for the same meaning.** Open the Storybook pages side by side at
+   phone and desktop width, light and dark. The same action, state or fact must
+   use the same component, icon, label and place everywhere. Replace colour,
+   type and radius literals with tokens.
+4. **Native apps.** Compare Mac, iOS and Android screens, widgets and share
+   sheets with the PWA: same words, glyphs, workspace colours and order. Keep
+   platform controls (back, switches, sheets) native.
+
+The counts must not grow between passes. Record them in the "Design element
+inventory" row of `docs/UPKEEP.md`; a rise needs a reason or a fix.
+
+### Translations on every surface
+
+The app languages are `languages` in `web/src/i18n/index.ts`. Each surface needs
+all of them:
+
+| Surface | Source | Checked by |
+|---|---|---|
+| PWA | `web/src/i18n/catalogs/` | `npm test -- src/i18n` in `web/` |
+| Mac, iOS and Android apps, widgets, sharing | `mac/Localization/` | `tests/test_native_strings.py` |
+| Siri phrases, permission prompts | `ios/App/*.lproj`, `mac/Localization/` | `tests/test_native_strings.py` |
+| Android launcher, tiles, widget picker | `android/app/src/main/res/values-*` | `tests/test_native_strings.py` |
+| Text the engine writes (push, alerts, errors) | `ciao/` | **nothing** |
+| Website | `scripts/site_i18n.py` `PAGES` and `LANGUAGES` | `tests/test_site_i18n.py`, listed pages only |
+| App Store and Play listings, screenshots | `ios/AppStore/metadata/`, the store consoles | **nothing** |
+
+The tests see text passed to `t()` or `tr()`, plus PWA templates. They miss a
+literal in native code, text built in PWA scripts and everything the engine
+sends. Look for those (names such as Ciaobot and sample addresses are fine):
+
+```bash
+grep -rnE '\b(Text|Button|Label|Toggle|TextField|Section|navigationTitle|accessibilityLabel)\("[^"]*[A-Za-z]{3}' ios mac/Sources --include='*.swift' | grep -v Tests
+grep -rnE '(Text|contentDescription|setContentTitle|setContentText|setTitle|setMessage|makeText)[^"]{0,25}"[A-Za-z]{3}' android/app/src/main/java --include='*.kt' | grep -v 'tr('
+grep -rnE '"(title|body)": f?"[A-Z]' ciao --include='*.py'
+```
+
+Then walk one screen per app in the longest language (usually German) for
+clipping, and in one other language for leftover English. Report each surface
+and language that is missing; English-only needs a recorded decision.
+
+### iPhone and Android parity
+
+[references/mobile-parity.md](references/mobile-parity.md) compares the two
+apps. On each pass:
+
+1. Read the changes since the row's date: `git log --oneline --since=<date> -- ios android mac/Phonon`,
+   and PWA code behind `isIosClient()`, `ciaobotNative` or `messageHandlers`.
+2. Check each claim against the code of **both** apps and update the table. A
+   new feature in one app needs a row the same day.
+3. Each difference is either **platform** (the system does not allow it; say
+   why) or a **gap** with an issue. Never leave "not yet" without one.
+4. Compare wording, order and icons too, not only whether a feature exists.
+5. Check both at the same engine version on a device, or say it was not done.
 
 ## Reporting
 
