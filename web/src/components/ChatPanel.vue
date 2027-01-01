@@ -1274,6 +1274,7 @@
             v-model="inputText"
             v-live-ink="liveInk"
             class="chat-input"
+            :data-idle-composer="!inputText && !composing && !voice.open ? '' : undefined"
             :placeholder="voice.inlineRecording ? t('Dictating…') : inputPlaceholder"
             rows="1"
             @compositionstart="composing = true; startComposition()"

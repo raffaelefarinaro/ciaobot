@@ -5473,7 +5473,9 @@ export const useProjectStore = defineStore('projects', () => {
   // left behind would hard-reload every tab at the end of its timeout.
   let restartReloadAbort: AbortController | null = null
 
-  function beginServerRestart(message?: string) {
+  let requestedHere = false
+  function beginServerRestart(message?: string, fromSettings = false) {
+    requestedHere ||= fromSettings
     if (serverRestarting.value) return
     serverRestarting.value = true
     serverRestartMessage.value = restartMessageForDisplay(message)
@@ -5481,10 +5483,18 @@ export const useProjectStore = defineStore('projects', () => {
     // must not leave the previous loop's reload pending.
     restartReloadAbort?.abort()
     restartReloadAbort = new AbortController()
-    void reloadWhenServerReady(undefined, restartReloadAbort.signal)
+    void reloadWhenServerReady(undefined, restartReloadAbort.signal, () => {
+      // Only the Settings window that requested this restart needs a forced
+      // reload. Other devices may have a recording or a draft in progress.
+      if (requestedHere) return location.reload()
+      cancelServerRestart()
+      if (!document.hidden) reconnectNow()
+      window.dispatchEvent(new Event('ciao:server-ready'))
+    })
   }
 
   function cancelServerRestart() {
+    requestedHere = false
     serverRestarting.value = false
     serverRestartMessage.value = ''
     restartReloadAbort?.abort()
@@ -5546,6 +5556,7 @@ export const useProjectStore = defineStore('projects', () => {
       lastEventsFrameAt = nowMs()
       // The engine accepted the socket: it is up and serving.
       lastEngineAliveAt = nowMs()
+      window.dispatchEvent(new Event('ciao:events-connected'))
     }
 
     ws.onmessage = (ev) => {
@@ -7651,7 +7662,7 @@ export const useProjectStore = defineStore('projects', () => {
     loadOlderMessages, expandMessagePart,
     connectWs, disconnectWs, connectEventsWs, reconnectNow, observeChatEvents, chatSocketReady,
     engineSeenAliveWithin,
-    beginServerRestart, restoreState,
+    beginServerRestart: (message?: string) => beginServerRestart(message, true), restoreState,
     pushToast, presentForegroundPush, pushErrorToast, dismissToast, fixError, restoreDraft,
     packageStatus, checkPackageStatus,
   }

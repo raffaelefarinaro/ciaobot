@@ -1,5 +1,16 @@
 # PWA frontend
 
+**Picking up server updates.** Vite fingerprints the built HTML with its
+content-hashed asset references. The page and `/frontend-build.txt` carry the
+same ID, independent of the app version. Keep the probe outside CacheStorage
+and use `cache: 'no-store'`. The app checks on page show, foreground, network
+recovery and events-socket connection. An announced restart also checks after
+recovery; the Settings window requesting the restart keeps its explicit reload.
+Quick Entry is excluded. A changed build waits for an idle Home or chat, then
+rechecks the server before reloading the current URL. The tab remembers the
+last attempted target to prevent a loop if it gets stale HTML. Never lazy-load
+the safety check on demand: the server may already have removed that chunk.
+
 **Settings → Server** (`/settings/advanced`) is shared by browsers and native
 clients. Keep server readings separate from workspace health. Health alerts
 are opt-in per server; notification permission stays per device. A health

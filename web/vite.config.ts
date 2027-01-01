@@ -2,6 +2,7 @@
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import { resolve } from 'path'
+import { createHash } from 'node:crypto'
 
 const backendUrl = process.env.VITE_BACKEND_URL || 'http://127.0.0.1:8543'
 const backendWsUrl = backendUrl.replace(/^http/, 'ws')
@@ -19,6 +20,21 @@ export default defineConfig(({ mode }) => {
     // asked for there too.
     base: e2e ? '/__fixture__/harness/' : '/',
     plugins: [
+      !e2e && {
+        name: 'ciaobot-frontend-build',
+        apply: 'build',
+        enforce: 'post',
+        generateBundle(_, bundle) {
+          const index = bundle['index.html']
+          if (index?.type !== 'asset') this.error('Missing app shell')
+          // The final HTML references content-hashed JS and CSS, including
+          // the entry chunk's graph. Identical rebuilds keep the same ID.
+          const html = String(index.source)
+          const id = createHash('sha256').update(html).digest('hex')
+          index.source = html.replace('</head>', `<meta name="ciao-build" content="${id}"></head>`)
+          this.emitFile({ type: 'asset', fileName: 'frontend-build.txt', source: id })
+        },
+      },
       vue({
         // Leave root-absolute template URLs (`src="/brand/ciaobot-wordmark.png"`, all in `public/`) as plain URLs
         // instead of compiling them into imports; the build serves them from `public/` either way.

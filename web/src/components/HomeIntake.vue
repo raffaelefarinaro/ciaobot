@@ -232,6 +232,9 @@ function homeDraftFor(store: ReturnType<typeof useProjectStore>, workspace: stri
   if (!drafts) {
     drafts = new Map()
     homeDrafts.set(store, drafts)
+    const retained = drafts
+    retainedHomeDrafts.set(store, () => [...retained.values()].some(d =>
+      !!(d.prompt || d.staged.length || d.starting || d.creating || d.reviewImages)))
   }
   let draft = drafts.get(workspace)
   if (!draft) {
@@ -260,7 +263,7 @@ import { chosenRuntimeFor, newChatModelView } from '../lib/newChatModel'
 import { isImageUpload, readDesktopPaths, splitDropNames, trimPrompt } from '../lib/chatAttachments'
 import { writeChatDraft } from '../lib/chatDrafts'
 import { dragHasFiles, type NativeDropGrant } from '../lib/nativeDrop'
-import { reconcileImageRefs, composerInsertion, draftImages, reserveImageRefs, resizeComposerInput, useComposerFileInputs, useComposerUploads, type ImageReservations } from '../composables/useComposerInputs'
+import { reconcileImageRefs, composerInsertion, draftImages, reserveImageRefs, resizeComposerInput, retainedHomeDrafts, useComposerFileInputs, useComposerUploads, type ImageReservations } from '../composables/useComposerInputs'
 import { useKeyboardSettings } from '../composables/useKeyboardSettings'
 import { useSlashCommands } from '../composables/useSlashCommands'
 import { readSharedContent, removeSharedContent, sharedPrompt, type SharedContent } from '../lib/sharedContent'
@@ -483,7 +486,7 @@ function canRetarget(): boolean {
 const hasPrompt = computed(() => !!prompt.value.trim() || !!voiceControls.value?.inline)
 const hasDraft = computed(() => hasPrompt.value || staged.value.length > 0)
 const voiceBlocked = computed(() => starting.value || inPlacePending.value > 0 || !hasProjects.value)
-const unregisterHomeDraftGuard = store.registerHomeDraftGuard(() => !!prompt.value || !!staged.value.length || !!incoming.value || inPlacePending.value > 0)
+const unregisterHomeDraftGuard = store.registerHomeDraftGuard(() => !!prompt.value || !!staged.value.length || !!incoming.value || inPlacePending.value > 0 || !!voiceControls.value?.open)
 onBeforeUnmount(unregisterHomeDraftGuard)
 const fileInput = ref<HTMLInputElement | null>(null)
 const dropOverlay = ref<InstanceType<typeof ComposerDropOverlay>>()

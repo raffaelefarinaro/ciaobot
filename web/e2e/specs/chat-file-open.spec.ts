@@ -332,7 +332,9 @@ test('Home loads chat and file code only when the user needs it', async ({ page 
   // formatters load only on an alert. Add just the measured 572 bytes.
   // Shared chat signals and link recognition: 323,559 on e0ac372e4 and
   // 323,867 with inline mentions (Node 26.15.1). Add only those 308 bytes.
-  checkBundleBudget('Home', compressedHomeBytes, 318_846)
+  // The refresh guard must be present before an update replaces lazy chunks.
+  // Node 24.22.1: 324,869 on 7570f9f5b, 325,647 with the guard (+778).
+  checkBundleBudget('Home', compressedHomeBytes, 319_624)
   await page.screenshot({ path: testInfo.outputPath('home.png'), fullPage: true })
 
   await page.getByRole('button', { name: /^Notifications,/ }).first().click()
