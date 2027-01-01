@@ -2310,6 +2310,9 @@ class CiaoControlPlane:
         chat, _project = self._chat_scope(principal, chat_id)
         if chat.archived:
             raise ControlPlaneError("chat_archived", "Cannot ask the user in an archived chat.")
+        # A lone text box only repeats the composer below it.
+        if isinstance(fields, list) and len(fields) == 1 and isinstance(fields[0], dict) and fields[0].get("kind") == "text":
+            raise ControlPlaneError("question_needs_choices", "Ask a question with one typed answer in the reply.")
         try:
             receipt = self.pcm.actions_runtime.request_input(principal, question, fields)
         except ChatActionError as exc:

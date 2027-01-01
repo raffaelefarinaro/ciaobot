@@ -168,7 +168,8 @@ Managed MCP discovery exposes thirteen tools. For the eleven below, pass `action
 alongside its fields, e.g. `task {action:'get', task_id:'…'}`. `request_input`
 and `file_surface` take their own arguments without an action.
 
-`request_input` returns a pending receipt. The answer arrives in a later turn
+`request_input` refuses a single text field (`question_needs_choices`): the agent
+asks that question in its reply. Otherwise it returns a pending receipt. The answer arrives in a later turn
 and cannot grant permission. Headless Claude's `AskUserQuestion` also resumes
 on a later turn, so the Claude ACP adapter adds it to `disallowedTools` for
 attended normal, auto and bypass chats with a managed grant registry and form
