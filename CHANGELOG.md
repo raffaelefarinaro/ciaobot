@@ -1,5 +1,56 @@
 # Changelog
 
+## v2.4.0 - 2027-01-02
+
+**Heads up:**
+- **Reload open pages once after updating.** From then on, Ciaobot refreshes itself when it is idle after a server update.
+- **Hands-free voice mode is gone.** To have your message sent when you pause, turn on **Send automatically (experimental)** in Settings → Voice. It is off by default (Mac, iPhone and iPad).
+- **New shortcuts in the Mac app:** Use Command–Shift–[ and Command–Shift–] to move between chats. In a text field, Command–Backspace deletes text again instead of archiving the chat. Shortcuts you set yourself still work.
+- **Daily Workspace care now suggests memories from finished chats.** It makes up to 30 short requests a day to the provider each chat used, which count towards your usage. Nothing is saved until you approve it in Memory → Queue. To stop the suggestions, pause Workspace care in Automations.
+- **iPhone and iPad:** Update the companion app to 1.4.0 for Face ID, app lock and the new widgets. Until the App Store offers it, your current version keeps working.
+
+### New features
+- **See how much AI usage you have left:** Home and the Usage page can show what remains of your Claude, Codex and other limits, and when they reset. It uses the free [OpenUsage](https://github.com/robinebers/openusage) app. [Download OpenUsage](https://github.com/robinebers/openusage/releases/latest) on the Mac that runs Ciaobot, add your accounts, then choose **Show on Home** in Ciaobot. Pick the accounts in Settings → Appearance & language → Home. [Watch the setup](https://www.raffaelefarinaro.com/ciaobot/releases.html#openusage)
+- **Usage widgets:** Add **Usage remaining** to your iPhone or Android Home Screen to check your limits. **Ciaobot Usage** shows today's activity on Mac, iPhone and Android.
+- **One search for everything:** Press Command–K, or Ctrl–K on other computers, to find chats, artifacts, automations, settings and memory, or to run an action. It replaces the separate search boxes and opens on the tab for the page you are on. [Watch search](https://www.raffaelefarinaro.com/ciaobot/releases.html#search)
+- **Android app:** Chat, dictate, share and get notifications on Android 9 or newer, with widgets and Quick Settings tiles. It is in closed testing on Google Play. [Join the test](https://www.raffaelefarinaro.com/ciaobot/mobile.html#android)
+- **Face ID and Touch ID (iPhone and iPad):** Sign in without typing your password, and lock the app when you leave it.
+- **Suggested replies:** After an answer, Ciaobot may offer a short reply or command. Edit it or send it as it is.
+- **Manage your server remotely:** Settings → Server shows the computer's health and can alert you to problems. You can also download an encrypted backup.
+- **Update from the browser (Linux):** Install a new version of a Linux server from Settings → Updates.
+- **Retry from Home:** Retry a failed chat without opening it.
+- **Mentions stay live:** Mentioned chats, tasks, projects and files become links in your messages, with each chat's current title and status.
+- **Images in comments:** Drop, paste or pick an image while commenting on a file.
+
+### Improvements
+- **Undo:** You have five seconds to take back an archive or a deleted automation. Swipe rows on Home, Artifacts and Automations for their main actions.
+- **Home on a phone:** **At a glance** is always open, and each group shows its three latest chats with a **Show all** button.
+- **Questions in chat:** When the answer is free text, Ciaobot asks in its reply instead of showing a card with one empty box.
+- **Switch chats from the title:** Counts beside the project name show which chats are working or unread. Tap them for the list.
+- **Voice:** Dictation and read-aloud keep going when you switch apps, with floating controls on Mac. On iPhone, listening continues while the screen is locked.
+- **Voice mode** fits on one row, highlights the phrase being read and reads progress updates through to the answer.
+- **Memory Map** opens on topics, which makes large maps readable, and includes linked shared brains.
+- **Memory:** All decisions waiting for you are in one list. Captured activity has its own page.
+- **Terminal on phones:** More keys, a check before you paste and an easier way back into a session.
+- **Usage page:** See the tasks you created, compared with the period before.
+- **Delegate to an existing chat:** Assign a task to a chat you already have, without sending a message.
+- **Quieter chats:** Routine updates no longer mark a chat as unread, and scheduled runs that archive themselves no longer notify you.
+- **Long chats** show their text sooner when you open them.
+- **Sending on a phone** closes the keyboard.
+
+### Bug fixes
+- A linked folder that would not open, such as one in iCloud, could freeze Ciaobot or block archiving and notes in every chat.
+- Chats could stay marked as working after they had finished.
+- An approval request from a background agent could disappear before you answered it.
+- Finished chats with a linked task could stay under **Needs you** on Home.
+- Scheduled chats were not archived automatically after a successful retry.
+- Files dragged from Finder could leave the drop area stuck on screen (macOS).
+- Default shortcuts took keys needed to type some characters on a Mac ([#4018](https://github.com/raffaelefarinaro/ciaobot/issues/4018))
+- Workspace care ignored a **Manual** permission default and ran without asking ([#4209](https://github.com/raffaelefarinaro/ciaobot/issues/4209))
+- Two main notes in one project could not be settled from a chat ([#4242](https://github.com/raffaelefarinaro/ciaobot/issues/4242))
+
+[Full list of changes](https://github.com/raffaelefarinaro/ciaobot/compare/v2.3.1...v2.4.0)
+
 ## v2.3.1 - 2026-12-26
 
 **Heads up:**
