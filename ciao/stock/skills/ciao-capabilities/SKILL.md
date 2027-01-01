@@ -65,13 +65,13 @@ Link to [What’s new](https://www.raffaelefarinaro.com/ciaobot/releases.html) w
 - `#shortcut`: Option–Command–K toggles New Chat from any Mac app (Settings → Keyboard shortcuts → New chat from anywhere).
 - `#dictation`: Use the microphone to dictate a message, stop, then send. Spelling edits can be saved privately on send.
 - `#voice`: Empty composer → Start voice mode. Speak, then Send (Enter or Space on Mac). Keep listening cancels automatic sending. For follow-ups, hold the mic or Mac Space bar and release to send. See [Settings → Voice](references/install-and-settings.md).
-- `#widgets`: Tasks, Chats, Usage and Quick Actions on Mac desktop, or iPhone and Android Home Screens.
+- `#widgets`: Tasks, Chats, Usage and Quick Actions on Mac desktop, or iPhone and Android Home Screens. Phones also have Usage remaining.
 - `#recent-chats`: Tap a chat title to switch chats. For activity counts and filters, see [Workspaces and chats](references/workspaces-and-chats.md).
 - `#second-brain`: Review a decision and recall it later. `#shared-brains`: Link a team folder. `#conversation-import`: Review past chats.
 
 ## Companion tools
 
-In Settings, find [Tool pairing](https://www.raffaelefarinaro.com/ciaobot/companions.html) in the **Help & resources** group for FluidVoice (system-wide dictation), ego lite (agent browser), OpenUsage (remaining usage) and Google Workspace CLI. Ask the agent to help set them up.
+In Settings, find [Tool pairing](https://www.raffaelefarinaro.com/ciaobot/companions.html) in the **Help & resources** group for ego lite (agent browser), OpenUsage (remaining usage) and Google Workspace CLI. Ask the agent to help set them up.
 
 ## Privacy and trust posture
 

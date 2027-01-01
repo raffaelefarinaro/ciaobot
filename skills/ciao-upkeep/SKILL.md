@@ -298,6 +298,9 @@ For each one, check it appears in:
       done
   ```
   And the reverse: a stock skill nobody links from the site.
+- `site/companions.html` against the tools named under **Companion tools** in
+  `ciao-capabilities/SKILL.md`, and `site/memory.html` against the step files in
+  `ciao/stock/schedules.json`. Nothing tests either pair.
 - Managed MCP discovery uses `OPERATIONS` in `ciao/mcp_server.py`.
   `tests/test_cli_docs_drift.py` checks the care prompt and step files
   against the operator parser. The control plane and its trust boundaries

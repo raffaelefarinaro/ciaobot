@@ -79,6 +79,10 @@ its lead button reads **"Update in Settings"** and release notes are the
 secondary link. A `500` is a failure; a `401` only means the browser session is
 not signed in.
 
+**OpenUsage on Home depends on the host.** On a Mac with OpenUsage running, Home
+either offers **Show on Home** or shows **Usage remaining** for the selected
+accounts. Otherwise neither is expected. Do not choose anything in the offer.
+
 Read the whole page once here, where you are establishing what the app looks
 like; afterwards read only what is visible.
 
