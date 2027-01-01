@@ -3,16 +3,16 @@
 **Goal:** prove the freshly installed engine actually serves a working PWA, and
 get the session unlocked so tasks 02–05 run unattended.
 
-**Preconditions:** `/ciao-dev-install` has just finished. The engine is live on
-the operator's real workspace. The operator is at the machine.
+**Preconditions:** The operator has installed the release candidate from Step 5
+and is at the machine. The candidate is serving the operator's real workspace.
 
 Screenshots go to `$TMPDIR/ciao-release-walk/<version>/`, named
 `NN-<task>-<step>.png`.
 
 ## Step 1 — open the app, stop at the door
 
-Open the app at **the origin this install actually serves** — the URL the
-`/ciao-dev-install` skill printed, or the address the installed service is bound to —
+Open the app at **the origin this install actually serves** — use the URL
+reported at startup or the address the installed service is bound to —
 not a hard-coded `127.0.0.1:8443`. The engine always listens on every
 interface (`0.0.0.0`) and `PWA_PORT` defaults to `8443` (`INTEGRATIONS.md`),
 but the operator may have changed the port, so read the running config rather
