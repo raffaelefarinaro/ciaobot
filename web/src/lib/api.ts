@@ -104,6 +104,19 @@ async function requestForm<T>(method: string, path: string, form: FormData): Pro
   }
 }
 
+let keepalive = false
+
+/** Requests started synchronously inside `run` finish even if the page closes.
+ *  Only for small bodies: browsers refuse a keepalive request over 64 KB. */
+export function withKeepalive<T>(run: () => T): T {
+  keepalive = true
+  try {
+    return run()
+  } finally {
+    keepalive = false
+  }
+}
+
 async function request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   // The barrier sits here, next to the sink: resolve the caller's path against this page's origin and refuse anything
   // that would land on another host or scheme before a request can exist.
@@ -121,6 +134,7 @@ async function request<T>(method: string, path: string, body?: unknown, signal?:
     // from its HTTP cache: a resumed PWA would render history from before the
     // reply it was just notified about.
     cache: 'no-store',
+    keepalive,
     signal,
   }
   if (body !== undefined) {

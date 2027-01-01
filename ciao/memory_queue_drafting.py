@@ -22,8 +22,8 @@ from ciao.workspaces import WorkspaceRegistryConflict
 
 logger = logging.getLogger(__name__)
 
-PASS_LIMIT = 30  # a backlog drains over several daily runs, so the person gets a few at a time
-_MAX_FAILURES = 2  # consecutive; an offline or signed-out provider fails every call
+PASS_LIMIT = 30  # requests; a backlog drains over several daily runs, so the person gets a few at a time
+_MAX_FAILURES = 2  # consecutive, per provider; an offline or signed-out provider fails every call
 _CALL_TIMEOUT_S = 100.0  # below the extraction's own ceiling
 
 _OPENCODE_DENY = [{"action": "*", "resource": "*", "effect": "deny"}]
@@ -79,7 +79,7 @@ async def draft_waiting(config: CiaoConfig, workspace: WorkspaceConfig) -> None:
 
     def waiting() -> list[tuple[str, ModelRoute]]:
         with registered_queue(config, workspace) as store:
-            return store.waiting(providers, PASS_LIMIT)
+            return store.waiting(providers)
 
     try:
         rows = await asyncio.to_thread(waiting)
@@ -87,19 +87,24 @@ async def draft_waiting(config: CiaoConfig, workspace: WorkspaceConfig) -> None:
             return
         async with job_runs.track("memory_drafting", "Memory suggestions", extra={"workspace": workspace.name}) as run:
             with tempfile.TemporaryDirectory(prefix="ciaobot-memory-", ignore_cleanup_errors=True) as home:
-                failures = checked = suggested = 0
+                failures = dict.fromkeys(providers, 0)
+                requests = checked = suggested = 0
                 for capture_id, route in rows:
+                    if failures[route.provider] == _MAX_FAILURES:
+                        continue
+                    if requests == PASS_LIMIT:
+                        break
+                    requests += 1
                     status = await draft_captured_event(
                         config, workspace, capture_id, {route: _ToolFreeTransport(route.provider, home)},
                     )
                     failed = status in ("unavailable", "retry_pending")
-                    failures = failures + 1 if failed else 0
+                    failures[route.provider] = failures[route.provider] + 1 if failed else 0
                     checked += not failed
                     suggested += status == "proposed"
                     run.extra.update(checked=checked, with_suggestions=suggested)
-                    if failures == _MAX_FAILURES:
-                        run.extra["stopped"] = "provider unavailable"
-                        break
+                    if failures[route.provider] == _MAX_FAILURES:
+                        run.extra.setdefault("unavailable_providers", []).append(route.provider)
                 if not checked:
                     run.skip("provider unavailable")
     except (OSError, ValueError, WorkspaceRegistryConflict) as exc:

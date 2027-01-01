@@ -49,6 +49,11 @@ export function isIpadDesktopMode(): boolean {
   return isMacDesktop() && navigator.maxTouchPoints > 1
 }
 
+/** Any phone or tablet, in a browser or in a Ciaobot app. */
+export function isMobileDevice(): boolean {
+  return isIos() || isIpadDesktopMode() || isAndroid()
+}
+
 /** Microsoft Edge, whose user agent still also says Chrome. */
 export function isEdge(): boolean {
   return /edg\//i.test(navigator.userAgent)

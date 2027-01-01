@@ -48,6 +48,7 @@ class ServerAlerts:
         self.enabled = False
         self.active: set[str] = set()
         self.previous: set[str] | None = None
+        self.probes: dict[str, float] = {}
         self.event_id = ""
         self.time = ""
         self.revision = 0
@@ -90,14 +91,19 @@ class ServerAlerts:
             "web_push": bool(pm and pm.configured and pm.count()),
         }
 
-    async def observe(self, codes: set[str]) -> None:
+    async def observe(self, codes: set[str], probes: dict[str, float]) -> None:
+        """Compare with the last reading. ``probes`` identifies the probe behind each cached code."""
         if not self.enabled:
             return
+        repeated = {code for code, probe in probes.items() if self.probes.get(code) == probe}
+        self.probes = probes
         previous, self.previous = self.previous, codes
         if previous is None:
             return
         # Two consecutive readings to raise or clear each particular condition.
+        # The same cached probe read again confirms nothing, so its codes stay as they are.
         active = (codes & previous) | (self.active & (codes | previous))
+        active = (active - repeated) | (self.active & repeated)
         if active == self.active:
             return
         notify = bool(active - self.active)
@@ -118,11 +124,11 @@ class ServerAlerts:
                 continue
             revision = self.revision
             try:
-                from ciao.server_health import snapshot
+                from ciao.server_health import sample
 
-                health = await snapshot(self.state)
+                health, probes = await sample(self.state)
                 if revision == self.revision and not self.state.project_chat_manager.restart_draining:
-                    await self.observe(set(health["alerts"]))
+                    await self.observe(set(health["alerts"]), probes)
             except Exception:
                 self.previous = None
                 log.exception("Server health check failed")

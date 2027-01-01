@@ -993,7 +993,7 @@ def _assemble_snapshot(
     }
 
 
-async def _collect_snapshot(state: Any) -> dict[str, Any]:
+async def _collect_snapshot(state: Any) -> tuple[dict[str, Any], dict[str, float]]:
     cache = _health_cache(state)
     config = getattr(state, "config", None)
     base_task = asyncio.create_task(asyncio.to_thread(_build_base_snapshot, state))
@@ -1001,15 +1001,30 @@ async def _collect_snapshot(state: Any) -> dict[str, Any]:
         _cached_backup_status(state, cache),
         _cached_provider_health(state, config, cache),
     )
+    # Each probe has its own expiry, so the expiry tells two probes apart.
+    backup_probe, provider_probe = cache["backup"]["expires"], cache["providers"]["expires"]
+    probes = {
+        ALERT_BACKUP_OFFLINE: backup_probe,
+        ALERT_BACKUP_NEEDS_ATTENTION: backup_probe,
+        ALERT_PROVIDER_SIGNED_OUT: provider_probe,
+    }
     base = await base_task
-    return _assemble_snapshot(base, backup_status, provider_health)
+    return _assemble_snapshot(base, backup_status, provider_health), probes
 
 
 async def snapshot(state: Any) -> dict[str, Any]:
-    """Return the health snapshot; concurrent callers share one in-flight probe."""
+    """Return the health snapshot served to Settings."""
+    return (await sample(state))[0]
+
+
+async def sample(state: Any) -> tuple[dict[str, Any], dict[str, float]]:
+    """Return the snapshot and, per cached alert code, which probe it came from.
+
+    Concurrent callers share one in-flight probe.
+    """
     loop = asyncio.get_running_loop()
     inflight = getattr(state, _INFLIGHT_ATTR, None)
-    task: asyncio.Task[dict[str, Any]] | None = None
+    task: asyncio.Task[tuple[dict[str, Any], dict[str, float]]] | None = None
     if (
         isinstance(inflight, tuple)
         and len(inflight) == 2

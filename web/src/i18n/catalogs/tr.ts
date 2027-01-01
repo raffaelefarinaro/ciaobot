@@ -4721,7 +4721,6 @@ export default {
   "Loading Home settings": "Ana sayfa ayarları yükleniyor",
   "Loading accounts": "Hesaplar yükleniyor",
   "No readings yet. Add or refresh an account in OpenUsage on your Mac.": "Henüz veri yok. Mac’inizdeki OpenUsage uygulamasında bir hesap ekleyin veya mevcut bir hesabı yenileyin.",
-  "Open Usage": "Kullanım sayfasını aç",
   "OpenUsage accounts": "OpenUsage hesapları",
   "OpenUsage detected": "OpenUsage algılandı",
   "OpenUsage was not found on your Mac.": "Mac’inizde OpenUsage bulunamadı.",

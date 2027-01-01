@@ -22,6 +22,7 @@ import CreateArtifact from '../CreateArtifact.vue'
 
 vi.mock('../../lib/api', () => ({
   api: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), del: vi.fn() },
+  withKeepalive: (run: () => unknown) => run(),
 }))
 enableAutoUnmount(afterEach)
 const router = createRouter({
