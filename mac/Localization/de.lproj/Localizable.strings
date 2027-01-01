@@ -757,3 +757,15 @@
 "First workspace" = "Erster Arbeitsbereich";
 "Loading workspaces…" = "Arbeitsbereiche werden geladen…";
 "Couldn’t load workspaces." = "Arbeitsbereiche konnten nicht geladen werden.";
+"Usage remaining" = "Verbleibendes Kontingent";
+"AI usage left in your OpenUsage accounts." = "Verbleibendes KI-Kontingent deiner OpenUsage-Konten.";
+"Session" = "Sitzung";
+"Weekly" = "Wöchentlich";
+"Low" = "Niedrig";
+"Not reported" = "Keine Angabe";
+"Out of date" = "Veraltet";
+"Resets {time}" = "Zurücksetzung: {time}";
+"Reset time unavailable" = "Zeitpunkt der Zurücksetzung unbekannt";
+"Turn on usage in Ciaobot settings" = "Nutzung in den Ciaobot-Einstellungen einschalten";
+"Choose accounts in Settings" = "Konten in den Einstellungen auswählen";
+"No readings yet" = "Noch keine Daten";

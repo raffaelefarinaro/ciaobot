@@ -6,5 +6,6 @@
     <color name="ciao_primary">#FB923C</color>
     <color name="ciao_text">#E8E8F0</color>
     <color name="ciao_secondary_text">#B4B4C4</color>
+    <color name="ciao_error">#FF7F75</color>
     <color name="ciao_divider">#29E8E8F0</color>
 </resources>

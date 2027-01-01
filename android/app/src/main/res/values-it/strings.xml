@@ -7,9 +7,11 @@
     <string name="chats_widget">Chat di Ciaobot</string>
     <string name="tasks_widget">Attività di Ciaobot</string>
     <string name="usage_widget">Utilizzo di Ciaobot</string>
+    <string name="remaining_widget">Quota residua</string>
     <string name="quick_widget">Azioni rapide</string>
     <string name="chats_description">Cosa richiede la tua attenzione, cosa è in corso e dove avevi lasciato, con il progetto di ogni chat.</string>
     <string name="tasks_description">Prima le revisioni, poi la prossima attività in bacheca.</string>
     <string name="usage_description">L’attività di oggi in uno spazio di lavoro.</string>
+    <string name="remaining_description">Quota di IA residua nei tuoi account OpenUsage.</string>
     <string name="quick_description">Avvia una chat, parla con Ciaobot o detta una bozza.</string>
 </resources>

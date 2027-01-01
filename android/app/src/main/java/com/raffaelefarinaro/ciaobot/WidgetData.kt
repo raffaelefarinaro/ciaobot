@@ -25,7 +25,7 @@ internal fun validWidgetPath(path: String): Boolean {
     if (path == "/" || path == "/stats") return true
     if (path.startsWith("/chat/")) return chatID.matches(path.removePrefix("/chat/"))
     val route = path.substringBefore('?')
-    if (route != "/widget/tasks" && route != "/widget/tasks/new" && !(route.startsWith("/widget/tasks/") &&
+    if (route != "/widget/usage" && route != "/widget/usage/settings" && route != "/widget/tasks" && route != "/widget/tasks/new" && !(route.startsWith("/widget/tasks/") &&
             taskID.matches(route.removePrefix("/widget/tasks/")))) return false
     return runCatching {
         val workspace = (BASE + path).toHttpUrl().queryParameter("workspace") ?: return false
@@ -169,3 +169,66 @@ internal fun parseUsage(stats: JSONObject, workspace: String): List<UsageRow> {
             (today.opt("avg_${field}_30d") as? Number)?.toDouble()?.takeIf { it.isFinite() })
     }
 }
+
+internal data class Reading(val remaining: Double, val resets: Instant?) {
+    val low get() = remaining <= 10
+    /** A window that has reset since has another value now. */
+    fun expired(now: Instant) = resets != null && resets <= now
+}
+
+internal data class Account(
+    val label: String, val session: Reading?, val weekly: Reading?, val fetched: Instant, val stale: Boolean
+) {
+    fun outdated(now: Instant) = stale || session?.expired(now) == true || weekly?.expired(now) == true
+}
+
+/** What the Usage remaining widget shows (`OpenUsageLimits.vue`). */
+internal sealed interface Remaining {
+    data class Accounts(val rows: List<Account>) : Remaining
+    data object NoReadings : Remaining
+    data object NoneSelected : Remaining
+    data object NotConnected : Remaining
+    data object Unavailable : Remaining
+}
+
+internal fun remainingProblem(code: Int) = if (code == 409) Remaining.NotConnected else Remaining.Unavailable
+
+internal fun parseRemaining(limits: JSONObject): Remaining {
+    fun time(raw: Any?) = (raw as? String)?.let(::parseTime)
+    fun window(account: JSONObject, name: String): Reading? {
+        if (account.isNull(name)) return null
+        val window = account.getJSONObject(name)
+        val remaining = (window.get("remaining") as Number).toDouble()
+        require(remaining in 0.0..100.0)
+        return Reading(remaining, time(window.opt("resets_at")))
+    }
+    val accounts = limits.getJSONArray("accounts")
+    if (accounts.length() == 0) return Remaining.NoReadings
+    val selected = limits.optJSONArray("selected")?.let { keys -> (0 until keys.length()).map { keys.opt(it) } }.orEmpty()
+    val rows = (0 until accounts.length()).map(accounts::getJSONObject).filter { it.getString("key") in selected }.map {
+        Account(displayText(it.getString("label")), window(it, "session"), window(it, "weekly"),
+            requireNotNull(time(it.get("fetched_at"))), it.getBoolean("stale"))
+    }
+    return if (rows.isEmpty()) Remaining.NoneSelected else Remaining.Accounts(rows)
+}
+
+/** Normally replaced every 15 minutes. Android can defer that for hours. */
+internal const val READING_LIFE = 3600L
+private const val AGE_STEP = 900L
+
+/** Saved readings as they may be shown [now]: too long without an update makes every account out of date. */
+internal fun aged(accounts: Remaining.Accounts, received: Instant, now: Instant) =
+    if (now < received.plusSeconds(READING_LIFE)) accounts
+    else Remaining.Accounts(accounts.rows.map { it.copy(stale = true) })
+
+/** When the drawing of [accounts] stops being true: a window resets, they become too old, or their age moves on. */
+internal fun nextChange(accounts: Remaining.Accounts, received: Instant, now: Instant): Instant {
+    val end = received.plusSeconds(READING_LIFE).takeIf { it > now } ?: now.plusSeconds(AGE_STEP)
+    return accounts.rows.flatMap { listOfNotNull(it.session?.resets, it.weekly?.resets) }.filter { it > now && it < end }.minOrNull() ?: end
+}
+
+/** The leading rows that fit whole, leaving [more] below them when some do not. */
+internal fun wholeRows(heights: List<Float>, available: Float, gap: Float, more: Float): Int =
+    heights.indices.map { it + 1 }.lastOrNull { count ->
+        heights.take(count).sum() + gap * (count - 1) + (if (count < heights.size) more else 0f) <= available
+    } ?: 0

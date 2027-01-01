@@ -49,12 +49,26 @@ class WidgetViewsTest {
         UsageRow("Messages sent", 42, 35.0), UsageRow("Chats opened", 8, 6.2), UsageRow("Tasks completed", 6, 4.1),
         UsageRow("Chats archived", 3, 2.5), UsageRow("Projects worked on", 4, null)
     )
+    private fun reading(remaining: Int, hours: Long? = 50) = Reading(remaining.toDouble(), hours?.let { now.plusSeconds(it * 3600) })
+    private fun account(label: String, session: Reading?, weekly: Reading?, stale: Boolean = false) =
+        Account(label, session, weekly, now.minusSeconds(if (stale) 3 * 3600 else 120), stale)
+    private val accounts = listOf(
+        account("Claude", reading(72, 3), reading(41)), account("Claude 2", reading(100, 5), reading(64, 90)),
+        account("Codex", reading(88, 2), reading(35, 120)), account("Ollama", null, reading(93, 70))
+    )
+    /** Low, a passed reset, no reset time, out of date and more accounts than fit. */
+    private val troubled = listOf(
+        account("Claude", reading(8, 1), reading(41)), account("Claude 2", reading(64, -1), reading(3)),
+        account("Codex", reading(0, 2), reading(100, null), stale = true), account("Ollama", null, null)
+    ) + (2..6).map { account("Ollama $it", reading(50), reading(50)) }
+    private val states = mapOf("off" to Remaining.NotConnected, "unselected" to Remaining.NoneSelected,
+        "no-readings" to Remaining.NoReadings, "unavailable" to Remaining.Unavailable)
     private val sizes = mapOf(
         "small" to SizeF(170f, 170f), "medium" to SizeF(364f, 170f), "large" to SizeF(364f, 382f),
         "short" to SizeF(364f, 110f), "one-row" to SizeF(364f, 140f), "narrow" to SizeF(170f, 382f), "minimum" to SizeF(110f, 110f)
     )
 
-    private fun draw(context: Context, name: String, size: SizeF, view: WidgetViews.() -> RemoteViews) =
+    private fun draw(context: Context, name: String, size: SizeF, check: (ViewGroup) -> Unit = {}, view: WidgetViews.() -> RemoteViews) =
         instrumentation.runOnMainSync {
             val density = context.resources.displayMetrics.density
             val frame = FrameLayout(context)
@@ -69,7 +83,10 @@ class WidgetViewsTest {
             frame.draw(Canvas(bitmap))
             val folder = File(instrumentation.targetContext.getExternalFilesDir(null), "widgets").apply { mkdirs() }
             File(folder, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
-            root.findViewById<ViewGroup>(R.id.widget_body)?.let { checkWhole(name, it, it.height) }
+            root.findViewById<ViewGroup>(R.id.widget_body)?.let {
+                checkWhole(name, it, it.height)
+                check(it)
+            }
         }
 
     private val cut = mutableListOf<String>()
@@ -84,6 +101,16 @@ class WidgetViewsTest {
             }
             if (child is ViewGroup) checkWhole(name, child, child.height)
         }
+    }
+
+    /** Every account is either drawn or counted, and each drawn one has its own description. */
+    private fun counted(name: String, total: Int): (ViewGroup) -> Unit = { body ->
+        val children = (0 until body.childCount).map(body::getChildAt)
+        val drawn = children.filter { !it.contentDescription.isNullOrEmpty() }
+        val more = children.firstNotNullOfOrNull { it.findViewById<TextView>(R.id.widget_more) }?.text
+            ?.filter(Char::isDigit)?.toString()?.toInt() ?: 0
+        assertTrue("$name draws no account", drawn.isNotEmpty())
+        assertEquals(name, total, drawn.size + more)
     }
 
     private val saved = instrumentation.targetContext.getSharedPreferences("language", Context.MODE_PRIVATE)
@@ -104,6 +131,12 @@ class WidgetViewsTest {
             val context = instrumentation.targetContext.createConfigurationContext(config)
             val mode = (if (night) "dark" else "light") + if (scale > 1) "-large-text" else ""
             for ((name, size) in sizes) {
+                draw(context, "remaining-$name-$mode", size, counted(name, 4)) { remaining(Remaining.Accounts(accounts), "blue", "Work", now) }
+                draw(context, "remaining-two-$name-$mode", size, counted(name, 2)) {
+                    remaining(Remaining.Accounts(accounts.take(3) - accounts[1]), "blue", "Work", now)
+                }
+                draw(context, "remaining-low-$name-$mode", size, counted(name, 9)) { remaining(Remaining.Accounts(troubled), "blue", "Work", now) }
+                for ((state, value) in states) draw(context, "remaining-$state-$name-$mode", size) { remaining(value, "blue", "Work", now) }
                 draw(context, "chats-$name-$mode", size) { chats(chats, 2, now, true, now) }
                 draw(context, "chats-offline-$name-$mode", size) {
                     chats(chats.takeLast(3), 0, now.minusSeconds(3600), false, now)
@@ -139,6 +172,9 @@ class WidgetViewsTest {
                 draw(context, "chats-$file", size) { chats(chats, 2, now, true, now) }
                 draw(context, "chats-offline-$file", size) { chats(chats.takeLast(3), 0, now.minusSeconds(7200), false, now) }
                 draw(context, "tasks-$file", size) { tasks(lanes, "emerald", "Work") }
+                draw(context, "remaining-$file", size, counted(file, 4)) { remaining(Remaining.Accounts(accounts), "blue", "Work", now) }
+                draw(context, "remaining-low-$file", size, counted(file, 9)) { remaining(Remaining.Accounts(troubled), "blue", "Work", now) }
+                for ((state, value) in states) draw(context, "remaining-$state-$file", size) { remaining(value, "blue", "Work", now) }
                 draw(context, "usage-$file", size) { usage(stats, "blue", "Work") }
                 draw(context, "signed-out-$file", size) {
                     problem(tr("Tasks"), tr("Sign in to see tasks"), tr("Sign in to {server} in Ciaobot.", "server" to "studio"))
@@ -147,5 +183,39 @@ class WidgetViewsTest {
             }
         }
         assertTrue(cut.joinToString("\n"), cut.isEmpty())
+    }
+
+    @Test fun remainingFitsTheLargestText() {
+        val target = instrumentation.targetContext
+        val context = target.createConfigurationContext(Configuration(target.resources.configuration).apply { fontScale = 2f })
+        for (language in Language.supported) {
+            language(language)
+            for ((name, size) in sizes) {
+                draw(context, "remaining-$name-$language-largest-text", size, counted(name, 9)) {
+                    remaining(Remaining.Accounts(troubled), "blue", "Work", now)
+                }
+            }
+        }
+        assertTrue(cut.joinToString("\n"), cut.isEmpty())
+    }
+
+    @Test fun remainingReadsEachAccount() {
+        val spoken = mutableListOf<String>()
+        fun read(size: String, now: Instant) {
+            spoken.clear()
+            draw(instrumentation.targetContext, "remaining-spoken", sizes.getValue(size), { body ->
+                for (i in 0 until body.childCount) body.getChildAt(i).contentDescription?.let { spoken += it.toString() }
+            }) { remaining(Remaining.Accounts(troubled), "blue", "Work", now) }
+        }
+        read("narrow", now)
+        assertEquals("Claude: Session: 8% (Low), Weekly: 41%", spoken[0])
+        assertEquals("Claude 2: Session: Out of date, Weekly: 3% (Low). Out of date · 2 minutes ago", spoken[1])
+        assertEquals("Codex: Session: 0% (Low), Weekly: 100%. Out of date · 3 hours ago", spoken[2])
+        assertEquals("Ollama: Session: Not reported, Weekly: Not reported", spoken[3])
+        read("large", now)
+        assertTrue(spoken[0], spoken[0].startsWith("Claude: Session: 8% (Low), Resets "))
+        // The same readings after the first reset.
+        read("narrow", now.plusSeconds(3600))
+        assertTrue(spoken[0], spoken[0].startsWith("Claude: Session: Out of date, Weekly: 41%. Out of date"))
     }
 }

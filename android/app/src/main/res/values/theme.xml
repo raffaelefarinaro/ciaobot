@@ -7,5 +7,6 @@
     <color name="ciao_primary">#C2410C</color>
     <color name="ciao_text">#1A1A2E</color>
     <color name="ciao_secondary_text">#5F607D</color>
+    <color name="ciao_error">#B3201F</color>
     <color name="ciao_divider">#1F1A1A2E</color>
 </resources>

@@ -62,12 +62,13 @@ class WidgetSettingsActivity : ComponentActivity() {
         // Before Android 12 the launcher asks on placement. Leaving keeps the widget with its defaults.
         setResult(Activity.RESULT_OK, Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id))
         enableEdgeToEdge()
-        val board = provider.className == TasksWidget::class.java.name || provider.className == UsageWidget::class.java.name
+        val board = provider.className in listOf(TasksWidget::class.java.name, UsageWidget::class.java.name, RemainingWidget::class.java.name)
         setContent {
             CiaoTheme {
                 val title = when (provider.className) {
                     TasksWidget::class.java.name -> tr("Ciaobot Tasks")
                     UsageWidget::class.java.name -> tr("Ciaobot Usage")
+                    RemainingWidget::class.java.name -> tr("Usage remaining")
                     QuickActionsWidget::class.java.name -> tr("Quick Actions")
                     else -> tr("Ciaobot Chats")
                 }

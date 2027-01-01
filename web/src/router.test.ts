@@ -6,7 +6,8 @@ import { RouterView, createMemoryHistory, createRouter, type RouteRecordRaw } fr
 import { defineComponent, h } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import QuickEntryView from './components/QuickEntryView.vue'
-import { ONBOARDING_AUTO_OPENED_KEY, authGuard, onboardingEntryGuard, routes, settingsSectionGuard } from './router'
+import { useProjectStore } from './stores/projects'
+import { ONBOARDING_AUTO_OPENED_KEY, authGuard, onboardingEntryGuard, routes, settingsSectionGuard, widgetWorkspaceGuard } from './router'
 
 const Stub = defineComponent({ render: () => null })
 
@@ -321,3 +322,42 @@ describe('router', () => {
   })
 })
 
+describe('usage widget links', () => {
+  function setup(switched = true) {
+    setActivePinia(createPinia())
+    const store = useProjectStore()
+    vi.spyOn(store, 'fetchAll').mockImplementation(async () => {
+      store.workspaces = [{ name: 'Home & Work' }] as typeof store.workspaces
+      store.workspaceRegistryStatus = 'ready'
+    })
+    const change = vi.spyOn(store, 'switchWorkspace').mockResolvedValue(switched)
+    const router = makeRouter()
+    router.beforeEach(widgetWorkspaceGuard)
+    return { router, change }
+  }
+
+  it.each([
+    ['/widget/usage', '/stats?range=today'],
+    ['/widget/usage/settings', '/settings#home-usage'],
+  ])('opens %s in its workspace', async (path, destination) => {
+    const { router, change } = setup()
+    await router.push(`${path}?workspace=Home%20%26%20Work`)
+    expect(change).toHaveBeenCalledWith('Home & Work', { transition: false })
+    expect(router.currentRoute.value.fullPath).toBe(destination)
+  })
+
+  it.each(['/widget/usage', '/widget/usage/settings'].flatMap(path =>
+    ['', '?workspace=', '?workspace=Gone', '?workspace=Home&workspace=Work'].map(query => path + query)))('never opens another workspace for %s', async path => {
+    const { router, change } = setup()
+    await router.push(path)
+    expect(change).not.toHaveBeenCalled()
+    expect(router.currentRoute.value.name).toBe('widget-workspace-unavailable')
+  })
+
+  it('stays put when switching is refused', async () => {
+    const { router } = setup(false)
+    await router.push('/tasks')
+    await router.push('/widget/usage?workspace=Home%20%26%20Work')
+    expect(router.currentRoute.value.fullPath).toBe('/tasks')
+  })
+})

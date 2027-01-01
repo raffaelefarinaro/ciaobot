@@ -1,0 +1,95 @@
+<LinearLayout
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_row"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:screenReaderFocusable="true">
+    <TextView
+        android:id="@+id/widget_label"
+        android:layout_width="match_parent"
+        android:layout_height="16sp"
+        android:ellipsize="end"
+        android:gravity="center_vertical"
+        android:importantForAccessibility="no"
+        android:includeFontPadding="false"
+        android:maxLines="1"
+        android:textColor="@color/ciao_text"
+        android:textSize="13sp"
+        android:fontFamily="sans-serif-medium" />
+    <LinearLayout
+        android:id="@+id/widget_session"
+        android:layout_width="match_parent"
+        android:layout_height="16sp"
+        android:orientation="horizontal">
+        <TextView
+            android:id="@+id/widget_session_name"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:ellipsize="end"
+            android:gravity="center_vertical"
+            android:importantForAccessibility="no"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:textColor="@color/ciao_secondary_text"
+            android:textSize="12sp"
+            android:layout_weight="1" />
+        <TextView
+            android:id="@+id/widget_session_value"
+            android:layout_width="wrap_content"
+            android:layout_height="match_parent"
+            android:ellipsize="end"
+            android:gravity="center_vertical"
+            android:importantForAccessibility="no"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:textColor="@color/ciao_text"
+            android:textSize="13sp"
+            android:fontFamily="sans-serif-medium"
+            android:fontFeatureSettings="tnum"
+            android:layout_marginStart="6dp" />
+    </LinearLayout>
+    <LinearLayout
+        android:id="@+id/widget_weekly"
+        android:layout_width="match_parent"
+        android:layout_height="16sp"
+        android:orientation="horizontal">
+        <TextView
+            android:id="@+id/widget_weekly_name"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:ellipsize="end"
+            android:gravity="center_vertical"
+            android:importantForAccessibility="no"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:textColor="@color/ciao_secondary_text"
+            android:textSize="12sp"
+            android:layout_weight="1" />
+        <TextView
+            android:id="@+id/widget_weekly_value"
+            android:layout_width="wrap_content"
+            android:layout_height="match_parent"
+            android:ellipsize="end"
+            android:gravity="center_vertical"
+            android:importantForAccessibility="no"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:textColor="@color/ciao_text"
+            android:textSize="13sp"
+            android:fontFamily="sans-serif-medium"
+            android:fontFeatureSettings="tnum"
+            android:layout_marginStart="6dp" />
+    </LinearLayout>
+    <TextView
+        android:id="@+id/widget_note"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:ellipsize="end"
+        android:gravity="center_vertical"
+        android:importantForAccessibility="no"
+        android:includeFontPadding="false"
+        android:textColor="@color/ciao_error"
+        android:textSize="11sp"
+        android:maxLines="2" />
+</LinearLayout>

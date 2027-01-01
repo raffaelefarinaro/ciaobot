@@ -64,13 +64,26 @@ from `res/values-*`. `tests/test_native_strings.py` checks both.
 
 Chats, Tasks, Usage and Quick Actions widgets match the iOS widgets' tiers,
 words, glyphs and workspace colours at small, medium and large sizes. Each
-follows the active server, and Tasks and Usage its first workspace, until the
+follows the active server, and the Tasks and usage widgets its first workspace, until the
 launcher's widget settings (`WidgetSettings.kt`) choose others. A forgotten
 server asks for a new choice instead of showing another one. Offline,
 Chats keeps its last list without a Working state and shows its age. Signing
 out clears it. **New chat**, **Voice** and **Dictate** create a chat in the
 default project and open it inside the loaded page, so drafts survive. A tap
 expires after 15 seconds, and each recording still asks for confirmation.
+
+**Usage remaining** shows the accounts selected under **Settings → Appearance
+& language → Home** and what OpenUsage last read for them, from
+`/api/openusage/limits`. Its server and workspace settings are those of Usage.
+Small sizes list percentages, medium ones add bars and large ones reset times;
+accounts that do not fit whole are counted. A window whose reset has passed
+shows no value. Android can delay background checks for hours, so an alarm
+that does not wake the phone redraws the saved readings up to ten minutes
+after one resets, and marks all of them out of date after an hour without an
+answer. A failed check
+or signing out removes the saved readings. Tapping opens the Usage page, or
+the usage settings when there is nothing selected to show.
+
 Quick Settings tiles (`QuickTiles.kt`) run the same actions on the active
 server. Chats and Quick Actions also declare the lock screen category, for
 devices whose lock screen hosts widgets.
@@ -127,11 +140,12 @@ a production engine for these tests.
 4. Check microphone denial, a missing language, dictation across a pause,
    foreground playback, and interruption on background or server switch.
 5. Enable notifications, open a result and check the widget destinations.
-   Add all four widgets, resize them, switch light and dark, and try each
+   Add all five widgets, resize them, switch light and dark, and try each
    Quick Action with the app closed and open. Give one widget another server
    and workspace, then forget that server. Add the three Quick Settings tiles
    and tap one while the phone is locked with a PIN. Stop the server and check the
-   offline states. Sign out, then verify no widget displays private data.
+   offline states. In Usage remaining, turn usage off and on again, select no
+   accounts, and check where a tap leads. Sign out, then verify no widget displays private data.
 
 `WidgetViewsTest` draws every widget at each size in light, dark and large
 text, fails when a row is cut off, and leaves PNGs in the app's external

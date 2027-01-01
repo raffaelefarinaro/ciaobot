@@ -1,10 +1,13 @@
 package com.raffaelefarinaro.ciaobot
 
+import android.app.AlarmManager
+import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
 import android.appwidget.AppWidgetProviderInfo
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.util.SizeF
@@ -31,11 +34,29 @@ class TasksWidget : CiaobotWidget()
 class UsageWidget : CiaobotWidget()
 class QuickActionsWidget : CiaobotWidget()
 
+class RemainingWidget : CiaobotWidget() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action != CHANGED) return super.onReceive(context, intent)
+        // The saved readings are redrawn first: a new read can take a while or fail.
+        Widgets.redrawRemaining(context)
+        Updates.refresh(context)
+    }
+
+    companion object {
+        private const val CHANGED = "com.raffaelefarinaro.ciaobot.READINGS_CHANGED"
+
+        fun changed(context: Context): PendingIntent = PendingIntent.getBroadcast(context, 0,
+            Intent(context, RemainingWidget::class.java).setAction(CHANGED),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+    }
+}
+
 internal object Widgets {
     private val chatWidget = ChatsWidget::class.java
     private val taskWidget = TasksWidget::class.java
     private val usageWidget = UsageWidget::class.java
     private val quickActions = QuickActionsWidget::class.java
+    private val remainingWidget = RemainingWidget::class.java
 
     private class Placed(val id: Int, val choice: WidgetChoice)
 
@@ -51,7 +72,8 @@ internal object Widgets {
     fun noServer(context: Context) {
         val paired = Servers.origins(context)
         for (key in cache(context).all.keys) if (key.substringAfter(':', "") !in paired) cache(context).edit().remove(key).apply()
-        val titles = mapOf(chatWidget to tr("Chats"), taskWidget to tr("Tasks"), usageWidget to tr("Usage"), quickActions to tr("Quick Actions"))
+        val titles = mapOf(chatWidget to tr("Chats"), taskWidget to tr("Tasks"), usageWidget to tr("Usage"),
+            remainingWidget to tr("Usage remaining"), quickActions to tr("Quick Actions"))
         for ((provider, title) in titles) render(context, null, provider) { choice ->
             when {
                 choice.server != null -> problem(title, tr("Choose a server"), tr("Forgotten server"))
@@ -68,6 +90,7 @@ internal object Widgets {
         render(context, origin, chatWidget) { problem(tr("Chats"), tr("Signed out"), detail) }
         render(context, origin, taskWidget) { problem(tr("Tasks"), tr("Sign in to see tasks"), detail) }
         render(context, origin, usageWidget) { problem(tr("Usage"), tr("Sign in to see usage"), detail) }
+        remaining(context, origin, emptyList()) { problem(tr("Usage remaining"), tr("Sign in to see usage"), detail) }
         render(context, origin, quickActions) { quickActions() }
     }
 
@@ -85,6 +108,7 @@ internal object Widgets {
         }
         render(context, origin, taskWidget) { problem(tr("Tasks"), tr("Task board unavailable"), "") }
         render(context, origin, usageWidget) { problem(tr("Usage"), tr("Usage unavailable"), "") }
+        remaining(context, origin, emptyList()) { problem(tr("Usage remaining"), tr("Usage unavailable"), "") }
         render(context, origin, quickActions) { quickActions() }
     }
 
@@ -99,12 +123,15 @@ internal object Widgets {
         }
         val tasks = placed(context, origin, taskWidget).map { it.choice.workspace }.distinct()
         val usage = placed(context, origin, usageWidget).map { it.choice.workspace }.distinct()
-        if (tasks.isEmpty() && usage.isEmpty()) return
+        val limits = placed(context, origin, remainingWidget).map { it.choice.workspace }.distinct()
+        if (limits.isEmpty()) remaining(context, origin, emptyList())
+        if (tasks.isEmpty() && usage.isEmpty() && limits.isEmpty()) return
         val workspaces = attempt(stopped) {
             JSONObject(get("/api/workspaces")).getJSONArray("workspaces").let { rows -> (0 until rows.length()).map(rows::getJSONObject) }
         }.orEmpty()
         val projects = if (tasks.isEmpty()) null else attempt(stopped) { JSONArray(get("/api/projects")) }
-        for (choice in (tasks + usage).distinct()) {
+        val readings = mutableListOf<Shown>()
+        for (choice in (tasks + usage + limits).distinct()) {
             // A chosen workspace that is gone shows as unavailable, never as another one.
             val workspace = workspaces.firstOrNull { choice == null || it.optString("name") == choice }
             val name = workspace?.optString("name").orEmpty()
@@ -123,7 +150,76 @@ internal object Widgets {
                     if (rows == null) problem(tr("Usage"), tr("Usage unavailable"), "") else usage(rows, color, name, chosen = choice != null)
                 }
             }
+            if (choice in limits) readings += if (workspace == null) Shown(choice, null, "", Remaining.Unavailable) else attempt(stopped) {
+                try {
+                    val data = JSONObject(get(scopedPath("/api/openusage/limits", name)))
+                    Shown(choice, color, name, parseRemaining(data), data)
+                } catch (e: Refused) {
+                    Shown(choice, color, name, remainingProblem(e.code))
+                }
+            } ?: Shown(choice, color, name, Remaining.Unavailable)
         }
+        if (limits.isNotEmpty()) remaining(context, origin, readings)
+    }
+
+    /** One workspace's answer, with its [data] when that has readings to draw again later. */
+    private class Shown(val choice: String?, val color: String?, val workspace: String, val state: Remaining, val data: JSONObject? = null)
+
+    /**
+     * Replaces the saved readings of [origin] with [shown] and draws them, or [empty] when there are none.
+     * Saving and drawing are one step, so an alarm cannot bring back what a sign-out has just removed.
+     */
+    @Synchronized
+    private fun remaining(context: Context, origin: String, shown: List<Shown>, empty: (WidgetViews.(WidgetChoice) -> RemoteViews)? = null) {
+        val now = Instant.now()
+        val saved = JSONArray()
+        for (item in shown) if (item.state is Remaining.Accounts) {
+            saved.put(JSONObject().put("choice", item.choice).put("color", item.color).put("workspace", item.workspace).put("data", item.data))
+        }
+        cache(context).edit().apply {
+            if (saved.length() == 0) remove("limits:$origin")
+            else putString("limits:$origin", JSONObject().put("received", now.toEpochMilli()).put("shown", saved).toString())
+        }.apply()
+        if (empty != null) render(context, origin, remainingWidget, draw = empty)
+        for (item in shown) render(context, origin, remainingWidget, { it.workspace == item.choice }) {
+            remaining(item.state, item.color, item.workspace, now)
+        }
+        schedule(context, now)
+    }
+
+    /** Draws the saved readings again once time alone has made the last drawing wrong. */
+    @Synchronized
+    fun redrawRemaining(context: Context) {
+        val now = Instant.now()
+        for ((origin, received, shown) in savedReadings(context)) for (item in shown) {
+            render(context, origin, remainingWidget, { it.workspace == item.choice }) {
+                remaining(aged(item.state as Remaining.Accounts, received, now), item.color, item.workspace, now)
+            }
+        }
+        schedule(context, now)
+    }
+
+    private fun savedReadings(context: Context) = cache(context).all.filterKeys { it.startsWith("limits:") }.mapNotNull { (key, raw) ->
+        runCatching {
+            val saved = JSONObject(raw as String)
+            val shown = saved.getJSONArray("shown").let { rows -> (0 until rows.length()).map(rows::getJSONObject) }.map {
+                Shown(it.opt("choice") as? String, it.opt("color") as? String, it.getString("workspace"), parseRemaining(it.getJSONObject("data")))
+            }
+            Triple(key.removePrefix("limits:"), Instant.ofEpochMilli(saved.getLong("received")), shown)
+        }.getOrNull()
+    }
+
+    /**
+     * The alarm does not wake the phone: a sleeping one shows nobody an old reading, and it runs on the next wake-up.
+     * Ten minutes is the shortest window Android allows without the exact alarm permission.
+     */
+    private fun schedule(context: Context, now: Instant) {
+        val alarms = requireNotNull(context.getSystemService(AlarmManager::class.java))
+        val next = savedReadings(context).flatMap { (_, received, shown) ->
+            shown.map { nextChange(it.state as Remaining.Accounts, received, now) }
+        }.minOrNull()
+        val intent = RemainingWidget.changed(context)
+        if (next == null) alarms.cancel(intent) else alarms.setWindow(AlarmManager.RTC, next.toEpochMilli(), 600_000, intent)
     }
 
     /** A stopped worker has a replacement coming, so it must not draw its cancelled read as a failure. */

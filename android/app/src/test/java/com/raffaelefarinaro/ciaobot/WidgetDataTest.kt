@@ -19,8 +19,11 @@ class WidgetDataTest {
         val route = scopedPath("/widget/tasks/${"a".repeat(32)}", "A+B & café")
         assertTrue(validWidgetPath(route))
         assertTrue(validWidgetPath(scopedPath("/widget/tasks/new", "Work")))
+        assertTrue(validWidgetPath(scopedPath("/widget/usage", "A+B & café")))
+        assertTrue(validWidgetPath(scopedPath("/widget/usage/settings", "Work")))
         assertTrue(route.contains("A%2BB%20%26%20caf%C3%A9"))
         for (path in listOf("//evil", "/chat/..", "/chat/a%2Fb", "/chat/a?x", "/chat/${"a".repeat(201)}",
+            "/widget/usage", "/widget/usage/settings", "/widget/usage/other?workspace=w", "/widget/usage?workspace=w&range=90",
             "/widget/tasks", "/widget/tasks/no?workspace=w", "$route&workspace=x", "$route#other")) {
             assertFalse(path, validWidgetPath(path))
         }

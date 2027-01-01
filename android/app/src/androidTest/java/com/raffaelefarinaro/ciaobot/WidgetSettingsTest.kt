@@ -20,9 +20,9 @@ class WidgetSettingsTest {
     @Before fun english() = language("en")
     @After fun restore() = language("auto")
 
-    private fun show(choice: WidgetChoice, board: Boolean = true, load: suspend (String) -> List<String> = { listOf("Work", "Home") }) =
+    private fun show(choice: WidgetChoice, board: Boolean = true, title: String = "Ciaobot Tasks", load: suspend (String) -> List<String> = { listOf("Work", "Home") }) =
         rule.activityRule.scenario.onActivity {
-            it.setContent { CiaoTheme { WidgetSettings("Ciaobot Tasks", listOf(a, b), a, choice, board, load) { saved = it } } }
+            it.setContent { CiaoTheme { WidgetSettings(title, listOf(a, b), a, choice, board, load) { saved = it } } }
         }
 
     @Test fun choosesAServerAndOneOfItsWorkspaces() {
@@ -52,6 +52,15 @@ class WidgetSettingsTest {
         fail = false
         rule.onNodeWithText("Retry").performClick()
         rule.onNodeWithText("Work").assertExists()
+    }
+
+    @Test fun usageRemainingUsesTheSameChoices() {
+        show(WidgetChoice(), title = "Usage remaining")
+        rule.onNodeWithText("Usage remaining").assertExists()
+        rule.onNodeWithText("First workspace").assertIsSelected()
+        rule.onNodeWithText("Home").performClick()
+        rule.onNodeWithText("Done").performClick()
+        assertEquals(WidgetChoice(workspace = "Home"), saved)
     }
 
     @Test fun offersNoWorkspaceWhereNoneApplies() {
