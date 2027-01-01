@@ -60,6 +60,7 @@ def test_report_judges_real_use_without_private_text(runtime, capsys):
     assert "nothing becomes a proposal" in out
     events = data["events"]["after"]
     assert (events["offered"], events["accepted"], events["manual"], events["manual_without_offer"]) == (2, 1, 2, 1)
+    assert events["manual_agent_never_tried"] == 1
     assert data["care"]["after"] == {"system_memory_curation:success": 1}
     assert data["jobs"]["after"] == {"schedule_dispatch:error": 1}
 

@@ -70,9 +70,12 @@ def collect(runtime: Path, since: datetime) -> dict[str, Any]:
     calls: dict[str, dict[str, Counter[str]]] = {}
     refused: Counter[tuple[str, str, str]] = Counter()
     used = set()
+    tried = set()  # chats where the agent called the archive offer at all
     for row in rows(runtime / "mcp_tool_calls.jsonl"):
         tool, period = name(row.get("tool")), era(row.get("timestamp"))
         used.add(tool)
+        if tool == "chat_suggest_archive":
+            tried.add(row.get("chat_id"))
         if not period:
             continue
         code = "ok" if row.get("status") == "ok" else name(row.get("error_code"))
@@ -84,10 +87,10 @@ def collect(runtime: Path, since: datetime) -> dict[str, Any]:
     events = {"before": Counter(), "after": Counter()}
     care = {"before": Counter(), "after": Counter()}
     try:
-        chats = json.loads((runtime / "web_projects.json").read_bytes()).get("chats", {}).values()
+        chats = json.loads((runtime / "web_projects.json").read_bytes()).get("chats", {})
     except (OSError, ValueError):
-        chats = []
-    for chat in chats:
+        chats = {}
+    for chat_id, chat in chats.items():
         offered = False
         for event in (chat.get("interactions") or {}).get("events") or []:
             if not (isinstance(event, list) and len(event) == 5):
@@ -100,6 +103,7 @@ def collect(runtime: Path, since: datetime) -> dict[str, Any]:
             events[period][name(source)] += 1
             if source == "manual" and not offered:
                 events[period]["manual_without_offer"] += 1
+                events[period]["manual_agent_never_tried"] += chat_id not in tried
             if source == "typed":
                 events[period]["typed_labelled"] += str(action).startswith("intent:")
                 events[period]["typed_after_known_state"] += str(context).startswith("at:")
@@ -191,6 +195,7 @@ def show(data: dict[str, Any], operations: list[str], new: set[str]) -> None:
         ("dismissed", "  never again"), ("continued", "  ignored, person kept writing"),
         ("resumed", "  reopened after archiving"), ("manual", "archived by hand"),
         ("manual_without_offer", "  with no offer first (missed)"),
+        ("manual_agent_never_tried", "    the agent never tried to offer"),
         ("published", "reply suggestions shown"), ("selected", "  used"), ("edited", "  edited first"),
         ("alternative", "  wrote something else"), ("typed", "messages typed"),
         ("typed_labelled", "  labelled, so Ciaobot can learn from them"),
