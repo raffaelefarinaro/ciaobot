@@ -133,6 +133,10 @@ def safe_mcp_error(code: str, retryable: bool = False) -> dict[str, Any]:
             f"This run already created {MAX_CREATES_PER_RUN} chats, tasks or projects; "
             "report back to the user instead."
         ),
+        "question_needs_choices": (
+            "No card was shown: a single text field repeats the composer. Ask the question in your reply and "
+            "end the turn, or call again with the likely answers as choices."
+        ),
         "invalid_watch": "watch takes a pull request URL: https://github.com/OWNER/REPO/pull/NUMBER.",
         "mode_ceiling_refused": "That chat runs with more permissions than this one; ask the user to act on it.",
     }.get(code, "Ciaobot could not complete the operation.")
@@ -1134,6 +1138,10 @@ async def _op_request_input(
     service: CiaoMcpService, question: str, fields: list[dict[str, Any]]
 ) -> dict[str, Any]:
     """Ask for information in the calling chat, not consent to an action.
+
+    Use it when the user can pick an answer or fill in several fields. If they
+    would have to type the whole answer, ask in your reply instead: a single
+    text field is refused.
 
     question: nonempty printable text, trimmed, at most 512 characters.
     fields: 1–8 closed objects, each with id, label, kind ("single", "multi"
