@@ -4721,7 +4721,6 @@ export default {
   "Loading Home settings": "Chargement des paramètres de l’accueil",
   "Loading accounts": "Chargement des comptes",
   "No readings yet. Add or refresh an account in OpenUsage on your Mac.": "Aucune donnée pour le moment. Ajoutez ou actualisez un compte dans OpenUsage sur votre Mac.",
-  "Open Usage": "Ouvrir la page Utilisation",
   "OpenUsage accounts": "Comptes OpenUsage",
   "OpenUsage detected": "OpenUsage détecté",
   "OpenUsage was not found on your Mac.": "OpenUsage est introuvable sur votre Mac.",

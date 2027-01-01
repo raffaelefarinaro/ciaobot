@@ -749,8 +749,8 @@ class CaptureStore:
             if row.proposals:
                 yield capture_id, row
 
-    def waiting(self, providers: Collection[str], limit: int) -> list[tuple[str, ModelRoute]]:
-        """The newest undrafted evidence routed to ``providers``. Linked notes are never drafted."""
+    def waiting(self, providers: Collection[str]) -> list[tuple[str, ModelRoute]]:
+        """Undrafted evidence routed to ``providers``, newest first. Linked notes are never drafted."""
         with ExitStack() as opened:
             try:
                 directory = opened.enter_context(self._locked(create=False))
@@ -764,7 +764,7 @@ class CaptureStore:
                 and row.route.provider in providers
             ]
         rows.sort(key=lambda row: row[:2], reverse=True)
-        return [(capture_id, route) for _, capture_id, route in rows[:limit]]
+        return [(capture_id, route) for _, capture_id, route in rows]
 
     def groups(self) -> tuple[QueueGroup, ...]:
         """Workspace-scoped review projection, including archived rows and tombstones."""

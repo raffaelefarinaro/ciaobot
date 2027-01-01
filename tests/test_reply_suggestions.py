@@ -76,6 +76,44 @@ async def test_concurrent_selection_while_resolving_command(tmp_path, monkeypatc
     assert seen == ["Instead"]
 
 
+async def test_resend_during_command_resolution_is_a_duplicate(tmp_path, monkeypatch):
+    pcm, chat = _ready(tmp_path)
+    items = [{"command": "review", "description": "Inspect changes"}]
+    chat.reply_suggestions = {"revision": "a" * 32, "items": items}
+    msg = {"text": "/review", "reply_suggestion_revision": "a" * 32, "reply_suggestion_index": 0}
+    gates = [asyncio.Event(), asyncio.Event()]
+    waiting = []
+    seen = []
+
+    async def resolve(scope, requested):
+        gate = gates[len(waiting)]
+        waiting.append(gate)
+        await gate.wait()
+        return items
+
+    async def run(chat_id, prompt, **kwargs):
+        seen.append(prompt)
+        yield ResultEvent(type="result", result="Done")
+
+    monkeypatch.setattr("ciao.web.routes_chat.resolve_reply_items", resolve)
+    monkeypatch.setattr(pcm, "stream_chat", run)
+    async with asyncio.timeout(3):
+        sends = [asyncio.create_task(_admit_run(pcm, chat.chat_id, msg, "one")) for _ in gates]
+        while len(waiting) < 2:
+            await asyncio.sleep(0)
+        gates[0].set()
+        assert (await sends[0])["type"] == "status"
+        # A later offer must survive the resend of the message that took the first one.
+        later = {"revision": "b" * 32, "items": [{"reply": "Show me"}]}
+        chat.reply_suggestions = later
+        gates[1].set()
+        echo = await sends[1]
+        assert echo["type"] == "user_echo" and echo["duplicate"]
+        assert chat.reply_suggestions is later
+        await pcm._streaming.drive_task(chat.chat_id)
+    assert seen == ["/review"]
+
+
 @pytest.mark.parametrize("selection", ["reply", "command", "typed"])
 async def test_exact_send_consumes_whole_set_once(tmp_path, monkeypatch, selection):
     pcm, chat = _ready(tmp_path)
@@ -107,7 +145,9 @@ async def test_exact_send_consumes_whole_set_once(tmp_path, monkeypatch, selecti
     message = {"reply": reply, "command": command, "typed": {"text": "Something else"}}[selection]
     assert (await _admit_run(pcm, chat.chat_id, message, "one"))["type"] == "status"
     assert chat.reply_suggestions is None
-    for send_id in ("one", "two"):
-        assert (await _admit_run(pcm, chat.chat_id, reply, send_id))["type"] == "error"
+    # A resend of the accepted message is a duplicate; any other send is stale.
+    echo = await _admit_run(pcm, chat.chat_id, message, "one")
+    assert echo["type"] == "user_echo" and echo["duplicate"] and echo["text"] == message["text"]
+    assert (await _admit_run(pcm, chat.chat_id, reply, "two"))["type"] == "error"
     await asyncio.wait_for(pcm._streaming.drive_task(chat.chat_id), 2)
     assert seen == [message["text"]]

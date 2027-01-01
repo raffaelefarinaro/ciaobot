@@ -130,37 +130,25 @@ class _RunOptions(TypedDict, total=False):
     run_id: str
 
 
+def _send_admitted(pcm: ProjectChatManager, chat_id: str, send_id: str) -> bool:
+    return pcm.find_turn_by_send_id(chat_id, send_id) is not None or pcm.has_pending_send(chat_id, send_id)
+
+
 async def _admit_run(pcm: ProjectChatManager, chat_id: str, msg: dict, send_id: str) -> dict | None:
     from ciao.interaction_learning import intent
 
     verified = ""
-    if "reply_suggestion_revision" in msg or "reply_suggestion_index" in msg:
-        stale = {"type": "error", "message": "This suggested reply is no longer available."}
-        chat = pcm.get_chat(chat_id)
-        offer = chat.reply_suggestions if chat else None
-        index = msg.get("reply_suggestion_index")
-        if (chat is None or offer is None or msg.get("reply_suggestion_revision") != offer["revision"]
-                or type(index) is not int or not 0 <= index < len(offer["items"])
-                or msg.get("images") or msg.get("origin")):
-            return stale
-        item = offer["items"][index]
-        scope = pcm.picker_scope(chat)
-        if scope is None or msg.get("text") != (item.get("reply") or "/" + item["command"]):
-            return stale
-        if "command" in item:
-            try:
-                if await resolve_reply_items(scope, [{"command": item["command"]}]) != [item]:
-                    return stale
-                verified = "/" + item["command"]
-            except (OSError, ValueError):
-                return stale
-        # No suspension between checking ownership and consuming the offer in start_stream.
-        if (chat.reply_suggestions is not offer or pcm.picker_scope(chat) != scope
-                or chat.turn_owner or chat.last_response_status != "success" or not pcm.reply_candidate(chat)
-                or pcm.get_active_stream(chat_id) is not None or pcm._should_defer_background_followups(chat)
-                or pcm.find_turn_by_send_id(chat_id, send_id) is not None or pcm.has_pending_send(chat_id, send_id)):
-            return stale
-    elif msg.get("interaction_source") in ("typed", "edited") and isinstance(msg.get("text"), str):
+    selected = "reply_suggestion_revision" in msg or "reply_suggestion_index" in msg
+    # The first send consumed the offer, so its resend skips the offer and gets
+    # the ordinary duplicate echo.
+    if selected and not _send_admitted(pcm, chat_id, send_id):
+        command = await _selected_command(pcm, chat_id, msg)
+        if command is not None:
+            verified = command
+        # The same send can be admitted on another socket during the await.
+        elif not _send_admitted(pcm, chat_id, send_id):
+            return {"type": "error", "message": "This suggested reply is no longer available."}
+    elif not selected and msg.get("interaction_source") in ("typed", "edited") and isinstance(msg.get("text"), str):
         action, _ = intent(msg["text"])
         if action.startswith("/") and (chat := pcm.get_chat(chat_id)) is not None:
             scope = pcm.picker_scope(chat)
@@ -170,6 +158,35 @@ async def _admit_run(pcm: ProjectChatManager, chat_id: str, msg: dict, send_id: 
                     if pcm.get_chat(chat_id) is chat and scope == pcm.picker_scope(chat):
                         verified = action
     return _admit_message(pcm, chat_id, msg, send_id, verified_command=verified)
+
+
+async def _selected_command(pcm: ProjectChatManager, chat_id: str, msg: dict) -> str | None:
+    """The offered choice's command ("" for a plain reply), or None when it is stale."""
+    chat = pcm.get_chat(chat_id)
+    offer = chat.reply_suggestions if chat else None
+    index = msg.get("reply_suggestion_index")
+    if (chat is None or offer is None or msg.get("reply_suggestion_revision") != offer["revision"]
+            or type(index) is not int or not 0 <= index < len(offer["items"])
+            or msg.get("images") or msg.get("origin")):
+        return None
+    verified = ""
+    item = offer["items"][index]
+    scope = pcm.picker_scope(chat)
+    if scope is None or msg.get("text") != (item.get("reply") or "/" + item["command"]):
+        return None
+    if "command" in item:
+        try:
+            if await resolve_reply_items(scope, [{"command": item["command"]}]) != [item]:
+                return None
+            verified = "/" + item["command"]
+        except (OSError, ValueError):
+            return None
+    # No suspension between checking ownership and consuming the offer in start_stream.
+    if (chat.reply_suggestions is not offer or pcm.picker_scope(chat) != scope
+            or chat.turn_owner or chat.last_response_status != "success" or not pcm.reply_candidate(chat)
+            or pcm.get_active_stream(chat_id) is not None or pcm._should_defer_background_followups(chat)):
+        return None
+    return verified
 
 
 def _admit_message(pcm: ProjectChatManager, chat_id: str, msg: dict, send_id: str,

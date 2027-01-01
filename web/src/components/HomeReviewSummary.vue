@@ -1,12 +1,6 @@
 <template>
   <section class="home-review-summary" :aria-label="t('At a glance')">
-    <h2 v-if="collapsible" class="rail-title">
-      <button type="button" class="home-sidebar-toggle"
-        :aria-expanded="!closed" aria-controls="home-review-body" @click="collapsed = !collapsed">
-        <AppIcon name="chevron" :size="15" />{{ t('At a glance') }}
-      </button>
-    </h2>
-    <div id="home-review-body" class="home-review-body" :hidden="closed">
+    <h2 class="rail-title home-review-heading">{{ t('At a glance') }}</h2>
     <HomeRuntimeErrors v-if="runtimeIssues?.count" :initial-summary="runtimeIssues" />
 
     <!-- Only what needs a look: an up-to-date queue is not news, so it drops
@@ -50,20 +44,18 @@
       <div v-for="n in 6" :key="n" class="rail-kv"><span class="sk-line" style="width: 46%"></span><span class="sk-line" style="width: 20%"></span></div>
     </SkeletonLoader>
     <OpenUsageOffer v-if="usage.prefs?.supported && !usage.prefs.connected && !usage.prefs.dismissed" placement="home" />
-    <OpenUsageLimits v-if="!closed && (usage.prefsError || (usage.prefs?.connected && usage.prefs.home))" :usage="usage" compact />
+    <OpenUsageLimits v-if="usage.prefsError || (usage.prefs?.connected && usage.prefs.home)" :usage="usage" compact />
     <div role="status" aria-atomic="true">
       <div v-if="archiveStatus || projects.recentArchiveCount" class="home-archiving">
         <template v-if="archiveStatus"><ActivityGlyph kind="working" />{{ archiveStatus }}</template>
         <template v-else>{{ projects.recentArchiveCount === 1 ? t('1 chat archived') : t('{n} chats archived').replace('{n}', String(projects.recentArchiveCount)) }}</template>
       </div>
     </div>
-    </div>
   </section>
 </template>
 
 <script setup lang="ts">
 import { t } from '@/i18n'
-import AppIcon from './AppIcon.vue'
 import { computed, defineAsyncComponent, h, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useProjectStore } from '../stores/projects'
@@ -83,11 +75,7 @@ import { careGlyph, careRailDetail, careRailLabel, careRailTitle, careRailTone, 
 import { useCareReportStore } from '../stores/careReport'
 import { memorySectionPath } from '../stores/memoryMap'
 
-const props = defineProps<{ collapsible?: boolean }>()
-const collapsed = ref(props.collapsible === true)
-const closed = computed(() => props.collapsible === true && collapsed.value)
-const usage = useOpenUsage('home', () => !closed.value)
-watch(() => props.collapsible, isCollapsible => { if (isCollapsible) collapsed.value = true })
+const usage = useOpenUsage('home')
 
 const HomeRuntimeErrors = defineAsyncComponent(() => import('./HomeRuntimeErrors.vue'))
 const OpenUsageOffer = defineAsyncComponent(() => import('./OpenUsageOffer.vue'))
@@ -262,22 +250,11 @@ function openItem(key: ReviewItem['key']) {
 <style scoped>
 /* The sidebar card and its docked rows belong to HomeSurface; only Home's own registers here. */
 .rail-title { margin: 0; font-size: var(--text-sm); color: var(--fg2); }
-.home-sidebar-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  min-height: var(--touch);
-  padding: 0;
-  border: 0;
-  background: none;
-  color: inherit;
-  font: inherit;
-  text-align: start;
-  cursor: pointer;
+/* Beside the chats the card needs no title; below them it names the section. */
+.home-review-heading { display: none; }
+@container chat-pane (max-width: 940px) {
+  .home-review-heading { display: flex; align-items: center; min-height: var(--touch); }
 }
-.home-sidebar-toggle:hover { color: var(--accent); }
-.home-sidebar-toggle[aria-expanded="true"] :deep(svg) { transform: rotate(90deg); }
-.home-review-body:not([hidden]) { display: contents; }
 .home-archiving {
   display: flex;
   align-items: center;
