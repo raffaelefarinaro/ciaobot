@@ -45,7 +45,7 @@ class FluidTest {
         // Requires microphone permission on the disposable test device.
         withTimeout(60000) {
             for (cancel in listOf(true, false)) {
-                val session = FluidCapture()
+                val session = FluidCapture(VoiceTake())
                 val recording = CompletableDeferred<Unit>()
                 val audio = CompletableDeferred<Unit>()
                 val capture = async(Dispatchers.Default) {

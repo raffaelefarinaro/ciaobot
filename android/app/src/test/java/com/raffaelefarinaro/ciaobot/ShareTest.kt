@@ -29,6 +29,12 @@ class ShareTest {
         return ShareDelivery("https://example.invalid", "ciao_session=test", client)
     }
 
+    @Test fun refusesTouchesUnderOrBesideAnotherAppsWindow() {
+        assertFalse(obscured(0))
+        assertTrue(obscured(android.view.MotionEvent.FLAG_WINDOW_IS_OBSCURED))
+        assertTrue(obscured(android.view.MotionEvent.FLAG_WINDOW_IS_PARTIALLY_OBSCURED))
+    }
+
     @Test fun reviewOnlyLoadsNonSystemProjects() {
         val api = api("""[{"is_system":true},{"project_id":"p","workspace":"Personal","name":"General","is_auto":true}]""")
         assertEquals(listOf(ShareProject("p", "Personal / General", true)), api.projects())

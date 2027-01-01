@@ -10,7 +10,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlin.math.abs
 
 /** Keep recording while the preceding phrase decodes. No audio is written to disk. */
-internal class FluidCapture {
+internal class FluidCapture(private val take: VoiceTake) {
     @Volatile private var finishing = false
     private var recording: AudioRecord? = null
     @Volatile var overloaded = false
@@ -26,7 +26,6 @@ internal class FluidCapture {
 
     @SuppressLint("MissingPermission") // Voice confirms the request and obtains RECORD_AUDIO first.
     suspend fun run(context: Context, ready: () -> Unit, level: (Int) -> Unit): String {
-        val text = mutableListOf<String>()
         FluidModel.use(context) { model ->
             coroutineScope {
                 val chunks = Channel<FloatArray>(4)
@@ -79,10 +78,10 @@ internal class FluidCapture {
                 }
                 for (chunk in chunks) {
                     ensureActive()
-                    FluidModel.decode(model, chunk).takeIf { it.isNotBlank() }?.let(text::add)
+                    take.segment(FluidModel.decode(model, chunk))
                 }
             }
         }
-        return text.joinToString(" ")
+        return take.text
     }
 }

@@ -721,6 +721,7 @@
 "Reading share…" = "Leyendo el contenido compartido…";
 "Record" = "Grabar";
 "Recording stopped" = "Grabación detenida";
+"Another app is drawing over Ciaobot. Close it, then try again." = "Otra app se muestra sobre Ciaobot. Ciérrala e inténtalo de nuevo.";
 "Remove Fluid Speech Pro and use Android dictation?" = "¿Quitar Fluid Speech Pro y usar el dictado de Android?";
 "Remove unreadable items to send the rest." = "Quita los elementos ilegibles para enviar el resto.";
 "Remove {server} and its sign-in from this device. Chats on your computer will stay there." = "Quita {server} y su inicio de sesión de este dispositivo. Los chats de tu ordenador seguirán allí.";

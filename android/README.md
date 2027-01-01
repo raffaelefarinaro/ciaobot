@@ -85,6 +85,8 @@ Phonon 31M Q8 model and Toby voice. Other languages, explicit Android output
 and fallback before the first audio frame use an installed offline Android
 voice. Auto detects the text language locally and uses the phone's language
 for ambiguous text. Capture and playback stop in the background.
+If dictation stops early, the page keeps the finished phrases as an unsent draft
+and shows the reason. Cancel discards them.
 
 ### Fluid Speech Pro
 
@@ -121,6 +123,7 @@ a production engine for these tests.
    relaunch and Forget. Check that the other session survives.
 3. Share text and a file. Cancel once and verify there is no new chat.
    Send once and verify the selected project, attachment and chat link.
+   On Android 9 to 11, check that taps do nothing while another app draws over it.
 4. Check microphone denial, a missing language, dictation across a pause,
    foreground playback, and interruption on background or server switch.
 5. Enable notifications, open a result and check the widget destinations.

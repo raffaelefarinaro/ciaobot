@@ -34,6 +34,7 @@ import androidx.webkit.WebViewFeature
 import org.json.JSONObject
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.CopyOnWriteArrayList
 
 internal fun allowsVoice(origin: String, mainFrame: Boolean, source: String, current: String?) =
     mainFrame && ServerAddress.matches(origin, source) && ServerAddress.matches(origin, current.orEmpty())
@@ -68,12 +69,27 @@ internal fun recognitionError(code: Int, locale: Locale): String = when (code) {
 
 // Android ends a recognition request at silence. The PWA ends a take only on Finish.
 internal class VoiceTake {
-    private val words = mutableListOf<String>()
-    var finishing = false
+    // Fluid adds its phrases from the decoder thread.
+    private val words = CopyOnWriteArrayList<String>()
+    private var busy = 0
+    @Volatile var finishing = false
+    val text get() = words.joinToString(" ")
     fun segment(text: String?): String? {
+        busy = 0
         text?.trim()?.takeIf { it.isNotEmpty() }?.let(words::add)
-        return if (finishing) words.joinToString(" ") else null
+        return if (finishing) this.text else null
     }
+    /** The preceding segment can still hold the recognizer. No speech was heard yet, so try again. */
+    fun retries(error: Int) = error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY && !finishing &&
+        words.isNotEmpty() && busy++ < 3
+}
+
+/** An error after recognized phrases carries them in `words`. The page keeps them as an unsent draft. */
+internal fun voiceEvent(id: String, type: String, text: String, mic: Double? = null, take: VoiceTake? = null): JSONObject {
+    val event = JSONObject().put("id", id).put("type", type).put("text", text)
+    if (mic != null) event.put("mic", mic)
+    if (type == "error") take?.text?.takeIf { it.isNotEmpty() }?.let { event.put("words", it) }
+    return event
 }
 
 internal fun offlineRank(target: Locale, candidate: Locale, network: Boolean, missing: Boolean): Int =
@@ -145,9 +161,7 @@ class Voice(private val activity: ComponentActivity, private val view: WebView, 
         var checkedPacks = false
         var earlyTranscript: String? = null
         fun emit(type: String, text: String = "", mic: Double? = null) {
-            val event = JSONObject().put("id", id).put("type", type).put("text", text)
-            if (mic != null) event.put("mic", mic)
-            reply.postMessage(event.toString())
+            reply.postMessage(voiceEvent(id, type, text, mic, take).toString())
         }
     }
 
@@ -291,7 +305,7 @@ class Voice(private val activity: ComponentActivity, private val view: WebView, 
     private fun startCapture(request: Request) {
         if (!foreground()) return stop()
         if (!useFluid(request)) return startSegment(request)
-        val session = FluidCapture()
+        val session = FluidCapture(request.take!!)
         fluid = session
         var started = false
         captureJob = activity.lifecycleScope.launch {
@@ -354,16 +368,19 @@ class Voice(private val activity: ComponentActivity, private val view: WebView, 
                             if (request.take?.finishing == true) segment(null)
                             else if (Build.VERSION.SDK_INT >= 33 && !request.checkedPacks) checkPacks(request, service, error)
                             else complete("error", recognitionError(error, request.locale))
-                        else -> complete("error", recognitionError(error, request.locale))
+                        else -> if (request.take!!.retries(error)) restart(500)
+                            else complete("error", recognitionError(error, request.locale))
                     }
                 }
                 private fun segment(words: String?) {
                     if (recognizer !== service) return
+                    val result = request.take!!.segment(words)
+                    if (result != null) complete("final", result) else restart(200)
+                }
+                private fun restart(delay: Long) {
                     recognizer = null
                     service.destroy()
-                    val result = request.take!!.segment(words)
-                    if (result != null) complete("final", result)
-                    else main.postDelayed({ if (active === request) startSegment(request) }, 200)
+                    main.postDelayed({ if (active === request) startSegment(request) }, delay)
                 }
                 override fun onBeginningOfSpeech() {}
                 override fun onRmsChanged(rmsdB: Float) {}

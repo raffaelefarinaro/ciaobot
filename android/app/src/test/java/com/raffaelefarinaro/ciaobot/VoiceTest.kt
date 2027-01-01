@@ -93,6 +93,32 @@ class VoiceTest {
         assertEquals("", empty.segment(null))
     }
 
+    @Test fun errorsCarryOnlyPhrasesAlreadyRecognized() {
+        val take = VoiceTake()
+        assertFalse(voiceEvent("a", "error", "Stopped", take = take).has("words"))
+        take.segment("first sentence")
+        take.segment("second")
+        val event = voiceEvent("a", "error", "Stopped", take = take)
+        assertEquals("Stopped", event.getString("text"))
+        assertEquals("first sentence second", event.getString("words"))
+        assertFalse(voiceEvent("a", "recording", "", take = take).has("words"))
+    }
+
+    @Test fun busyRecognizerRetriesOnlyBetweenPhrasesAndAtMostThreeTimes() {
+        val busy = android.speech.SpeechRecognizer.ERROR_RECOGNIZER_BUSY
+        val take = VoiceTake()
+        assertFalse(take.retries(busy))
+        take.segment("first")
+        assertFalse(take.retries(android.speech.SpeechRecognizer.ERROR_CLIENT))
+        repeat(3) { assertTrue(take.retries(busy)) }
+        assertFalse(take.retries(busy))
+        take.segment(null)
+        assertTrue(take.retries(busy))
+        take.finishing = true
+        assertFalse(take.retries(busy))
+        assertEquals("first", take.text)
+    }
+
     @Test fun networkAndUninstalledVoicesNeverWinEvenForExactLocale() {
         assertEquals(0, offlineRank(Locale.US, Locale.US, true, false))
         assertEquals(0, offlineRank(Locale.US, Locale.US, false, true))
