@@ -8,6 +8,7 @@ from pathlib import Path
 # in PWA_API.md → Agent recipes. Each entry needs a one-line reason so future
 # contributors can decide whether their new route really belongs here.
 BROWSER_OR_INTERNAL_ROUTES: dict[str, str] = {
+    "/api/openusage": "Owner opt-in and selection for shared Home and Usage views.",
     "/api/mac/management": "signed-in owner controls for the connected Mac",
     "/api/mac/management/native": "host-only native companion heartbeat and action results",
     "/api/server/alerts": "owner opt-in to device notifications from Server settings",

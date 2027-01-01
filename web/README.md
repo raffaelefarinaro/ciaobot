@@ -374,6 +374,13 @@ After changes that touch running static assets (anything that lands in `ciao/web
 
 ## Layout
 
+Home and Usage share `stores/openUsage.ts`. Read preferences for the active
+workspace before fetching any subscription limits. A hidden Home section
+must not trigger the limits helper. In browser QA, switch workspaces during
+a delayed read, test both Home switches independently, and verify Usage still
+shows selected accounts for every history range. Use the fixture server;
+never rely on a developer's Mac accounts for UI tests.
+
 Project opens on Overview. The project’s chats, automations and details stay
 inside the project pane. The sidebar’s Automations destination covers the
 workspace and stays inactive when browsing a project’s schedules.

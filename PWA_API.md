@@ -36,6 +36,25 @@ The route source of truth is `ciao/web/app.py`. This file is kept in sync by `te
 
 ## Routes
 
+### OpenUsage
+
+All three operations require a signed session and `?workspace=<registered name>`
+(400 otherwise). Paired devices share the workspace's choices.
+
+| Method | Path | Result |
+| --- | --- | --- |
+| GET | `/api/openusage` | Detection and preferences only: `{supported, installed, today, home, connected, dismissed, selected}`. The first six fields are booleans. Only Mac supports the helper. Today defaults on; Home, connection and dismissal default off. |
+| PATCH | `/api/openusage` | Send a nonempty JSON subset of `today`, `home`, `connected`, `dismissed` (booleans), or exactly `{account: string, enabled: boolean}` to toggle one known workspace account atomically. Returns the same shape as GET. `selected` is read-only. Unknown account keys and invalid patches return 400. Neither preference operation runs the helper. |
+| GET | `/api/openusage/limits` | Requires `connected` (409 otherwise). Returns `{accounts, selected}`. Each account has `key`, `provider` (`claude`, `codex`, `ollama`), `label`, `session`, `weekly`, `fetched_at` (ISO timestamp), `stale` (boolean). Windows are null or `{remaining: number, resets_at: ISO timestamp or null}`; remaining is a percentage. |
+
+`selected` starts as null. The first nonempty result selects all current
+accounts atomically. Later accounts stay unchecked until explicitly selected.
+No readings returns `accounts: []`. The host caches attempts for five minutes;
+`&retry=1` rereads at most once every three seconds, without refreshing providers.
+Missing helper, timeout, incompatible schema or storage failure returns 503.
+
+### Other routes
+
 **Unsure tick eligibility (supersedes the older tick description in the table):**
 `POST /api/memory/unsure` returns 422 `incomplete_change` without writing if a
 tick lacks a nonempty exact quoted entry and a supported destination: an allowed

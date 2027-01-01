@@ -138,6 +138,13 @@ checkbox on approval. Only this confirmation supplies a decision reason.
 Clear it when the task revision, attempt or procedure changes.
 
 Home’s **At a glance** keeps its accessible region name when docked.
+**Today’s activity** and **Usage remaining** have independent Home switches
+under Appearance & language. The workspace shares these choices across devices.
+Keep the subscription limits compact: provider marks above Session and Weekly
+percentages, one accessible link to Usage. Keep zero distinct from a missing
+reading. Usage expands those same accounts with names, remaining bars, local
+reset times and freshness above the historical range picker. Historical ranges
+never change live limits. Dismissing setup removes the Home suggestion alone.
 Only the stacked layout needs the visible disclosure. The section shows
 Memory Queue for waiting Unsure items, open
 questions, actionable proposals or a failed or incomplete read. Captures alone

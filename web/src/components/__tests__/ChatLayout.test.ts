@@ -342,6 +342,9 @@ describe('ChatLayout', () => {
     )
 
     it('keeps one review summary with Today in the rail', async () => {
+      const get = api.get
+      vi.spyOn(api, 'get').mockImplementation(async (path, signal) =>
+        path.startsWith('/api/openusage?') ? { today: true, supported: false } : get(path, signal))
       const wrapper = await mountHome(1200)
       const rail = wrapper.get('.home-rail')
       expect(wrapper.findAll('.home-review-summary')).toHaveLength(1)

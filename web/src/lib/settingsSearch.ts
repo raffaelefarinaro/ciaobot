@@ -32,6 +32,7 @@ export function settingsControls(mac: MacAppSettings | null): SearchIndex {
     appearance: [
       ['Theme', '.theme-control', 'Light Dark System'],
       ['Interface language', '#interface-language'],
+      ['Home', '#home-usage', 'At a glance Today activity usage remaining OpenUsage accounts'],
       ['Font size', '#font-size', 'Text size zoom'],
       ['Colour theme', '#colour-theme', 'color palette scheme custom colours colors hex body font serif mono text contrast soft Solarized Gruvbox Dracula Nord Catppuccin Tokyo Night Rosé Pine One Matrix Amber Terminal Synthwave Cyberpunk Hot Dog Stand Eight-Bit'],
     ],

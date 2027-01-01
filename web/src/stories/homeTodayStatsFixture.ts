@@ -8,6 +8,16 @@ export type StatsState = 'default' | 'loading' | 'failed' | 'partial'
 /** Synthetic workspaces only: no real workspace names, paths or tokens. */
 export const statsWorkspaces = ['storybook-alpha', 'storybook-beta'] as const
 
+export function openUsageRoute(workspace: string): FixtureRoute {
+  return {
+    method: 'GET', path: `/api/openusage?workspace=${workspace}`,
+    respond: () => Response.json({
+      supported: false, installed: false, connected: false, dismissed: false,
+      today: true, home: false, selected: null,
+    }),
+  }
+}
+
 const today = {
   chats_opened: 12, messages_sent: 24, chats_archived: 2,
   projects_worked_on: 2, tasks_completed: 1, tokens: 1234600, avg_tokens_30d: 842300,
