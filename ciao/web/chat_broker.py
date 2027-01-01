@@ -897,6 +897,8 @@ class ChatStream:
         "activity_only",
         "execution",
         "completed_execution",
+        "archive_requested_by",
+        "archive_receipt_silenced",
         "archive_suggestion",
         "reply_suggestions",
         "interaction_history",
@@ -987,6 +989,8 @@ class ChatStream:
         self.activity_only = activity_only
         self.execution: ExecutionIdentity | None = None
         self.completed_execution: ExecutionIdentity | None = None
+        self.archive_requested_by: ExecutionIdentity | None = None
+        self.archive_receipt_silenced = False
         self.archive_suggestion: tuple[ExecutionIdentity, int] | None = None
         self.reply_suggestions: tuple[ExecutionIdentity, int, RepoSkillScope, list[dict[str, str]]] | None = None
         self.interaction_history: dict[str, Any] | None = None
