@@ -263,7 +263,7 @@ async def test_fresh_managed_turn_after_completion(tmp_path, monkeypatch, path, 
             assert sessions, chat.last_response
             assert provider.current_session_id == chat.session_id == "ses_root"
             native = sessions[0]
-            assert (await call("follow_up"))["error"]["code"] == "chat_busy"
+            assert (await call("follow_up"))["error"]["code"] == "no_background_work"
             native.on_ext(_CHILD, _child_status("ses_child", "created"), provider.provider.ext_update)
             assert provider.background_work_outstanding
             invalid = await rpc("tools/call", {"name": "chat", "arguments": {
@@ -275,9 +275,9 @@ async def test_fresh_managed_turn_after_completion(tmp_path, monkeypatch, path, 
             assert request["ok"], request
             check = plane._deferred_actions[request["data"]["action_id"]]
             assert check["action"] == ("chat_archive_check" if action == "archive" else "chat_follow_up")
-            assert (await call("follow_up"))["error"]["code"] == "chat_busy"
-            assert (await call("archive", after_background=True))["error"]["code"] == "chat_busy"
-            assert (await call("archive"))["error"]["code"] == "chat_busy"
+            assert (await call("follow_up"))["error"]["code"] == "follow_up_already_set"
+            assert (await call("archive", after_background=True))["error"]["code"] == "follow_up_already_set"
+            assert (await call("archive"))["error"]["code"] == "follow_up_already_set"
             gates[0].set()
             await _until(lambda: first.done and pcm._broker.get(cid) is None)
             assert await service.registry.verify_token(first.managed_mcp.bearer) is None
@@ -320,8 +320,8 @@ async def test_fresh_managed_turn_after_completion(tmp_path, monkeypatch, path, 
                 # A new tracked child must not let the wake schedule another wake.
                 native.on_ext(_CHILD, _child_status("ses_next", "created"), provider.provider.ext_update)
                 assert provider.background_work_outstanding
-            assert (await call("archive", after_background=True))["error"]["code"] == "chat_busy"
-            assert (await call("follow_up"))["error"]["code"] == "chat_busy"
+            assert (await call("archive", after_background=True))["error"]["code"] == "automated_turn"
+            assert (await call("follow_up"))["error"]["code"] == "automated_turn"
             if action == "follow_up":
                 created = set()
                 for i in range(7):

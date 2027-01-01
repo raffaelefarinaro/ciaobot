@@ -2618,26 +2618,32 @@ class CiaoControlPlane:
         require_idle_target()
         return archive()
 
+    def _require_person_turn(self, principal: AgentPrincipal, stream: Any) -> None:
+        """Refuse for good on a turn automation, an agent or background work started."""
+        if (stream is not None and (stream.background or stream.foreground_origin)
+                or not self._person_typed_turn(principal) or self._unattended_turn(principal)):
+            raise ControlPlaneError("automated_turn", "Only a turn the person sent can take this.")
+
     async def classify_interaction(
         self, principal: AgentPrincipal, workflow: str, situation: str, candidates: list[str],
         workspace_guard: Callable[[], contextlib.AbstractContextManager[None]],
     ) -> dict[str, Any]:
-        from ciao.interaction_learning import CATEGORIES, generic_label, recommend
+        from ciao.interaction_learning import generic_label, recommend
         from ciao.web.commands import resolve_reply_items, validate_reply_items
 
         workflow, situation = generic_label(workflow), generic_label(situation)
         if not (workflow or situation) or (candidates and not situation):
-            raise ControlPlaneError("invalid_action", "Use 2–5 generic hyphenated categories from: "
-                                    + " ".join(sorted(CATEGORIES)))
+            raise ControlPlaneError("label_not_recognised", "No generic category in the label.")
         if candidates:
             validate_reply_items([{"command": name} for name in candidates])
         with workspace_guard():
             chat = self.pcm.get_chat(principal.chat_id)
             stream = self.pcm._broker.get(principal.chat_id)
-            if (chat is None or stream is None or stream.execution is None or stream.background
-                    or stream.foreground_origin or stream.has_pending or stream.user_stopped
-                    or not self._person_typed_turn(principal) or self._unattended_turn(principal)
-                    or not self.pcm.reply_candidate(chat) or stream.interaction_annotation is not None):
+            self._require_person_turn(principal, stream)
+            if stream is not None and stream.interaction_annotation is not None:
+                raise ControlPlaneError("already_labelled", "This turn already has a label.")
+            if (chat is None or stream is None or stream.execution is None or stream.has_pending
+                    or stream.user_stopped or not self.pcm.reply_candidate(chat)):
                 raise ControlPlaneError("chat_busy", "Interaction unavailable.")
             if stream.interaction_history is not chat.interactions:
                 return _ok({"recorded": False, "suggestion_pending": False})
@@ -2678,9 +2684,8 @@ class CiaoControlPlane:
         with workspace_guard():
             chat = self.pcm.get_chat(principal.chat_id)
             stream = self.pcm._broker.get(principal.chat_id)
-            if (chat is None or stream is None or stream.execution is None
-                    or stream.background or stream.foreground_origin or stream.has_pending
-                    or not self._person_typed_turn(principal) or self._unattended_turn(principal)
+            self._require_person_turn(principal, stream)
+            if (chat is None or stream is None or stream.execution is None or stream.has_pending
                     or not self.pcm.reply_candidate(chat)):
                 raise ControlPlaneError("chat_busy", "Replies unavailable.")
             scope = self.pcm.picker_scope(chat)
@@ -2702,12 +2707,9 @@ class CiaoControlPlane:
         """Stage an advisory on the verified execution only. No deferred archive."""
         chat = self.pcm.get_chat(principal.chat_id)
         stream = self.pcm._broker.get(principal.chat_id)
-        if (
-            chat is None or stream is None or stream.execution is None
-            or stream.background or stream.foreground_origin or stream.user_stopped
-            or stream.has_pending or not self._person_typed_turn(principal)
-            or self._unattended_turn(principal)
-        ):
+        self._require_person_turn(principal, stream)
+        if (chat is None or stream is None or stream.execution is None
+                or stream.user_stopped or stream.has_pending):
             raise ControlPlaneError("chat_busy", "This chat cannot receive an archive suggestion.")
         if chat.archive_suggestion_dismissed:
             return _ok({"chat_id": principal.chat_id, "archive_suggestion_dismissed": True,
@@ -2809,7 +2811,7 @@ class CiaoControlPlane:
                  or (after_background and record["action"] == "chat_archive"))
             for record in self._deferred_actions.values()
         ):
-            raise ControlPlaneError("chat_busy", "This turn already requested an archive or follow-up.")
+            raise ControlPlaneError("follow_up_already_set", "This turn already requested an archive or follow-up.")
 
         if after_background:
             from ciao.web import chat_service
@@ -2826,13 +2828,12 @@ class CiaoControlPlane:
                     or self.pcm._background_followup_scope(chat) != scope
                 )
 
-            if (
-                stream.background or stream.foreground_origin
-                or not self._person_typed_turn(principal) or self._unattended_turn(principal)
-                or scope is None or scope.memory_draft is not None or scope.workspace_lifetime != lifetime
-                or scope_changed() or not self.pcm._follow_up_pending(target_id)
-            ):
-                raise ControlPlaneError("chat_busy", "A live user turn with tracked background work is required.")
+            self._require_person_turn(principal, stream)
+            if (scope is None or scope.memory_draft is not None or scope.workspace_lifetime != lifetime
+                    or scope_changed()):
+                raise ControlPlaneError("chat_busy", "The chat changed during this turn.")
+            if not self.pcm._follow_up_pending(target_id):
+                raise ControlPlaneError("no_background_work", "No tracked background work is running.")
             loop = asyncio.get_running_loop()
             deadline = loop.time() + chat_service.SCHEDULE_FOLLOW_UP_MAX_S
             review_prompt = (

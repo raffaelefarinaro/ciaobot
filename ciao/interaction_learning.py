@@ -67,6 +67,12 @@ accepted agreed analyzed approved available blocked built checked chosen complet
 created decided delivered designed drafted done evaluated failed finished fixed generated identified integrated
 merged needed open pending planned prepared presented proposed ready requested resolved reviewed selected
 sent tested updated validated verified waiting written
+android app apps artifact behavior browser bug bugs button chat chats component conflict conflicts
+delivery desktop error feature features folder frontend layout menu navigation notification notifications
+playback queue recommendation reporting routines schedule schedules screen screens search sidebar source
+speech trigger voice widget widgets
+add adjust enable disable move open pin refresh rename render replace restore simplify unify upgrade
+automatic passed pinned queued refreshed revised updated
 daily weekly monthly recurring new existing final first next local external mobile desktop team short long
 before after with and from to for in on by into
 """.split()) | frozenset(_ACTIONS) | frozenset(_OBJECTS)

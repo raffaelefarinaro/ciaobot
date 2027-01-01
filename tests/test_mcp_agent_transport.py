@@ -332,12 +332,14 @@ async def test_sdk_archive_suggestion(tmp_path, monkeypatch, case):
                                         [now - 50 + n, "at:patch-ready", "typed", "/inspect", ""],
                                     ],
                                 }
-                            assert not (await call("interaction", workflow="private-address")).get("ok")
+                            refused = (await call("interaction", workflow="private-address"))["error"]
+                            assert refused["code"] == "label_not_recognised" and "fix-bug" in refused["message"]
                             result = await call("interaction", workflow="prepare-patch",
                                                 situation="patch-ready", candidates=["inspect"])
                             assert result["data"]["suggestion_pending"], result
                             assert not chat.reply_suggestions
-                            assert not (await call("interaction", workflow="overwrite-label")).get("ok")
+                            assert (await call("interaction", workflow="update-label-list"))["error"]["code"] == (
+                                "already_labelled")
                         elif case == "plan":
                             pcm.update_chat(chat.chat_id, mode="plan")
                             result = await call("suggest_replies", items=[{"reply": "Show the tests"}])
@@ -360,6 +362,10 @@ async def test_sdk_archive_suggestion(tmp_path, monkeypatch, case):
                                 assert not (await call(dismiss, permanent=True)).get("ok")
                             result = await call("suggest_archive")
                             assert result["ok"] is (not unattended), result
+                            if unattended:
+                                assert result["error"]["code"] == "automated_turn"
+                                assert (await call("interaction", workflow="fix-bug"))["error"]["code"] == "automated_turn"
+                                assert (await call("follow_up"))["error"]["code"] == "automated_turn"
                             choices = [{"reply": "Show the tests"}]
                             if case == "success":
                                 from ciao.web.commands import Command
