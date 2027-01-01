@@ -1,6 +1,6 @@
 ---
 name: ciao-upkeep
-description: Keep Ciaobot current between releases — check every dependency and pin we install and whether its upstream is still alive (Python, npm, GitHub Actions, the Node floor, Playwright), keep the stock skill catalog, ciao-capabilities and the marketing site in sync with the code, sweep doc rot (README, docs/CREDITS.md, docs/), look for newer or faster engines and models for voice and other native parts, scan OpenClaw and Hermes releases for features worth copying, check Storybook coverage and design consistency, translations on every surface and iOS/Android parity, and maintain the watchlist in docs/UPKEEP.md. Trigger on "keep ciao up to date", "check dependencies", "any updates", "check the site", "watchlist", "upkeep", "what did OpenClaw or Hermes ship", "is there a faster engine", "new model version", "storybook coverage", "is the design consistent", "missing translations", "Android and iOS parity", or after a feature ships that adds a user-facing capability.
+description: Keep Ciaobot current between releases — check every dependency and pin we install and whether its upstream is still alive, keep the stock skill catalog, ciao-capabilities and the marketing site in sync with the code, sweep doc rot (README, docs/CREDITS.md, docs/), look for newer or faster engines and models for voice and other native parts, scan OpenClaw and Hermes releases for features worth copying, check Storybook coverage and design consistency, translations on every surface and iOS/Android parity, measure whether new agent tools and care pay off in real use, and maintain the watchlist in docs/UPKEEP.md. Trigger on "keep ciao up to date", "check dependencies", "any updates", "check the site", "watchlist", "upkeep", "what did OpenClaw or Hermes ship", "is there a faster engine", "new model version", "storybook coverage", "is the design consistent", "missing translations", "Android and iOS parity", "are the new tools working", or after a feature ships that adds a user-facing capability.
 ---
 
 # Ciaobot upkeep
@@ -39,7 +39,10 @@ python3 scripts/upstream_pins.py --offline      # every engine, model and librar
    section that checks it. If none does, add the check, not only the finding.
    Extend the tables in §7, the parity table and the release coverage columns.
 3. **Removed or renamed**: delete its checks, rows and examples here.
-4. **Missed last time**: for each bug or stale claim found since the last pass
+4. **New agent behaviour** (tool, prompt rule, offer, care step, learning): add a
+   row to [references/agentic.md](references/agentic.md) saying when it pays off
+   and what shows it. If nothing records that, add the signal with the feature.
+5. **Missed last time**: for each bug or stale claim found since the last pass
    that upkeep should have caught, add the check that would have caught it.
 
 Prefer a script that discovers over a list someone must remember. Keep this
@@ -553,11 +556,46 @@ apps. On each pass:
 4. Compare wording, order and icons too, not only whether a feature exists.
 5. Check both at the same engine version on a device, or say it was not done.
 
+## 8. Agent behaviour: is it paying off?
+
+Tests and evals show that a tool can work. Only real use shows that agents call
+it correctly and that it helps. Run this on **every** release cut and pass, on
+each Mac the maintainer uses:
+
+```bash
+python3 scripts/agentic_health.py --host <other-mac>    # since the last release tag
+python3 scripts/agentic_health.py --since <time the build was installed>
+```
+
+It only reads, and prints counts without chat names or text. Use the second form
+to judge one change: a merged fix does nothing until that Mac runs it.
+
+1. **Each `IMPROVE`, `WORSE`, `STUCK` or `UNUSED` line** needs a cause, not a
+   guess. Read the refusal in the code, then a few of the calls in the local
+   transcripts. Usual causes: unclear instructions, an error that does not say
+   what to do, a rule that is too strict, or a feature nobody needs.
+2. **Offers and learning.** Compare what was offered with what the person did.
+   An ignored offer came too early; a chat archived by hand without one was
+   missed. Look for what those chats share before changing the rule.
+3. **Care and memory.** A successful run is not a useful one. Read the latest care
+   reports locally: were the findings right, acted on and not repeated? Evidence
+   that never becomes a proposal, or is always dismissed, is not paying off.
+4. **Check the last fix.** For each `improve` row in
+   [references/agentic.md](references/agentic.md), compare before and after. If it
+   did not help, try something else or remove the feature.
+5. **Improve.** Ship the fix on a `develop` PR with a test. When the instructions
+   change, add or extend a case in `evals/tasks/`, and compare before and after
+   per `docs/TASK_EVAL.md`.
+
+Update every row's result and verdict. Fewer than 10 uses is `too early`, never
+`working`. If a machine could not be read, say so. Transcripts, reports and
+vault notes stay on that machine: commit counts and general causes only.
+
 ## Reporting
 
 Every check ends the same way: what you looked at, what changed, and what you
 filed — with the issue number. Include what § 0 changed in this skill and one
-line per role in `references/components.md`. Update `docs/UPKEEP.md`'s `Last checked` column
+line per role in `references/components.md` and per row in `references/agentic.md`. Update `docs/UPKEEP.md`'s `Last checked` column
 in the same commit as whatever else you changed, so the document never claims
 coverage it does not have.
 
