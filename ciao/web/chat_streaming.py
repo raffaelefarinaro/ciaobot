@@ -338,6 +338,10 @@ class ChatStreamingHost(Protocol):
     def _settle_schedule_retry(self, chat_id: str, *, succeeded: bool) -> bool: ...
     async def _archive_schedule_retry(self, chat_id: str, final_text: str) -> None: ...
 
+    def _begin_archive_decision(self, chat_id: str) -> object: ...
+
+    def _end_archive_decision(self, chat_id: str, token: object) -> None: ...
+
     def _settle_manual_resend(self, chat: ChatInfo, prompt: str) -> None: ...
 
     @staticmethod
@@ -1741,7 +1745,9 @@ class ChatStreaming:
                 if not chat_meta.reply_suggestions:
                     interaction_learning.record(self._host._config, suggestion_project, chat_meta, "offered")
                 self._save_at_turn_end(chat_id)
-            self._host._publish_result_pending(chat_id)
+            retry_turn = stream.network_retry_turn or is_retry
+            if not retry_turn:
+                self._host._publish_result_pending(chat_id)
             done: dict[str, Any] = {
                 "type": "chat_streaming_done",
                 "chat_id": chat_id,
@@ -1801,6 +1807,7 @@ class ChatStreaming:
                     self._host._clear_chat_retry(chat_now)
                     # Superseding a retry does not complete the scheduled work.
                     self._host._settle_schedule_retry(chat_id, succeeded=False)
+            retry_result = None
             if not had_error and not_started is None and last_answer_text.strip():
                 snippet = self._host._result_snippet(last_answer_text)
                 chat_now = self._host._chats.get(chat_id)
@@ -1814,6 +1821,8 @@ class ChatStreaming:
                     self._host._park_result_announce(
                         chat_id, project_id, title, snippet
                     )
+                elif retry_turn and owns_retry:
+                    retry_result = (project_id, title, snippet)
                 else:
                     self._host._announce_result_ready(
                         chat_id, project_id, title, snippet
@@ -1876,15 +1885,24 @@ class ChatStreaming:
                             else "turn failed"
                         ),
                     )
-            self._host._background_followup_terminal(
-                chat_id, park=had_error or refresh_cancelled
-                or (not_started is not None and not_started.reason == "scope_changed"),
-            )
-            if refresh_cancelled:
-                raise asyncio.CancelledError
-
-            if archive_retry:
-                await self._host._archive_schedule_retry(chat_id, last_assistant_text)
+            # Settling background work can itself publish the unread state.
+            decision = self._host._begin_archive_decision(chat_id) if archive_retry else None
+            try:
+                self._host._background_followup_terminal(
+                    chat_id, park=had_error or refresh_cancelled
+                    or (not_started is not None and not_started.reason == "scope_changed"),
+                )
+                if retry_turn:
+                    self._host._publish_result_pending(chat_id)
+                if refresh_cancelled:
+                    raise asyncio.CancelledError
+                if retry_result:
+                    self._host._announce_result_ready(chat_id, *retry_result)
+                if archive_retry:
+                    await self._host._archive_schedule_retry(chat_id, last_assistant_text)
+            finally:
+                if decision is not None:
+                    self._host._end_archive_decision(chat_id, decision)
 
     def commit_run_budget(self, chat: ChatInfo, stream: ChatStream) -> None:
         """Commit a fresh run once, after the guarded prompt write.

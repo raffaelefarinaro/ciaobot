@@ -2,6 +2,8 @@
 
 ## Automations
 
+- **Auto-archive notifications:** Ciaobot waits for the archive decision before announcing a successful run or retry. Archived results stay quiet. If the chat stays open and unread, you still get the result. Questions, approval requests and failures can alert you immediately.
+
 - **Managing a routine:** swipe right to pause or resume, or left to delete a removable routine. You can also open its **…** menu. **Undo** is available for five seconds. Deletion waits until the notification expires or you dismiss it, so a due run can still start during that time. System routines cannot be deleted.
 
 - For scheduled work to start on time, the computer running the engine must be awake. In Ciaobot for Mac, open **Settings → This Mac** under **Preferences** and turn on **Keep this Mac awake** to prevent idle sleep while the app runs. For a standalone engine or a remote host, check the power settings on the computer running the engine.

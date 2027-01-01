@@ -1922,6 +1922,8 @@ class ProjectChatManager:
         # Result announce held for the chat's follow-up turn (see
         # `_park_result_announce`). chat_id -> (project_id, title, snippet).
         self._parked_result_announce: dict[str, tuple[str, str, str]] = {}
+        self._archive_decisions: dict[str, object] = {}
+        self._archive_results: dict[str, tuple[str, str, str]] = {}
         # Retry reconciliation on load must have the same store as dispatch.
         self.schedule_store = schedule_store
         # A requested server restart drains existing chat work before uvicorn
@@ -11038,6 +11040,10 @@ class ProjectChatManager:
             raise
 
         # Nothing external owns the new stream until the single registry commit.
+        # A new foreground turn supersedes a previous run's archive verdict.
+        if not unattended or is_retry:
+            self._archive_decisions.pop(chat_id, None)
+            self._archive_results.pop(chat_id, None)
         if chat_id in self._archive_send_generation:
             self._archive_send_generation[chat_id] += 1
         if chat_meta is not None:
@@ -11365,6 +11371,26 @@ class ProjectChatManager:
         if task is not None and not task.done():
             task.cancel()
 
+    def _begin_archive_decision(self, chat_id: str) -> object:
+        token = object()
+        self._archive_decisions[chat_id] = token
+        self._archive_results.pop(chat_id, None)
+        return token
+
+    def _end_archive_decision(self, chat_id: str, token: object) -> None:
+        if self._archive_decisions.get(chat_id) is not token:
+            return
+        del self._archive_decisions[chat_id]
+        result = self._archive_results.pop(chat_id, None)
+        chat = self._chats.get(chat_id)
+        if not chat or chat.archived:
+            return
+        self._publish_result_pending(chat_id)
+        if (result and not self.result_pending(chat_id) and not self.chat_awaiting_answer(chat_id)
+                and chat.retry_status != "pending" and chat.last_response_status == "success"
+                and not chat.last_error and chat.last_activity_at > chat.last_read_at):
+            self._publish_result_ready(chat_id, *result)
+
     def _announce_result_ready(
         self, chat_id: str, project_id: str, title: str, snippet: str
     ) -> None:
@@ -11381,6 +11407,11 @@ class ProjectChatManager:
         if chat is not None and self._loop_run_will_stop(chat):
             return
         if chat is not None and self._care_run_turn(chat):
+            return
+        # Native clients can alert directly from the event, ahead of web push.
+        if (chat_id in self._archive_decisions and chat and not chat.last_error
+                and chat.last_response_status == "success" and not self.chat_awaiting_answer(chat_id)):
+            self._archive_results[chat_id] = (project_id, title, snippet)
             return
         self._publish_result_ready(chat_id, project_id, title, snippet)
 
@@ -11717,7 +11748,7 @@ class ProjectChatManager:
         chat = self._chats.get(chat_id)
         if chat and (chat.last_error or chat.last_response_status in ("error", "failed")):
             return False
-        return self._result_work_pending(chat_id)
+        return chat_id in self._archive_decisions or self._result_work_pending(chat_id)
 
     def pending_result_chat_ids(self) -> list[str]:
         """Complete working set for a reconnect, including gaps between streams."""
@@ -11748,6 +11779,7 @@ class ProjectChatManager:
     def _discard_result_announce(self, chat_id: str) -> None:
         """A newer result announced in its place; drop the held one."""
         self._parked_result_announce.pop(chat_id, None)
+        self._archive_results.pop(chat_id, None)
 
     def _flush_result_announce(self, chat_id: str) -> bool:
         """Release the latest held reply once, at a drain, idle checkpoint or Stop.
