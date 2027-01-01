@@ -253,9 +253,8 @@
               <div class="section-head">
                 <h3 :id="`${uid}-${group.id}-title`">{{ group.title }}<span v-if="group.id === 'needs'" class="attention-count">{{ group.chats.length }}</span></h3>
                 <button v-if="group.id === 'recent'" type="button" class="text-action" @click="selectTab('chats')">{{ t('View all') }}</button>
+                <ListSearch v-else-if="group.id === 'all'" scope="chats" />
               </div>
-              <input v-if="tab === 'chats'" v-model="search" type="search" class="project-search"
-                :aria-label="t('Search chats and archive')" :placeholder="t('Search chats and archive')" />
               <div v-if="group.chats.length" class="chat-list" :class="{ attention: group.id === 'needs' }">
                 <button
                   v-for="chat in group.chats"
@@ -284,7 +283,6 @@
                   <AppIcon name="chevron" class="row-chevron" />
                 </button>
               </div>
-              <p v-else-if="tab === 'chats' && query" class="empty-row">{{ t('No matching active chats.') }}</p>
               <p v-else class="empty-row">{{ t('No active chats in this project.') }} <button type="button" class="link-btn" @click="newChat">{{ t('Start one') }}</button></p>
             </section>
           </template>
@@ -393,7 +391,7 @@
                     <AppIcon name="chevron" class="row-chevron" />
                   </button>
                 </div>
-                <p v-else class="empty-row">{{ query ? t('No matching archived chats.') : t('No archived chats.') }}</p>
+                <p v-else class="empty-row">{{ t('No archived chats.') }}</p>
               </template>
               <div v-if="!archiveError && archiveTotal > ARCHIVED_PER_PAGE" class="pagination">
                 <button type="button" class="btn-small" :aria-disabled="archiveLoading || archivedPage === 0" @click="!archiveLoading && archivedPage > 0 && archivedPage--">{{ t('Previous') }}</button>
@@ -506,7 +504,7 @@ import { api } from '../lib/api'
 import { useModalFocus } from '../composables/useModalFocus'
 import { formatRelative } from '../lib/relativeTime'
 import { chatActivityTimestamp } from '../lib/homeLanes'
-import { runningShellsLabel } from '../lib/runningShellsLabel'
+import { projectChatStatus } from '../lib/projectChatStatus'
 import { colorForWorkspace } from '../lib/workspaceColors'
 import PaneHeader from './PaneHeader.vue'
 import NewScheduleForm from './NewScheduleForm.vue'
@@ -520,6 +518,7 @@ import { branchLabel, findRepoInstructions, inCodeMode, projectCodeTitle } from 
 import CodeMark from './CodeMark.vue'
 import ChatSignals from './ChatSignals.vue'
 import AppIcon from './AppIcon.vue'
+import ListSearch from './ListSearch.vue'
 import type { ChatInfo, ChatArchivePage, Schedule } from '../lib/types'
 
 const props = defineProps<{ projectId: string }>()
@@ -552,8 +551,6 @@ const tab = ref<ProjectTab>('overview')
 const tabList = ref<HTMLElement>()
 const creatingAutomation = ref(false)
 const automationForm = ref<InstanceType<typeof NewScheduleForm> | null>(null)
-const search = ref('')
-const query = computed(() => search.value.trim().toLocaleLowerCase())
 
 function selectTab(id: ProjectTab) {
   tab.value = id
@@ -576,7 +573,6 @@ function navigateTabs(event: KeyboardEvent) {
 
 watch(() => props.projectId, () => {
   tab.value = 'overview'
-  search.value = ''
   discardEditors()
   contextStatus.value = ''
   closeProjectActions(false)
@@ -621,9 +617,7 @@ const activeChats = computed(() => store.projectChats(props.projectId))
 
 const chatGroups = computed(() => {
   if (tab.value === 'chats') {
-    const chats = activeChats.value.filter(chat => !query.value ||
-      chat.title.toLocaleLowerCase().includes(query.value) || chatStatusPhrase(chat).toLocaleLowerCase().includes(query.value))
-    return [{ id: 'all', title: t('Chats'), chats }]
+    return [{ id: 'all', title: t('Chats'), chats: activeChats.value }]
   }
   const needs: ChatInfo[] = []
   const recent: ChatInfo[] = []
@@ -653,20 +647,7 @@ function chatActivity(chat: ChatInfo): string {
   return chatActivityTimestamp(chat)
 }
 
-// Home's tier order: a question or permission beats work in flight, which
-// beats an unread reply.
-function chatStatusPhrase(chat: ChatInfo): string {
-  if (store.chatNeedsYou(chat.chat_id)) return store.chatPendingQuestion(chat.chat_id) || t('waiting for you')
-  if (store.chatIsWorking(chat.chat_id)) return t('agent is working')
-  const agents = store.chatRunningAgents(chat.chat_id)
-  if (agents) return agents === 1 ? t('1 subagent running') : t('{n} subagents running').replace('{n}', String(agents))
-  if (store.chatReplyPending(chat.chat_id)) return t('Reply pending')
-  // After unread, as on Home: a fresh reply files a chat under Unread there too.
-  if (store.chatUnread(chat.chat_id) > 0) return t('new reply')
-  const shells = store.chatRunningShells(chat.chat_id)
-  if (shells > 0) return runningShellsLabel(shells)
-  return t('no new activity')
-}
+const chatStatusPhrase = (chat: ChatInfo) => projectChatStatus(store, chat)
 
 function promptTitle(prompt: string): string {
   const first = prompt.split('\n')[0].trim()
@@ -717,18 +698,13 @@ function openAutomation(id: string): void {
 
 const ARCHIVED_PER_PAGE = 10
 const archiveOpen = computed(() => tab.value === 'chats')
-const searchingArchive = computed(() => Boolean(query.value))
 const archivedPage = ref(0)
 const archiveData = ref<ChatArchivePage | null>(null)
 const archiveLoading = ref(false)
 const archiveError = ref('')
 let archiveRequest = 0
-const archiveMatches = computed(() => (archiveData.value?.items ?? []).filter(chat =>
-  chat.title.toLocaleLowerCase().includes(query.value)))
-const archiveTotal = computed(() => query.value ? archiveMatches.value.length : archiveData.value?.total ?? 0)
-const archiveRows = computed(() => query.value
-  ? archiveMatches.value.slice(archivedPage.value * ARCHIVED_PER_PAGE, (archivedPage.value + 1) * ARCHIVED_PER_PAGE)
-  : archiveData.value?.items ?? [])
+const archiveTotal = computed(() => archiveData.value?.total ?? 0)
+const archiveRows = computed(() => archiveData.value?.items ?? [])
 const totalArchivedPages = computed(() => Math.ceil(archiveTotal.value / ARCHIVED_PER_PAGE) || 1)
 
 async function loadArchives(): Promise<void> {
@@ -737,24 +713,14 @@ async function loadArchives(): Promise<void> {
   archiveLoading.value = true
   archiveError.value = ''
   try {
-    // The archive API has no title filter. Only an actual search reads past
-    // the requested page, in batches up to the endpoint's 100-item limit.
-    const full = searchingArchive.value
-    const limit = full ? 100 : ARCHIVED_PER_PAGE
-    const offset = full ? 0 : archivedPage.value * limit
-    const items: ChatArchivePage['items'] = []
-    let total: number
-    do {
-      const data = await api.get<ChatArchivePage>(
-        `/api/projects/${encodeURIComponent(projectId)}/chats?archived=1&limit=${limit}&offset=${offset + items.length}`,
-      )
-      if (request !== archiveRequest || projectId !== props.projectId) return
-      if (!Array.isArray(data?.items) || !Number.isSafeInteger(data.total) || data.total < 0) throw new Error('malformed archive page')
-      total = data.total
-      if (full && !data.items.length && items.length < total) throw new Error('incomplete archive page')
-      items.push(...data.items)
-    } while (full && items.length < total)
-    archiveData.value = { items, total, offset, limit }
+    const limit = ARCHIVED_PER_PAGE
+    const offset = archivedPage.value * limit
+    const data = await api.get<ChatArchivePage>(
+      `/api/projects/${encodeURIComponent(projectId)}/chats?archived=1&limit=${limit}&offset=${offset}`,
+    )
+    if (request !== archiveRequest || projectId !== props.projectId) return
+    if (!Array.isArray(data?.items) || !Number.isSafeInteger(data.total) || data.total < 0) throw new Error('malformed archive page')
+    archiveData.value = { items: data.items, total: data.total, offset, limit }
     archivedPage.value = Math.min(archivedPage.value, totalArchivedPages.value - 1)
   } catch {
     if (request === archiveRequest) archiveError.value = t('Could not load archived chats.')
@@ -762,8 +728,7 @@ async function loadArchives(): Promise<void> {
     if (request === archiveRequest) archiveLoading.value = false
   }
 }
-watch(query, () => { archivedPage.value = 0 })
-watch([archiveOpen, searchingArchive, () => searchingArchive.value ? 0 : archivedPage.value], ([open]) => {
+watch([archiveOpen, archivedPage], ([open]) => {
   if (open) void loadArchives()
   else {
     archiveRequest++
@@ -1380,18 +1345,6 @@ watch([() => props.projectId, () => project.value?.project_id, () => project.val
 }
 .project-tabs button:hover, .resources button:hover, .resources .rail-artifacts:hover { color: var(--fg); }
 .project-create { padding: 0; }
-.project-search {
-  width: 100%;
-  min-height: var(--touch);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius);
-  background: var(--bg);
-  color: var(--fg);
-  font: inherit;
-  font-size: max(16px, var(--text-base));
-  padding: 9px 12px;
-  margin-bottom: var(--space-2);
-}
 .attention-count { color: var(--accent); margin-left: var(--space-2); }
 .attention {
   background: var(--bg2);

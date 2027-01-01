@@ -1,5 +1,7 @@
 import { t } from '../i18n'
 import type { AppIconName } from '../components/AppIcon.vue'
+import { isDesktopClient, isPhone } from './pwaPlatform'
+import { dictationHandler, hasVoiceModels } from './voiceModelBridge'
 
 type Scope = 'device' | 'install' | 'workspace' | 'providers' | 'host' | 'all' | 'about'
 
@@ -42,6 +44,19 @@ export const SETTINGS_NAV_GROUPS = [
     item('about', '/settings#settings-open-source', 'About Ciaobot', 'question', 'about'),
   ] },
 ]
+
+/** The groups and sections this device offers, with the workspace named in its group. */
+export function visibleSettingsGroups(workspace: string) {
+  return SETTINGS_NAV_GROUPS.map(group => ({
+    id: group.id,
+    title: group.id === 'workspace' && workspace ? `${group.label} · ${workspace}` : group.label,
+    items: group.items.filter(({ id }) => {
+      if (id === 'mac') return isDesktopClient()
+      if (id === 'keyboard') return !isPhone()
+      return id !== 'voice' || hasVoiceModels() || !!dictationHandler()
+    }),
+  }))
+}
 
 export const SETTINGS_NAV = SETTINGS_NAV_GROUPS.flatMap(group => group.items)
 

@@ -19,6 +19,7 @@ import { skillFixtureList } from '../../stories/skillsFixture'
 import { unsureFixtureList } from '../../stories/unsureFixture'
 import { useMemoryMapStore } from '../../stores/memoryMap'
 import { useProjectStore } from '../../stores/projects'
+import { searchTarget } from '../../lib/listSearch'
 import { fitCameraFor, stepSimulation } from '../../lib/graphLayout'
 
 const apiGet = vi.hoisted(() => vi.fn())
@@ -255,6 +256,32 @@ describe('MemoryMapView keyboard and touch access', () => {
     expect(useMemoryMapStore().selectedId).toBe('studio-note')
     expect(wrapper.text()).toContain('Read-only')
     expect(wrapper.findComponent(PinnedFilePanelStub).exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('opens a searched note in Topics once its brain has loaded, past the map filters', async () => {
+    let shared!: () => void
+    const held = new Promise<void>(resolve => { shared = resolve })
+    apiGet.mockImplementation(async (url: string) => {
+      if (!url.includes('shared-brain-graph')) return graphPayload()
+      await held
+      return sharedPayload()
+    })
+    const mm = useMemoryMapStore()
+    mm.mapView = 'list'
+    searchTarget.value = { kind: 'memory', id: 'studio-note', topic: false }
+    const wrapper = await mountView()
+    mm.search = 'no-match'
+    await flushPromises()
+    expect(searchTarget.value).not.toBeNull()
+    shared()
+    await flushPromises()
+    expect(searchTarget.value).toBeNull()
+    expect(mm.search).toBe('')
+    expect(wrapper.get('.explorer .current').text()).toContain(sharedPayload().brains[0].nodes[0].title)
+    searchTarget.value = { kind: 'memory', id: 'deleted', topic: false }
+    await flushPromises()
+    expect(searchTarget.value).toBeNull()
     wrapper.unmount()
   })
 

@@ -251,7 +251,7 @@
            maps to collapsing the mobile drawer. -->
       <NotificationBell class="sidebar-rail-bell" @navigate="emit('chat-selected')" />
     </div>
-    <ChatSearchDialog v-if="chatSearchMounted" :open="chatSearchOpen" :initial-scope="searchScope" :workspace="store.activeWorkspace"
+    <ChatSearchDialog v-if="chatSearchMounted" :open="chatSearchOpen" :initial-scope="requestedScope ?? pageScope" :project="pageProject" :workspace="store.activeWorkspace"
       :initial-query="launcherQuery" :recent-chats="store.recentChats" :step="step" :rows="commands"
       @back="emit('back')" @submit="emit('submit', $event)" @run="emit('run', $event)"
       :is-archiving="store.isArchiving" :ask-busy="chatSearchAsking" :ask-error="chatSearchError"
@@ -949,9 +949,9 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from 'reka-ui'
-import { RouterLink, useRoute, useRouter } from 'vue-router'
+import { isNavigationFailure, NavigationFailureType, RouterLink, useRoute, useRouter } from 'vue-router'
 import { useEventBus } from '@vueuse/core'
-import { openListSearch, type SearchScope } from '../lib/listSearch'
+import { openListSearch, searchTarget, type SearchScope, type SearchTarget } from '../lib/listSearch'
 import { useProjectStore } from '../stores/projects'
 import { useHistoryNav } from '../composables/useHistoryNav'
 import { vChatRise } from '../lib/chatRise'
@@ -1041,20 +1041,32 @@ const store = useProjectStore()
 const chatActions = useChatActions()
 const chatSearchOpen = defineModel<boolean>('quickOpen', { default: false })
 const launcherQuery = ref('')
-const searchScope = ref<SearchScope>('all')
+// A page's own search button names its tab. The shortcut and the sidebar
+// field follow the page on screen.
+const requestedScope = ref<SearchScope>()
+const PAGE_SCOPES: Partial<Record<NonNullable<typeof props.mode>, SearchScope>> = {
+  settings: 'settings', artifacts: 'artifacts', schedules: 'automations', memory: 'memory', project: 'chats',
+}
+const pageScope = computed<SearchScope>(() => (props.mode && PAGE_SCOPES[props.mode]) || 'all')
+const pageProject = computed(() => {
+  const project = props.mode === 'project' ? store.projects.find(p => p.project_id === route.params.projectId) : undefined
+  return project && { id: project.project_id, name: project.name }
+})
 const quickHint = computed(() => {
   const binding = effectiveBinding(keyboardSettings.value, 'quickActions', shortcutProfile)
   return binding === 'disabled' ? '' : displayBinding(binding, appleKeyboard)
 })
 const quickTitle = computed(() => [t('Search'), quickHint.value].filter(Boolean).join(' · '))
 useEventBus(openListSearch).on(scope => {
-  searchScope.value = scope
+  requestedScope.value = scope
   chatSearchOpen.value = true
 })
-function openSearchResult(path: string) {
+async function openSearchResult(path: string, target?: SearchTarget) {
   chatSearchOpen.value = false
-  void router.push(path)
   emit('chat-selected')
+  const failure = await router.push(path)
+  // Choosing a result on the page already open is not a refusal.
+  if (target && (!failure || isNavigationFailure(failure, NavigationFailureType.duplicated))) searchTarget.value = target
 }
 const chatSearchMounted = ref(false)
 watch(chatSearchOpen, open => { if (open) chatSearchMounted.value = true }, { flush: 'sync' })
@@ -1064,7 +1076,7 @@ watch(chatSearchOpen, open => {
   chatSearchError.value = ''
   if (!open) {
     launcherQuery.value = ''
-    searchScope.value = 'all'
+    requestedScope.value = undefined
   }
 })
 function askAboutSearch(query: string, workspace: string) {
@@ -1088,6 +1100,7 @@ const taskSignals = useTaskSignalsStore()
 const unsure = useUnsureStore()
 const managed = useHomeQueueStore()
 const route = useRoute()
+watch(() => [route.fullPath, store.activeWorkspace], () => { searchTarget.value = null }, { flush: 'sync' })
 // Opening straight into a chat: its messages go first. These counts would
 // otherwise fill the browser's few connections and hold the text back.
 const sideReadsReady = ref(!route.params?.chatId)

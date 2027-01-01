@@ -1,6 +1,7 @@
 # Ciaobot Architecture
 
-Settings groups destinations in a searchable index (`web/src/lib/settingsNav.ts`).
+Settings groups destinations in one index (`web/src/lib/settingsNav.ts`), which the
+general Search also reads (`web/src/lib/settingsSearch.ts`).
 Existing links still reach their controls, including the new-workspace form at
 `/settings/workspace#new-workspace`. Project navigation stays local to the open
 project and uses the existing chat and automation stores.

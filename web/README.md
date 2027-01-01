@@ -40,12 +40,18 @@ recorded schedule, loop and webhook turns. Usage counts user-confirmed Queue
 notes from committed receipts in the selected period. The count does not include
 Care, skill edits, unresolved attempts, or pre-Queue history.
 
-The sidebar’s **Search** dialog opens with Command+K on Apple or Ctrl+K elsewhere. The expanded input shows the configured shortcut on the right. The sidebar, keyboard shortcut and phone-only Home search open **All** with recent chats, quick actions and recent artifacts. The field reads **Search or run an action**. Select **Actions** or start with `>` in All to see commands only and skip transcript search.
+The sidebar’s **Search** dialog opens with Command+K on Apple or Ctrl+K elsewhere. The expanded input shows the configured shortcut on the right. The sidebar launcher and the shortcut select the filter for the page underneath: **Settings**, **Artifacts**, **Automations**, **Memory**, or **Chats** limited to the open project. Elsewhere, and from phone Home, search opens on **All** with recent chats, quick actions and recent artifacts, and the field reads **Search or run an action**. Select **Actions** or start with `>` in All or a preselected filter to see commands only and skip transcript search. After you pick another filter, `>` is literal text.
 
 From two characters, **All** and **Chats** search saved titles and visible transcript text in the selected workspace. Search sends the query only in a bounded JSON body, shows literal plain-text excerpts (markdown flattened by `lib/searchText.ts`, query terms marked by splitting text, never as HTML), lists results as a combobox listbox (Up/Down select, Enter opens), shows the project and an *Archived* chip on archived rows, and opens archived results through the existing read-only chat flow. It follows each continuation cursor automatically, showing matches as they arrive and retrying from the failed request on demand. After a completed literal search with no matches, **Ask Ciaobot to look** creates a separate, editable unsent draft in the owning workspace. The draft asks the agent to use workspace-scoped chat list/read commands, try related words and cite candidates; it does not claim a semantic index or automatic exhaustive search. Creation failure keeps the query, and a navigation or workspace change during creation leaves the saved draft in its original workspace without navigating back. A populated Home composer or staged attachment also prevents automatic navigation, preserving that Home draft.
 The dialog is loaded on first open and then kept mounted so its normal focus restoration still applies; Home does not fetch its code on startup.
 
-The filters are **All**, **Chats**, **Artifacts**, **Automations** and **Actions**. Search in Artifacts or Automations selects that list. Switching filters keeps the query and discards stale responses. All also includes projects, workspaces and tasks. Artifact and automation matching runs locally on the selected workspace’s lists: Artifacts matches titles, project names and summaries; Automations matches titles, destinations and prompts. Opening an automation leaves it idle.
+The filters are **All**, **Chats**, **Artifacts**, **Automations**, **Settings**, **Memory** and **Actions**, in one row that scrolls sideways when it does not fit. No page has a search field of its own. Where the sidebar launcher is hidden on phones, `ListSearch.vue` opens the dialog on that page's filter. Switching filters keeps the query and discards stale responses. All also includes projects, workspaces and tasks. Artifact and automation matching runs locally on the selected workspace’s lists: Artifacts matches titles, project names and summaries; Automations matches titles, destinations and prompts. Opening an automation leaves it idle.
+
+On a project page, Chats carries a removable **Project** filter. It matches the project's chat titles and statuses and every archived title in the browser, and keeps only that project's transcript matches. Removing it, or switching to another filter, searches the whole workspace.
+
+**Settings** lists the sections before you type, then matches `lib/settingsSearch.ts`: sections, controls, aliases and translated labels, plus what the Mac app reports. Rows that come from the server (workspaces, routines, providers, skills, agents, connections, update and install state) use the same reads as their Settings pages. They load once per dialog opening, and only after you type on this filter, because some of them probe providers or check for a release. All shows at most three settings below the other results, from the built-in index only. A failed read keeps the other results and offers **Try again**. Choosing a result sets `searchTarget` (`lib/listSearch.ts`) for the page to consume once it is open. The index is a lazy chunk, so Home and chat do not load it.
+
+**Memory** finds notes and topics in the workspace and its linked shared brains through `lib/memorySearch.ts`, from the two graph reads the Memory Map makes. It reads the vault only on this filter and after you type, so All leaves it out. The map's own **Search notes, tags…** field is a filter on the visible Topics, Graph and List, and stays there.
 
 `SwipeRow` keeps list gestures and their keyboard/menu alternatives together. `offerUndo` uses the app toast clock, so a route change does not finalize a pending action. A single chat or artifact archive and an automation deletion hide the row immediately and defer the write for five seconds, or until explicit dismissal. Undo cancels that write. Every deferred write goes through the `commit` of `offerUndo`: `pagehide` sends the ones still waiting, and so does `visibilitychange` to hidden on phones and tablets, which can kill a hidden page without `pagehide`. Hiding a desktop tab keeps Undo. The empty `beforeunload` listener stays: without one, WebKit closes a tab without firing `pagehide`. These requests use `keepalive`, so `commit` must start its request before its first `await`. Read changes save immediately and show a toast only on failure. Pin and schedule toggles write immediately and offer a compensating change. Permanent artifact deletion and decisions about a linked task still have their own review steps.
 An attended search creation never shares its result with a Home creation: a Home request waits and creates its own chat. If saving the local search draft fails, a retry in the same browser session checks the unfinished chat and its server history before reusing it; it refuses a changed or mounted chat, or a draft, staged attachments or messages added in the meantime. This is a fresh read, not an atomic cross-device lock.
@@ -94,9 +100,9 @@ registrations appear as source status in List; they do not draw lines.
 The keyboard-accessible List shows the same filtered notes and names both
 sources for each displayed relationship. Shared notes expose only read-only
 metadata. Disabled, unavailable and partial scans are identified in List.
-The local graph is read only while Memory is open: on opening it, and on a
-workspace switch made there. Other pages never read it; the sidebar's Map count
-stays hidden until that read lands.
+The local graph is read while Memory is open: on opening it, and on a
+workspace switch made there. Elsewhere only a query on Search's **Memory**
+filter reads it; the sidebar's Map count stays hidden until a read lands.
 Shared scans run only on Map, are scoped to the active workspace, and leave
 the local vault usable while they load or fail. Registration changes discard
 older scans. The toolbar counts notes shown after filters; links (including
@@ -385,12 +391,10 @@ Project opens on Overview. The project’s chats, automations and details stay
 inside the project pane. The sidebar’s Automations destination covers the
 workspace and stays inactive when browsing a project’s schedules.
 
-Settings uses a searchable, grouped list and a single detail pane. Keep the
-destination labels in `lib/settingsNav.ts` and search controls in
-`lib/settingsSearch.ts`. The sidebar loads the catalogue on mount. A search
-also reads the server capabilities needed for conditional entries. Results
-show the parent path, expand disclosures and briefly highlight the focused
-control. Navigation and user focus changes cancel pending focus. Deep links from
+Settings uses a grouped list and a single detail pane. Keep the
+destination labels in `lib/settingsNav.ts` and the controls that **Search**
+finds in `lib/settingsSearch.ts`. Results show the parent path, expand
+disclosures and briefly highlight the focused control. Navigation and user focus changes cancel pending focus. Deep links from
 older chats still reach the corresponding control, including
 `/settings/workspace#new-workspace` and `/settings/extensions#mcp`.
 Settings navigation ships with the sidebar so it remains usable if the

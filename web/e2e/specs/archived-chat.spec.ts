@@ -113,7 +113,6 @@ test.describe('archived chat', () => {
 
     await boot(page, '/project/alpha-general', '.project-tabs')
     await page.getByRole('tab', { name: 'Chats', exact: true }).click()
-    await page.getByRole('searchbox', { name: 'Search chats and archive' }).fill('archived conversation')
 
     const row = page.locator('.chat-row.archived', { hasText: 'alpha archived conversation' })
     await expect(row).toBeVisible()

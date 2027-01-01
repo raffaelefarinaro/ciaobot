@@ -2,7 +2,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { PopoverRoot, PopoverTrigger, PopoverPortal, PopoverContent } from 'reka-ui'
 import { formatLocale, t } from '../i18n'
-import { isJournal, memoryTopics, type MemoryTopic } from '../lib/memoryTopics'
+import { isJournal, namedTopics, type MemoryTopic } from '../lib/memoryTopics'
 import { categoryColorFor, catKeyFor, type MemoryGraphEdge, type MemoryGraphNode } from '../stores/memoryMap'
 import MemoryTopicAtlas from './MemoryTopicAtlas.vue'
 
@@ -21,8 +21,6 @@ type View = { scope: string[]; journals: boolean; connections?: boolean; topic?:
 const view = ref<View>({ scope: [], journals: false })
 const history = ref<View[]>([])
 const picker = ref(false)
-const query = ref('')
-const term = computed(() => query.value.trim().toLocaleLowerCase())
 const body = ref<HTMLElement>()
 const pageSize = 50
 const limit = ref(pageSize)
@@ -59,12 +57,7 @@ const atlas = computed(() => {
   return selected.value.flatMap(({ id, name, shared, nodes }) => {
     const visible = nodes.filter(n => sources.value.has(n.id))
     if (!visible.length) return []
-    const topics = memoryTopics(visible, byBrain.get(id)!)
-    for (const item of topics) {
-      if (item.kind === 'other') item.title = t('Other topics')
-      if (item.kind === 'unlinked') item.title = item.nodes.some(hasLinks) ? t('Other notes') : t('Unlinked')
-    }
-    return [{ id, name, shared, topics }]
+    return [{ id, name, shared, topics: namedTopics(visible, byBrain.get(id)!, hasLinks) }]
   })
 })
 const membership = computed(() => {
@@ -90,11 +83,9 @@ function resetList() {
   limit.value = pageSize
   if (body.value) body.value.scrollTop = 0
 }
-watch(term, resetList)
 function navigate(next: View, remember = true, keepPicker = false) {
   if (remember) history.value = [...history.value.slice(-49), view.value]
   view.value = next
-  query.value = ''
   resetList()
   if (!keepPicker) {
     picker.value = false
@@ -119,6 +110,14 @@ function drill(brain: string, id: string) {
   const anchor = atlas.value.find(b => b.id === brain)?.topics.find(item => item.id === id)?.nodes[0]
   if (anchor) navigate({ scope: view.value.scope, journals: view.value.journals, topic: anchor.id })
 }
+/** Open a search result. It can sit in a brain or journal the current view leaves out. */
+function reveal(id: string, asTopic: boolean) {
+  const node = props.brains.flatMap(b => b.nodes).find(n => n.id === id)
+  if (!node) return
+  const journals = isJournal(node) || (!asTopic && view.value.journals)
+  navigate({ scope: [], journals, ...(asTopic ? { topic: id } : { note: id }) })
+}
+defineExpose({ reveal })
 function follow(node: MemoryGraphNode) {
   navigate({ scope: view.value.scope, journals: view.value.journals || isJournal(node), note: node.id })
 }
@@ -143,15 +142,6 @@ watch([membership, () => props.refreshing], () => {
   }
 })
 
-const matches = computed(() => {
-  const includes = (s: string) => s.toLocaleLowerCase().includes(term.value)
-  return selected.value.flatMap(brain => brain.nodes
-    .filter(n => [n.title, ...n.aliases, ...n.tags, n.description].some(includes))
-    .map(node => ({ brain, node })))
-})
-const matchingTopics = computed(() => atlas.value.flatMap(brain => brain.topics
-  .filter(item => item.title.toLocaleLowerCase().includes(term.value))
-  .map(item => ({ brain, item }))))
 const linked = computed(() => {
   const id = focus.value?.id
   const found = new Set<string>()
@@ -165,8 +155,7 @@ const linked = computed(() => {
   return Array.from(found, key => membership.value.get(key)!.node)
 })
 const members = computed(() => focus.value ? linked.value : topic.value?.nodes ?? [])
-const rowCount = computed(() => term.value ? matches.value.length + matchingTopics.value.length
-  : view.value.connections ? citations.value.length : members.value.length)
+const rowCount = computed(() => view.value.connections ? citations.value.length : members.value.length)
 
 // Bound the diagram, never the list. The same percentage coordinates work at
 // every pane width without discarding navigation or re-running a simulation.
@@ -204,7 +193,7 @@ const diagram = computed(() => {
 
 <template>
   <section class="explorer" :aria-label="t('Topics')">
-    <div class="controls">
+    <div v-if="brains.length > 1 || hasJournals" class="controls">
       <PopoverRoot v-if="brains.length > 1" v-model:open="picker">
         <PopoverTrigger class="trigger">
           <span :title="selection">{{ selection }}</span>
@@ -232,12 +221,8 @@ const diagram = computed(() => {
         <input type="checkbox" :checked="view.journals" @change="navigate({ ...view, journals: !view.journals })">
         {{ t('Journals') }}
       </label>
-      <input v-model="query" type="search" autocomplete="off" :placeholder="t('Search notes and topics')"
-        :aria-label="t('Search notes and topics')" @keydown.esc.stop="query = ''"
-        @keydown.enter.prevent="term && body?.querySelector('button')?.click()"
-        @keydown.down.prevent="term && body?.querySelector('button')?.focus()">
     </div>
-    <div v-if="!term && (topic || view.connections || view.scope.length || history.length)" class="trail">
+    <div v-if="topic || view.connections || view.scope.length || history.length" class="trail">
       <button type="button" :disabled="!history.length" :aria-label="t('Back')" @click="back">
         <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><path d="M17 10H3m6-6-6 6 6 6" /></svg>
       </button>
@@ -246,18 +231,8 @@ const diagram = computed(() => {
       <strong v-else-if="view.connections">{{ t('Note citations') }} · {{ number(citations.length) }}</strong>
       <strong v-else-if="view.scope.length">{{ selected.map(b => b.name).join(' + ') }}</strong>
     </div>
-    <div ref="body" class="body" tabindex="-1" :aria-busy="refreshing" @keydown.esc.stop="term ? query = '' : back()">
-      <div v-if="term" class="rows">
-        <p v-if="!rowCount && !refreshing" role="status">{{ t('No matches in selected brains') }}</p>
-        <button v-for="{ brain, node } in matches.slice(0, limit)" :key="node.id" type="button" @click="follow(node)">
-          {{ node.title }} <small>{{ brain.name }} · {{ isJournal(node) ? t('Journal') : t('Note') }}</small>
-        </button>
-        <button v-for="{ brain, item } in matchingTopics.slice(0, Math.max(0, limit - matches.length))"
-          :key="JSON.stringify([brain.id, item.id])" type="button" @click="drill(brain.id, item.id)">
-          {{ item.title }} <small>{{ brain.name }} · {{ t('Topic') }}</small>
-        </button>
-      </div>
-      <div v-else-if="view.connections" class="rows">
+    <div ref="body" class="body" tabindex="-1" :aria-busy="refreshing" @keydown.esc.stop="back()">
+      <div v-if="view.connections" class="rows">
         <p v-if="!citations.length && !refreshing" role="status">{{ t('No citations between the notes shown.') }}</p>
         <div v-for="({ source, target }, i) in citations.slice(0, limit)" :key="i" class="citation">
           <button type="button" @click="follow(membership.get(source)!.node)">
@@ -316,7 +291,7 @@ const diagram = computed(() => {
 }
 .controls, .trail, .current { padding: var(--space-2) var(--space-3); flex-wrap: wrap; }
 .controls { border-bottom: 1px solid var(--border); }
-button, label, input[type="search"] {
+button, label {
   min-height: 44px; min-width: 44px; font: inherit; color: inherit; cursor: pointer;
   border: none; background: transparent; border-radius: var(--radius); padding: var(--space-2);
   overflow-wrap: anywhere;
@@ -325,13 +300,11 @@ button:disabled { cursor: default; opacity: .55; }
 button:enabled:hover, label:hover, button[aria-pressed="true"] { background: var(--bg3); }
 button[aria-pressed="true"] { box-shadow: inset 0 0 0 1px var(--accent); }
 button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.trigger, input[type="search"] { border: 1px solid var(--border); background: var(--bg2); }
+.trigger { border: 1px solid var(--border); background: var(--bg2); }
 .trigger { max-width: 45%; }
 .trigger span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 svg { flex: none; stroke: currentColor; stroke-width: 1.6; fill: none; }
 .cross::before { content: ''; width: 20px; border-top: 2px dashed var(--accent); }
-input[type="search"] { flex: 1 1 13rem; max-width: min(100%, 24rem); margin-left: auto; cursor: text; }
-input[type="search"]::placeholder { color: var(--fg3); opacity: 1; }
 input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent); flex-shrink: 0; }
 /* Reka portals this layer to body without the SFC's scope attribute. */
 :global(.mm-brain-picker) {
@@ -370,7 +343,6 @@ p { text-align: center; padding: var(--space-4); }
 .more { align-self: center; }
 @container (max-width: 620px) {
   .controls { gap: var(--space-1); padding: var(--space-1); }
-  input[type="search"] { max-width: 100%; font-size: max(16px, var(--text-sm)); }
   .diagram { height: 32em; }
   .diagram button { padding-inline: var(--space-1); }
   .citation { gap: 0; }

@@ -4,10 +4,16 @@
          it is the whole window; a failed run returns to the card, and a
          settled one hands over to the app-level restart notice. -->
     <UpdateProgressView v-if="packageUpdating" :version="packageStatus?.latest_version" />
-    <PaneHeader v-if="!compact || indexOpen" :page-tag="indexOpen ? t('Settings') : `${t('Settings')} › ${groupLabel}`" @open-sidebar="emit('open-sidebar')" />
-    <button v-else type="button" class="settings-back" @click="returnToIndex">
-      <AppIcon name="chevron" /> {{ t('Settings') }}
-    </button>
+    <PaneHeader v-if="!compact || indexOpen" :page-tag="indexOpen ? t('Settings') : `${t('Settings')} › ${groupLabel}`" @open-sidebar="emit('open-sidebar')">
+      <!-- The phone sidebar, and the search in it, is a closed drawer. -->
+      <template v-if="compact" #actions><ListSearch scope="settings" /></template>
+    </PaneHeader>
+    <div v-else class="settings-bar">
+      <button type="button" class="settings-back" @click="returnToIndex">
+        <AppIcon name="chevron" /> {{ t('Settings') }}
+      </button>
+      <ListSearch scope="settings" />
+    </div>
     <SettingsSidebarNav v-if="compact" v-show="indexOpen" ref="mobileNav" :label="currentWorkspaceLabel" mobile />
     <!-- Keep the editor caches mounted while the mobile list is open. -->
     <div v-show="!indexOpen" ref="bodyEl" class="pane-body">
@@ -1320,11 +1326,13 @@ import SettingsMemoryBackup from './settings/SettingsMemoryBackup.vue'
 import SettingsWorkspaceOverview from './settings/SettingsWorkspaceOverview.vue'
 import SettingsClaudeTrim from './settings/SettingsClaudeTrim.vue'
 import type { ModelSection } from '../lib/modelSections'
-import { detailControls, type SearchIndex } from '../lib/settingsSearch'
-import { claudeTrimDomId } from '../lib/claudeTrim'
+import { focusSetting, settingsPane } from '../lib/settingsSearch'
+import { searchTarget } from '../lib/listSearch'
+import { packageUpdatable } from '../lib/packageUpdate'
 import { SETTINGS_NAV_GROUPS, TAB_ANCHORS, settingsSection } from '../lib/settingsNav'
 import { dictationHandler, hasAndroidPhonon, hasVoiceModels } from '../lib/voiceModels'
 import { useWindowSize } from '@vueuse/core'
+import ListSearch from './ListSearch.vue'
 import SettingsSidebarNav from './SettingsSidebarNav.vue'
 import { workspaceLabel } from '../lib/workspaceLabel'
 import { BYPASS_NOTE, permissionDocsFor } from '../lib/permissionDocs'
@@ -1372,9 +1380,9 @@ function returnToIndex() {
     void router.replace('/settings')
   }
 }
-watch(indexOpen, open => {
-  if (open) void nextTick(() => {
-    if (indexOpen.value) mobileNav.value?.restoreFocus()
+watch(selected, (_, previous) => {
+  if (indexOpen.value) void nextTick(() => {
+    if (indexOpen.value) mobileNav.value?.restoreFocus(previous)
   })
 }, { flush: 'post' })
 const groupLabel = computed(() => SETTINGS_NAV_GROUPS.find(group => group.items.includes(section.value))?.label)
@@ -2527,89 +2535,43 @@ const showClaudeTrim = computed(() => {
   return providerKeysLoaded.value && !providerKeysError.value && !!claude && claude.state !== 'disabled'
     && !!workspaceAdmin.activeWorkspaceForm.value && projectStore.claudeTrimOptions.length > 0
 })
-function searchDetails(): SearchIndex {
-  const extra: SearchIndex = {
-    workspace: [], workspaces: [], advanced: [], providers: [], about: [], mcp: [],
-    skills: [], subagents: [], commands: [], devices: [], health: [], updates: [],
-  }
-  for (const { name } of workspaceAdmin.workspaceForms.value) {
-    if (/^[a-z0-9_-]+$/i.test(name)) extra.workspaces.push([workspaceLabel(name), `#workspace-row-${name}`, 'Workspace order reorder'])
-  }
-  const draft = workspaceAdmin.activeWorkspaceForm.value
-  if (draft && workspaceAdmin.workspaceDirty(draft)) {
-    extra.workspace.push(['Save changes', '.workspace-save'], ['Discard', '.workspace-discard'])
-  }
-  if (authSettings.value) {
-    if (!authSettings.value.on_host) extra.devices.push(['Current password', '#auth-current-password'])
-    extra.devices.push(['New password', '#password [autocomplete="new-password"]'])
-  }
-  if (workspaceHealth.value && workspaceHealth.value.status !== 'ok' && prioritizedHealthChecks.value.length) {
-    extra.health.push(['Fix issues', '#workspace-health-fix'])
-  }
-  if (linux.value) extra.updates.push(['Automatic updates', '#linux-auto', 'Linux'])
-  if (packageStatus.value && canUpdate.value) {
-    extra.updates.push([`${t('Update to')} ${packageStatus.value.latest_version}`, '#updates .settings-card-header-actions button', 'Release notes'])
-  }
-  if (skillsLoaded.value && !skillsError.value) {
-    customSkills.value.forEach((item, i) => extra.skills.push([item.name, `#asset-customSkills-${i}`]))
-    stockSkills.value.forEach((item, i) => extra.skills.push([item.name, `#asset-stockSkills-${i}`]))
-  }
-  if (agentAssetsLoaded.value && !agentAssetsError.value) {
-    subagentAssets.value.forEach((item, i) => extra.subagents.push([item.name, `#asset-subagentAssets-${i}`]))
-    commandAssets.value.forEach((item, i) => extra.commands.push([`/${item.name}`, `#asset-commandAssets-${i}`]))
-  }
-  if (showStarNudge.value) extra.about.push(['★ Star on GitHub', '.open-source-actions'])
-  if (workspaceAdmin.workspaceArchivable(projectStore.activeWorkspace)) extra.workspace.push(['Archive this workspace', '#settings-archive-this-workspace'])
-  if (routines.value?.workspace_context) extra.advanced.push(['Ciaobot folder', '#settings-ciaobot-folder'])
-  if (packageStatus.value?.mode === 'bundled_app') {
-    extra.advanced.push(['Mac remote administration', '#settings-mac-management', 'Keep awake sleep Start at sign-in Sparkle updates'])
-  }
-  if (!phone && packageStatus.value?.mode !== 'bundled_app') extra.advanced.push(['Start at sign-in', '#settings-start-at-sign-in'])
-  if (canSyncProgram.value) extra.advanced.push([localStatus.value?.git_repo ? 'Sync with Remote' : 'Git Snapshot', '#program-sync', 'Developer'])
-  const connections = providerKeys.value?.connections
-  if (showClaudeTrim.value) {
-    extra.providers.push(['Claude context trimming', '#settings-claude-context-trimming'], ['Extra denied tools', '.trim-extra'])
-    for (const option of projectStore.claudeTrimOptions) {
-      extra.providers.push([option.label, `[aria-labelledby="${claudeTrimDomId(option.key)}-label"]`, 'Claude context trimming'])
-    }
-  }
-  const providers = connections
-    ? Object.entries(connections).map(([key, conn]) => ({ key, label: conn.label || key, conn }))
-    : projectStore.workspaceProviderOptions.map(p => ({ key: p.value, label: p.short_label || p.label, conn: null }))
-  for (const { key, label, conn } of providers) {
-    if (!/^[a-z0-9_-]+$/i.test(key)) continue
-    if (conn?.mcp_command) extra.mcp.push([t('Open MCP settings in {provider}').replace('{provider}', () => label), `#mcp-${key}`])
-    if (!conn) extra.providers.push([label, `#connection-${key}`])
-    else {
-      extra.providers.push([`${conn.state === 'disabled' ? t('Enable') : t('Disable')} ${label}`, `#connection-${key} .provider-action`])
-      if (conn.state === 'disabled') continue
-      extra.providers.push([`${t('Verify')} ${label}`, `#connection-${key} [aria-describedby="provider-verify-note"]`])
-      if (key !== 'opencode' && !isMissingInstall(conn.state) && conn.command && conn.auth !== 'unsupported_version') {
-        extra.providers.push([`${conn.ok ? t('Reconnect') : t('Connect')} ${label}`, `#connection-${key} .provider-disclosure`])
-      }
-      if (currentTab.value === 'providers' && routines.value && !getProviderSection(key)) continue
-    }
-    for (const [name, field] of [['Default model', 'model'], ['Permission mode', 'permission'], ['Default thinking', 'thinking'], ['Session insights', 'insights']]) {
-      extra.providers.push([`${label} · ${t(name)}`, `#connection-${key} [data-default="${field}"]`, name])
-    }
-  }
-  return extra
+// Search runs in the sidebar. It reads the rest of what it lists itself.
+const searchPane = {
+  unsaved: () => {
+    const draft = workspaceAdmin.activeWorkspaceForm.value
+    return !!draft && workspaceAdmin.workspaceDirty(draft)
+  },
+  showsDefaults: (provider: string) => currentTab.value !== 'providers' || !routines.value || !!getProviderSection(provider),
 }
-// Wait until someone searches before reading capabilities from other pages.
-// Reuse the editor's reads; never start a model refresh or write from search.
-let searchLoaded = false
-function loadSearchOptions() {
-  if (searchLoaded) return
-  searchLoaded = true
-  void ensureWorkspaceList()
-  if (!tabLoads.has('advanced')) void fetchLocalStatus()
-  if (!routines.value && !['providers', 'advanced'].includes(currentTab.value)) void fetchRoutines()
-  void loadSettingsTab('extensions')
-  void loadSettingsTab('devices')
-  void loadSettingsTab('home')
+onMounted(() => { settingsPane.value = searchPane })
+onUnmounted(() => { if (settingsPane.value === searchPane) settingsPane.value = null })
+
+// Take a search result once its section is on screen. Another navigation or
+// workspace drops the pending focus.
+let releaseSetting: (() => void) | undefined
+function dropSettingFocus() {
+  releaseSetting?.()
+  releaseSetting = undefined
 }
-onMounted(() => { detailControls.value = { rows: searchDetails, load: loadSearchOptions } })
-onUnmounted(() => { if (detailControls.value?.rows === searchDetails) detailControls.value = null })
+async function showSearchedSetting() {
+  const target = searchTarget.value
+  if (target?.kind !== 'setting' || target.section !== selected.value) return
+  searchTarget.value = null
+  dropSettingFocus()
+  await nextTick()
+  const pane = bodyEl.value?.querySelector<HTMLElement>('.settings-main')
+  // Workspace health focuses its own report.
+  if (!pane || !heading.value || selected.value !== target.section || (target.section === 'health' && !target.selector)) return
+  const active = document.activeElement
+  if (active !== document.body && !pane.contains(active)) return
+  heading.value.focus({ preventScroll: true })
+  if (target.selector) releaseSetting = focusSetting(pane, heading.value, target.selector)
+  else heading.value.scrollIntoView?.({ block: 'start' })
+}
+watch([() => route.fullPath, () => projectStore.activeWorkspace], dropSettingFocus, { flush: 'sync' })
+watch([searchTarget, selected], showSearchedSetting, { flush: 'post' })
+onMounted(showSearchedSetting)
+onUnmounted(dropSettingFocus)
 const currentWorkspaceLabel = computed(() => projectStore.activeWorkspace ? workspaceLabel(projectStore.activeWorkspace) : t('Not selected'))
 // #new-workspace (the sidebar's New workspace) opens the form in the list.
 watch(
@@ -2810,7 +2772,6 @@ watch(() => projectStore.activeWorkspace, () => {
 watch(() => projectStore.activeWorkspace, () => {
   // "Settings ↑" and Create and open land at the top.
   if (currentTab.value === 'workspace') bodyEl.value?.scrollTo({ top: 0, behavior: 'auto' })
-  searchLoaded = false
   // Invalidate even on a quick A → B → A switch before the next search read.
   skillsLoadSequence++
   skillsInventory.value = []
@@ -3108,12 +3069,7 @@ function openBackupSetupChat(chatId: string) {
 // ── Package update ────────────────────────────────────────────────────────
 const { packageStatus, packageLoading, checkError, fetchPackageStatus, linux, running,
   saving, disconnected, actionError, changeLinuxUpdate } = usePackageStatus(() => selected.value === 'updates')
-const canUpdate = computed(() => {
-  const status = packageStatus.value
-  if (!status?.update_available) return false
-  if (linux.value) return !!status.latest_version && !status.error && !running.value && !checkError.value
-  return !['bundled_app', 'installer'].includes(status.mode ?? '')
-})
+const canUpdate = computed(() => packageUpdatable(packageStatus.value) && !(linux.value && checkError.value))
 const packageUpdating = ref(false)
 const packageResult = ref('')
 const showUpdatePanel = ref(false)
@@ -3246,6 +3202,12 @@ const updatesCompact = computed(() => {
 }
 .settings-heading .hint { margin-top: var(--space-2); }
 .extension-count { font-size: var(--text-base); color: var(--fg2); }
+.settings-bar {
+  display: flex;
+  align-items: center;
+  padding: var(--safe-top) var(--space-4) 0 0;
+  border-bottom: 1px solid var(--border);
+}
 .settings-back {
   background: transparent;
   border: 0;
@@ -3254,9 +3216,9 @@ const updatesCompact = computed(() => {
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  padding: var(--safe-top) var(--space-4) 0;
-  min-height: calc(50px + var(--safe-top, 0px));
-  border-bottom: 1px solid var(--border);
+  flex: 1;
+  padding: 0 var(--space-4);
+  min-height: 50px;
   color: var(--fg);
   text-decoration: none;
 }

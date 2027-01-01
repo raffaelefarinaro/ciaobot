@@ -1,5 +1,5 @@
 import { devices, expect, test, type Page } from '@playwright/test'
-import { boot, horizontalOverflow, isolate, TOUCH_FLOOR } from '../support/app'
+import { boot, horizontalOverflow, isolate, searchSettings, TOUCH_FLOOR } from '../support/app'
 
 /**
  * Appearance is engine-wide: the engine holds the value, the browser keeps a
@@ -250,8 +250,7 @@ test('Font size search focuses Increase at the minimum without changing the size
   await boot(page, '/settings#appearance', '.font-scale-row')
   const row = page.locator('#font-size')
   await expect(row.getByRole('button', { name: 'Decrease' })).toBeDisabled()
-  await page.getByRole('searchbox', { name: 'Search settings' }).fill('Font size')
-  await page.getByRole('link', { name: /Font size.*Appearance/ }).press('Enter')
+  await (await searchSettings(page, 'Font size')).filter({ hasText: /Font size.*Appearance/ }).click()
   await expect(row.getByRole('button', { name: 'Increase' })).toBeFocused()
   await expect(row).toHaveClass(/settings-found/)
   await expect(row.getByRole('button', { name: 'Decrease' })).toBeDisabled()

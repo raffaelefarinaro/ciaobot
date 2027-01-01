@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
-import { boot, horizontalOverflow, isolate, TOUCH_FLOOR } from '../support/app'
+import { boot, horizontalOverflow, isolate, searchSettings, TOUCH_FLOOR } from '../support/app'
 
 const pages = [
   ['/schedules/alpha-daily-brief', 'Status'],
@@ -50,14 +50,12 @@ test('remote Mac keeps global and shared bindings separate and opens the local p
   await local.getByText('⌥⌘J').click()
   await expect(local.getByText('⌥⌘J')).toHaveAttribute('aria-pressed', 'true')
   await page.screenshot({ path: info.outputPath('remote-mac-shortcuts.png') })
-  const search = page.getByRole('searchbox', { name: 'Search settings' })
-  await search.fill('new chat')
-  await expect(page.locator('.settings-nav-item')).toHaveCount(2)
-  await page.getByRole('link', { name: /^New chat\s*Preferences/ }).click()
+  const found = await searchSettings(page, 'new chat')
+  await expect(found).toHaveCount(2)
+  await found.filter({ hasText: /^New chat\s*Preferences/ }).click()
   await expect(page.locator('#shortcut-newChat button').first()).toBeFocused()
   await expect(page.locator('#shortcut-newChat')).toHaveClass(/settings-found/)
   await page.screenshot({ path: info.outputPath('remote-mac-search.png') })
-  await search.clear()
   await page.evaluate(() => window.dispatchEvent(new Event('ciaobot-open-mac-settings')))
   await expect(page.locator('.settings-heading h1')).toHaveText('This Mac')
   await expect(page.locator('#mac-global-shortcut, #restart-host')).toHaveCount(0)
@@ -67,8 +65,7 @@ test('remote Mac keeps global and shared bindings separate and opens the local p
   await expect(page.locator('#updates')).toContainText('Connected server · Office Mac mini')
   await expect(page.locator('.mac-updates')).toContainText('Ciaobot for Mac')
   await page.screenshot({ path: info.outputPath('remote-mac-updates.png') })
-  await search.fill('source checkout')
-  await page.getByRole('link', { name: /Source checkout.*System.*Server/ }).click()
+  await (await searchSettings(page, 'source checkout')).filter({ hasText: /Source checkout.*System.*Server/ }).click()
   await expect(page.locator('.checkout-field input')).toBeFocused()
   await expect(page.locator('#settings-this-mac')).toHaveCount(0)
 })
@@ -77,10 +74,10 @@ test('search opens the correct workspace asset without starting an edit', async 
   await page.route('**/api/admin/skills?*', route => route.fulfill({ json: {
     skills: [{ name: 'monthly-summary', label: 'custom', content: 'Read the previous month.' }],
   } }))
-  await boot(page, '/settings', '.settings-main')
-  const search = page.getByRole('searchbox', { name: 'Search settings' })
-  await search.fill('monthly-summary')
-  await page.getByRole('link', { name: /monthly-summary.*Skills/ }).click()
+  // From Home, where no Settings page has read the workspace's assets.
+  await boot(page)
+  await (await searchSettings(page, 'monthly-summary')).filter({ hasText: /monthly-summary.*Skills/ }).click()
+  await expect(page).toHaveURL(/\/settings\/extensions#skills$/)
   await expect(page.locator('.skill-row.expanded')).toBeFocused()
   await expect(page.locator('.skill-row.expanded')).toContainText('Read the previous month.')
 })
@@ -90,8 +87,7 @@ test('search expands Developer for a checkout action without executing it', asyn
     json: { restart_only: false, git_repo: true, dirty: false, branch: 'main' },
   }))
   await boot(page, '/settings', '.settings-main')
-  await page.getByRole('searchbox', { name: 'Search settings' }).fill('sync with remote')
-  await page.getByRole('link', { name: /Sync with Remote.*Server/ }).click()
+  await (await searchSettings(page, 'sync with remote')).filter({ hasText: /Sync with Remote.*Server/ }).click()
   await expect(page.locator('.developer-toggle')).toHaveAttribute('aria-expanded', 'true')
   await expect(page.locator('#program-sync')).toBeFocused()
   await expect(page.getByRole('dialog')).toHaveCount(0)
@@ -106,8 +102,7 @@ test('desktop shows one copy of the resources and groups language with appearanc
   for (const path of ['features.html', 'companions.html', '/releases']) {
     await expect(page.locator(`a[href$="${path}"]`)).toHaveCount(1)
   }
-  await page.getByRole('searchbox', { name: 'Search settings' }).fill('workspace 7')
-  await page.getByRole('link', { name: /Switch to workspace 7/ }).click()
+  await (await searchSettings(page, 'workspace 7')).filter({ hasText: /Switch to workspace 7/ }).click()
   await expect(page.locator('#shortcut-workspace7 button').first()).toBeFocused()
   await expect(page.locator('#shortcut-workspace7')).toHaveClass(/settings-found/)
 })
@@ -144,11 +139,12 @@ test('search finds a control and keyboard activation opens just its section', as
   await boot(page, '/settings', '.settings-main')
   await expect(page.locator('h1')).toHaveText('Appearance & language')
   await expect(page.locator('.settings-rail')).toHaveCount(0)
-  const search = page.getByRole('searchbox', { name: 'Search settings' })
-  await search.fill('password')
-  await page.keyboard.press('Tab')
-  const link = page.getByRole('link', { name: /Password.*Devices & access/ })
-  await expect(link).toBeFocused()
+  const launcher = page.getByRole('searchbox', { name: 'Search', exact: true })
+  await launcher.fill('password')
+  const dialog = page.locator('.chat-search')
+  await expect(dialog.getByRole('button', { pressed: true })).toHaveText('Settings')
+  await expect(dialog.getByRole('option').first()).toContainText('Password')
+  await page.keyboard.press('ArrowDown')
   await page.keyboard.press('Enter')
   await expect(page.locator('#password')).toBeVisible()
   await expect(page.locator('.settings-heading h1')).toBeFocused()
@@ -234,20 +230,23 @@ test('a keyboard-activated provider link focuses the card after it loads', async
 test.describe('touch layout', () => {
   test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1' })
 
-  test('returns to filtered Settings and keeps the schedule result reachable', async ({ page }, info) => {
+  test('searches Settings from both phone layers and keeps the schedule result reachable', async ({ page }, info) => {
     await boot(page, '/settings', '.settings-nav-list.mobile')
     await expect(page.getByRole('link', { name: /Keyboard shortcuts|This Mac/ })).toHaveCount(0)
     await page.screenshot({ path: info.outputPath('phone-index.png') })
-    const search = page.getByRole('searchbox', { name: 'Search settings' })
-    await search.fill('font')
-    const entry = page.getByRole('link', { name: /Font size.*Appearance/ })
+    const search = page.getByRole('button', { name: 'Search settings' })
+    await search.tap()
+    const dialog = page.locator('.chat-search')
+    await expect(dialog.getByRole('button', { pressed: true })).toHaveText('Settings')
+    await dialog.getByRole('combobox').fill('font')
+    const entry = dialog.getByRole('option', { name: /Font size.*Appearance/ })
     expect((await entry.boundingBox())?.height).toBeGreaterThanOrEqual(TOUCH_FLOOR)
     await entry.tap()
-    await expect(page.locator('#appearance')).toBeVisible()
+    await expect(page.locator('#font-size')).toHaveClass(/settings-found/)
+    expect((await search.boundingBox())?.height).toBeGreaterThanOrEqual(TOUCH_FLOOR)
     await page.screenshot({ path: info.outputPath('phone-appearance.png') })
     await page.locator('.settings-back').tap()
-    await expect(search).toHaveValue('font')
-    await expect(entry).toBeFocused()
+    await expect(page.getByRole('link', { name: 'Appearance & language', exact: true })).toBeFocused()
     expect(await page.evaluate(() => history.state.back)).not.toBe('/settings')
 
     await page.route('**/api/schedules', async route => {

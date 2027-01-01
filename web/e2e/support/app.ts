@@ -322,3 +322,14 @@ export async function secondDevice(browser: Browser, session: string, opts?: Bro
   await isolate(page, session)
   return page
 }
+
+/** Search Settings from the page on screen and return the results. */
+export async function searchSettings(page: Page, query: string, tab = 'Settings'): Promise<Locator> {
+  const dialog = page.locator('.chat-search')
+  if (!await dialog.isVisible()) await page.locator('.sidebar-search-item').click()
+  const scope = dialog.locator('.search-scopes').getByRole('button', { name: tab, exact: true })
+  if (await scope.getAttribute('aria-pressed') !== 'true') await scope.click()
+  await dialog.getByRole('combobox').fill(query)
+  await expect(dialog.locator('.chat-search-status')).not.toHaveText('Searching…')
+  return dialog.getByRole('option')
+}

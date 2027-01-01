@@ -2,7 +2,10 @@
   <div class="memory-map">
     <!-- The sections are listed in the sidebar (like Settings' tabs), so the
          header only names where you are: no mode switch, no tab row. -->
-    <PaneHeader :page-tag="route.params.section === 'review' ? t('Memory · Legacy review') : `${t('Memory')} · ${t(SECTION_LABELS[mm.section])}`" @open-sidebar="emit('open-sidebar')" />
+    <PaneHeader :page-tag="route.params.section === 'review' ? t('Memory · Legacy review') : `${t('Memory')} · ${t(SECTION_LABELS[mm.section])}`" @open-sidebar="emit('open-sidebar')">
+      <!-- Phones only: elsewhere the sidebar's Search is on screen. -->
+      <template v-if="phone" #actions><ListSearch scope="memory" /></template>
+    </PaneHeader>
 
     <!-- Categories is configuration, not a queue: no always-loaded budget rail
          beside it, and one column for the whole list and its drawer. -->
@@ -140,6 +143,7 @@
           </div>
           <MemoryTopicExplorer
             v-else
+            ref="topicExplorer"
             :key="store.activeWorkspace"
             :brains="topicBrains"
             :refreshing="sharedLoading"
@@ -390,6 +394,8 @@
 <script setup lang="ts">
 import { formatLocale, t } from '../i18n'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, toRaw, watch } from 'vue'
+import { useMediaQuery } from '@vueuse/core'
+import ListSearch from './ListSearch.vue'
 import PaneHeader from './PaneHeader.vue'
 import SkeletonLoader from './SkeletonLoader.vue'
 import MemoryMapShape from './MemoryMapShape.vue'
@@ -405,10 +411,11 @@ import MemoryCareRail from './MemoryCareRail.vue'
 import { useProjectStore } from '../stores/projects'
 import {
   useMemoryMapStore, categoryLabelFor, categoryColorFor, catKeyFor, isMemorySection,
-  memorySectionPath, seededOffset, type MapView, type MemoryGraphEdge, type MemoryGraphEntryCoverage, type MemoryGraphEntryFinding, type MemoryGraphNode, type MemorySection,
+  memorySectionPath, type MapView, type MemoryGraphEdge, type MemoryGraphEntryCoverage, type MemoryGraphEntryFinding, type MemoryGraphNode, type MemorySection,
 } from '../stores/memoryMap'
-import { placeBrainClusters, type SharedMapBrain, type SharedMapGraph } from '../lib/memoryBrainGraph'
+import { loadSharedBrains, placeBrainClusters, sharedBrainNotes, type SharedMapBrain, type SharedMapGraph } from '../lib/memoryBrainGraph'
 import { api } from '../lib/api'
+import { searchTarget } from '../lib/listSearch'
 import { askConfirm } from '../lib/confirm'
 import { ageInWords } from '../lib/ageWords'
 import { useModalFocus } from '../composables/useModalFocus'
@@ -471,12 +478,8 @@ async function loadSharedGraph(workspace: string) {
   if (!workspace) return
   sharedAbort = new AbortController()
   try {
-    const graph = await api.get<SharedMapGraph>(
-      `/api/vault/shared-brain-graph?workspace=${encodeURIComponent(workspace)}`, sharedAbort.signal,
-    )
-    if (ticket !== sharedRequest) return
-    if (graph.workspace !== workspace) throw new Error('Shared map workspace changed')
-    sharedGraph.value = graph
+    const graph = await loadSharedBrains(workspace, sharedAbort.signal)
+    if (ticket === sharedRequest) sharedGraph.value = graph
   } catch {
     if (ticket === sharedRequest) sharedError.value = true
   } finally {
@@ -511,12 +514,7 @@ function qualifiedTitle(note: MemoryGraphNode) {
 }
 
 const sharedNodes = computed<MemoryGraphNode[]>(() => (sharedGraph.value?.brains ?? []).flatMap(brain =>
-  brain.nodes.map(note => ({
-    ...note, tags: [], aliases: [], description: '', workspace: store.activeWorkspace,
-    updated: '', mtime: 0, stale: false, ageDays: null,
-    x: seededOffset(note.id, 'x'), y: seededOffset(note.id, 'y'), vx: 0, vy: 0,
-  })),
-))
+  sharedBrainNotes(brain, store.activeWorkspace)))
 const knownCitations = computed(() => (sharedGraph.value?.citations ?? []).filter(({ source, target }) =>
   mm.loadedWorkspace === sharedGraph.value?.workspace
     && (mm.nodesById.has(source) || brainByNote.value.has(source))
@@ -551,6 +549,25 @@ function clearMapFilters() {
   mm.orphanFilter = 'all'
   mm.resetCategories()
 }
+const phone = useMediaQuery('(max-width: 767px)')
+// Open a search result in Topics, once its graph is here. The map's own
+// filters give way when they would hide it.
+const topicExplorer = ref<InstanceType<typeof MemoryTopicExplorer>>()
+async function showSearchedNote() {
+  const target = searchTarget.value
+  if (target?.kind !== 'memory' || mm.section !== 'map' || mm.loading || mm.loadedWorkspace !== store.activeWorkspace) return
+  if (!mm.nodesById.has(target.id) && !brainByNote.value.has(target.id)) {
+    if (!sharedLoading.value) searchTarget.value = null
+    return
+  }
+  searchTarget.value = null
+  if (target.topic || !visibleMapById.value.has(target.id)) clearMapFilters()
+  setMapView('topics')
+  await nextTick()
+  topicExplorer.value?.reveal(target.id, target.topic)
+}
+watch([searchTarget, () => mm.section, () => mm.loading, () => mm.loadedWorkspace, sharedLoading], showSearchedNote, { flush: 'post' })
+onMounted(showSearchedNote)
 function openTopicNote(id: string) {
   if (!visibleMapById.value.has(id)) return
   detailReturnFocus.value = { id, el: document.activeElement instanceof HTMLElement ? document.activeElement : null }

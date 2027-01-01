@@ -1896,7 +1896,7 @@ function edgeAction(): 'open' | HTMLButtonElement {
   // headers (e.g. the task list under a detail page) have no visible arrow.
   if (viewMode.value === 'chat') return 'open'
   const selector = viewMode.value === 'settings'
-    ? '.chat-body > .settings-pane > button.settings-back'
+    ? '.chat-body > .settings-pane > .settings-bar > .settings-back'
     : '.chat-body .pane-header > .header-lead > button.header-back'
   for (const button of chatMainEl.value?.querySelectorAll<HTMLButtonElement>(selector) ?? []) {
     if (button.getClientRects().length) return button
