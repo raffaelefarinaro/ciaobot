@@ -17,6 +17,14 @@ const managed = {
   }],
 }
 
+const activity = {
+  workspace: 'alpha', next_after: null, manual: 0, waiting: 1, history: 1, care_paused: false, last_check: null,
+  captures: [{
+    id: captureId, kind: 'task_completion', evidence, title: 'Package the release', project: null, chat_id: null,
+    captured_at: '2027-01-02T10:00:00+00:00', messages: null, check: 'automatic', check_reason: null, provider: 'claude',
+  }],
+}
+
 async function proposals(page: Page, truncated = false) {
   await page.route('**/api/memory/proposals?*', route => route.fulfill({ json: {
     workspace: 'alpha', found: true, folder_state: 'available', items: [skill],
@@ -74,7 +82,8 @@ for (const width of [1440, 390]) {
         })
         await page.route('**/api/memory/managed-queue?*', async route => {
           await data
-          await route.fulfill({ json: managed })
+          const view = new URL(route.request().url()).searchParams.has('activity') ? activity : managed
+          await route.fulfill({ json: view })
         })
         try {
           const lazy = section === 'queue' ? '.mq-grid .queue-copy' : '.page-grid--single .card .sk-btn'
@@ -83,7 +92,7 @@ for (const width of [1440, 390]) {
           expect((await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
           releaseCode()
           await expect(page.locator('.route-skeleton')).toHaveCount(0)
-          const pending = section === 'queue' ? '.managed-unified .rq-skeleton-row' : '.managed-queue .sk-line'
+          const pending = section === 'queue' ? '.managed-unified .rq-skeleton-row' : '.captured-skeleton .sk-line'
           await expect(page.locator(pending).first()).toBeInViewport()
           await expect(page.getByText('Nothing else is waiting.')).toHaveCount(0)
           expect((await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
@@ -93,9 +102,9 @@ for (const width of [1440, 390]) {
             await expect(page.locator('[data-queue-count]')).toHaveText('1')
             await expect(page.locator('button.rq-row')).toContainText(statement)
             await expect(page.locator('.mq-detail .managed-queue-text')).toHaveText(statement)
-            await expect(page.locator('.managed-queue-capture')).toHaveCount(0)
+            await expect(page.locator('.captured-row')).toHaveCount(0)
           } else {
-            await expect(page.locator('.managed-queue-capture summary')).toContainText(evidence)
+            await expect(page.locator('.captured-row summary').first()).toContainText('Package the release')
           }
         } finally {
           releaseCode()
