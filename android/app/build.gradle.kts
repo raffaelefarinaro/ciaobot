@@ -43,7 +43,7 @@ tasks.named("preBuild") { dependsOn(tobyAssets, tobyNotices, sherpaRuntime) }
 
 android {
     namespace = "com.raffaelefarinaro.ciaobot"
-    compileSdk = 36
+    compileSdk { version = release(37) { minorApiLevel = 1 } }
     sourceSets["main"].apply {
         // Native translations, shared with the Mac and iOS apps (`Language.kt`).
         // `preBuild` fills the generated folders.
@@ -80,9 +80,9 @@ kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarg
 
 dependencies {
     implementation(files(sherpa.map { it.file("classes.jar") }).builtBy(sherpaRuntime))
-    implementation(platform("androidx.compose:compose-bom:2025.06.01"))
+    implementation(platform("androidx.compose:compose-bom:2026.12.00"))
     implementation("androidx.compose.material3:material3")
-    implementation("androidx.activity:activity-compose:1.10.1")
+    implementation("androidx.activity:activity-compose:1.13.1")
     implementation("androidx.webkit:webkit:1.14.0")
     implementation("com.carrotsearch:langid-java:1.0.0")
     implementation("androidx.work:work-runtime-ktx:2.10.1")
@@ -90,7 +90,7 @@ dependencies {
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20250517")
-    androidTestImplementation(platform("androidx.compose:compose-bom:2025.06.01"))
+    androidTestImplementation(platform("androidx.compose:compose-bom:2026.12.00"))
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
     androidTestImplementation("androidx.test:runner:1.6.2")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
