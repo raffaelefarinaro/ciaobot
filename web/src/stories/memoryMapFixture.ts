@@ -252,12 +252,12 @@ export function unsureRoutes(mode: UnsureMode = 'loaded'): FixtureRoute[] {
   return [
     {
       method: 'GET',
-      path: `/api/memory/managed-queue?workspace=${mapWorkspace}`,
+      path: `/api/memory/managed-queue?workspace=${mapWorkspace}&actionable=1`,
       respond: () => response(queuePage),
     },
     ...items.map(item => ({
       method: 'GET' as const,
-      path: `/api/memory/managed-queue?workspace=${mapWorkspace}&question_item_id=${encodeURIComponent(item.id)}`,
+      path: `/api/memory/managed-queue?workspace=${mapWorkspace}&question_item_id=${encodeURIComponent(item.id)}&actionable=1`,
       respond: () => response(queuePage),
     })),
     {
