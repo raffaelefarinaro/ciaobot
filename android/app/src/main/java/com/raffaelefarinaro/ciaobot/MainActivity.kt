@@ -205,11 +205,10 @@ private fun ServerPicker(
                     Text(tr("Servers"), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
                     known.forEach { origin ->
                         ListItem(
-                            headlineContent = { Text(origin) },
                             supportingContent = if (origin == current) {{ Text(tr("Connected server")) }} else null,
                             trailingContent = { TextButton({ removing = origin }, enabled = !checking) { Text(tr("Forget")) } },
                             modifier = Modifier.clickable(enabled = !checking) { select(origin) }
-                        )
+                        ) { Text(origin) }
                     }
                     TextButton(notificationSettings) { Text(if (notifications) tr("Notification settings") else tr("Enable notifications")) }
                     Button({ adding = true }, Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text(tr("Add Server")) }

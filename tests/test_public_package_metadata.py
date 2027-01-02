@@ -69,13 +69,13 @@ def test_runtime_security_pins_are_published_and_locked() -> None:
             for dep in declared
         )
 
-    assert matches("PyJWT[crypto]", "2.15.1"), declared
-    assert matches("urllib3", "2.8.0"), declared
+    assert matches("PyJWT[crypto]", "2.16.0"), declared
+    assert matches("urllib3", "2.8.1"), declared
 
     lock = tomllib.loads((repo / "uv.lock").read_text(encoding="utf-8"))
     versions = {pkg["name"].lower(): pkg["version"] for pkg in lock["package"]}
-    assert versions["pyjwt"] == "2.15.1"
-    assert versions["urllib3"] == "2.8.0"
+    assert versions["pyjwt"] == "2.16.0"
+    assert versions["urllib3"] == "2.8.1"
 
 
 def test_third_party_notices_carry_the_sdk_license_and_ship_in_the_wheel() -> None:

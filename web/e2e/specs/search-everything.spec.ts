@@ -14,7 +14,7 @@ test.beforeEach(async ({ page }, info) => {
 
 test('the shortcut and the sidebar field open the tab of the page on screen', async ({ page }) => {
   for (const [path, ready, scope] of [
-    ['/', '.home-list-search', 'All'],
+    ['/', '.home-chat-item', 'All'],
     ['/chat/alpha-chat-1', COMPOSER, 'All'],
     ['/settings', '.settings-main', 'Settings'],
     ['/artifacts', '.library', 'Artifacts'],

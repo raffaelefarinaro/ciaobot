@@ -245,7 +245,10 @@ test('a direct chat stays below the cost of also loading Home', async ({ page },
   // Sending deferred writes when the page closes (Node 22.23.4): 471,917 on
   // 2f70d1cc5, 16 bytes under the limit, and 472,117 here on a newer develop.
   // It must load with the shell, so the budget moves to 463,000.
-  checkBundleBudget('direct chat', chatBytes, 463_000)
+  // Touch hover guards apply to the shared shell and chat styles. Node 24.22.1
+  // measured 472,007 on 55f5ffe7d and 472,502 on 9eb333b3a (CI: 472,522).
+  // Account for the 495-byte delta, keeping the existing overage visible.
+  checkBundleBudget('direct chat', chatBytes, 463_495)
 })
 
 test('Home loads chat and file code only when the user needs it', async ({ page }, testInfo) => {

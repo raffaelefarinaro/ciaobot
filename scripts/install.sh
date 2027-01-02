@@ -51,15 +51,15 @@ REPO=raffaelefarinaro/ciaobot
 CIAOBOT_VERSION=__CIAOBOT_VERSION__
 WHEEL_SHA256=__WHEEL_SHA256__
 PYTHON_VERSION=3.13
-UV_VERSION=0.13.8
+UV_VERSION=0.14.0
 # The oldest uv an already-provided one may have: 0.3.0 is the release that
 # stabilized the uv tool interface, whose `uv tool install` carries both
 # --force and --python (with automatic Python downloads). An existing uv
 # older than this, or one that does not run, is ignored and bootstrapped
 # over -- see the trust model in the header.
 UV_MIN_VERSION=0.3.0
-UV_SHA256_X86_64=5acfd9177cfecf0bf87578f059728215ccc884388988f55f7a65041b57387d91
-UV_SHA256_AARCH64=74f2f5c6024d397481db228db8fc25eed420db192243f88438c118e7e013e585
+UV_SHA256_X86_64=5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9
+UV_SHA256_AARCH64=8c02faed8eca1fba99194a9ee56c4795ff78d894bb28559cc2898257d7a88fef
 
 usage() {
   echo "Usage: sh install.sh [--workspace DIR] [--no-service] [--replace-unit] [--wheel PATH] [-h]"

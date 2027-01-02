@@ -58,16 +58,16 @@ def test_committed_pin_matches_reviewed_evidence() -> None:
     assert pin == {
         "schema_version": 1,
         "upstream": "astral-sh/python-build-standalone",
-        "release": "20261110",
+        "release": "20261215",
         "python_version": "3.12.16",
         "target": "aarch64-apple-darwin",
         "flavor": "install_only",
-        "filename": "cpython-3.12.16+20261110-aarch64-apple-darwin-install_only.tar.gz",
-        "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261110/cpython-3.12.16%2B20261110-aarch64-apple-darwin-install_only.tar.gz",
-        "size": 25371130,
-        "sha256": "e956e60bc9465d577ef8062059aa05cd3a2665b4b8678a2ed24e432368330b8f",
-        "checksum_url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261110/SHA256SUMS",
-        "release_metadata_url": "https://api.github.com/repos/astral-sh/python-build-standalone/releases/tags/20261110",
+        "filename": "cpython-3.12.16+20261215-aarch64-apple-darwin-install_only.tar.gz",
+        "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.12.16%2B20261215-aarch64-apple-darwin-install_only.tar.gz",
+        "size": 22885300,
+        "sha256": "8f49cf65aeaf5f9e412ba809c8fd298bdd062e51995dcbe68fc566d70495ead4",
+        "checksum_url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/SHA256SUMS",
+        "release_metadata_url": "https://api.github.com/repos/astral-sh/python-build-standalone/releases/tags/20261215",
         "archive_root": "python/",
         "minimum_macos": "13.0",
         "provenance": {
@@ -89,8 +89,8 @@ def test_adapter_passes_exact_committed_hash_and_size_once(monkeypatch: pytest.M
     engine_runtime.extract_pinned_runtime(Path("archive"), Path("destination"))
     assert calls == [
         ((Path("archive"), Path("destination")), {
-            "sha256": "e956e60bc9465d577ef8062059aa05cd3a2665b4b8678a2ed24e432368330b8f",
-            "size": 25371130,
+            "sha256": "8f49cf65aeaf5f9e412ba809c8fd298bdd062e51995dcbe68fc566d70495ead4",
+            "size": 22885300,
         })
     ]
 
@@ -232,7 +232,7 @@ def test_pin_identity_and_types_fail_closed(
     (("size",), 0),
     (("size",), -1),
     (("size",), 512 * 1024 * 1024 + 1),
-    (("size",), "25371130"),
+    (("size",), "22885300"),
     (("sha256",), "short"),
     (("python_version",), "3.13.1"),
     (("python_version",), "3.12.01"),
@@ -333,8 +333,8 @@ def test_malformed_urls_change_one_component_of_canonical_url(
 @pytest.mark.parametrize(("field", "altered"), [
     ("url", lambda value: value.replace("%2B", "+")),
     ("url", lambda value: value.replace("%2B", "%2b")),
-    ("checksum_url", lambda value: value.replace("/20261110/", "/20261109/")),
-    ("release_metadata_url", lambda value: value.replace("/20261110", "/20261109")),
+    ("checksum_url", lambda value: value.replace("/20261215/", "/20261109/")),
+    ("release_metadata_url", lambda value: value.replace("/20261215", "/20261109")),
 ])
 def test_canonical_url_encoding_and_identity_are_exact(
     monkeypatch: pytest.MonkeyPatch, field: str, altered
@@ -415,7 +415,7 @@ def test_reader_uses_repository_location_not_cwd_or_environment(tmp_path: Path, 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("CIAO_ENGINE_RUNTIME", str(tmp_path / "engine-runtime.json"))
     monkeypatch.setenv("ENGINE_RUNTIME_PIN", str(tmp_path / "engine-runtime.json"))
-    assert engine_runtime.load_runtime_pin()["release"] == "20261110"
+    assert engine_runtime.load_runtime_pin()["release"] == "20261215"
     assert Path(engine_runtime.engine_artifact.__file__).resolve() == (
         MODULE_PATH.with_name("engine_artifact.py").resolve()
     )
@@ -453,7 +453,7 @@ spec.loader.exec_module(module)
 assert Path(module.engine_artifact.__file__).resolve() == expected_helper
 assert sys.path == before
 assert sys.modules["engine_artifact"] is poison
-assert module.load_runtime_pin()["release"] == "20261110"
+assert module.load_runtime_pin()["release"] == "20261215"
 """
     env = os.environ.copy()
     env["PYTHONPATH"] = str(hostile)

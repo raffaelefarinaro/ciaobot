@@ -11,6 +11,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -252,7 +253,11 @@ private fun <T> SharePicker(
 ) {
     var expanded by remember { mutableStateOf(false) }
     Box {
-        OutlinedButton({ expanded = true }, Modifier.fillMaxWidth(), enabled = enabled && options.isNotEmpty()) {
+        val active = enabled && options.isNotEmpty()
+        val scheme = MaterialTheme.colorScheme
+        OutlinedButton({ expanded = true }, Modifier.fillMaxWidth(), enabled = active,
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = scheme.primary),
+            border = BorderStroke(1.dp, if (active) scheme.outline else scheme.onSurface.copy(alpha = .12f))) {
             Text(tr("{label}: {value}", "label" to label, "value" to selection), Modifier.weight(1f))
             Text("▾")
         }

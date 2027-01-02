@@ -39,7 +39,7 @@ from typing import Any
 SANDBOX_EXEC = "/usr/bin/sandbox-exec"
 SANDBOX_DEVICES = ("/dev/null", "/dev/dtracehelper")
 CHILD_PATH = "/usr/bin:/bin"
-RUNTIME_PIP = ("pip", "26.3")
+RUNTIME_PIP = ("pip", "26.3.1")
 RECEIPT_NAME = "install-receipt.json"
 MAX_OUTPUT = 8 * 1024 * 1024
 MAX_METADATA = 1024 * 1024

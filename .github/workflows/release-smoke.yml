@@ -176,7 +176,7 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@v10.4.2
         with:
-          version: "0.13.8"
+          version: "0.14.0"
       - name: Stage the release from the 1.x updater
         timeout-minutes: 15
         env:

@@ -62,7 +62,7 @@ jobs:
       - name: Set up uv
         uses: astral-sh/setup-uv@v10.4.2
         with:
-          version: "0.13.8"
+          version: "0.14.0"
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
@@ -192,7 +192,7 @@ jobs:
       VERSION: ${{ needs.engine.outputs.version }}
     steps:
       - name: Download the rehearsal artifact set
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v8
         with:
           name: rehearsal-${{ github.sha }}-${{ github.run_attempt }}
           path: rehearsal

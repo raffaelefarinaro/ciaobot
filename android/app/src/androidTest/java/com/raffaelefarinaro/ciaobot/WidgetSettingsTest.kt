@@ -2,7 +2,7 @@ package com.raffaelefarinaro.ciaobot
 
 import androidx.activity.compose.setContent
 import androidx.compose.ui.test.*
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import java.io.IOException
 import org.junit.After
 import org.junit.Assert.assertEquals

@@ -8,6 +8,20 @@ import { COMPOSER, boot, isolate } from '../support/app'
  */
 test.use({ viewport: { width: 1440, height: 900 } })
 
+test.describe('touch tablet', () => {
+  test.use({ hasTouch: true, viewport: { width: 1024, height: 768 } })
+  test('project actions are visible without hover', async ({ page }) => {
+    await isolate(page, 'sidebar-tablet')
+    await boot(page, '/chat/alpha-chat-1', COMPOSER)
+    const row = page.locator('.project-header').first()
+    await expect(row.locator('.add-chat-btn')).toHaveCSS('opacity', '1')
+    for (const selector of ['.add-chat-btn', '.project-actions-btn']) {
+      await expect(row.locator(selector)).toBeInViewport()
+      await expect(row.locator(selector)).toHaveCSS('width', '44px')
+    }
+  })
+})
+
 test('the sidebar chat list has nothing wider than itself, idle or hovered', async ({ page }) => {
   await isolate(page, 'sidebar-overflow')
   await boot(page, '/chat/alpha-chat-1', COMPOSER)
