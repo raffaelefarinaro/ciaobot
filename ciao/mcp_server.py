@@ -23,7 +23,7 @@ from typing import Annotated, Any, Awaitable, Callable, Iterator, Literal
 
 from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.auth.provider import AccessToken
-from mcp.server.fastmcp.tools.base import Tool
+from mcp.server.mcpserver.tools.base import Tool
 from mcp.types import ToolAnnotations
 from pydantic import Field, StrictStr
 
@@ -52,22 +52,22 @@ TELEMETRY_KEEP_LINES = 2000            # detailed records retained after a trim
 
 
 _READ = ToolAnnotations(
-    readOnlyHint=True,
-    destructiveHint=False,
-    idempotentHint=True,
-    openWorldHint=False,
+    read_only_hint=True,
+    destructive_hint=False,
+    idempotent_hint=True,
+    open_world_hint=False,
 )
 _WRITE = ToolAnnotations(
-    readOnlyHint=False,
-    destructiveHint=False,
-    idempotentHint=False,
-    openWorldHint=False,
+    read_only_hint=False,
+    destructive_hint=False,
+    idempotent_hint=False,
+    open_world_hint=False,
 )
 _DESTRUCTIVE = ToolAnnotations(
-    readOnlyHint=False,
-    destructiveHint=True,
-    idempotentHint=False,
-    openWorldHint=False,
+    read_only_hint=False,
+    destructive_hint=True,
+    idempotent_hint=False,
+    open_world_hint=False,
 )
 
 
@@ -546,7 +546,7 @@ class Operation:
     def bind(self, service: Any) -> _NamedPartial:
         """A partial with ``service`` bound, so only the tool arguments remain.
 
-        FastMCP needs ``__name__`` (for the Arguments model) and ``__doc__``
+        MCPServer needs ``__name__`` (for the Arguments model) and ``__doc__``
         (for the tool description) on the callable it inspects; ``partial``
         exposes neither, so the subclass sets them from the source operation.
         """
@@ -1411,7 +1411,7 @@ async def _op_artifact_publish(
     """Publish replacement data_json (JSON text), HTML, or both. Omit unchanged fields.
     Use the revision from get. HTML reads data.json from the #artifact-data application/json script.
     """
-    # FastMCP pre-parses JSON strings for union annotations, so keep data_json a plain string.
+    # MCPServer pre-parses JSON strings for union annotations, so keep data_json a plain string.
     return await service._invoke(
         "artifact_publish", lambda cp, p: cp.artifact(
             p, "publish", artifact_id=artifact_id, expected_revision=expected_revision,
@@ -2104,8 +2104,8 @@ OPERATIONS: tuple[Operation, ...] = (
     Operation("brain_unlink", _WRITE, _op_brain_unlink.__doc__ or "", _op_brain_unlink),
     Operation("brain_template", _READ, _op_brain_template.__doc__ or "", _op_brain_template),
     Operation("brain_find", _READ, _op_brain_find.__doc__ or "", _op_brain_find),
-    Operation("brain_setup", _WRITE.model_copy(update={"openWorldHint": True}), _op_brain_setup.__doc__ or "", _op_brain_setup),
-    Operation("brain_sync", _WRITE.model_copy(update={"openWorldHint": True}), _op_brain_sync.__doc__ or "", _op_brain_sync),
+    Operation("brain_setup", _WRITE.model_copy(update={"open_world_hint": True}), _op_brain_setup.__doc__ or "", _op_brain_setup),
+    Operation("brain_sync", _WRITE.model_copy(update={"open_world_hint": True}), _op_brain_sync.__doc__ or "", _op_brain_sync),
     Operation("projects_list", _READ, _op_projects_list.__doc__ or "", _op_projects_list),
     Operation("project_get", _READ, _op_project_get.__doc__ or "", _op_project_get),
     Operation("project", _WRITE, _op_project.__doc__ or "", _op_project),

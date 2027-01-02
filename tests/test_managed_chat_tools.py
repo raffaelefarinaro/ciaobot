@@ -19,11 +19,11 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import Mock
 
-import httpx
+import httpx2
 import pytest
 from mcp import ClientSession, types
 from mcp.client.streamable_http import streamable_http_client
-from mcp.shared.exceptions import McpError
+from mcp.shared.exceptions import MCPError
 
 from ciao.config import CiaoConfig, WorkspaceConfig
 from ciao.control_plane import AgentPrincipal, CiaoControlPlane, ControlPlaneError
@@ -110,10 +110,10 @@ async def _session(
     service = world.pcm._mcp_service
     token = service.attachment_for_chat(chat, project).bearer
     app = create_app(world.pcm._config, mcp_service=service)
-    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 1234))
+    transport = httpx2.ASGITransport(app=app, client=("127.0.0.1", 1234))
     async with app.router.lifespan_context(app):
-        async with httpx.AsyncClient(transport=transport, headers={"Authorization": f"Bearer {token}"}) as http:
-            async with streamable_http_client(service.mcp_url, http_client=http) as (read, write, _):
+        async with httpx2.AsyncClient(transport=transport, headers={"Authorization": f"Bearer {token}"}) as http:
+            async with streamable_http_client(service.mcp_url, http_client=http) as (read, write):
                 async with ClientSession(read, write) as session:
                     await session.initialize()
                     await session.list_tools()
@@ -131,7 +131,7 @@ async def _session(
 
 async def _call(session: ClientSession, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
     result = await session.call_tool(name, arguments)
-    payload = result.structuredContent
+    payload = result.structured_content
     assert isinstance(payload, dict), result
     return payload
 
@@ -193,13 +193,13 @@ async def test_permanent_task_delete_requires_the_current_users_exact_request(tm
             "expected_revision": "0" * 64 if case == "stale" else task["revision"]}
     async with _session(world, execution=execution) as session:
         if case == "denied":
-            with pytest.raises(McpError):
+            with pytest.raises(MCPError):
                 await _call(session, "task", args)
         else:
             if case == "delete":
                 assert (await _call(session, "context", {"action": "get"}))["ok"]
                 for extra in ({"workspace": "work"}, {"task_id": [task_id, keep["id"]]}):
-                    with pytest.raises(McpError):
+                    with pytest.raises(MCPError):
                         await _call(session, "task", {**args, **extra})
             result = await _call(session, "task", args)
             if case == "delete":
@@ -787,7 +787,7 @@ async def test_a_handover_carries_only_the_chats_own_transcript(tmp_path, monkey
             "action": "handover", "chat_id": world.target.chat_id,
             "provider": "claude", "model": world.target.model or "sonnet",
         }
-        with pytest.raises(McpError) as error:
+        with pytest.raises(MCPError) as error:
             await _call(session, "chat", {**args, "messages": [{"role": "user", "content": planted}]})
         assert error.value.error.code == types.INVALID_PARAMS
         assert (await _call(session, "chat", args))["ok"]
@@ -1656,7 +1656,7 @@ async def test_an_agent_webhook_trigger_stops_launching_at_its_caps(tmp_path, mo
 
 
 async def test_an_agent_webhook_trigger_has_a_lifetime_cap_a_person_lifts(tmp_path, monkeypatch) -> None:
-    import httpx
+    import httpx2
     from starlette.applications import Starlette
     from starlette.routing import Route
 
@@ -1679,7 +1679,7 @@ async def test_an_agent_webhook_trigger_has_a_lifetime_cap_a_person_lifts(tmp_pa
     # The person re-enables it in the app: theirs now, and the cap is gone.
     app = Starlette(routes=[Route("/api/webhooks/{trigger_id}", webhook_update, methods=["PATCH"])])
     app.state.config = world.pcm._config
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as http:
+    async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app), base_url="http://127.0.0.1") as http:
         response = await http.patch(
             f"/api/webhooks/{tid}", json={"expected_revision": store.get(tid).revision, "enabled": True},
         )
@@ -1689,7 +1689,7 @@ async def test_an_agent_webhook_trigger_has_a_lifetime_cap_a_person_lifts(tmp_pa
 
 
 async def test_a_person_resuming_an_agent_schedule_in_the_app_takes_it_over(tmp_path, monkeypatch) -> None:
-    import httpx
+    import httpx2
     from starlette.applications import Starlette
     from starlette.routing import Route
 
@@ -1711,7 +1711,7 @@ async def test_a_person_resuming_an_agent_schedule_in_the_app_takes_it_over(tmp_
     app = Starlette(routes=[Route("/api/schedules/{schedule_id}", schedule_detail, methods=["PATCH"])])
     app.state.schedule_manager = manager
     app.state.project_chat_manager = world.pcm
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as http:
+    async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app), base_url="http://127.0.0.1") as http:
         response = await http.patch(f"/api/schedules/{schedule_id}", json={"enabled": True})
     assert response.status_code == 200, response.text
     entry = manager.get_with_revision(schedule_id)[0]
@@ -1865,7 +1865,7 @@ async def test_a_project_name_that_names_no_folder_is_refused_in_both_doors(tmp_
                             Route("/api/projects/{project_id}", project_detail, methods=["PATCH"])])
     app.state.project_chat_manager = world.pcm
     app.state.config = world.pcm._config
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as http:
+    async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app), base_url="http://127.0.0.1") as http:
         created = [(await http.post("/api/projects", json={"name": name, "workspace": "personal"})).status_code
                    for name in names]
         patched = (await http.patch(f"/api/projects/{world.project.project_id}", json={"name": ".."})).status_code
@@ -2039,10 +2039,10 @@ async def test_a_process_credential_stands_for_the_linked_turn_grant(tmp_path, m
     credential = "process-credential"
     registry.link(credential, first)
     app = create_app(world.pcm._config, mcp_service=service)
-    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 1234))
+    transport = httpx2.ASGITransport(app=app, client=("127.0.0.1", 1234))
     async with app.router.lifespan_context(app):
-        async with httpx.AsyncClient(transport=transport, headers={"Authorization": f"Bearer {credential}"}) as http:
-            async with streamable_http_client(service.mcp_url, http_client=http) as (read, write, _):
+        async with httpx2.AsyncClient(transport=transport, headers={"Authorization": f"Bearer {credential}"}) as http:
+            async with streamable_http_client(service.mcp_url, http_client=http) as (read, write):
                 async with ClientSession(read, write) as session:
                     await session.initialize()
                     await session.list_tools()
@@ -2058,7 +2058,7 @@ async def test_a_process_credential_stands_for_the_linked_turn_grant(tmp_path, m
         # Between turns (grant revoked) and after the process ends (unlinked)
         # the credential authorizes nothing.
         registry.complete_linked_turn(credential, second)
-        async with httpx.AsyncClient(transport=transport, headers={"Authorization": f"Bearer {credential}"}) as http:
+        async with httpx2.AsyncClient(transport=transport, headers={"Authorization": f"Bearer {credential}"}) as http:
             response = await http.post(service.mcp_url, json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
             assert response.status_code == 409
             assert "www-authenticate" not in response.headers
@@ -2079,9 +2079,9 @@ async def test_revoking_a_chat_closes_its_linked_process_credential(tmp_path, mo
     world.pcm._revoke_mcp_chat(world.caller.chat_id)
     assert await registry.verify_token(registry.resolve("process-credential")) is None
     app = create_app(world.pcm._config, mcp_service=service)
-    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 1234))
+    transport = httpx2.ASGITransport(app=app, client=("127.0.0.1", 1234))
     async with app.router.lifespan_context(app):
-        async with httpx.AsyncClient(
+        async with httpx2.AsyncClient(
             transport=transport, headers={"Authorization": "Bearer process-credential"},
         ) as http:
             response = await http.post(service.mcp_url, json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})

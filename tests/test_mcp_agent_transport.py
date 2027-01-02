@@ -1,7 +1,7 @@
 """Security invariants for the managed MCP transport."""
 
 import pytest
-import httpx
+import httpx2
 import json
 import asyncio
 import logging
@@ -14,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
-from mcp.shared.exceptions import McpError
+from mcp.shared.exceptions import MCPError
 from contextlib import asynccontextmanager
 
 from ciao.mcp_server import AgentSessionRegistry, Operation, _READ
@@ -273,7 +273,7 @@ async def test_sdk_archive_suggestion(tmp_path, monkeypatch, case):
     plane = CiaoControlPlane(config, project_chat_manager=pcm, schedule_manager=None)
     service.bind(plane)
     app = create_app(config, mcp_service=service)
-    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 1234))
+    transport = httpx2.ASGITransport(app=app, client=("127.0.0.1", 1234))
 
     async def flags():
         row = chat.to_dict()
@@ -299,22 +299,22 @@ async def test_sdk_archive_suggestion(tmp_path, monkeypatch, case):
         try:
             await asyncio.wait_for(entered.wait(), 5)
             assert await flags() == (False, False)
-            async with httpx.AsyncClient(transport=transport, headers={"Authorization": f"Bearer {token}"}) as http:
-                async with streamable_http_client(service.mcp_url, http_client=http) as (read, write, _):
+            async with httpx2.AsyncClient(transport=transport, headers={"Authorization": f"Bearer {token}"}) as http:
+                async with streamable_http_client(service.mcp_url, http_client=http) as (read, write):
                     async with ClientSession(read, write) as session:
                         await session.initialize()
                         await session.list_tools()
                         assert service.registry.begin_execution(token, unattended=unattended)
                         context = await session.call_tool("context", {"action": "get"})
-                        assert context.structuredContent["ok"], context
+                        assert context.structured_content["ok"], context
 
                         async def call(action, **args):
                             result = await session.call_tool("chat", {"action": action, **args})
-                            return result.structuredContent or {}
+                            return result.structured_content or {}
 
                         dismiss = "dismiss_archive_suggestion"
                         for action in ("suggest_archive", "suggest_replies", dismiss):
-                            with pytest.raises(McpError, match="Tool request rejected"):
+                            with pytest.raises(MCPError, match="Tool request rejected"):
                                 await call(action, chat_id=other.chat_id)
                         if case == "learned":
                             import time
@@ -590,19 +590,19 @@ async def test_sdk_self_archive_is_bound_to_the_successful_turn(tmp_path, monkey
             origin="loop" if case == "request_during_turn" else case if unattended else "",
         )
     app = create_app(config, mcp_service=service)
-    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 1234))
+    transport = httpx2.ASGITransport(app=app, client=("127.0.0.1", 1234))
     try:
         await asyncio.wait_for(first_entered.wait(), 5)
         async with app.router.lifespan_context(app):
-            async with httpx.AsyncClient(transport=transport, headers={"Authorization": f"Bearer {token}"}) as http:
-                async with streamable_http_client(service.mcp_url, http_client=http) as (read, write, _):
+            async with httpx2.AsyncClient(transport=transport, headers={"Authorization": f"Bearer {token}"}) as http:
+                async with streamable_http_client(service.mcp_url, http_client=http) as (read, write):
                     async with ClientSession(read, write) as session:
                         await session.initialize()
                         await session.list_tools()
 
                         async def archive_error(args=None):
                             result = await session.call_tool("chat", {"action": "archive", **(args or {})})
-                            return result.structuredContent["error"]["code"]
+                            return result.structured_content["error"]["code"]
 
                         assert await archive_error() == "execution_unverified"
                         assert service.registry.begin_execution(token, unattended=unattended)
@@ -619,8 +619,8 @@ async def test_sdk_self_archive_is_bound_to_the_successful_turn(tmp_path, monkey
                             assert await archive_error() == "chat_busy"
                             assert pcm.remove_queue(chat_id, "waiting-entry")
                         result = await session.call_tool("chat", {"action": "archive", "chat_id": "this chat"})
-                        assert result.structuredContent["ok"] is True, result.structuredContent
-                        receipt = result.structuredContent["data"]
+                        assert result.structured_content["ok"] is True, result.structured_content
+                        receipt = result.structured_content["data"]
                         assert receipt["deferred"] and receipt["status"] == "queued"
                         assert not chat.archived and live_transcript() == live_bytes
                         action = plane._deferred_actions[receipt["action_id"]]
@@ -628,7 +628,7 @@ async def test_sdk_self_archive_is_bound_to_the_successful_turn(tmp_path, monkey
                             result = await session.call_tool("request_action", {
                                 "action": "command", "params": {"command": "git status"},
                             })
-                            assert result.structuredContent["ok"] is True
+                            assert result.structured_content["ok"] is True
         if case == "queue_then_remove":
             assert pcm.queue_message(chat_id, "New request", entry_id="new-entry")
             assert pcm.remove_queue(chat_id, "new-entry")
@@ -1015,12 +1015,12 @@ async def test_sdk_discovery_and_call(tmp_path, monkeypatch, caplog) -> None:
         provider="provider",
     )
     app = create_app(SimpleNamespace(pwa_auth_token="secret"), mcp_service=service)
-    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 1234))
+    transport = httpx2.ASGITransport(app=app, client=("127.0.0.1", 1234))
     async with app.router.lifespan_context(app):
-        async with httpx.AsyncClient(
+        async with httpx2.AsyncClient(
             transport=transport, headers={"Authorization": f"Bearer {token}"},
         ) as http:
-            async with streamable_http_client(service.mcp_url, http_client=http) as (read, write, _):
+            async with streamable_http_client(service.mcp_url, http_client=http) as (read, write):
                 async with ClientSession(read, write) as session:
                     await session.initialize()
                     listed = await session.list_tools()
@@ -1033,18 +1033,18 @@ async def test_sdk_discovery_and_call(tmp_path, monkeypatch, caplog) -> None:
                     for item in listed.tools:
                         if item.name in {"request_input", "file_surface"}:
                             source = service.tool_for(service.operation_table[item.name])
-                            assert item.inputSchema == source.parameters
+                            assert item.input_schema == source.parameters
                             assert item.description == source.description
                             assert item.annotations == source.annotations
                         else:
-                            schema = item.inputSchema
+                            schema = item.input_schema
                             assert schema["additionalProperties"] is False
                             assert schema["required"] == ["action"]
                             actions = schema["properties"]["action"]["enum"]
                             assert actions and all(action in item.description for action in actions)
                         expected_meta = {"anthropic/alwaysLoad": True} if item.name == "request_action" else None
                         assert item.meta == expected_meta
-                    properties = {name: tool.inputSchema["properties"] for name, tool in tools.items()}
+                    properties = {name: tool.input_schema["properties"] for name, tool in tools.items()}
                     assert {"retry_action", "chat_id", "prompt"} <= properties["chat"].keys()
                     assert {"task_id", "expected_revision", "attempt_id"} <= properties["task"].keys()
                     assert {"link", "complete", "detach", "delete"} <= set(properties["task"]["action"]["enum"])
@@ -1063,21 +1063,21 @@ async def test_sdk_discovery_and_call(tmp_path, monkeypatch, caplog) -> None:
                         "status", "add", "replace", "remove", "ask", "get_question",
                     }
                     result = await session.call_tool("context", {"action": "get"})
-                    assert result.structuredContent["data"]["workspace"] == "workspace"
+                    assert result.structured_content["data"]["workspace"] == "workspace"
                     idle = await session.call_tool("memory", {
                         "region": "memory", "action": "add", "entry": "idle"
                     })
-                    assert idle.structuredContent["error"]["code"] == "execution_unverified"
+                    assert idle.structured_content["error"]["code"] == "execution_unverified"
                     assert service.registry.begin_execution(token, unattended=False)
                     changed = await session.call_tool("memory", {
                         "region": "memory", "action": "add", "entry": "sample"
                     })
-                    assert changed.structuredContent["error"]["code"] == "chat_not_found"
+                    assert changed.structured_content["error"]["code"] == "chat_not_found"
                     service.registry.end_execution(token)
                     late = await session.call_tool("memory", {
                         "region": "memory", "action": "add", "entry": "late"
                     })
-                    assert late.structuredContent["error"]["code"] == "execution_unverified"
+                    assert late.structured_content["error"]["code"] == "execution_unverified"
                     for name, arguments in (
                         ("project", {}),
                         ("project", {"action": "not-a-valid-action"}),
@@ -1086,15 +1086,15 @@ async def test_sdk_discovery_and_call(tmp_path, monkeypatch, caplog) -> None:
                         ("request_action", {"kind": "command", "params": {"command": "ls"}}),
                         ("context_get", {}),
                     ):
-                        with pytest.raises(McpError) as error:
+                        with pytest.raises(MCPError) as error:
                             await session.call_tool(name, arguments)
                         assert error.value.error.code == types.INVALID_PARAMS
                         assert "SECRET_SENTINEL" not in str(error.value)
                     assert service.registry.is_discovered(token)
-                    with pytest.raises(McpError) as error:
+                    with pytest.raises(MCPError) as error:
                         await session.call_tool("vault", {"action": "search", "query": "x", "limit": "SECRET_SENTINEL"})
                     assert "SECRET_SENTINEL" not in str(error.value)
-                    with pytest.raises(McpError) as error:
+                    with pytest.raises(MCPError) as error:
                         await session.call_tool("SECRET_UNKNOWN_TOOL", {})
                     assert "SECRET_UNKNOWN_TOOL" not in str(error.value)
             service.registry.revoke(token)
@@ -1198,28 +1198,28 @@ async def test_brain_review_sdk_disposable_chat(managed_question_turn, monkeypat
     app.state.project_chat_manager.list_projects = lambda _: [project]
     folder = service.config.workspace_root.parent / "synthetic-sdk-brain"
     folder.mkdir()
-    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 1234))
+    transport = httpx2.ASGITransport(app=app, client=("127.0.0.1", 1234))
     async with (
         app.router.lifespan_context(app),
-        httpx.AsyncClient(transport=transport, headers={"Authorization": f"Bearer {token}"}) as http,
-        streamable_http_client(service.mcp_url, http_client=http) as (read, write, _),
+        httpx2.AsyncClient(transport=transport, headers={"Authorization": f"Bearer {token}"}) as http,
+        streamable_http_client(service.mcp_url, http_client=http) as (read, write),
         ClientSession(read, write) as session,
     ):
         await session.initialize()
         await session.list_tools()
         await session.send_roots_list_changed()
         context = await session.call_tool("context", {"action": "get"})
-        assert context.structuredContent["data"]["chat"]["chat_id"] == chat.chat_id
+        assert context.structured_content["data"]["chat"]["chat_id"] == chat.chat_id
         assert service.registry.begin_execution(token, unattended=False)
         review = await session.call_tool("vault", {"action": "brain_link", "brain": "example", "path": str(folder)})
-        assert review.structuredContent["data"]["project_ids"] == [chat.project_id]
+        assert review.structured_content["data"]["project_ids"] == [chat.project_id]
         result = await session.call_tool("vault", {"action": "brain_list"})
-        assert result.structuredContent["data"]["brains"] == []
-        key = review.structuredContent["data"]["href"].split("brainReview=")[1].split("#")[0]
+        assert result.structured_content["data"]["brains"] == []
+        key = review.structured_content["data"]["href"].split("brainReview=")[1].split("#")[0]
         endpoint = service.mcp_url.split("/agent/mcp")[0] + "/api/workspaces/personal"
         url = endpoint + "/shared-brains?review=" + key
         assert (await http.get(url)).status_code == 401
-        async with httpx.AsyncClient(transport=transport) as browser:
+        async with httpx2.AsyncClient(transport=transport) as browser:
             browser.cookies.set(SESSION_COOKIE, app.state.serializer.dumps({"user": "owner"}))
             draft = (await browser.get(url)).json()
             assert draft["path"] == str(folder)
@@ -1227,7 +1227,7 @@ async def test_brain_review_sdk_disposable_chat(managed_question_turn, monkeypat
             assert (await http.patch(endpoint, json=body)).status_code == 401
             assert (await browser.patch(endpoint, json=body)).status_code == 200
         result = await session.call_tool("vault", {"action": "brain_list"})
-        assert result.structuredContent["data"]["brains"] == [
+        assert result.structured_content["data"]["brains"] == [
             {"name": "example", "scope": "selected", "setup": "empty", "next_step": SETUP_NEXT["empty"]}]
 
 
@@ -1488,22 +1488,22 @@ async def test_memory_queue_question_sdk_boundary(managed_question_turn, monkeyp
     monkeypatch.setattr("ciao.setup_status.warm_claude_discovery_cache", lambda: None)
     monkeypatch.setattr("ciao.tool_path.login_shell_path", lambda: "")
     app = create_app(SimpleNamespace(pwa_auth_token="secret"), mcp_service=service)
-    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 1234))
+    transport = httpx2.ASGITransport(app=app, client=("127.0.0.1", 1234))
     async with app.router.lifespan_context(app):
-        async with httpx.AsyncClient(transport=transport, headers={"Authorization": f"Bearer {token}"}) as http:
-            async with streamable_http_client(service.mcp_url, http_client=http) as (read, write, _):
+        async with httpx2.AsyncClient(transport=transport, headers={"Authorization": f"Bearer {token}"}) as http:
+            async with streamable_http_client(service.mcp_url, http_client=http) as (read, write):
                 async with ClientSession(read, write) as session:
                     await session.initialize()
                     tools = {tool.name: tool for tool in (await session.list_tools()).tools}
-                    assert {"question", "choices", "sources", "question_id"} <= tools["memory"].inputSchema["properties"].keys()
+                    assert {"question", "choices", "sources", "question_id"} <= tools["memory"].input_schema["properties"].keys()
                     idle = await session.call_tool("memory", {"action": "ask", **arguments})
-                    assert idle.structuredContent["error"]["code"] == "execution_unverified"
+                    assert idle.structured_content["error"]["code"] == "execution_unverified"
                     assert service.registry.begin_execution(token, unattended=False)
                     chat.mode = "plan"
                     plan = await session.call_tool("memory", {"action": "ask", **arguments})
-                    assert plan.structuredContent["error"]["code"] == "plan_mode_read_only"
+                    assert plan.structured_content["error"]["code"] == "plan_mode_read_only"
                     chat.mode = "auto"
-                    created = (await session.call_tool("memory", {"action": "ask", **arguments})).structuredContent
+                    created = (await session.call_tool("memory", {"action": "ask", **arguments})).structured_content
                     assert created["ok"], created
                     question = created["data"]
                     question_id = question["id"]
@@ -1519,11 +1519,11 @@ async def test_memory_queue_question_sdk_boundary(managed_question_turn, monkeyp
                         with pytest.raises(QuestionConflict):
                             store.answer_question(question_id, expected_revision=2, choice="yes")
                         answered = store.answer_question(question_id, expected_revision=1, choice="yes")
-                    answer = (await session.call_tool("memory", {"action": "get_question", **question_args})).structuredContent
+                    answer = (await session.call_tool("memory", {"action": "get_question", **question_args})).structured_content
                     assert answer == {"ok": True, "data": answered.model_dump(mode="json")}
                     service.registry.end_execution(token)
                     late = await session.call_tool("memory", {"action": "get_question", **question_args})
-                    assert late.structuredContent["error"]["code"] == "execution_unverified"
+                    assert late.structured_content["error"]["code"] == "execution_unverified"
 
     chat.user_turn_count = 2
     chat.user_turn_ids["1"] = "later-typed-turn"
@@ -1800,21 +1800,21 @@ async def test_artifact_sdk_workspace_revision_and_mode(managed_memory_turn, mon
     monkeypatch.setattr("ciao.setup_status.warm_claude_discovery_cache", lambda: None)
     monkeypatch.setattr("ciao.tool_path.login_shell_path", lambda: "")
     app = create_app(SimpleNamespace(pwa_auth_token="secret"), mcp_service=service)
-    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 1234))
+    transport = httpx2.ASGITransport(app=app, client=("127.0.0.1", 1234))
     async with (
         app.router.lifespan_context(app),
-        httpx.AsyncClient(transport=transport, headers={"Authorization": f"Bearer {token}"}) as http,
-        streamable_http_client(service.mcp_url, http_client=http) as (read, write, _),
+        httpx2.AsyncClient(transport=transport, headers={"Authorization": f"Bearer {token}"}) as http,
+        streamable_http_client(service.mcp_url, http_client=http) as (read, write),
         ClientSession(read, write) as session,
     ):
         await session.initialize()
         await session.list_tools()
         await session.send_roots_list_changed()
         context = await session.call_tool("context", {"action": "get"})
-        assert context.structuredContent["data"]["chat"]["chat_id"] == chat.chat_id
+        assert context.structured_content["data"]["chat"]["chat_id"] == chat.chat_id
 
         async def call(action, **kwargs):
-            return (await session.call_tool("artifact", {"action": action, **kwargs})).structuredContent
+            return (await session.call_tool("artifact", {"action": action, **kwargs})).structured_content
 
         html = "<p>Sales</p><script>JSON.parse(document.getElementById('artifact-data').textContent)</script>"
         create = {"title": "Sales", "html": html}
@@ -2222,32 +2222,32 @@ async def test_schedule_draft_sdk_and_cli_boundary(tmp_path, monkeypatch) -> Non
     scope = dict(chat_id="chat-1", project_id="project-1", workspace="personal", provider="opencode")
     token, _ = service.registry.issue(**scope)
     app = create_app(SimpleNamespace(pwa_auth_token="secret"), mcp_service=service)
-    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 1234))
+    transport = httpx2.ASGITransport(app=app, client=("127.0.0.1", 1234))
     async with app.router.lifespan_context(app):
-        async with httpx.AsyncClient(transport=transport, headers={"Authorization": f"Bearer {token}"}) as http:
-            async with streamable_http_client(service.mcp_url, http_client=http) as (read, write, _):
+        async with httpx2.AsyncClient(transport=transport, headers={"Authorization": f"Bearer {token}"}) as http:
+            async with streamable_http_client(service.mcp_url, http_client=http) as (read, write):
                 async with ClientSession(read, write) as session:
                     await session.initialize()
                     tools = await session.list_tools()
                     tool = next(item for item in tools.tools if item.name == "schedule")
                     assert {"preview", "draft", "pause", "resume", "run"} <= set(
-                        tool.inputSchema["properties"]["action"]["enum"]
+                        tool.input_schema["properties"]["action"]["enum"]
                     )
-                    assert tool.inputSchema["additionalProperties"] is False
-                    assert {"command", "target_current_chat"} <= tool.inputSchema["properties"].keys()
+                    assert tool.input_schema["additionalProperties"] is False
+                    assert {"command", "target_current_chat"} <= tool.input_schema["properties"].keys()
                     refused = await session.call_tool("schedule", {"action": "draft", "title": "Proposal"})
-                    assert refused.structuredContent["error"]["code"] == "execution_unverified"
+                    assert refused.structured_content["error"]["code"] == "execution_unverified"
                     assert service.registry.begin_execution(token, unattended=False)
                     chat.mode = "plan"
                     refused = await session.call_tool("schedule", {"action": "draft", "title": "Proposal"})
-                    assert refused.structuredContent["error"]["code"] == "plan_mode_read_only"
+                    assert refused.structured_content["error"]["code"] == "plan_mode_read_only"
                     chat.mode = "auto"
                     result = await session.call_tool("schedule", {"action": "draft", "title": "Proposal"})
-                    assert result.structuredContent["ok"]
-                    draft_id = result.structuredContent["data"]["draft_id"]
+                    assert result.structured_content["ok"]
+                    draft_id = result.structured_content["data"]["draft_id"]
                     assert schedules._store.get_draft(draft_id)["fields"] == {"title": "Proposal"}
                     denied = await session.call_tool("schedule", {"action": "draft", "target_current_chat": True})
-                    assert denied.structuredContent["error"]["code"] == "invalid_schedule_draft"
+                    assert denied.structured_content["error"]["code"] == "invalid_schedule_draft"
     assert schedules.list_entries() == []
 
 
@@ -2260,7 +2260,7 @@ async def test_rejections_before_reading_body(tmp_path, monkeypatch) -> None:
     token, _ = service.registry.issue(**scope)
     app = create_app(SimpleNamespace(pwa_auth_token="secret"), mcp_service=service)
 
-    class NeverRead(httpx.AsyncByteStream):
+    class NeverRead(httpx2.AsyncByteStream):
         async def __aiter__(self):
             raise AssertionError("rejected request read its body")
             yield b""
@@ -2277,7 +2277,7 @@ async def test_rejections_before_reading_body(tmp_path, monkeypatch) -> None:
     ]
     async with app.router.lifespan_context(app):
         for peer, headers in cases:
-            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, client=peer)) as client:
+            async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app, client=peer)) as client:
                 response = await client.post(service.mcp_url, headers=headers, content=NeverRead())
                 assert response.status_code in (400, 401, 403, 413)
 
@@ -2287,7 +2287,7 @@ async def test_rejections_before_reading_body(tmp_path, monkeypatch) -> None:
         assert service.registry.begin_execution(token, unattended=False)
         service.registry.complete_linked_turn(credential, token)
         headers = {"Authorization": f"Bearer {credential}"}
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app)) as client:
+        async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app)) as client:
             response = await client.post(service.mcp_url, headers=headers, content=NeverRead())
             assert response.status_code == 409
             service.registry.unlink(credential)
@@ -2308,7 +2308,7 @@ async def test_bounded_json_and_methods(tmp_path, monkeypatch, caplog) -> None:
     app = create_app(SimpleNamespace(pwa_auth_token="secret"), mcp_service=service)
     headers = {"Authorization": f"Bearer {token}", "Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
     async with app.router.lifespan_context(app):
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 5))) as client:
+        async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app, client=("127.0.0.1", 5))) as client:
             body = b'{"jsonrpc":"2.0","id":1,"method":"ping"}'
             exact = body + b" " * (1_048_576 - len(body))
             assert (await client.post(service.mcp_url, headers=headers, content=exact)).status_code == 200
@@ -2367,7 +2367,7 @@ async def test_revoke_after_admission_before_dispatch(tmp_path, monkeypatch) -> 
         "name": "memory", "arguments": {"region": "memory", "action": "add", "entry": "x"}
     }}
     async with app.router.lifespan_context(app):
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 1))) as client:
+        async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app, client=("127.0.0.1", 1))) as client:
             response = await client.post(service.mcp_url, headers=headers, json=body)
     assert response.json()["error"]["message"] == "Tool request rejected."
     assert not getattr(control_plane, "memory_updates", [])
@@ -2392,7 +2392,7 @@ async def test_discovery_not_marked_when_response_send_fails(tmp_path, monkeypat
     headers = {"Authorization": f"Bearer {token}", "Accept": "application/json, text/event-stream"}
     body = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
     async with app.router.lifespan_context(app):
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=broken_send_app, client=("127.0.0.1", 1))) as client:
+        async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=broken_send_app, client=("127.0.0.1", 1))) as client:
             with pytest.raises(Exception):
                 await client.post(service.mcp_url, headers=headers, json=body)
     assert not service.registry.is_discovered(token)
@@ -2425,8 +2425,8 @@ async def test_discovery_response_only_marks_the_grant_that_admitted_it(tmp_path
     body = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
     async with app.router.lifespan_context(app):
         async with (
-            httpx.AsyncClient(transport=httpx.ASGITransport(app=delayed_send_app)) as delayed,
-            httpx.AsyncClient(transport=httpx.ASGITransport(app=app)) as client,
+            httpx2.AsyncClient(transport=httpx2.ASGITransport(app=delayed_send_app)) as delayed,
+            httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app)) as client,
         ):
             async with asyncio.TaskGroup() as tasks:
                 pending = tasks.create_task(delayed.post(service.mcp_url, headers=headers, json=body))
@@ -2463,7 +2463,7 @@ async def test_tools_list_marks_only_request_action_always_load(tmp_path, monkey
     headers = {"Authorization": f"Bearer {token}", "Accept": "application/json, text/event-stream"}
     body = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
     async with app.router.lifespan_context(app):
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 1))) as client:
+        async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app, client=("127.0.0.1", 1))) as client:
             response = await client.post(service.mcp_url, headers=headers, json=body)
     assert response.status_code == 200
     tools = response.json()["result"]["tools"]
@@ -2492,17 +2492,17 @@ async def test_sdk_domain_errors_do_not_echo_arguments(tmp_path, monkeypatch, ca
     token, _ = service.registry.issue(chat_id="chat", project_id="project", workspace="workspace",
                                       provider="provider")
     app = create_app(SimpleNamespace(pwa_auth_token="secret"), mcp_service=service)
-    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 1234))
+    transport = httpx2.ASGITransport(app=app, client=("127.0.0.1", 1234))
     async with app.router.lifespan_context(app):
-        async with httpx.AsyncClient(transport=transport, headers={"Authorization": f"Bearer {token}"}) as http:
-            async with streamable_http_client(service.mcp_url, http_client=http) as (read, write, _):
+        async with httpx2.AsyncClient(transport=transport, headers={"Authorization": f"Bearer {token}"}) as http:
+            async with streamable_http_client(service.mcp_url, http_client=http) as (read, write):
                 async with ClientSession(read, write) as session:
                     await session.initialize()
                     for kind, code in (("domain", "invalid_action"), ("value", "invalid_request"),
                                        ("outside", "invalid_action")):
                         result = await session.call_tool("sensitive", {"text": "SENSITIVE_DOMAIN_SENTINEL", "kind": kind})
-                        assert result.structuredContent["error"]["code"] == code
-                        assert result.isError is True
+                        assert result.structured_content["error"]["code"] == code
+                        assert result.is_error is True
                         assert "SENSITIVE_DOMAIN_SENTINEL" not in str(result)
     server_logs = "\n".join(record.getMessage() for record in caplog.records
                             if not record.name.startswith("mcp.client"))
@@ -2525,26 +2525,26 @@ async def test_retired_tool_and_internal_error_framing(tmp_path, monkeypatch, ca
     scope = dict(chat_id="chat", project_id="project", workspace="workspace", provider="provider")
     token, _ = service.registry.issue(**scope)
     app = create_app(SimpleNamespace(pwa_auth_token="secret"), mcp_service=service)
-    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 1234))
+    transport = httpx2.ASGITransport(app=app, client=("127.0.0.1", 1234))
     async with app.router.lifespan_context(app):
-        async with httpx.AsyncClient(transport=transport, headers={"Authorization": f"Bearer {token}"}) as http:
-            async with streamable_http_client(service.mcp_url, http_client=http) as (read, write, _):
+        async with httpx2.AsyncClient(transport=transport, headers={"Authorization": f"Bearer {token}"}) as http:
+            async with streamable_http_client(service.mcp_url, http_client=http) as (read, write):
                 async with ClientSession(read, write) as session:
                     await session.initialize()
                     listed = await session.list_tools()
                     assert "memory_learn" not in {tool.name for tool in listed.tools}
                     assert service.registry.begin_execution(token, unattended=False)
-                    with pytest.raises(McpError) as error:
+                    with pytest.raises(MCPError) as error:
                         await session.call_tool("memory_learn", {"text": "example"})
                     assert error.value.error.code == types.INVALID_PARAMS
-                    with pytest.raises(McpError) as error:
+                    with pytest.raises(MCPError) as error:
                         await session.call_tool("broken_callback", {"count": "INVALID_ARGUMENT_SENTINEL"})
                     assert error.value.error.code == types.INVALID_PARAMS
-                    with pytest.raises(McpError) as error:
+                    with pytest.raises(MCPError) as error:
                         await session.call_tool("broken_callback", {"count": 1})
                     assert error.value.error.code == types.INTERNAL_ERROR
                     assert "CALLBACK_SECRET_SENTINEL" not in str(error.value)
-                    with pytest.raises(McpError) as error:
+                    with pytest.raises(MCPError) as error:
                         await session.call_tool("broken_callback", {"count": 2})
                     assert error.value.error.code == types.INTERNAL_ERROR
                     assert "CALLBACK_VALIDATION_SENTINEL" not in str(error.value)
@@ -2554,7 +2554,7 @@ async def test_retired_tool_and_internal_error_framing(tmp_path, monkeypatch, ca
                             raise RuntimeError("SCHEMA_ERROR_SENTINEL")
                         return original(operation)
                     monkeypatch.setattr(service, "tool_for", fail_tool)
-                    with pytest.raises(McpError) as error:
+                    with pytest.raises(MCPError) as error:
                         await session.call_tool("memory", {"action": "status"})
                     assert error.value.error.code == types.INTERNAL_ERROR
                     assert "SCHEMA_ERROR_SENTINEL" not in str(error.value)
@@ -2588,17 +2588,17 @@ async def test_concurrent_principals_plan_mode_and_mcp_only(tmp_path, monkeypatc
     ]
 
     async def run(token, workspace):
-        transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 1234))
-        async with httpx.AsyncClient(transport=transport, headers={"Authorization": f"Bearer {token}"}) as http:
-            async with streamable_http_client(service.mcp_url, http_client=http) as (read, write, _):
+        transport = httpx2.ASGITransport(app=app, client=("127.0.0.1", 1234))
+        async with httpx2.AsyncClient(transport=transport, headers={"Authorization": f"Bearer {token}"}) as http:
+            async with streamable_http_client(service.mcp_url, http_client=http) as (read, write):
                 async with ClientSession(read, write) as session:
                     await session.initialize()
                     assert "mcp_only" in {item.name for item in (await session.list_tools()).tools}
                     assert service.registry.begin_execution(token, unattended=False)
                     result = await session.call_tool("mcp_only", {})
-                    assert result.structuredContent == {"ok": True, "data": workspace}
+                    assert result.structured_content == {"ok": True, "data": workspace}
                     blocked = await session.call_tool("memory", {"region": "memory", "action": "add", "entry": "x"})
-                    assert blocked.structuredContent["error"]["code"] == "plan_mode_read_only"
+                    assert blocked.structured_content["error"]["code"] == "plan_mode_read_only"
     async with app.router.lifespan_context(app):
         await asyncio.gather(*(run(token, workspace) for token, workspace in zip(tokens, ("alpha", "beta"))))
     assert not getattr(control_plane, "memory_updates", [])
@@ -2622,11 +2622,11 @@ async def test_sdk_task_operations_keep_real_workspace_scope(tmp_path, monkeypat
             project_id={"personal": "project-1", "work": "project-work"}[workspace],
             workspace=workspace, provider="claude",
         )
-        transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 1234))
-        async with httpx.AsyncClient(
+        transport = httpx2.ASGITransport(app=app, client=("127.0.0.1", 1234))
+        async with httpx2.AsyncClient(
             transport=transport, headers={"Authorization": f"Bearer {token}"}
         ) as http:
-            async with streamable_http_client(service.mcp_url, http_client=http) as (read, write, _):
+            async with streamable_http_client(service.mcp_url, http_client=http) as (read, write):
                 async with ClientSession(read, write) as session:
                     await session.initialize()
                     await session.list_tools()
@@ -2636,48 +2636,48 @@ async def test_sdk_task_operations_keep_real_workspace_scope(tmp_path, monkeypat
     async with app.router.lifespan_context(app):
         async with connect("personal") as personal, connect("work") as work:
             created = await personal.call_tool("task", {"action": "create", "title": "Example task"})
-            assert created.structuredContent["ok"] is True
-            task_id = created.structuredContent["data"]["id"]
+            assert created.structured_content["ok"] is True
+            task_id = created.structured_content["data"]["id"]
             denied = await work.call_tool("task", {"action": "get", "task_id": task_id})
-            assert denied.isError
-            assert denied.structuredContent["error"]["code"] == "task_not_found"
+            assert denied.is_error
+            assert denied.structured_content["error"]["code"] == "task_not_found"
             own_task = await personal.call_tool("task", {"action": "get", "task_id": task_id})
-            assert own_task.structuredContent["data"]["title"] == "Example task"
-            assert own_task.structuredContent["data"]["href"] == f"/tasks/{task_id}"
-            revision = own_task.structuredContent["data"]["revision"]
+            assert own_task.structured_content["data"]["title"] == "Example task"
+            assert own_task.structured_content["data"]["href"] == f"/tasks/{task_id}"
+            revision = own_task.structured_content["data"]["revision"]
             edit = {"task_id": task_id, "expected_revision": revision, "title": "Changed"}
             denied = await work.call_tool("task", {"action": "update", **edit})
-            assert denied.structuredContent["error"]["code"] == "task_not_found"
+            assert denied.structured_content["error"]["code"] == "task_not_found"
             updated = await personal.call_tool("task", {"action": "update", **edit})
-            assert updated.structuredContent["ok"] is True
-            assert updated.structuredContent["data"]["title"] == "Changed"
+            assert updated.structured_content["ok"] is True
+            assert updated.structured_content["data"]["title"] == "Changed"
             stale = await personal.call_tool("task", {"action": "update", **edit})
-            assert stale.structuredContent["error"]["code"] == "task_revision_conflict"
+            assert stale.structured_content["error"]["code"] == "task_revision_conflict"
 
-            revision = updated.structuredContent["data"]["revision"]
+            revision = updated.structured_content["data"]["revision"]
             completion = {"task_id": task_id, "expected_revision": revision,
                           "action": "complete", "reason": "The user confirmed the work is done."}
             chat = service.control_plane.pcm.chat
             chat.user_turn_origin = {"0": "schedule"}
             background_edit = {**edit, "expected_revision": revision}
             edited = await personal.call_tool("task", {"action": "update", **background_edit})
-            assert edited.structuredContent["ok"] is True
+            assert edited.structured_content["ok"] is True
             done = await personal.call_tool("task", {
-                **completion, "expected_revision": edited.structuredContent["data"]["revision"],
+                **completion, "expected_revision": edited.structured_content["data"]["revision"],
             })
-            assert done.structuredContent["ok"] is True
-            assert done.structuredContent["data"]["status"] == "done"
-            revision = done.structuredContent["data"]["revision"]
+            assert done.structured_content["ok"] is True
+            assert done.structured_content["data"]["status"] == "done"
+            revision = done.structured_content["data"]["revision"]
             deletion = {"task_id": task_id, "expected_revision": revision}
             denied = await work.call_tool("task", {"action": "delete", **deletion})
-            assert denied.structuredContent["error"]["code"] == "task_not_found"
+            assert denied.structured_content["error"]["code"] == "task_not_found"
             stale = await personal.call_tool("task", {"action": "delete", **deletion, "expected_revision": edit["expected_revision"]})
-            assert stale.structuredContent["error"]["code"] == "task_revision_conflict"
+            assert stale.structured_content["error"]["code"] == "task_revision_conflict"
             review = await personal.call_tool("task", {"action": "delete", **deletion})
-            assert review.structuredContent["data"]["state"] == "review_required"
-            assert review.structuredContent["data"]["href"] == f"/tasks/{task_id}?reviewDelete={revision}&reviewWorkspace=personal"
+            assert review.structured_content["data"]["state"] == "review_required"
+            assert review.structured_content["data"]["href"] == f"/tasks/{task_id}?reviewDelete={revision}&reviewWorkspace=personal"
             saved = await personal.call_tool("task", {"action": "get", "task_id": task_id})
-            assert saved.structuredContent["data"]["status"] == "done"
+            assert saved.structured_content["data"]["status"] == "done"
 
 
 @pytest.mark.asyncio
@@ -2688,31 +2688,31 @@ async def test_sdk_attended_task_create_uses_real_workspace_store(tmp_path, monk
     token, _ = service.registry.issue(chat_id="chat-1", project_id="project-1", workspace="personal", provider="claude")
     app = create_app(SimpleNamespace(pwa_auth_token="secret"), mcp_service=service)
     async with app.router.lifespan_context(app):
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 1234)), headers={"Authorization": f"Bearer {token}"}) as http:
-            async with streamable_http_client(service.mcp_url, http_client=http) as (read, write, _):
+        async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app, client=("127.0.0.1", 1234)), headers={"Authorization": f"Bearer {token}"}) as http:
+            async with streamable_http_client(service.mcp_url, http_client=http) as (read, write):
                 async with ClientSession(read, write) as session:
                     await session.initialize()
                     await session.list_tools()
                     idle = await session.call_tool("task", {"action": "create", "title": "Idle"})
-                    assert idle.structuredContent["error"]["code"] == "execution_unverified"
+                    assert idle.structured_content["error"]["code"] == "execution_unverified"
                     assert service.registry.begin_execution(token, unattended=False)
                     created = await session.call_tool("task", {"action": "create", "title": "Attended task"})
-                    assert created.structuredContent["ok"] is True
-                    task = created.structuredContent["data"]
+                    assert created.structured_content["ok"] is True
+                    task = created.structured_content["data"]
                     assert task["href"] == f"/tasks/{task['id']}"
                     listed = await session.call_tool("task", {"action": "list"})
-                    assert "Attended task" in json.dumps(listed.structuredContent)
+                    assert "Attended task" in json.dumps(listed.structured_content)
                     blocked = await session.call_tool("memory", {"region": "memory", "action": "add", "entry": "no"})
-                    assert blocked.structuredContent["error"]["code"] == "managed_write_forbidden"
+                    assert blocked.structured_content["error"]["code"] == "managed_write_forbidden"
                     outside = await session.call_tool("task", {"action": "create", "title": "Outside", "project_id": "other-workspace-project"})
-                    assert outside.structuredContent["ok"] is False
+                    assert outside.structured_content["ok"] is False
                     service.control_plane.pcm.chat.mode = "plan"
                     plan = await session.call_tool("task", {"action": "create", "title": "Plan"})
-                    assert plan.structuredContent["error"]["code"] == "plan_mode_read_only"
+                    assert plan.structured_content["error"]["code"] == "plan_mode_read_only"
                     service.control_plane.pcm.chat.mode = "auto"
                     service.registry.end_execution(token)
                     late = await session.call_tool("task", {"action": "create", "title": "Late"})
-                    assert late.structuredContent["error"]["code"] == "execution_unverified"
+                    assert late.structured_content["error"]["code"] == "execution_unverified"
 
 
 @pytest.mark.asyncio
@@ -2728,22 +2728,22 @@ async def test_sdk_chat_create_with_prompt_requires_active_execution(tmp_path, m
     token, _ = service.registry.issue(chat_id="chat", project_id="project-1", workspace="personal", provider="opencode")
     app = create_app(SimpleNamespace(pwa_auth_token="secret"), mcp_service=service)
     async with app.router.lifespan_context(app):
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 1234)), headers={"Authorization": f"Bearer {token}"}) as http:
-            async with streamable_http_client(service.mcp_url, http_client=http) as (read, write, _):
+        async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app, client=("127.0.0.1", 1234)), headers={"Authorization": f"Bearer {token}"}) as http:
+            async with streamable_http_client(service.mcp_url, http_client=http) as (read, write):
                 async with ClientSession(read, write) as session:
                     await session.initialize()
                     await session.list_tools()
                     assert service.registry.begin_execution(token, unattended=False)
                     for prompt in (None, "", "   "):
                         result = await session.call_tool("chat", {"action": "create", "prompt": prompt})
-                        assert result.structuredContent["ok"] is True
+                        assert result.structured_content["ok"] is True
                     result = await session.call_tool("chat", {"action": "create", "prompt": "launch"})
-                    assert result.structuredContent["ok"] is True
+                    assert result.structured_content["ok"] is True
                     assert len(calls) == 4
                     assert calls[-1]["prompt"] == "launch"
                     service.registry.stop_execution(token)
                     result = await session.call_tool("chat", {"action": "create", "prompt": "late"})
-                    assert result.structuredContent["error"]["code"] == "execution_unverified"
+                    assert result.structured_content["error"]["code"] == "execution_unverified"
                     assert len(calls) == 4
 
 
@@ -2762,15 +2762,15 @@ async def test_sdk_prompted_chat_uses_scoped_control_plane(tmp_path, monkeypatch
     token, _ = service.registry.issue(chat_id="chat-1", project_id="project-1", workspace="personal", provider="provider")
     app = create_app(SimpleNamespace(pwa_auth_token="secret"), mcp_service=service)
     async with app.router.lifespan_context(app):
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 1234)), headers={"Authorization": f"Bearer {token}"}) as http:
-            async with streamable_http_client(service.mcp_url, http_client=http) as (read, write, _):
+        async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app, client=("127.0.0.1", 1234)), headers={"Authorization": f"Bearer {token}"}) as http:
+            async with streamable_http_client(service.mcp_url, http_client=http) as (read, write):
                 async with ClientSession(read, write) as session:
                     await session.initialize()
                     await session.list_tools()
                     assert service.registry.begin_execution(token, unattended=False)
                     result = await session.call_tool("chat", {"action": "create", "prompt": "  investigate  ", "mode": "bypass"})
-                    assert result.structuredContent["data"]["send_status"] == "started"
-                    assert result.structuredContent["data"]["mode_clamped"] is True
+                    assert result.structured_content["data"]["send_status"] == "started"
+                    assert result.structured_content["data"]["mode_clamped"] is True
                     assert pcm.created[-1]["mode"] == "normal"
                     assert pcm.started == [("chat-new", "investigate")]
                     child_token, _ = service.registry.issue(
@@ -2780,23 +2780,23 @@ async def test_sdk_prompted_chat_uses_scoped_control_plane(tmp_path, monkeypatch
                     assert child_token != token
                     assert not service.registry.execution_active(child_token)
                     foreign = await session.call_tool("chat", {"action": "create", "prompt": "no", "project_id": "project-work"})
-                    assert foreign.structuredContent["ok"] is False
+                    assert foreign.structured_content["ok"] is False
                     source.mode = "plan"
                     plan = await session.call_tool("chat", {"action": "create", "prompt": "no"})
-                    assert plan.structuredContent["error"]["code"] == "plan_mode_read_only"
+                    assert plan.structured_content["error"]["code"] == "plan_mode_read_only"
                     source.mode = "normal"
                     source.project_id = "project-2"
                     stale = await session.call_tool("chat", {"action": "create", "prompt": "no"})
-                    assert stale.structuredContent["ok"] is False
+                    assert stale.structured_content["ok"] is False
                     assert len(pcm.created) == 1
                     source.project_id = "project-1"
                     def fail(*args, **kwargs):
                         raise RuntimeError("private error")
                     pcm.start_stream = fail
                     failed = await session.call_tool("chat", {"action": "create", "prompt": "failure"})
-                    assert failed.structuredContent["data"]["chat_id"] == "chat-new"
-                    assert failed.structuredContent["data"]["send_status"] == "unknown"
-                    assert "private error" not in json.dumps(failed.structuredContent)
+                    assert failed.structured_content["data"]["chat_id"] == "chat-new"
+                    assert failed.structured_content["data"]["send_status"] == "unknown"
+                    assert "private error" not in json.dumps(failed.structured_content)
 
 
 @pytest.mark.asyncio
@@ -2815,14 +2815,14 @@ async def test_sdk_prompted_chat_accepts_an_unattended_grant(tmp_path, monkeypat
     token, _ = service.registry.issue(chat_id="chat", project_id="project-1", workspace="personal", provider="opencode")
     app = create_app(SimpleNamespace(pwa_auth_token="secret"), mcp_service=service)
     async with app.router.lifespan_context(app):
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 1234)), headers={"Authorization": f"Bearer {token}"}) as http:
-            async with streamable_http_client(service.mcp_url, http_client=http) as (read, write, _):
+        async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app, client=("127.0.0.1", 1234)), headers={"Authorization": f"Bearer {token}"}) as http:
+            async with streamable_http_client(service.mcp_url, http_client=http) as (read, write):
                 async with ClientSession(read, write) as session:
                     await session.initialize()
                     await session.list_tools()
                     assert service.registry.begin_execution(token, unattended=True)
                     result = await session.call_tool("chat", {"action": "create", "prompt": "go"})
-                    assert result.structuredContent["ok"] is True
+                    assert result.structured_content["ok"] is True
                     assert [call["prompt"] for call in calls] == ["go"]
 
 
@@ -2842,24 +2842,24 @@ async def test_sdk_attended_project_create_is_a_managed_write(tmp_path, monkeypa
     token, _ = service.registry.issue(chat_id="chat-1", project_id="project-1", workspace="personal", provider="claude")
     app = create_app(SimpleNamespace(pwa_auth_token="secret"), mcp_service=service)
     async with app.router.lifespan_context(app):
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 1234)), headers={"Authorization": f"Bearer {token}"}) as http:
-            async with streamable_http_client(service.mcp_url, http_client=http) as (read, write, _):
+        async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app, client=("127.0.0.1", 1234)), headers={"Authorization": f"Bearer {token}"}) as http:
+            async with streamable_http_client(service.mcp_url, http_client=http) as (read, write):
                 async with ClientSession(read, write) as session:
                     await session.initialize()
                     await session.list_tools()
                     request = {"action": "create", "name": "Kitchen renovation", "context": "Quotes and schedule"}
                     idle = await session.call_tool("project", request)
-                    assert idle.structuredContent["error"]["code"] == "execution_unverified"
+                    assert idle.structured_content["error"]["code"] == "execution_unverified"
                     assert service.registry.begin_execution(token, unattended=False)
                     made = await session.call_tool("project", request)
-                    assert made.structuredContent["ok"] is True
+                    assert made.structured_content["ok"] is True
                     assert created == [{"name": "Kitchen renovation", "workspace": "personal", "context": "Quotes and schedule"}]
                     linked = await session.call_tool("project", {**request, "repo_path": "/tmp/elsewhere"})
-                    assert linked.structuredContent["error"]["code"] == "managed_write_forbidden"
-                    with pytest.raises(McpError) as refused:
+                    assert linked.structured_content["error"]["code"] == "managed_write_forbidden"
+                    with pytest.raises(MCPError) as refused:
                         await session.call_tool("project", {"action": "restore", "stem": "old"})
                     assert refused.value.error.code == types.INVALID_PARAMS
                     service.control_plane.pcm.chat.mode = "plan"
                     plan = await session.call_tool("project", request)
-                    assert plan.structuredContent["error"]["code"] == "plan_mode_read_only"
+                    assert plan.structured_content["error"]["code"] == "plan_mode_read_only"
                     assert len(created) == 1

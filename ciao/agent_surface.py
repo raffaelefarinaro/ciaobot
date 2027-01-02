@@ -37,6 +37,7 @@ class AgentDispatcher:
         # sits on the import path of the web routes that import this module.
         from mcp.server.auth.middleware.auth_context import auth_context_var
         from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
+        from mcp.server.mcpserver import Context
         from pydantic import ValidationError
 
         from ciao.control_plane import AgentPrincipal, ControlPlaneError
@@ -64,7 +65,7 @@ class AgentDispatcher:
 
         started = time.perf_counter()
         auth_token = auth_context_var.set(AuthenticatedUser(access))
-        # Build the FastMCP Tool from the shared operation entry so argument
+        # Build the MCPServer Tool from the shared operation entry so argument
         # validation (pydantic) is byte-for-byte the schema the operation
         # defines. This is schema construction from the operation table,
         # independent of the caller's arguments; a failure here is a server
@@ -82,8 +83,7 @@ class AgentDispatcher:
                 if (tool.parameters.get("additionalProperties") is False
                         and arguments.keys() - tool.parameters.get("properties", {}).keys()):
                     return 400, _envelope_error("invalid_request", "Invalid operation arguments.")
-                prepared = tool.fn_metadata.pre_parse_json(arguments)
-                tool.fn_metadata.arg_model.model_validate(prepared)
+                tool.fn_metadata.validate_arguments(arguments)
             except Exception as exc:  # noqa: BLE001 - schema boundary
                 code = "invalid_request" if isinstance(exc, ValidationError) else "internal_error"
                 service._record_tool_call(
@@ -95,7 +95,7 @@ class AgentDispatcher:
                     return 400, _envelope_error(code, "Invalid operation arguments.")
                 return 500, _envelope_error(code, "Ciaobot could not validate the operation.")
             try:
-                result = await tool.run(arguments)
+                result = await tool.run(arguments, Context())
             except Exception as exc:  # noqa: BLE001 - the operation boundary
                 principal = AgentPrincipal.from_claims(access.claims or {})
                 cause = exc.__cause__

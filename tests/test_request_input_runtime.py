@@ -4,7 +4,7 @@ from pathlib import Path
 import asyncio
 from types import SimpleNamespace
 
-import httpx
+import httpx2
 import pytest
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
@@ -172,26 +172,26 @@ async def test_control_plane_registration_requires_real_live_turn(tmp_path: Path
     monkeypatch.setattr("ciao.setup_status.warm_claude_discovery_cache", lambda: None)
     monkeypatch.setattr("ciao.tool_path.login_shell_path", lambda: "")
     app = create_app(SimpleNamespace(pwa_auth_token="test"), mcp_service=service)
-    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 1234))
+    transport = httpx2.ASGITransport(app=app, client=("127.0.0.1", 1234))
     async with app.router.lifespan_context(app):
-        async with httpx.AsyncClient(transport=transport, headers={"Authorization": f"Bearer {token}"}) as http:
-            async with streamable_http_client(service.mcp_url, http_client=http) as (read, write, _):
+        async with httpx2.AsyncClient(transport=transport, headers={"Authorization": f"Bearer {token}"}) as http:
+            async with streamable_http_client(service.mcp_url, http_client=http) as (read, write):
                 async with ClientSession(read, write) as session:
                     await session.initialize()
                     assert "request_input" in {tool.name for tool in (await session.list_tools()).tools}
-                    denied = (await session.call_tool("request_input", args)).structuredContent
+                    denied = (await session.call_tool("request_input", args)).structured_content
                     assert denied["error"]["code"] == "execution_unverified"
                     assert service.registry.begin_execution(token, unattended=False)
                     # A lone text box repeats the composer, so the agent must ask in its reply.
-                    lone = (await session.call_tool("request_input", {"question": "Which?", "fields": [typed]})).structuredContent
+                    lone = (await session.call_tool("request_input", {"question": "Which?", "fields": [typed]})).structured_content
                     assert lone["error"]["code"] == "question_needs_choices"
                     assert "in your reply" in lone["error"]["message"]
                     assert manager.chat_action_payloads(chat.chat_id) == []
                     several = (await session.call_tool("request_input", {
                         "question": "Trip details", "fields": [typed, {**typed, "id": "b", "label": "Date"}],
-                    })).structuredContent
+                    })).structured_content
                     assert several["ok"] is True
-                    result = (await session.call_tool("request_input", args)).structuredContent
+                    result = (await session.call_tool("request_input", args)).structured_content
     assert service.registry.principal_for_chat(chat.chat_id, "claude") == principal
     assert result["ok"] is True
     assert result["data"]["status"] == "pending"

@@ -6,8 +6,8 @@ import json
 import logging
 from typing import Any
 
-from mcp import types
-from mcp.server.lowlevel import Server
+from mcp import MCPError, types
+from mcp.server import Server, ServerRequestContext
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.requests import Request
@@ -25,41 +25,40 @@ _bearer: contextvars.ContextVar[str] = contextvars.ContextVar("mcp_bearer", defa
 
 
 def make_manager(service: Any) -> StreamableHTTPSessionManager:
-    server: Server[Any, Any] = Server("ciaobot")
-
-    async def list_tools(_request: types.ListToolsRequest) -> types.ServerResult:
-        from mcp.shared.exceptions import McpError
+    async def list_tools(
+        _context: ServerRequestContext[Any], _params: types.PaginatedRequestParams | None,
+    ) -> types.ListToolsResult:
         token = _bearer.get()
         access = await service.registry.verify_token(token)
         if access is None or "ciaobot" not in access.scopes:
-            raise McpError(types.ErrorData(code=types.INVALID_REQUEST, message="Request rejected."))
+            raise MCPError(types.INVALID_REQUEST, "Request rejected.")
         try:
-            return types.ServerResult(types.ListToolsResult(tools=domain_tools(service, claims=access.claims)))
-        except McpError:
+            return types.ListToolsResult(tools=domain_tools(service, claims=access.claims or {}))
+        except MCPError:
             raise
         except Exception:
-            raise McpError(types.ErrorData(code=types.INTERNAL_ERROR, message="Tool discovery failed.")) from None
+            raise MCPError(types.INTERNAL_ERROR, "Tool discovery failed.") from None
 
-    async def call_tool(request: types.CallToolRequest) -> types.ServerResult:
-        from mcp.shared.exceptions import McpError
+    async def call_tool(
+        _context: ServerRequestContext[Any], params: types.CallToolRequestParams,
+    ) -> types.CallToolResult:
         token = _bearer.get()
         try:
-            name, arguments = resolve_call(service, request.params.name, request.params.arguments or {})
+            name, arguments = resolve_call(service, params.name, params.arguments or {})
         except ValueError:
-            raise McpError(types.ErrorData(code=types.INVALID_PARAMS, message="Unknown tool or action.")) from None
+            raise MCPError(types.INVALID_PARAMS, "Unknown tool or action.") from None
         status, result = await AgentDispatcher(service).dispatch(token, name, arguments)
         if status == 500:
-            raise McpError(types.ErrorData(code=types.INTERNAL_ERROR, message="Tool execution failed."))
+            raise MCPError(types.INTERNAL_ERROR, "Tool execution failed.")
         if status in (400, 401, 403, 404):
-            raise McpError(types.ErrorData(code=types.INVALID_PARAMS, message="Tool request rejected."))
-        return types.ServerResult(types.CallToolResult(
+            raise MCPError(types.INVALID_PARAMS, "Tool request rejected.")
+        return types.CallToolResult(
             content=[types.TextContent(type="text", text=json.dumps(result))],
-            structuredContent=result,
-            isError=result.get("ok") is False,
-        ))
+            structured_content=result,
+            is_error=result.get("ok") is False,
+        )
 
-    server.request_handlers[types.ListToolsRequest] = list_tools
-    server.request_handlers[types.CallToolRequest] = call_tool
+    server: Server[Any] = Server("ciaobot", on_list_tools=list_tools, on_call_tool=call_tool)
     return StreamableHTTPSessionManager(
         app=server, stateless=True, json_response=True,
         security_settings=TransportSecuritySettings(enable_dns_rebinding_protection=False),
@@ -148,9 +147,9 @@ class ManagedMcpEndpoint:
             request_id = raw.get("id")
             if "id" in raw and (isinstance(request_id, bool) or not isinstance(request_id, (str, int))):
                 raise ValueError("Invalid request ID")
-            frame = types.JSONRPCMessage.model_validate(raw).root
+            frame = types.jsonrpc_message_adapter.validate_python(raw)
             if isinstance(frame, types.JSONRPCRequest):
-                types.ClientRequest.model_validate(frame.model_dump(by_alias=True, mode="json", exclude_none=True))
+                types.client_request_adapter.validate_python(frame.model_dump(by_alias=True, mode="json", exclude_none=True))
             elif isinstance(frame, types.JSONRPCNotification):
                 # AGY disconnects its tools if the roots notification is refused.
                 # Both notifications carry no data: never accept caller metadata
@@ -159,7 +158,7 @@ class ManagedMcpEndpoint:
                         or set(raw) - {"jsonrpc", "method", "params"}
                         or raw.get("params") not in (None, {})):
                     raise ValueError("Unsupported notification")
-                types.ClientNotification.model_validate(frame.model_dump(by_alias=True, mode="json", exclude_none=True))
+                types.client_notification_adapter.validate_python(frame.model_dump(by_alias=True, mode="json", exclude_none=True))
             else:
                 raise ValueError("Unexpected frame")
         except ValueError:

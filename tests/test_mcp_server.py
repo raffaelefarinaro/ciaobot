@@ -1713,7 +1713,7 @@ def test_task_operations_are_registered_in_the_shared_table() -> None:
 
     `OPERATIONS` is the shared source both surfaces run, so an operation absent
     from it is a command that only exists in the CLI's help text. Reads are
-    `_READ`; every write is `_WRITE` with `readOnlyHint=False`, which is what
+    `_READ`; every write is `_WRITE` with `read_only_hint=False`, which is what
     `_invoke`'s plan-mode gate reads — a plan-mode chat could otherwise file a
     task. `task_action` stays `_WRITE` rather than `_DESTRUCTIVE` because the
     store refuses an agent's completion, so the only status change it can
@@ -1726,7 +1726,7 @@ def test_task_operations_are_registered_in_the_shared_table() -> None:
     assert declared["task_get"] == mcp_server._READ
     for name in ("task_create", "task_update", "task_action"):
         assert declared[name] == mcp_server._WRITE, name
-        assert declared[name].readOnlyHint is False, name
+        assert declared[name].read_only_hint is False, name
 
 
 def test_webhook_operations_are_registered_in_the_shared_table() -> None:
@@ -1735,7 +1735,7 @@ def test_webhook_operations_are_registered_in_the_shared_table() -> None:
     Same reason as the task board above: an operation missing from `OPERATIONS`
     is a command that exists only in the CLI's help text. The split matters
     more here — `webhook_list` is `_READ`, the three config verbs are `_WRITE`
-    with `readOnlyHint=False` (so a plan-mode chat cannot create, enable or
+    with `read_only_hint=False` (so a plan-mode chat cannot create, enable or
     rotate a trigger behind the user's back), and `webhook_delete` is
     `_DESTRUCTIVE` because it destroys a verifier that no edit can bring back.
     """
@@ -1748,7 +1748,7 @@ def test_webhook_operations_are_registered_in_the_shared_table() -> None:
     assert declared["webhook_list"] == mcp_server._READ
     for name in ("webhook_create", "webhook_update", "webhook_rotate"):
         assert declared[name] == mcp_server._WRITE, name
-        assert declared[name].readOnlyHint is False, name
+        assert declared[name].read_only_hint is False, name
     assert declared["webhook_delete"] == mcp_server._DESTRUCTIVE
 
 

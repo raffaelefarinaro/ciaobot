@@ -99,12 +99,12 @@ class FakeAgent:
     async def managed_mcp_call(self, *, discover: bool) -> None:
         from mcp import ClientSession
         from mcp.client.streamable_http import streamable_http_client
-        import httpx
+        import httpx2
 
         assert self.managed_server is not None
         headers = {item["name"]: item["value"] for item in self.managed_server["headers"]}
-        async with httpx.AsyncClient(headers=headers) as http:
-            async with streamable_http_client(self.managed_server["url"], http_client=http) as (read, write, _):
+        async with httpx2.AsyncClient(headers=headers) as http:
+            async with streamable_http_client(self.managed_server["url"], http_client=http) as (read, write):
                 async with ClientSession(read, write) as session:
                     await session.initialize()
                     if discover:
@@ -117,13 +117,13 @@ class FakeAgent:
                                     {"id": "b", "label": "Place", "kind": "text", "required": False},
                                 ],
                             })
-                            self.log("mcp/request_input", {"result": result.structuredContent})
+                            self.log("mcp/request_input", {"result": result.structured_content})
                         result = await session.call_tool("context", {"action": "get"})
-                        self.log("mcp/context_get", {"result": result.structuredContent})
+                        self.log("mcp/context_get", {"result": result.structured_content})
                         result = await session.call_tool("memory", {
                             "region": "memory", "action": "add", "entry": "fake test"
                         })
-                        self.log("mcp/memory_update", {"result": result.structuredContent})
+                        self.log("mcp/memory_update", {"result": result.structured_content})
 
     def on_connect(self, conn: Any) -> None:
         self.conn = conn
