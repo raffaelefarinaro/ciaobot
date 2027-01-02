@@ -43,7 +43,7 @@ async function openPhone(page: Page, id: string) {
 test.describe('phone rows', () => {
   test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
 
-  test('Working keeps the same divider spacing when Search moves to Needs you', async ({ page }, info) => {
+  test('Search sits beside the bell and Working keeps its divider spacing when Needs you appears', async ({ page }, info) => {
     await page.addInitScript(() => {
       localStorage.setItem('ciao-setup-card-dismissed', '1')
       localStorage.setItem('ciao-theme', 'dark')
@@ -52,13 +52,24 @@ test.describe('phone rows', () => {
     const working = page.locator('.home-tier--working .home-tier-label')
     const gap = () => working.evaluate(el =>
       el.getBoundingClientRect().bottom - el.querySelector('span')!.getBoundingClientRect().bottom)
-    await expect(working.locator('.home-list-search')).toBeVisible()
+    const search = page.locator('.pane-header .header-actions button[aria-label="Search"]')
+    for (const width of [390, 320]) {
+      await page.setViewportSize({ width, height: 844 })
+      const box = (await search.boundingBox())!
+      const bell = (await page.locator('.pane-header .header-bell').boundingBox())!
+      expect(box.y + box.height / 2).toBeCloseTo(bell.y + bell.height / 2, 0)
+      expect(box.x + box.width).toBeLessThanOrEqual(bell.x + 1)
+      expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44)
+      await page.screenshot({ path: info.outputPath(`home-search-${width}.png`) })
+    }
+    await page.setViewportSize({ width: 390, height: 844 })
+    await expect(page.locator('.home-tier-label').getByRole('button', { name: 'Search' })).toHaveCount(0)
     const before = await gap()
     const response = await page.request.post('/__fixture__/chat-action', {
       data: { chat_id: 'alpha-chat-2', kind: 'restart', params: {} },
     })
     expect(response.ok()).toBe(true)
-    await expect(page.locator('.home-tier--needsYou .home-list-search')).toBeVisible()
+    await expect(page.locator('.home-tier--needsYou')).toBeVisible()
     await expect(working.locator('button')).toHaveCount(0)
     expect(await gap()).toBeCloseTo(before, 0)
     await page.screenshot({ path: info.outputPath('working-spacing.png') })

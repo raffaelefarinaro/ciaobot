@@ -70,10 +70,6 @@ describe('HomeRecentChats lanes and tiers', () => {
 
   it('renders only the active workspace lane', async () => {
     const wrapper = await mountHome()
-    expect(wrapper.findAll('.home-list-search')).toHaveLength(1)
-    expect(wrapper.get('.home-list-search').text()).toBe('Search')
-    expect(wrapper.get('.home-list-search').attributes('title')).toBeUndefined()
-    expect(wrapper.get('.home-tier--needsYou .home-list-search').attributes('aria-label')).toBe('Search')
     expect(wrapper.findAll('.home-lane')).toHaveLength(1)
     // The sidebar scope names the workspace; the lane does not repeat it.
     expect(wrapper.find('.home-lane-name').exists()).toBe(false)
@@ -281,8 +277,6 @@ describe('HomeRecentChats lanes and tiers', () => {
     expect(working.text()).toBe('Show all (4)')
     expect(recent.text()).toBe('Show all (5)')
     expect(wrapper.get('.home-lane-status-text').text()).toContain('4 agents still working')
-    expect(wrapper.findAll('.home-list-search')).toHaveLength(1)
-    expect(wrapper.get('.home-tier--working .recent-toggle + .home-list-search').attributes('aria-label')).toBe('Search')
 
     await working.trigger('click')
     expect(working.attributes('aria-expanded')).toBe('true')
@@ -308,7 +302,7 @@ describe('HomeRecentChats lanes and tiers', () => {
     wrapper.unmount()
   })
 
-  it('roams only visible Working rows and moves Search when Working empties', async () => {
+  it('roams only visible Working rows and drops the group when Working empties', async () => {
     const { wrapper, store } = await mountBusyHome()
     const third = wrapper.findAll<HTMLButtonElement>('.home-chat-item--working')[2].element
     third.focus()
@@ -324,7 +318,7 @@ describe('HomeRecentChats lanes and tiers', () => {
     store.projectStreaming = {}
     await nextTick()
     expect(wrapper.find('.home-tier--working').exists()).toBe(false)
-    expect(wrapper.get('.home-tier--quiet .recent-toggle + .home-list-search').text()).toBe('Search')
+    expect(wrapper.find('.home-tier--quiet .recent-toggle').exists()).toBe(true)
     wrapper.unmount()
   })
 

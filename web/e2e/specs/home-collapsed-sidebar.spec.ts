@@ -261,6 +261,13 @@ async function checkHomeSwitcher(page: Page, platform: string) {
     const box = el.getBoundingClientRect()
     return Math.abs(box.x + box.width / 2 - innerWidth / 2)
   })).toBeLessThan(1)
+  await page.setViewportSize({ width: 320, height: 700 })
+  const edges = await page.evaluate(() => ['.header-lead', '.header-center', '.header-trail'].map(part => {
+    const box = document.querySelector(`.pane-header ${part}`)!.getBoundingClientRect()
+    return [box.left, box.right]
+  }))
+  expect(edges[1][0]).toBeGreaterThanOrEqual(edges[0][1])
+  expect(edges[2][0]).toBeGreaterThanOrEqual(edges[1][1])
   await chip.click()
   await expect.poll(() => switches).toBe(1)
   await page.getByRole('button', { name: 'Open sidebar', exact: true }).filter({ visible: true }).click()
