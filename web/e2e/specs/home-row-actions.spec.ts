@@ -73,6 +73,9 @@ test.describe('phone rows', () => {
         page.locator('.home-tier--quiet .home-chat-row').first(),
       ]
       for (const row of rows) {
+        // The sidebar returns on the resize event, a frame after the viewport changes.
+        await expect.poll(() => row.locator('.home-chat-title').evaluate(el => el.scrollWidth > el.clientWidth),
+          { message: `title ellipsis at ${width}px` }).toBe(true)
         const metrics = await row.evaluate(el => {
           const box = (selector: string) => {
             const node = el.querySelector<HTMLElement>(selector)
@@ -84,7 +87,6 @@ test.describe('phone rows', () => {
           const trigger = el.querySelector<HTMLElement>('.item-menu-trigger')!
           const triggerStyle = getComputedStyle(trigger)
           return {
-            titleOverflows: title.scrollWidth > title.clientWidth,
             titleOverflow: getComputedStyle(title).textOverflow,
             title: box('.home-chat-title'),
             row: box('.home-chat-item'),
@@ -95,7 +97,6 @@ test.describe('phone rows', () => {
             viewport: window.innerWidth,
           }
         })
-        expect(metrics.titleOverflows, `title ellipsis at ${width}px`).toBe(true)
         expect(metrics.titleOverflow).toBe('ellipsis')
         expect(metrics.title!.right, `title clearance at ${width}px`).toBeLessThanOrEqual(metrics.end!.left)
         expect(metrics.end!.right, `row content stays on screen at ${width}px`).toBeLessThanOrEqual(metrics.viewport)
