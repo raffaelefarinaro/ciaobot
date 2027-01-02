@@ -76,7 +76,7 @@ def texts(key, packages):
     if not any(p.name.startswith("LICENSE") for p in files):
         # These archives omit the workspace licence. Select the declared Apache
         # option for dasp and xn; pulp supplies the MIT text at the same commit.
-        if key in {("dasp_frame", "v0.11.0"), ("dasp_sample", "v0.11.0"), ("xn", "v0.2.16")}:
+        if key in {("dasp_frame", "v0.11.0"), ("dasp_sample", "v0.11.0"), ("xn", "v0.2.17")}:
             if "Apache-2.0" not in packages[key]["license"]:
                 raise ValueError(f"Review licence for {name}")
             sibling, filename = ("ahash", "v0.8.17"), "LICENSE-APACHE"

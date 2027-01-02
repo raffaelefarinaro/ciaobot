@@ -24,7 +24,7 @@ def test_reviewed_rust_notices_match_lock_and_cover_runtime() -> None:
         assert all(notices[n].strip() for n in refs.split(", "))
         linked[crate] = "\n".join(notices[n] for n in refs.split(", "))
     assert len(linked) == len(rows) == 94
-    assert {"ptts v0.10.2", "xn v0.2.16", "bitflags v1.3.2", "bitflags v2.13.2"} <= linked.keys()
+    assert {"ptts v0.10.2", "xn v0.2.17", "bitflags v1.3.2", "bitflags v2.13.2"} <= linked.keys()
     assert "UNICODE, INC. LICENSE AGREEMENT" in linked["regex-syntax v0.8.12"]
     for crate in ("yoke v0.8.4", "zerofrom v0.1.8"):
         assert "UNICODE LICENSE V3" in linked[crate]
@@ -37,5 +37,5 @@ def test_reviewed_rust_notices_match_lock_and_cover_runtime() -> None:
     assert "Mathijs van de Nes" in linked["tracing-core v0.1.37"]
     assert "Yuta Mori" in linked["esaxx-rs v0.1.10"]
     assert "Daisuke Okanohara" in linked["esaxx-rs v0.1.10"]
-    assert "Apache License" in linked["xn v0.2.16"]
+    assert "Apache License" in linked["xn v0.2.17"]
     assert linked["pulp-wasm-simd-flag v0.1.1"] == linked["pulp v0.22.3"]
