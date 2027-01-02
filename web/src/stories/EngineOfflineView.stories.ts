@@ -145,7 +145,7 @@ export const CommandCopied: Story = {
 
 export const Narrow: Story = {
   // The curtain is fixed inset-0, so the 390px viewport is the story viewport.
-  parameters: { viewport: { defaultViewport: 'narrow' } },
+  globals: { viewport: { value: 'narrow' } },
   play: async ({ canvasElement }) => {
     const column = canvasElement.querySelector('.engine-offline-content') as HTMLElement
     const width = column.getBoundingClientRect().width

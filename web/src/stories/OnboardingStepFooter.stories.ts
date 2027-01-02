@@ -54,7 +54,7 @@ export const Default: Story = {
 export const Narrow: Story = {
   // The 390px phone viewport: the owner's <=560px media query applies and the
   // footer rows stop wrapping.
-  parameters: { viewport: { defaultViewport: 'narrow' } },
+  globals: { viewport: { value: 'narrow' } },
   render: () => h(OnboardingStepFooter, null, shellSlots(() => {}, () => {})),
   play: async ({ canvasElement }) => {
     const footer = await waitFor(() => {

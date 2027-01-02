@@ -65,10 +65,9 @@ function renderBudget(state: GuideStoryState) {
   })
 }
 
-const viewportWide = { viewport: { defaultViewport: 'wide' } }
-
 const meta = {
   id: 'memory-guide-budget',
+  globals: { viewport: { value: 'wide' } },
   title: 'Memory guidance/MemoryGuideBudget',
   component: MemoryGuideBudget,
   tags: ['!autodocs'],
@@ -103,7 +102,7 @@ function regionBlocks(canvasElement: HTMLElement) {
 // The loaded rail: both regions under cap, both actions ready, the path label
 // naming the file that resolved, and the real reads the actions make.
 export const Default: Story = {
-  parameters: { fixture: { routes: [...guideRoutes('default'), ...viewerRoutes(`${guideWorkspace}/AGENTS.md`)] }, ...viewportWide },
+  parameters: { fixture: { routes: [...guideRoutes('default'), ...viewerRoutes(`${guideWorkspace}/AGENTS.md`)] } },
   render: () => renderBudget('default'),
   play: async ({ canvas, canvasElement, userEvent }) => {
     const memory = regionExpectation(defaultRegionSpecs().memory, 3000)
@@ -145,7 +144,7 @@ export const Default: Story = {
 // A held initial read: the loading flag in the title bar, no region list yet,
 // and both actions blocked.
 export const Loading: Story = {
-  parameters: { fixture: { routes: guideRoutes('loading') }, ...viewportWide },
+  parameters: { fixture: { routes: guideRoutes('loading') } },
   render: () => renderBudget('loading'),
   play: async ({ canvas }) => {
     await waitFor(() => expect(canvas.getByText('loading…')).toBeTruthy())
@@ -165,7 +164,6 @@ export const Loading: Story = {
 export const OverCap: Story = {
   parameters: {
     fixture: { routes: guideRoutes('over-cap') },
-    ...viewportWide,
   },
   render: () => renderBudget('over-cap'),
   play: async ({ canvas, canvasElement }) => {
@@ -199,7 +197,7 @@ export const OverCap: Story = {
 // A region at the trim line (85% and up) without crossing its cap: the
 // high bar tint, no over-cap flag and no warn count.
 export const HighUsage: Story = {
-  parameters: { fixture: { routes: guideRoutes('high-usage') }, ...viewportWide },
+  parameters: { fixture: { routes: guideRoutes('high-usage') } },
   render: () => renderBudget('high-usage'),
   play: async ({ canvas, canvasElement }) => {
     const memory = regionExpectation(highUsageRegionSpecs().memory, 3000)
@@ -223,7 +221,7 @@ export const HighUsage: Story = {
 // Expiry and malformed tags: the region meta line gains its counts, and the
 // malformed one carries the warn span class.
 export const ExpiredAndMalformed: Story = {
-  parameters: { fixture: { routes: guideRoutes('expired-and-malformed') }, ...viewportWide },
+  parameters: { fixture: { routes: guideRoutes('expired-and-malformed') } },
   render: () => renderBudget('expired-and-malformed'),
   play: async ({ canvas, canvasElement }) => {
     const memory = regionExpectation(flaggedRegionSpecs().memory, 3000)
@@ -243,7 +241,7 @@ export const ExpiredAndMalformed: Story = {
 // A pre-migration install: AGENTS.md misses and the legacy CLAUDE.md guides
 // the rail, its label and its actions.
 export const LegacyClaudeGuide: Story = {
-  parameters: { fixture: { routes: guideRoutes('legacy-claude-guide') }, ...viewportWide },
+  parameters: { fixture: { routes: guideRoutes('legacy-claude-guide') } },
   render: () => renderBudget('legacy-claude-guide'),
   play: async ({ canvas }) => {
     const memory = regionExpectation(defaultRegionSpecs().memory, 3000)
@@ -259,7 +257,7 @@ export const LegacyClaudeGuide: Story = {
 // A workspace with no guide yet: silent (no failed read), and both actions
 // are blocked.
 export const NoGuide: Story = {
-  parameters: { fixture: { routes: guideRoutes('no-guide') }, ...viewportWide },
+  parameters: { fixture: { routes: guideRoutes('no-guide') } },
   render: () => renderBudget('no-guide'),
   play: async ({ canvas }) => {
     await waitFor(() => expect(canvas.getByText('No guide file found for this workspace.')).toBeTruthy())
@@ -275,7 +273,7 @@ export const NoGuide: Story = {
 // Every qualified probe errored: the failure note names the last failed read,
 // both actions are blocked.
 export const Error: Story = {
-  parameters: { fixture: { routes: guideRoutes('error') }, ...viewportWide },
+  parameters: { fixture: { routes: guideRoutes('error') } },
   render: () => renderBudget('error'),
   play: async ({ canvas }) => {
     await waitFor(() => expect(canvas.getByText('Failed to load storybook-alpha/CLAUDE.md (HTTP 503)')).toBeTruthy())
@@ -291,7 +289,7 @@ export const Error: Story = {
 // the rail keeps its regions with the loading flag in the slot while the
 // switched workspace's read is held.
 export const Refresh: Story = {
-  parameters: { fixture: { routes: guideRoutes('refresh') }, ...viewportWide },
+  parameters: { fixture: { routes: guideRoutes('refresh') } },
   render: () => renderBudget('refresh'),
   play: async ({ canvas, userEvent }) => {
     const memory = regionExpectation(defaultRegionSpecs().memory, 3000)

@@ -70,7 +70,6 @@ function storyRecovery(
   return {
     parameters: {
       fixture: { routes: recoveryRoutes(options) },
-      ...(options.narrow ? { viewport: { defaultViewport: 'narrow' } } : {}),
     },
     ...(options.narrow ? { globals: { viewport: { value: 'narrow' } } } : {}),
     render: () => connectedRender({ component: ServerRecovery, width: options.narrow ? undefined : 726 }),

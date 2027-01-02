@@ -122,7 +122,7 @@ export const Narrow: Story = {
   // The popover is a fixed-position overlay teleported to <body>, so the
   // narrow viewport is the story viewport, not a wrapper; its phone placement
   // (~640px media rule) is viewport-driven.
-  parameters: { viewport: { defaultViewport: 'narrow' } },
+  globals: { viewport: { value: 'narrow' } },
   render: () => renderComposeState('the compose popover in a 390px viewport', { anchor: { top: 120, left: 40 } }),
   play: async ({ canvas }) => {
     await assertQuietFence(canvas)
