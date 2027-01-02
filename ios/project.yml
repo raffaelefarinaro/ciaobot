@@ -13,8 +13,8 @@ settings:
     SWIFT_VERSION: "5.10"
     DEVELOPMENT_TEAM: AXBFS96Y9F
     CODE_SIGN_STYLE: Automatic
-    MARKETING_VERSION: "1.4.0"
-    CURRENT_PROJECT_VERSION: "20"
+    MARKETING_VERSION: "1.5.0"
+    CURRENT_PROJECT_VERSION: "21"
     CIAOBOT_APP_GROUP: group.com.raffaelefarinaro.ciaobot
 targets:
   Ciaobot:
