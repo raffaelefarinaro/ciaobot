@@ -41,6 +41,7 @@
 "Book the Lisbon flights" = "Reservar los vuelos a Lisboa";
 "CC BY-NC 4.0 · Noncommercial use only" = "CC BY-NC 4.0 · Solo para uso no comercial";
 "Camera viewfinder. Point it at the QR code in Ciaobot Settings." = "Visor de la cámara. Apunta al código QR en los Ajustes de Ciaobot.";
+"Can't connect" = "Sin conexión";
 "Can't reach the server. {reason}" = "No se puede acceder al servidor. {reason}";
 "Can't reach {server}" = "No se puede acceder a {server}";
 "Can't reach {server}. Check that this phone is on the same network or Tailscale is connected." = "No se puede acceder a {server}. Comprueba que el teléfono esté en la misma red o que Tailscale esté conectado.";
@@ -232,6 +233,7 @@
 "Keep your existing installation and any backups in place. Contact support for help recovering your workspace." = "Conserva la instalación actual y las copias de seguridad. Contacta con el soporte para recuperar tu espacio de trabajo.";
 "Larger than 50 MB." = "Supera los 50 MB.";
 "Last updated" = "Última actualización";
+"Last" = "Última";
 "Later" = "Más tarde";
 "Launch" = "Lanzamiento";
 "Link" = "Enlace";
@@ -262,6 +264,7 @@
 "No Apple voice is available for this language." = "No hay ninguna voz de Apple para este idioma.";
 "No Ciaobot yet? **Set it up on your Mac or a server**" = "¿Aún no tienes Ciaobot? **Configúralo en tu Mac o en un servidor**";
 "No chats need attention" = "Ningún chat requiere atención";
+"No chats yet" = "Todavía no hay chats";
 "No microphone available." = "No hay ningún micrófono disponible.";
 "No microphone is available." = "No hay ningún micrófono disponible.";
 "No open chats" = "No hay chats abiertos";
@@ -350,6 +353,7 @@
 "Quit Ciaobot?" = "¿Salir de Ciaobot?";
 "Quit" = "Salir";
 "Reading aloud" = "Lectura en voz alta";
+"Refresh" = "Actualizar";
 "Release" = "Versión";
 "Remove the items Ciaobot could not read to send the rest." = "Quita los elementos que Ciaobot no pudo leer para enviar el resto.";
 "Remove this model from this device for all servers?" = "¿Eliminar este modelo del dispositivo para todos los servidores?";
@@ -370,6 +374,7 @@
 "Review first, then the next task on your board." = "Primero las revisiones, luego la siguiente tarea del tablero.";
 "Review release notes" = "Revisar las notas de la versión";
 "Review the upgrade again" = "Revisa de nuevo la actualización";
+"Review" = "Revisar";
 "Roadmap notes" = "Notas de la hoja de ruta";
 "Run the Ciaobot engine bundled with this app on this Mac." = "Ejecuta en este Mac el motor de Ciaobot incluido en esta app.";
 "Running in the background" = "En ejecución en segundo plano";
@@ -559,6 +564,7 @@
 "Use" = "Usar";
 "Verify offline pairing" = "Verificar el enlace sin conexión";
 "Verifying Ciaobot and your workspace…" = "Comprobando Ciaobot y tu espacio de trabajo…";
+"View all" = "Ver todo";
 "Voice activation expired. Select the microphone to start again." = "La activación por voz ha caducado. Selecciona el micrófono para empezar de nuevo.";
 "Voice moved to another Ciaobot window." = "La voz pasó a otra ventana de Ciaobot.";
 "Voice stopped when the panel closed." = "La voz se detuvo al cerrar el panel.";
@@ -638,6 +644,7 @@
 "{n} chats need your attention" = "{n} chats requieren tu atención";
 "{n} files could not be attached ({names}). Nothing was sent." = "No se pudieron adjuntar {n} archivos ({names}). No se ha enviado nada.";
 "{n} files" = "{n} archivos";
+"{n} for review" = "{n} para revisar";
 "{n} in progress" = "{n} en curso";
 "{n} items couldn't be read. Swipe them away to send the rest." = "No se pudieron leer {n} elementos. Deslízalos para quitarlos y enviar el resto.";
 "{n} items" = "{n} elementos";
@@ -645,6 +652,7 @@
 "{n} more items" = "{n} elementos más";
 "{n} need you" = "{n} por atender";
 "{n} need your attention" = "{n} requieren tu atención";
+"{n} unread" = "{n} sin leer";
 "{n} working" = "{n} en curso";
 "{n}d" = "{n} d";
 "{n}h" = "{n} h";

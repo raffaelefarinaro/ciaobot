@@ -10,6 +10,10 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.RemoteViews
 import android.widget.TextView
+import android.widget.ViewFlipper
+import androidx.test.core.app.ActivityScenario
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
@@ -120,6 +124,67 @@ class WidgetViewsTest {
 
     @Before fun english() = language("en")
     @After fun restore() = language(saved)
+
+    @Test fun workingFlipsInAnAttachedRemoteViewAndStopsOnReplacement() {
+        val flipped = CountDownLatch(1)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var frame: FrameLayout
+            lateinit var flipper: ViewFlipper
+            scenario.onActivity { activity ->
+                frame = FrameLayout(activity)
+                activity.setContentView(frame)
+                val views = WidgetViews(activity, SizeF(364f, 220f), "studio", { null }, { null }, checking = true, motion = true)
+                val root = views.chats(chats.drop(2), 0, now, true, now).apply(activity, frame)
+                frame.addView(root)
+                assertEquals("Checking…", root.findViewById<TextView>(R.id.widget_refresh).text)
+                flipper = root.findViewById<FrameLayout>(R.id.widget_icon).getChildAt(0) as ViewFlipper
+                assertEquals(8, flipper.childCount)
+                assertEquals(120, flipper.flipInterval)
+                flipper.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                    if (flipper.displayedChild != 0) flipped.countDown()
+                }
+            }
+            assertTrue("No host-side frame change", flipped.await(3, TimeUnit.SECONDS))
+            scenario.onActivity { activity ->
+                val still = WidgetViews(activity, SizeF(364f, 220f), "studio", { null }, { null }, motion = false)
+                val root = frame.getChildAt(0)
+                still.chats(chats.drop(2), 0, now, true, now).reapply(activity, root)
+                assertFalse(flipper.isAttachedToWindow)
+                assertEquals("Working", root.findViewById<TextView>(R.id.widget_state).text)
+                assertNotNull(root.findViewById<View>(R.id.widget_glyph))
+                val views = WidgetViews(activity, SizeF(364f, 220f), "studio", { null }, { null }, motion = true, arrivals = setOf("c"))
+                views.chats(chats.drop(2), 0, now, true, now.plusSeconds(900)).reapply(activity, root)
+                assertEquals("Earlier", root.findViewById<TextView>(R.id.widget_state).text)
+                assertTrue(root.findViewById<TextView>(R.id.widget_refresh).text.startsWith("Last"))
+                views.chats(chats.drop(2), 0, now, false, now).reapply(activity, root)
+                assertTrue(root.findViewById<TextView>(R.id.widget_refresh).text.startsWith("Retry"))
+                assertEquals("Earlier", root.findViewById<TextView>(R.id.widget_state).text)
+                views.chats(chats.drop(1), 1, now, true, now).reapply(activity, root)
+                assertEquals("Unread", root.findViewById<TextView>(R.id.widget_state).text)
+            }
+        }
+    }
+
+    @Test fun twoRowLists() {
+        for (night in listOf(false, true)) {
+            val config = Configuration(instrumentation.targetContext.resources.configuration).apply {
+                uiMode = uiMode and Configuration.UI_MODE_NIGHT_MASK.inv() or
+                    if (night) Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO
+            }
+            val context = instrumentation.targetContext.createConfigurationContext(config)
+            val mode = if (night) "dark" else "light"
+            val size = SizeF(364f, 220f)
+            draw(context, "chats-list-$mode", size, { assertEquals(2, it.childCount) }) {
+                chats(listOf(chats[0], chats[2]), 1, now, true, now)
+            }
+            draw(context, "tasks-list-$mode", size, { assertEquals(2, it.childCount) }) {
+                tasks(board, "emerald", "Work", now)
+            }
+            draw(context, "tasks-retry-$mode", size) { tasks(board, "emerald", "Work", now, false) }
+            draw(context, "chats-retry-$mode", size) { unavailable(true) }
+        }
+        assertTrue(cut.joinToString("\n"), cut.isEmpty())
+    }
 
     @Test fun everySizeShowsWholeRows() {
         for (night in listOf(false, true)) for (scale in listOf(1f, 1.3f)) {

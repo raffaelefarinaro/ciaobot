@@ -1,0 +1,21 @@
+<ViewFlipper xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:importantForAccessibility="noHideDescendants"
+    android:autoStart="true" android:flipInterval="120">
+    <ImageView android:layout_width="match_parent" android:layout_height="match_parent"
+        android:rotation="0" android:src="@drawable/list_chase_0" android:contentDescription="@null" />
+    <ImageView android:layout_width="match_parent" android:layout_height="match_parent"
+        android:rotation="0" android:src="@drawable/list_chase_1" android:contentDescription="@null" />
+    <ImageView android:layout_width="match_parent" android:layout_height="match_parent"
+        android:rotation="90" android:src="@drawable/list_chase_0" android:contentDescription="@null" />
+    <ImageView android:layout_width="match_parent" android:layout_height="match_parent"
+        android:rotation="90" android:src="@drawable/list_chase_1" android:contentDescription="@null" />
+    <ImageView android:layout_width="match_parent" android:layout_height="match_parent"
+        android:rotation="180" android:src="@drawable/list_chase_0" android:contentDescription="@null" />
+    <ImageView android:layout_width="match_parent" android:layout_height="match_parent"
+        android:rotation="180" android:src="@drawable/list_chase_1" android:contentDescription="@null" />
+    <ImageView android:layout_width="match_parent" android:layout_height="match_parent"
+        android:rotation="270" android:src="@drawable/list_chase_0" android:contentDescription="@null" />
+    <ImageView android:layout_width="match_parent" android:layout_height="match_parent"
+        android:rotation="270" android:src="@drawable/list_chase_1" android:contentDescription="@null" />
+</ViewFlipper>

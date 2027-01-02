@@ -72,13 +72,15 @@ struct CiaoClient {
     }
 
     func taskGlance(workspace: String?) async throws -> TaskGlance {
+        // Fetch the optional workspace colour alongside the board lookup.
+        async let choices = workspaces()
         let projects = try await projects()
         guard let name = workspace ?? projects.first(where: { $0.isAuto && !$0.isSystem })?.workspace ?? projects.first?.workspace else { throw CiaoClientError.invalidResponse }
         let board: TaskGlance.Board = try await get("/api/tasks", query: [.init(name: "workspace", value: name)])
         guard board.workspace == name else { throw CiaoClientError.invalidResponse }
         let labels = projects.filter { $0.workspace == name }.map { ($0.id, $0.name) }
         var glance = TaskGlance(board: board, projects: Dictionary(labels, uniquingKeysWith: { first, _ in first }))
-        do { glance.workspaceColor = try await workspaces().first { $0.name == name }?.color }
+        do { glance.workspaceColor = try await choices.first { $0.name == name }?.color }
         catch CiaoClientError.signedOut { throw CiaoClientError.signedOut }
         catch { /* Older engines can return the board without workspace colours. */ }
         return glance

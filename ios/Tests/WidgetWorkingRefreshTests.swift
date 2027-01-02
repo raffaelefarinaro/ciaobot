@@ -2,6 +2,80 @@ import XCTest
 @testable import Ciaobot
 
 final class WidgetWorkingRefreshTests: XCTestCase {
+    func testReplacementLoginClearsBothWidgetCaches() throws {
+        guard AppGroup.containerURL != nil else { throw XCTSkip("Requires shared widget storage") }
+        let id = UUID()
+        defer { SessionVault.remove(serverID: id) }
+        let first = SessionVault.Session(value: "first", expires: nil)
+        SessionVault.save(first, serverID: id)
+        let directory = WidgetCache.directory(id, session: first)
+        let task = TaskWidgetSnapshot(glance: .example, updatedAt: .now)
+        task.store(serverID: id, workspace: nil, directory: directory)
+        WidgetSnapshot.store(.init(feed: feed([("a", true)]), working: ["a"], updatedAt: .now), serverID: id, directory: directory)
+        SessionVault.save(.init(value: "first", expires: nil), serverID: id)
+        XCTAssertNotNil(TaskWidgetSnapshot.load(serverID: id, workspace: nil, directory: directory))
+        XCTAssertNotNil(WidgetSnapshot.load(serverID: id, directory: directory))
+        SessionVault.save(.init(value: "replacement", expires: nil), serverID: id)
+        XCTAssertNil(TaskWidgetSnapshot.load(serverID: id, workspace: nil, directory: directory))
+        XCTAssertNil(WidgetSnapshot.load(serverID: id, directory: directory))
+        // A late extension write must remain isolated from the new login.
+        task.store(serverID: id, workspace: nil, directory: directory)
+        let replacement = WidgetCache.directory(id, session: .init(value: "replacement", expires: nil))
+        XCTAssertNil(TaskWidgetSnapshot.load(serverID: id, workspace: nil, directory: replacement))
+    }
+
+    func testCacheOnlySurvivesTransientFailures() {
+        XCTAssertTrue(WidgetCache.canReuse(after: CiaoClientError.unreachable("offline")))
+        for code in [408, 429, 500, 503] {
+            XCTAssertTrue(WidgetCache.canReuse(after: CiaoClientError.server(code, "")))
+        }
+        for code in [400, 401, 403, 404, 410] {
+            XCTAssertFalse(WidgetCache.canReuse(after: CiaoClientError.server(code, "")))
+        }
+        XCTAssertFalse(WidgetCache.canReuse(after: CiaoClientError.invalidResponse))
+    }
+
+    func testTaskCacheSeparatesAutomaticAndExplicitChoicesAndClearsOnlyOneServer() throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let first = UUID(), second = UUID()
+        let snapshot = TaskWidgetSnapshot(glance: .example, updatedAt: Date(timeIntervalSince1970: 100))
+        let name = snapshot.glance.workspace
+        snapshot.store(serverID: first, workspace: name, directory: directory)
+        XCTAssertEqual(TaskWidgetSnapshot.load(serverID: first, workspace: name, directory: directory), snapshot)
+        XCTAssertNil(TaskWidgetSnapshot.load(serverID: first, workspace: nil, directory: directory))
+        XCTAssertNil(TaskWidgetSnapshot.load(serverID: second, workspace: name, directory: directory))
+        snapshot.store(serverID: first, workspace: "Other", directory: directory)
+        XCTAssertNil(TaskWidgetSnapshot.load(serverID: first, workspace: "Other", directory: directory))
+        snapshot.store(serverID: second, workspace: nil, directory: directory)
+        TaskWidgetSnapshot.remove(serverID: first, directory: directory)
+        XCTAssertNil(TaskWidgetSnapshot.load(serverID: first, workspace: name, directory: directory))
+        XCTAssertEqual(TaskWidgetSnapshot.load(serverID: second, workspace: nil, directory: directory), snapshot)
+    }
+
+    func testWorkingExpiryKeepsRowsAndAttentionWithoutClaimingLiveActivity() throws {
+        let server = Server(origin: try XCTUnwrap(ServerOrigin("https://studio.example.com")))
+        let sample = ChatsEntry.sample(server: server)
+        guard case let .feed(_, original, count, time, true) = sample.displayState else { return XCTFail() }
+        XCTAssertTrue(original.contains { $0.tier == .working })
+        let expiry = time.addingTimeInterval(MobileWidgetTiming.lifetime)
+        XCTAssertLessThan(MobileWidgetTiming.nextCheck(after: time, active: true), expiry)
+        XCTAssertEqual(MobileWidgetTiming.nextCheck(after: time, active: false), expiry)
+        let expired = ChatsEntry(date: expiry, state: sample.state, stale: true)
+        guard case let .feed(_, rows, attention, updatedAt, false) = expired.displayState else { return XCTFail() }
+        XCTAssertEqual(rows.map(\.id), original.map(\.id))
+        XCTAssertFalse(rows.contains { $0.tier == .working })
+        XCTAssertEqual(attention, count)
+        XCTAssertEqual(updatedAt, time)
+    }
+
+    func testChatListOpensOnlyTheSpecifiedServer() {
+        let link = DeepLink.chats(server: UUID())
+        XCTAssertEqual(DeepLink(url: link.url), link)
+        XCTAssertNil(DeepLink(url: URL(string: "ciaobot://chats/unknown")!))
+        XCTAssertNil(DeepLink(url: link.url.appendingPathComponent("extra")))
+    }
+
     private func feed(_ rows: [(String, Bool?)]) -> ChatFeed {
         ChatFeed(
             chats: rows.map { id, working in

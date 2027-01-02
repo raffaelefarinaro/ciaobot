@@ -1,0 +1,7 @@
+<resources>
+    <color name="list_surface">#FFF4EA</color>
+    <color name="list_accent">#A64104</color>
+    <color name="list_blue">#185E9E</color>
+    <color name="list_ink">#191A31</color>
+    <color name="list_secondary">#56566B</color>
+</resources>

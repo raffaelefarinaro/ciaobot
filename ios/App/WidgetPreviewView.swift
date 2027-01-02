@@ -10,6 +10,12 @@ struct WidgetPreviewView: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 18) {
+                MobileTasksView(glance: .example, source: "Studio", message: "", updatedAt: .now, live: true,
+                                familyOverride: .systemMedium) { _ in DeepLink.open.url }
+                    .frame(width: 364, height: 170)
+                    .background(Color("CanvasColor"), in: RoundedRectangle(cornerRadius: 22))
+                    .environment(\.colorScheme, .dark)
+                tile(.systemMedium, width: 364, height: 170)
                 if UserDefaults.standard.bool(forKey: "CiaobotDebugUsage") {
                     HStack(spacing: 18) {
                         usage(.systemSmall, scheme: .light)
@@ -31,7 +37,6 @@ struct WidgetPreviewView: View {
                     tile(.systemSmall, width: 170, height: 170)
                     tile(.accessoryRectangular, width: 172, height: 76, accessory: true)
                 }
-                tile(.systemMedium, width: 364, height: 170)
                 // A compact large family in the system's accented rendering:
                 // the same glyphs, in the tinted mode that hid the old PNG mark.
                 tile(.systemLarge, width: 292, height: 311)
@@ -69,7 +74,7 @@ struct WidgetPreviewView: View {
 
     private func tile(_ family: WidgetFamily, width: CGFloat, height: CGFloat, accessory: Bool = false, entry: ChatsEntry? = nil) -> some View {
         ChatsWidgetView(entry: entry ?? self.entry, familyOverride: family)
-            .padding(accessory ? 6 : 16)
+            .padding(family == .systemMedium ? 0 : accessory ? 6 : 16)
             .frame(width: width, height: height, alignment: .topLeading)
             .background(accessory ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(Color("CanvasColor")),
                         in: RoundedRectangle(cornerRadius: accessory ? 14 : 22, style: .continuous))

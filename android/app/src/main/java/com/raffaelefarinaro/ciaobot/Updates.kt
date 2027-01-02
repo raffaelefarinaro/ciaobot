@@ -73,6 +73,13 @@ object Updates {
         refresh(context)
     }
 
+    fun refreshWidget(context: Context, id: Int) {
+        if (id <= 0) return
+        val request = OneTimeWorkRequest.Builder(UpdateWorker::class.java)
+            .setInputData(workDataOf("widget" to id)).build()
+        WorkManager.getInstance(context).enqueueUniqueWork("$ONCE.$id", ExistingWorkPolicy.KEEP, request)
+    }
+
     fun refresh(context: Context) {
         events?.sync()
         // Also run offline so signing out or removing a server clears launcher content.
@@ -87,7 +94,13 @@ private class ForegroundEvents(val app: Application) : Application.ActivityLifec
     private val main = Handler(Looper.getMainLooper())
     private val streams = mutableMapOf<String, WebSocket>()
     private var visible: Activity? = null
+    private val interrupted = mutableSetOf<String>()
     private val reload = Runnable { Updates.refresh(app) }
+
+    private fun scheduleReload() {
+        main.removeCallbacks(reload)
+        main.postDelayed(reload, 500)
+    }
 
     fun sync() {
         main.post {
@@ -108,7 +121,11 @@ private class ForegroundEvents(val app: Application) : Application.ActivityLifec
                 streams[origin] = client.newWebSocket(request, object : WebSocketListener() {
                     override fun onOpen(webSocket: WebSocket, response: Response) {
                         main.post {
-                            if (streams[origin] === webSocket) Updates.connections[origin] = "live"
+                            if (streams[origin] === webSocket) {
+                                Updates.connections[origin] = "live"
+                                // Events missed during a disconnect are not replayed by the socket.
+                                if (interrupted.remove(origin)) scheduleReload()
+                            }
                         }
                     }
                     override fun onMessage(webSocket: WebSocket, text: String) {
@@ -120,10 +137,7 @@ private class ForegroundEvents(val app: Application) : Application.ActivityLifec
                             else -> return
                         }
                         main.post {
-                            if (streams[origin] === webSocket) {
-                                main.removeCallbacks(reload)
-                                main.postDelayed(reload, 500)
-                            }
+                            if (streams[origin] === webSocket) scheduleReload()
                         }
                     }
 
@@ -139,7 +153,10 @@ private class ForegroundEvents(val app: Application) : Application.ActivityLifec
                         main.post {
                             if (streams.remove(origin, socket)) {
                                 Updates.connections[origin] = if (retry) "offline" else "signedOut"
-                                if (retry) main.postDelayed({ sync() }, 30_000)
+                                if (retry) {
+                                    interrupted.add(origin)
+                                    main.postDelayed({ sync() }, 30_000)
+                                }
                             }
                         }
                     }
@@ -168,7 +185,9 @@ private class ForegroundEvents(val app: Application) : Application.ActivityLifec
 }
 
 internal class SignedOut : IOException()
-internal class Refused(val code: Int) : IOException()
+internal class Refused(val code: Int) : IOException() {
+    val removed get() = code == 403 || code == 404
+}
 
 class UpdateWorker(context: Context, params: WorkerParameters) : Worker(context, params) {
     private val app = applicationContext
@@ -178,22 +197,34 @@ class UpdateWorker(context: Context, params: WorkerParameters) : Worker(context,
 
     override fun onStopped() { call?.cancel() }
 
-    override fun doWork(): Result = synchronized(UpdateWorker::class.java) {
+    override fun doWork(): Result {
+        val id = inputData.getInt("widget", 0)
+        val target = if (id == 0) null else Widgets.target(app, id) ?: return Result.success()
+        return synchronized(UpdateWorker::class.java) { refresh(target) }
+    }
+
+    private fun refresh(target: Widgets.Target?): Result {
         val origins = Servers.origins(app).filter(::validOrigin).toSet()
         val active = Servers.active(app)?.takeIf { it in origins }
-        for (old in seen.all.keys - origins) clear(old)
-        Widgets.noServer(app)
+        if (target == null) {
+            for (old in seen.all.keys - origins) clear(old)
+            Widgets.noServer(app)
+        } else if (Widgets.target(app, target.id) != target) return Result.success()
         for (origin in origins.sortedBy { it != active }) {
+            if (target != null && origin != target.origin) continue
             if (isStopped) break
             val cookie = Servers.cookie(origin)
+            val session = WidgetSession.from(origin, cookie)
             try {
-                if (cookie.isNullOrBlank()) throw SignedOut()
+                if (cookie == null || session == null) throw SignedOut()
+                Widgets.begin(app, session, target)
                 fun get(path: String): String {
-                    if (isStopped) throw IOException()
+                    if (isStopped || !session.current()) throw IOException()
                     val request = Request.Builder().url(origin + path).header("Cookie", cookie).build()
                     val current = client.newCall(request)
                     call = current
                     current.execute().use { response ->
+                        if (isStopped || !session.current()) throw IOException()
                         if (response.code == 401 || response.code == 403) throw SignedOut()
                         if (!response.isSuccessful) throw Refused(response.code)
                         val source = response.body?.source() ?: throw IOException()
@@ -203,19 +234,41 @@ class UpdateWorker(context: Context, params: WorkerParameters) : Worker(context,
                         return data
                     }
                 }
-                val feed = JSONObject(get("/api/menubar-chats?limit=50&widget=1"))
-                val chats = parseChats(feed)
-                deliver(origin, chats)
-                Widgets.update(app, origin, feed, chats, { isStopped }, ::get)
+                var chats = emptyList<ChatRow>()
+                var feedRemoved = false
+                val feed = if (target?.chat == false) null else try {
+                    JSONObject(get("/api/menubar-chats?limit=50&widget=1")).also { chats = parseChats(it) }
+                } catch (e: SignedOut) {
+                    throw e
+                } catch (e: Exception) {
+                    // A failed chat endpoint must not block a valid task board.
+                    if (isStopped || !session.current()) throw e
+                    feedRemoved = e is Refused && e.removed
+                    null
+                }
+                if (isStopped || !session.current()) throw IOException()
+                if (feed != null && target == null) deliver(origin, chats)
+                Widgets.update(app, session, feed, chats, target, feedRemoved, { isStopped || !session.current() }, ::get)
             } catch (_: SignedOut) {
-                clear(origin)
-                Widgets.signedOut(app, origin)
+                if (Servers.cookie(origin) == cookie) {
+                    clear(origin)
+                    Widgets.signedOut(app, origin)
+                }
             } catch (_: Exception) {
                 // Never discard deduplication state because a server is offline.
-                if (!isStopped) Widgets.offline(app, origin)
+                if (!isStopped && session?.current() == true) Widgets.offline(app, session, target)
+            } finally {
+                // A login can change after the HTTP read, including during rendering. Never
+                // relabel an in-flight answer with a new cookie or leave its rows on screen.
+                val current = Servers.cookie(origin)
+                if (current != cookie) {
+                    clear(origin)
+                    val next = WidgetSession.from(origin, current)
+                    if (next == null) Widgets.signedOut(app, origin) else Widgets.begin(app, next, null)
+                }
             }
         }
-        Result.success()
+        return Result.success()
     }
 
     private fun clear(origin: String) {

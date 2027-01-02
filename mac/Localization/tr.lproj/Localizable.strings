@@ -41,6 +41,7 @@
 "Book the Lisbon flights" = "Lizbon uçuşlarını ayırt";
 "CC BY-NC 4.0 · Noncommercial use only" = "CC BY-NC 4.0 · Yalnızca ticari olmayan kullanım";
 "Camera viewfinder. Point it at the QR code in Ciaobot Settings." = "Kamera vizörü. Ciaobot Ayarları’ndaki QR koduna doğrult.";
+"Can't connect" = "Bağlanılamıyor";
 "Can't reach the server. {reason}" = "Sunucuya ulaşılamıyor. {reason}";
 "Can't reach {server}" = "{server} sunucusuna ulaşılamıyor";
 "Can't reach {server}. Check that this phone is on the same network or Tailscale is connected." = "{server} sunucusuna ulaşılamıyor. Telefonun aynı ağda veya Tailscale’in bağlı olduğunu kontrol et.";
@@ -232,6 +233,7 @@
 "Keep your existing installation and any backups in place. Contact support for help recovering your workspace." = "Mevcut kurulumunu ve yedeklerini koru. Çalışma alanını kurtarmak için destekle iletişime geç.";
 "Larger than 50 MB." = "50 MB’tan büyük.";
 "Last updated" = "Son güncelleme";
+"Last" = "Son";
 "Later" = "Daha sonra";
 "Launch" = "Lansman";
 "Link" = "Bağlantı";
@@ -262,6 +264,7 @@
 "No Apple voice is available for this language." = "Bu dil için Apple sesi yok.";
 "No Ciaobot yet? **Set it up on your Mac or a server**" = "Ciaobot’un yok mu? **Mac’ine veya bir sunucuya kur**";
 "No chats need attention" = "İlgi bekleyen sohbet yok";
+"No chats yet" = "Henüz sohbet yok";
 "No microphone available." = "Kullanılabilir mikrofon yok.";
 "No microphone is available." = "Kullanılabilir mikrofon yok.";
 "No open chats" = "Açık sohbet yok";
@@ -350,6 +353,7 @@
 "Quit Ciaobot?" = "Ciaobot’tan çıkılsın mı?";
 "Quit" = "Çık";
 "Reading aloud" = "Sesli okunuyor";
+"Refresh" = "Yenile";
 "Release" = "Sürüm";
 "Remove the items Ciaobot could not read to send the rest." = "Diğerlerini göndermek için Ciaobot’un okuyamadığı öğeleri kaldır.";
 "Remove this model from this device for all servers?" = "Bu model tüm sunucular için bu cihazdan kaldırılsın mı?";
@@ -370,6 +374,7 @@
 "Review first, then the next task on your board." = "Önce incelemeler, sonra panondaki sıradaki görev.";
 "Review release notes" = "Sürüm notlarını incele";
 "Review the upgrade again" = "Yükseltmeyi yeniden gözden geçir";
+"Review" = "İncele";
 "Roadmap notes" = "Yol haritası notları";
 "Run the Ciaobot engine bundled with this app on this Mac." = "Bu uygulamayla gelen Ciaobot motorunu bu Mac’te çalıştır.";
 "Running in the background" = "Arka planda çalışıyor";
@@ -559,6 +564,7 @@
 "Use" = "Kullan";
 "Verify offline pairing" = "Çevrimdışı eşleştirmeyi doğrula";
 "Verifying Ciaobot and your workspace…" = "Ciaobot ve çalışma alanın doğrulanıyor…";
+"View all" = "Tümünü gör";
 "Voice activation expired. Select the microphone to start again." = "Ses etkinleştirmesinin süresi doldu. Yeniden başlamak için mikrofonu seç.";
 "Voice moved to another Ciaobot window." = "Ses başka bir Ciaobot penceresine geçti.";
 "Voice stopped when the panel closed." = "Panel kapanınca ses durdu.";
@@ -638,6 +644,7 @@
 "{n} chats need your attention" = "{n} sohbet ilgini bekliyor";
 "{n} files could not be attached ({names}). Nothing was sent." = "{n} dosya eklenemedi ({names}). Hiçbir şey gönderilmedi.";
 "{n} files" = "{n} dosya";
+"{n} for review" = "{n} incelemede";
 "{n} in progress" = "{n} devam ediyor";
 "{n} items couldn't be read. Swipe them away to send the rest." = "{n} öğe okunamadı. Kalanları göndermek için onları kaydırıp kaldır.";
 "{n} items" = "{n} öğe";
@@ -645,6 +652,7 @@
 "{n} more items" = "{n} öğe daha";
 "{n} need you" = "{n} seni bekliyor";
 "{n} need your attention" = "{n} sohbet ilgini bekliyor";
+"{n} unread" = "{n} okunmamış";
 "{n} working" = "{n} çalışıyor";
 "{n}d" = "{n} g";
 "{n}h" = "{n} sa";

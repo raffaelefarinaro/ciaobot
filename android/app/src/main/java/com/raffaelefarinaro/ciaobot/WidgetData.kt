@@ -8,6 +8,9 @@ import java.time.LocalDateTime
 import java.time.OffsetDateTime
 import java.time.ZoneOffset
 
+internal const val LIST_LIFE = 15 * 60L
+internal fun fresh(updated: Instant, now: Instant) = now >= updated && now < updated.plusSeconds(LIST_LIFE)
+
 private val chatID = Regex("[A-Za-z0-9_-]{1,200}")
 private val taskID = Regex("[a-f0-9]{32}")
 private const val BASE = "https://localhost"
@@ -124,10 +127,16 @@ internal fun <T> fitting(rows: List<T>, available: Float, row: Float, heading: F
 }
 
 internal data class TaskCard(
-    val id: String, val title: String, val lane: String, val project: String, val mark: Tier?, val review: Boolean
-)
+    val id: String, val title: String, val lane: String, val project: String, val mark: Tier?, val review: Boolean,
+    val status: String = if (review) "in_review" else "backlog"
+) {
+    val inReview get() = status == "in_review"
+}
 
-internal data class TaskBoard(val cards: List<TaskCard>, val working: Int, val unreadable: Boolean)
+internal data class TaskBoard(val cards: List<TaskCard>, val working: Int, val unreadable: Boolean,
+    val reviews: Int = cards.count { it.inReview || it.review })
+
+internal fun taskLanes() = linkedMapOf("in_review" to tr("In review"), "backlog" to tr("To do"), "in_progress" to tr("In progress"))
 
 /** The first four cards in the board's own order within each lane (`TaskGlance` on iOS and Mac). */
 internal fun parseTasks(board: JSONObject, projects: JSONArray, workspace: String): TaskBoard {
@@ -140,7 +149,7 @@ internal fun parseTasks(board: JSONObject, projects: JSONArray, workspace: Strin
     val names = projects.rows().filter { it.text("workspace") == workspace }
         .associate { it.text("project_id") to displayText(it.text("name")) }
     val order = board.optJSONObject("order")?.optJSONObject("sequences")
-    val lanes = linkedMapOf("in_review" to tr("In review"), "backlog" to tr("To do"), "in_progress" to tr("In progress"))
+    val lanes = taskLanes()
     val cards = lanes.flatMap { (lane, label) ->
         val sequence = order?.optJSONArray(lane) ?: JSONArray()
         val ids = (0 until sequence.length()).map { sequence.optString(it) }
@@ -150,10 +159,11 @@ internal fun parseTasks(board: JSONObject, projects: JSONArray, workspace: Strin
             TaskCard(it.text("id"), displayText(it.text("title")).ifEmpty { tr("Untitled task") }, label,
                 names[it.text("project_id")].orEmpty().ifEmpty { displayText(workspace) },
                 when (attempt) { "needs_you" -> Tier.NEEDS_YOU; "running" -> Tier.WORKING; else -> null },
-                attempt == "ready_for_review")
+                attempt == "ready_for_review", lane)
         }
     }
-    return TaskBoard(cards.take(4), tasks.count { it.text("status") == "in_progress" }, tasks.size != all.length())
+    return TaskBoard(cards.take(4), tasks.count { it.text("status") == "in_progress" }, tasks.size != all.length(),
+        cards.count { it.inReview || it.review })
 }
 
 internal data class UsageRow(val label: String, val today: Long, val average: Double?)
