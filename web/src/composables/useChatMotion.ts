@@ -69,7 +69,8 @@ export function useChatMotion(
       unfold(root.querySelector('.reply-choices'))
     }
     if (next.liveOpen && !prev.liveOpen) unfold(root.querySelector('.trace-block.live .trace-body:not(.live-update)'))
-    if (next.question && !prev.question) unfold(root.querySelector('.question-form-card'))
+    // A focused dismiss or submit button must pass hit testing from frame one.
+    if (next.question && !prev.question) arrive(root.querySelector('.question-form-card'), { opacity: .35 }, 190)
     if (next.stalled !== prev.stalled) arrive(root.querySelector('.trace-block.live .trace-label'), { opacity: .35 }, 140)
     if (next.queue.some(id => !prev.queue.includes(id))) {
       for (const row of root.querySelectorAll<HTMLElement>('.queued-list [data-queue-id]')) {

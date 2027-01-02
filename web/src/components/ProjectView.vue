@@ -570,6 +570,11 @@ function selectTab(id: ProjectTab) {
       { transform: `translate(${from.left - to.left}px, ${from.top - to.top}px)`, width: `${from.width}px` },
       { transform: 'none', width: `${to.width}px` },
     ], options)
+    // On touch screens keep actions stationary from the first frame.
+    if (window.matchMedia?.('(pointer: coarse)').matches) {
+      tabPanel.value?.animate([{ opacity: 0.45 }, { opacity: 1 }], options)
+      return
+    }
     const index = (key: ProjectTab) => tabs.value.findIndex(item => item.id === key)
     tabPanel.value?.animate([
       { opacity: 0.45, transform: `translateX(${index(id) > index(previous) ? 20 : -20}px)` },

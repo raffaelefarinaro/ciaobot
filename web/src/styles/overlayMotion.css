@@ -14,13 +14,6 @@
     animation: none;
     pointer-events: none !important;
   }
-  @supports (interactivity: inert) {
-    body:not(:has([aria-modal="true"][data-state="open"]))
-    [data-reka-popper-content-wrapper] > [role="menu"][data-state="closed"]:not(:focus-within) {
-      interactivity: inert;
-      animation: menu-close 110ms ease-in forwards;
-    }
-  }
 
   .notif-popover--sheet {
     transform-origin: top center;
@@ -52,13 +45,9 @@
   .chat-search[data-state="open"] { animation: dim-in 175ms var(--ease); }
 
   /* Promise-based dialogs leave with their inert last render. */
-  .question-leave-active, .chat-search-backdrop[data-state="closed"],
-  .picker-leave-active {
+  .question-leave-active, .chat-search-backdrop[data-state="closed"] {
     animation: dim-out 145ms ease-in forwards;
     pointer-events: none !important;
-  }
-  .picker-leave-active .model-selector__popover {
-    animation: menu-close 110ms ease-in forwards;
   }
   .question-leave-active > [role="dialog"] {
     animation: dialog-close 140ms ease-in forwards;
@@ -68,9 +57,9 @@
 
 @keyframes dim-in { from { opacity: 0; } }
 @keyframes dim-out { to { opacity: 0; } }
-@keyframes dialog-open { from { opacity: 0; translate: 0 9px; scale: .98; } }
+/* Keep every touch target at its full size throughout the entrance. */
+@keyframes dialog-open { from { opacity: 0; translate: 0 9px; } }
 @keyframes dialog-close { to { opacity: 0; translate: 0 6px; scale: .99; } }
 /* Reveal without shrinking hit areas or moving the collision anchor. */
 @keyframes menu-open { from { opacity: 0; clip-path: inset(4% 2% round var(--radius)); } to { clip-path: inset(0 round var(--radius)); } }
-@keyframes menu-close { to { opacity: 0; } }
 @keyframes sheet-open { from { opacity: 0; translate: 0 -14px; } }

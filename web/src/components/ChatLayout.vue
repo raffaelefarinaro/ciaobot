@@ -446,12 +446,13 @@ const sidebarWidth = ref(Number(safeGetItem('ciao:sidebar-width')) || DEFAULT_SI
 const chatSplitRatio = ref(Number(safeGetItem('ciao:chat-split-ratio')) || DEFAULT_SPLIT_RATIO)
 
 const isDraggingSidebar = ref(false)
+const resizingViewport = ref(false)
 const isDraggingSplit = ref(false)
 
 const sidebarStyle = computed(() => {
   if (isMobile.value) return {}
   // Each intermediate width would resize the docked PTY over the socket.
-  const transition = isDraggingSidebar.value || terminalDocked.value ? 'none' : undefined
+  const transition = resizingViewport.value || isDraggingSidebar.value || terminalDocked.value ? 'none' : undefined
   // The collapsed rail owns its width in ProjectSidebar's CSS.
   if (sidebarCollapsed.value) return { transition }
   return {
@@ -1068,7 +1069,16 @@ async function unpinCurrent(): Promise<void> {
   await store.unpinFile(key)
 }
 
+let resizeFrame = 0
+onBeforeUnmount(() => cancelAnimationFrame(resizeFrame))
 function onResize() {
+  // Rotation can expand the rail automatically. Commit the new width before
+  // restoring transitions so wrapped question fields keep their scroll target.
+  resizingViewport.value = true
+  cancelAnimationFrame(resizeFrame)
+  resizeFrame = requestAnimationFrame(() => {
+    resizeFrame = requestAnimationFrame(() => { resizingViewport.value = false })
+  })
   const wasMobile = isMobile.value
   isMobile.value = window.innerWidth < 768
   if (wasMobile && !isMobile.value) {

@@ -2172,7 +2172,7 @@ async function confirmDeleteChat(chatId: string) {
   /* Reveal the full-size rows through the clipped sidebar. A narrower
      container would rewrap the toolbar and recenter its icons every frame. */
   .sidebar:not(.collapsed) > :is(.sidebar-header, .sidebar-context, .workspace-scope) {
-    min-width: var(--expanded-sidebar-width);
+    min-width: calc(var(--expanded-sidebar-width) - 2 * var(--sidebar-row-margin, 0px));
     box-sizing: border-box;
   }
   .sidebar.collapsed > :is(.sidebar-header, .sidebar-history-rail) {
@@ -2983,10 +2983,11 @@ async function confirmDeleteChat(chatId: string) {
 
 /* One workspace scope for the whole rail. */
 .workspace-scope {
+  --sidebar-row-margin: 12px;
   position: relative;
   z-index: 40;
   flex: none;
-  margin: auto 12px 12px;
+  margin: auto var(--sidebar-row-margin) 12px;
 }
 
 .workspace-scope-trigger,

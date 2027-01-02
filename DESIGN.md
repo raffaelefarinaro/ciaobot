@@ -402,7 +402,7 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
 
 ### Motion and feedback
 
-- Anchor a menu to its trigger using the resolved popover origin. Reveal it over 150 ms. Bring a dialog in over 190 ms with a small lift and a dimmed backdrop. Close toward the source faster than opening. Keep the search field fixed while the results move between action levels. Typing and polling must not replay the entrance.
+- Anchor a menu to its trigger using the resolved popover origin. Reveal it over 150 ms. Release menus and the model picker immediately on dismissal so keyboard focus and shortcuts work on the next keystroke. Bring a dialog in over 190 ms with a small lift and a dimmed backdrop. Keep its touch targets at full size. Close toward the source faster than opening. Keep the search field fixed while the results move between action levels. Typing and polling must not replay the entrance.
 - Keep toast exits inert. Move neighboring notices into the available space. Highlight a new alert or count once. Preserve the reader’s position and let the user interrupt any transition.
 - Fold the terminal to its header without detaching the shell. Keep **Expand** and **Close** available. Do not resize the terminal on each frame of a sidebar transition.
 - Keep active controls, status, counts and recovery actions legible with reduced motion. Skip travel, color sweeps and decorative pulses. Never infer success from an animation ending.

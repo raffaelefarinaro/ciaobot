@@ -8583,7 +8583,9 @@ onMounted(() => {
     .question-form-card .question-card-dismiss { margin-bottom: calc(-1 * var(--space-1)); }
   }
   .question-form-card .question-option {
-    padding-block: var(--space-1);
+    /* Leave clearance for fractional line heights when scrolling a wrapped
+       option into view. Short options retain the 44px minimum. */
+    padding-block: 2px;
     line-height: 1.3;
   }
   .question-form-card .question-option-desc { line-height: 1.3; }

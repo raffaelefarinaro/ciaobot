@@ -262,6 +262,8 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside, tru
 }
 
 .needs-you-menu { position: relative; }
+/* A disappearing row can retain its last render while its height collapses. */
+.needs-you-row[inert] .needs-you-popover { display: none; }
 .needs-you-more { flex: 0 0 auto; color: var(--fg2); }
 .needs-you-more:hover { color: var(--fg); }
 
