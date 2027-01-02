@@ -58,7 +58,7 @@ class WidgetSettingsActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val id = intent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
         val provider = AppWidgetManager.getInstance(this).getAppWidgetInfo(id)?.provider
-        if (provider?.packageName != packageName) return finish()
+        if (provider == null || provider.packageName != packageName) return finish()
         // Before Android 12 the launcher asks on placement. Leaving keeps the widget with its defaults.
         setResult(Activity.RESULT_OK, Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id))
         enableEdgeToEdge()
