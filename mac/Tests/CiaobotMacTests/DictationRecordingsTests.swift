@@ -28,7 +28,12 @@ final class DictationRecordingsTests: XCTestCase {
         }
         let job = try JSONDecoder().decode(Job.self, from: Data(contentsOf: URL(fileURLWithPath: path)))
         let models = URL(fileURLWithPath: job.endpointModels)
-        let fluid = try await FluidSpeech.decoder()
+        // Every installed model, whichever one Settings uses.
+        var decoders = [String: FluidSpeech.Decoder]()
+        for model in FluidSpeechAssets.Model.allCases {
+            guard let directory = await Task.detached(operation: { FluidSpeechAssets.installedURL(model) }).value else { continue }
+            decoders[model.engine.rawValue] = try await FluidSpeech.load(model, from: directory).decoder()
+        }
         var lines = [Data]()
         for clip in job.clips {
             let file = try AVAudioFile(forReading: URL(fileURLWithPath: clip.wav))
@@ -44,15 +49,15 @@ final class DictationRecordingsTests: XCTestCase {
                 end += part.frameLength
                 for event in try await detector.consume(part) { events.append((end, event)) }
             }
-            for engine in ["apple", "fluid"] {
+            for engine in ["apple", "fluid", "nano"] {
                 var row = Row(id: clip.id, engine: engine)
                 let clock = ContinuousClock.now
                 do {
-                    row.text = engine == "apple" ? try await apple(audio, clip.language) : try await decode(audio, fluid)
+                    row.text = engine == "apple" ? try await apple(audio, clip.language) : try await decode(audio, decoders[engine])
                 } catch { row.error = "\(error)" }
                 row.seconds = clock.duration(to: .now) / .seconds(1)
                 for (end, event) in events {
-                    // Apple's live words can hold back a send; Fluid has none until the end.
+                    // Apple's live words can hold back a send; the downloaded models have none until the end.
                     let heard = engine == "apple" && event == .endpoint
                         ? try? await apple(try XCTUnwrap(copy(audio, from: 0, count: end)), clip.language) : nil
                     row.pauses.append(.init(t: Double(end) / audio.format.sampleRate, event: event.rawValue, heard: heard))
@@ -79,11 +84,13 @@ final class DictationRecordingsTests: XCTestCase {
     }
 
     private func decode(_ audio: AVAudioPCMBuffer, _ decoder: FluidSpeech.Decoder?) async throws -> String {
-        let decoder = try XCTUnwrap(decoder, "Fluid Speech Pro is not installed")
+        struct Missing: Error, CustomStringConvertible { let description = "this model is not installed" }
+        guard let decoder else { throw Missing() }
         let input = FluidInput()
         // Larger parts than the microphone's: its queue holds 128 and nothing paces this loop.
         for part in try split(audio, 32_768) { input.append(part) }
-        return try await decoder(try await input.take())
+        let samples = FluidSpeech.prepare(try await input.take())
+        return samples.isEmpty ? "" : try await decoder(samples)
     }
 
     @MainActor

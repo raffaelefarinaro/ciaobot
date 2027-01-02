@@ -14,9 +14,9 @@ final class FluidSpeechAssetsTests: XCTestCase {
         super.tearDown()
     }
 
-    private func makeStore(fetch: @escaping FluidSpeechAssets.Fetch) async -> FluidSpeechAssets.Store {
+    private func makeStore(_ model: FluidSpeechAssets.Model = .fluid, fetch: @escaping FluidSpeechAssets.Fetch) async -> FluidSpeechAssets.Store {
         let defaults = UserDefaults(suiteName: support.lastPathComponent)!
-        let store = FluidSpeechAssets.Store(support: support, manifest: fixture, defaults: defaults, fetch: fetch)
+        let store = FluidSpeechAssets.Store(support: support, manifest: fixture, defaults: defaults, model: model, fetch: fetch)
         _ = await Task.detached { store.installedURL }.value
         return store
     }
@@ -45,6 +45,23 @@ final class FluidSpeechAssetsTests: XCTestCase {
         try FileManager.default.removeItem(at: root.appendingPathComponent("LICENSE"))
         XCTAssertEqual(reopened.status["engine"] as? String, "apple")
         XCTAssertFalse(reopened.select(.fluid))
+    }
+
+    func testModelsAreInstalledChosenAndRemovedIndependently() async throws {
+        let fetch: FluidSpeechAssets.Fetch = { _, target, _ in try Data("abc".utf8).write(to: target) }
+        let fluid = await makeStore(fetch: fetch)
+        let nano = await makeStore(.nano, fetch: fetch)
+        await fluid.download()?.value
+        XCTAssertFalse(nano.select(.nano))
+        await nano.download()?.value
+        XCTAssertEqual(fluid.preference, .nano)
+        XCTAssertEqual(nano.installedURL?.path,
+                       support.appendingPathComponent("Ciaobot/CohereNano/cohere-transcribe-2.0-nano-coreml-8bit").path)
+        await fluid.remove()?.value
+        XCTAssertEqual(nano.preference, .nano, "Removing the other model must not change the choice")
+        XCTAssertEqual(nano.status["engine"] as? String, "nano")
+        await nano.remove()?.value
+        XCTAssertEqual(nano.preference, .apple)
     }
 
     func testWarmUpOnlyAfterVerifiedInstallPublishesFluidChoice() async throws {
@@ -274,10 +291,14 @@ final class FluidSpeechAssetsTests: XCTestCase {
     }
 
     func testPinnedManifestIncludesWeightsAndLicense() throws {
-        let manifest = try XCTUnwrap(FluidSpeechAssets.manifest)
+        let manifest = try XCTUnwrap(FluidSpeechAssets.manifest(.fluid))
         XCTAssertEqual(manifest.split(separator: "\n").count, 25)
         for file in ["Encoder.mlmodelc/weights/weight.bin", "NOTICE", "LICENSE"] {
             XCTAssertTrue(manifest.contains(" \(file)\n"))
+        }
+        let nano = try XCTUnwrap(FluidSpeechAssets.manifest(.nano))
+        for file in ["CohereDecoderStep.mlmodelc/weights/weight.bin", "cohere_v2.json", "NOTICE", "LICENSE"] {
+            XCTAssertTrue(nano.contains(" \(file)\n"))
         }
     }
 

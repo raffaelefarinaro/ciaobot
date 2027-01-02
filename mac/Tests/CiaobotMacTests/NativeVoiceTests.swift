@@ -631,6 +631,10 @@ final class NativeVoiceTests: XCTestCase {
         XCTAssertEqual(apple, ["tr-TR"])
         XCTAssertEqual(fluidResults.count, 3)
         XCTAssertTrue(FluidSpeech.supports("auto"))
+        for (language, fluid, nano) in [("it-IT", true, true), ("ja-JP", false, true), ("ru-RU", true, false), ("tr-TR", false, false)] {
+            XCTAssertEqual(FluidSpeech.supports(language, model: .fluid), fluid, language)
+            XCTAssertEqual(FluidSpeech.supports(language, model: .nano), nano, language)
+        }
         XCTAssertEqual(events.compactMap { $0["type"] },
                        ["preparing", "preparing", "preparing", "recording", "level",
                         "preparing", "recording", "final"])

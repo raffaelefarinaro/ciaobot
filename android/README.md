@@ -102,13 +102,24 @@ for ambiguous text. Capture and playback stop in the background.
 If dictation stops early, the page keeps the finished phrases as an unsent draft
 and shows the reason. Cancel discards them.
 
-### Fluid Speech Pro
+### Optional speech models
 
-On 64-bit Android 12+, Settings → Voice → Dictation offers the official
-[Fluid Speech Pro by FluidVoice](https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-onnx)
-int8 model (801 MB, CC BY 4.0). The app confirms device-wide changes and
+On 64-bit Android 12+, Settings → Voice → Dictation offers two models:
+
+- [Fluid Speech Pro by FluidVoice](https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-onnx),
+  int8, 801 MB, CC BY 4.0. It detects the language.
+- Cohere Nano: [Cohere Transcribe 2.0 Nano](https://huggingface.co/Sporer/sherpa-onnx-cohere-transcribe-2.0-nano-int4),
+  4-bit, 479 MB, Apache-2.0. It needs a language: Auto uses the phone's. Android's
+  recognizer handles languages the model lacks. A phrase it hears nothing in is
+  tried once more without the surrounding silence, which can hide a short word.
+
+Long recordings are split at pauses, and silent parts are skipped. A pause is
+sound below a tenth of the loudest moment so far, so soft voices are kept.
+
+Each model is installed, selected and removed on its own; one installs at a
+time. The app confirms device-wide changes and
 downloads the pinned files directly over HTTPS. It verifies size and SHA-256
-before installation and again before opening the decoder. The model lives
+before installation and again before opening the decoder. Models live
 in private storage excluded from backups. Keep the app open during installation;
 if Android kills the process, retry the download. No speech data leaves the
 device except the final transcript passed to the paired page.
@@ -119,11 +130,18 @@ captures mono 16 kHz PCM after confirmation; the CPU decoder processes
 chunks of up to 20 seconds. Unsupported explicit languages and startup
 failures use Android's offline recognizer. Stop inserts the transcript.
 
-To exercise the optional model on a disposable emulator, install the debug
-and test APKs, grant RECORD_AUDIO and run `adb shell am instrument -w -e fluid true
+The two small Cohere Nano graphs ship in `assets/nano`; only the weights and
+tokens are downloaded. The published graphs crash ONNX Runtime on ARM64, so
+`scripts/nano-graphs.py` lowers their `accuracy_level` to 1. Run it with
+`uv run --no-config scripts/nano-graphs.py` and copy the printed digests to
+`SpeechModel.kt`. Drop the patch when a newer runtime opens the originals.
+
+To exercise the models on a disposable emulator, install the debug
+and test APKs, grant RECORD_AUDIO and run `adb shell am instrument -w -e models fluid,nano
 com.raffaelefarinaro.ciaobot.test/androidx.test.runner.AndroidJUnitRunner`.
-This test downloads the model, checks transcription, opens the microphone,
-switches engines, removes the model and checks cancellation.
+This test downloads the listed models, checks transcription, opens the microphone,
+switches engines, removes the models and checks cancellation. It logs times and
+peak memory as `SpeechModelTest`; run one model at a time to compare memory.
 
 ## Device checks
 

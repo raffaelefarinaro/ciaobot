@@ -69,7 +69,7 @@ internal fun recognitionError(code: Int, locale: Locale): String = when (code) {
 
 // Android ends a recognition request at silence. The PWA ends a take only on Finish.
 internal class VoiceTake {
-    // Fluid adds its phrases from the decoder thread.
+    // A downloaded model adds its phrases from the decoder thread.
     private val words = CopyOnWriteArrayList<String>()
     private var busy = 0
     @Volatile var finishing = false
@@ -122,10 +122,10 @@ class Voice(private val activity: ComponentActivity, private val view: WebView, 
     private var active: Request? = null
     private var dialog: AlertDialog? = null
     private var recognizer: SpeechRecognizer? = null
-    private var fluid: FluidCapture? = null
+    private var modelCapture: SpeechModelCapture? = null
     private var captureJob: Job? = null
     private var modelDialog: AlertDialog? = null
-    private val fluidSupported = Build.VERSION.SDK_INT >= 31 && android.os.Process.is64Bit()
+    private val modelsSupported = Build.VERSION.SDK_INT >= 31 && android.os.Process.is64Bit()
     private var packTimeout: Runnable? = null
     private var downloadingPack = false
     private var engine: TextToSpeech? = null
@@ -187,7 +187,7 @@ class Voice(private val activity: ComponentActivity, private val view: WebView, 
                 else window.dispatchEvent(new CustomEvent('ciao-voice', {detail}));
               };
               const handlers = (window.webkit ??= {}).messageHandlers ??= {};
-              if ($fluidSupported) handlers.ciaobotDictationModel = {
+              if ($modelsSupported) handlers.ciaobotDictationModel = {
                 postMessage: ({op}) => new Promise((resolve, reject) => {
                   const id = 'model-' + ++serial;
                   const timer = setTimeout(() => { pending.delete(id); reject(); }, op === 'status' ? 3000 : 120000);
@@ -213,7 +213,7 @@ class Voice(private val activity: ComponentActivity, private val view: WebView, 
         if (id.length !in 1..128) return
         val current = active
         when (val op = body.opt("op")) {
-            "model" -> if (fluidSupported) modelAction(id, body.optString("action"), reply)
+            "model" -> if (modelsSupported) modelAction(id, body.optString("action"), reply)
             "listen", "speak" -> {
                 val tag = body.opt("language") as? String ?: "auto"
                 val locale = if (tag == "auto") Locale.getDefault() else Locale.forLanguageTag(tag)
@@ -252,15 +252,22 @@ class Voice(private val activity: ComponentActivity, private val view: WebView, 
 
     private fun modelAction(id: String, action: String, reply: JavaScriptReplyProxy) {
         fun respond(op: String) {
-            val status = FluidModel.action(activity, op)
+            val status = SpeechModels.action(activity, op)
             reply.postMessage(JSONObject().put("id", id).put("model", status).toString())
         }
         if (action == "status" || modelDialog != null || active?.take != null) return respond("status")
+        val selected = SpeechModels.selected(activity)
         val title = when (action) {
             "download" -> tr("Download and use Fluid Speech Pro (801 MB) from Hugging Face?")
-            "remove" -> tr("Remove Fluid Speech Pro and use Android dictation?")
+            "remove" -> if (selected === SpeechModels.fluid) tr("Remove Fluid Speech Pro and use Android dictation?")
+                else tr("Remove {model}?", "model" to "Fluid Speech Pro")
             "cancel" -> tr("Cancel the Fluid Speech Pro download?")
             "fluid" -> tr("Use Fluid Speech Pro for dictation?")
+            "download-nano" -> tr("Download and use Cohere Nano (479 MB) from Hugging Face?")
+            "remove-nano" -> if (selected === SpeechModels.nano) tr("Remove Cohere Nano and use Android dictation?")
+                else tr("Remove {model}?", "model" to "Cohere Nano")
+            "cancel-nano" -> tr("Cancel the Cohere Nano download?")
+            "nano" -> tr("Use Cohere Nano for dictation?")
             "android" -> tr("Use Android for dictation?")
             else -> return respond("status")
         }
@@ -274,11 +281,14 @@ class Voice(private val activity: ComponentActivity, private val view: WebView, 
             .setOnDismissListener { if (it === modelDialog) modelDialog = null }.show()
     }
 
-    private fun useFluid(request: Request) = fluidSupported && FluidModel.selected(activity) &&
-        FluidModel.supports(if (request.autoLanguage) "auto" else request.locale.language)
+    private fun newCapture(request: Request): SpeechModelCapture? {
+        val model = (if (modelsSupported) SpeechModels.selected(activity) else null) ?: return null
+        val language = model.language(request.locale.language, request.autoLanguage) ?: return null
+        return SpeechModelCapture(model, language, request.take!!)
+    }
 
     private fun confirm(request: Request) {
-        if (Build.VERSION.SDK_INT < 31 || (!useFluid(request) && !SpeechRecognizer.isOnDeviceRecognitionAvailable(activity))) {
+        if (Build.VERSION.SDK_INT < 31 || (newCapture(request) == null && !SpeechRecognizer.isOnDeviceRecognitionAvailable(activity))) {
             return complete("error", tr("On-device dictation requires Android 12 and a local speech recognizer."))
         }
         request.emit("preparing")
@@ -304,9 +314,8 @@ class Voice(private val activity: ComponentActivity, private val view: WebView, 
 
     private fun startCapture(request: Request) {
         if (!foreground()) return stop()
-        if (!useFluid(request)) return startSegment(request)
-        val session = FluidCapture(request.take!!)
-        fluid = session
+        val session = newCapture(request) ?: return startSegment(request)
+        modelCapture = session
         var started = false
         captureJob = activity.lifecycleScope.launch {
             val transcript = try {
@@ -314,6 +323,7 @@ class Voice(private val activity: ComponentActivity, private val view: WebView, 
                     session.run(activity.applicationContext, {
                         check(active === request && foreground())
                         started = true
+                        // The page reads "fluid" as any downloaded model.
                         request.emit("recording", "fluid")
                     }) { peak ->
                         main.post {
@@ -329,7 +339,7 @@ class Voice(private val activity: ComponentActivity, private val view: WebView, 
                 null
             }
             if (active !== request) return@launch
-            fluid = null
+            modelCapture = null
             if (!foreground()) return@launch stop()
             if (transcript != null) {
                 if (session.overloaded && request.take?.finishing == false) {
@@ -343,7 +353,9 @@ class Voice(private val activity: ComponentActivity, private val view: WebView, 
             }
             // Once speech has started we cannot silently replace it with a new recording.
             if (!started && request.take?.finishing == false) startSegment(request)
-            else complete("error", tr("Fluid Speech Pro could not transcribe this recording. Try Android in Settings → Voice."))
+            else complete("error", if (session.model === SpeechModels.nano)
+                tr("Cohere Nano could not transcribe this recording. Try Android in Settings → Voice.")
+                else tr("Fluid Speech Pro could not transcribe this recording. Try Android in Settings → Voice."))
         }
     }
 
@@ -502,7 +514,7 @@ class Voice(private val activity: ComponentActivity, private val view: WebView, 
         if (take.finishing) return
         take.finishing = true
         request.earlyTranscript?.let { return complete("final", it) }
-        fluid?.let { it.finish(); return }
+        modelCapture?.let { it.finish(); return }
         if (packTimeout != null || downloadingPack) return complete("final", take.segment(null).orEmpty())
         val service = recognizer ?: return complete("final", take.segment(null).orEmpty())
         service.stopListening()
@@ -615,10 +627,10 @@ class Voice(private val activity: ComponentActivity, private val view: WebView, 
 
     private fun release() {
         active = null
-        fluid?.finish()
+        modelCapture?.finish()
         captureJob?.cancel()
         captureJob = null
-        fluid = null
+        modelCapture = null
         detection?.cancel()
         detection = null
         awaitingEngine = null

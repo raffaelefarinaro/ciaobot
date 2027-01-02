@@ -60,6 +60,21 @@ final class FluidSpeechTests: XCTestCase {
     }
 
     @MainActor
+    func testSlowModelLoadSelectsAppleInsteadOfWaiting() async {
+        let selected = expectation(description: "Apple fallback")
+        let pending = PendingDictation(prepare: {
+            try await Task.sleep(for: .seconds(60))
+            return { _ in "late" }
+        }, waitForDeadline: {}, start: { decoder in
+            XCTAssertNil(decoder)
+            selected.fulfill()
+            return Recorder()
+        }, result: { _ in XCTFail("Should fall back before opening the mic") })
+        await fulfillment(of: [selected], timeout: 2)
+        pending.cancel()
+    }
+
+    @MainActor
     func testPendingVerificationHonorsFinishAndCancellationBeforeStartingEitherRecognizer() async {
         for cancel in [true, false] {
             let verified = expectation(description: "verification completed")
@@ -86,6 +101,17 @@ final class FluidSpeechTests: XCTestCase {
         XCTAssertEqual(padded.count, 16_000)
         XCTAssertEqual(Array(padded.prefix(samples.count)), samples)
         XCTAssertEqual(padded.last, 0)
+    }
+
+    func testSilenceAroundAShortWordIsRemovedForTheSecondTry() throws {
+        let noise = { (count: Int) in (0..<count).map { Float($0 % 2 == 0 ? 0.002 : -0.002) } }
+        let word = (0..<4_800).map { Float($0 % 2 == 0 ? 0.05 : -0.05) }
+        let speech = try XCTUnwrap(FluidSpeech.withoutSilence(noise(16_000) + word + noise(64_000)))
+        XCTAssertEqual(speech.count, 8_000 + 4_800 + 8_000)
+        XCTAssertEqual(Array(speech[8_000..<12_800]), word)
+        XCTAssertNil(FluidSpeech.withoutSilence(noise(6_400) + word + noise(9_600)), "Too little to gain")
+        XCTAssertNil(FluidSpeech.withoutSilence(noise(48_000)), "Nothing stands out from the noise")
+        XCTAssertNil(FluidSpeech.withoutSilence([]))
     }
 
     func testInstalledFluidSpeechProWithSyntheticSpeech() async throws {

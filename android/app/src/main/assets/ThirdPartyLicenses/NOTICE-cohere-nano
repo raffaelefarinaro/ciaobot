@@ -1,0 +1,15 @@
+Cohere Transcribe 2.0 Nano
+Built by Cohere. Licensed under the Apache License 2.0 (see LICENSE-cohere-nano).
+
+Original model: https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano, Cohere / Cohere Labs.
+ONNX conversion and 4-bit quantization: whisperian, republished by melser
+(https://huggingface.co/melser/cohere-transcribe-2.0-nano-onnx).
+sherpa-onnx layout: Sporer
+(https://huggingface.co/Sporer/sherpa-onnx-cohere-transcribe-2.0-nano-int4),
+revision 3091c248d38d4a3f4b139c8d08e51c542cc09525.
+
+Modified by Ciaobot: encoder.onnx and decoder.onnx in this app set accuracy_level
+to 1 on every MatMulNBits node. No weight value was changed. The app downloads
+the weights and tokens unmodified from the revision above.
+
+Ciaobot is not affiliated with or endorsed by Cohere.

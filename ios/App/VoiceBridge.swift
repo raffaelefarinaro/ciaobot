@@ -173,36 +173,6 @@ enum VoiceRecognition {
 
     private static let fluidPreparationLimit: Duration = .seconds(2)
 
-    // A task group would still wait for an uncooperative Core ML load on exit.
-    // Only this turn's waiter is cancelled; the shared weights can finish warming.
-    @MainActor
-    private static func boundedDecoder(
-        _ decoder: @escaping @MainActor () async throws -> FluidSpeech.Decoder?,
-        waitForDeadline: @escaping @Sendable () async throws -> Void
-    ) async throws -> FluidSpeech.Decoder? {
-        let (results, reply) = AsyncThrowingStream<FluidSpeech.Decoder, Error>.makeStream()
-        let preparation = Task {
-            guard !Task.isCancelled else { return }
-            let decode = try? await decoder()
-            if Task.isCancelled {
-                reply.finish(throwing: CancellationError())
-                return
-            }
-            if let decode { reply.yield(decode) }
-            reply.finish()
-        }
-        let timer = Task {
-            do { try await waitForDeadline() } catch { return }
-            reply.finish()
-        }
-        defer {
-            preparation.cancel()
-            timer.cancel()
-        }
-        var iterator = results.makeAsyncIterator()
-        return try await iterator.next()
-    }
-
     @MainActor
     static func prepare(
         locale: Locale, modern: Bool = usesAnalyzer,
@@ -224,7 +194,7 @@ enum VoiceRecognition {
         guard await microphone() else { throw Failure.microphone }
         try Task.checkCancellation()
         if let dictationLanguage, FluidSpeech.supports(dictationLanguage) {
-            let decode = try await boundedDecoder(decoder, waitForDeadline: waitForFluidDeadline)
+            let decode = try await FluidSpeech.bounded(decoder, waitForDeadline: waitForFluidDeadline)
             try Task.checkCancellation()
             if let decode { return .fluid(decode) }
         }

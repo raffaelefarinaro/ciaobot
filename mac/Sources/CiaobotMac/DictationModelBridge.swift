@@ -9,7 +9,27 @@ import CiaobotWidgetData
 #endif
 
 enum DictationModelOperation: String {
-    case status, download, cancel, remove, apple, fluid
+    case status, download, cancel, remove, apple, fluid, nano
+    case downloadNano = "download-nano", cancelNano = "cancel-nano", removeNano = "remove-nano"
+
+    enum Action { case status, select, download, cancel, remove }
+    var action: Action {
+        switch self {
+        case .status: .status
+        case .apple, .fluid, .nano: .select
+        case .download, .downloadNano: .download
+        case .cancel, .cancelNano: .cancel
+        case .remove, .removeNano: .remove
+        }
+    }
+    /// The model the operation is about; Apple Dictation has none.
+    var model: FluidSpeechAssets.Model? {
+        switch self {
+        case .status, .apple: nil
+        case .download, .cancel, .remove, .fluid: .fluid
+        case .downloadNano, .cancelNano, .removeNano, .nano: .nano
+        }
+    }
 
     static func request(_ body: Any, at url: URL?) -> Self? {
         guard url?.path == "/settings/advanced", url?.fragment == "voice-models",
@@ -19,13 +39,35 @@ enum DictationModelOperation: String {
     }
 
     func allowed(in state: String?, canRemove: Bool = false) -> Bool {
-        switch self {
+        switch action {
         case .status: true
         case .download: state == "absent" || state == "error"
         case .cancel: state == "downloading"
-        case .apple, .fluid: state == "installed"
+        case .select: state == "installed"
         case .remove: state == "installed" || (state == "error" && canRemove)
         }
+    }
+}
+
+/// The page repeats a status read while the connected Mac is being asked for
+/// its models. Each answer settles one read, so polling ends and Recheck asks again.
+struct MacInventoryPoll {
+    private var answer: TimeInterval?
+    private var known = false
+
+    mutating func answered(at now: TimeInterval) {
+        answer = now
+        known = true
+    }
+
+    mutating func reported() { answer = nil }
+
+    mutating func pending(asking: Bool, downloading: Bool, at now: TimeInterval) -> Bool {
+        if asking { return true }
+        defer { answer = nil }
+        if let answer, now - answer < 5 { return false }
+        // Progress is read every second; the Mac need not be asked that often.
+        return !(downloading && known)
     }
 }
 
@@ -43,18 +85,21 @@ final class DictationModelBridge: NSObject, WKScriptMessageHandler, WKScriptMess
     #if os(iOS)
     var source: MacVoiceSource?
     private var cancelIntent: UUID?
-    private var cancellationToken: UUID? {
-        source.flatMap { FluidSpeechAssets.cancellationToken(for: $0.server.id) }
+    private func cancellationToken(_ model: FluidSpeechAssets.Model) -> UUID? {
+        source.flatMap { FluidSpeechAssets.cancellationToken(model, for: $0.server.id) }
     }
-    private var available = false
+    /// Models the connected Mac has, or nil until it answered once for this page.
+    private var available: Set<String>?
     private var inventory: Task<Bool, Never>?
+    private var poll = MacInventoryPoll()
     private func refresh(_ source: MacVoiceSource) -> Task<Bool, Never> {
         if let inventory { return inventory }
         let task = Task { @MainActor [weak self] in
             let models = try? await source.available()
             guard !Task.isCancelled, let self else { return false }
-            self.available = models?.contains(MacVoiceSource.fluid) == true
+            self.available = models ?? []
             self.inventory = nil
+            self.poll.answered(at: ProcessInfo.processInfo.systemUptime)
             return true
         }
         inventory = task
@@ -62,15 +107,43 @@ final class DictationModelBridge: NSObject, WKScriptMessageHandler, WKScriptMess
     }
     #endif
 
+    /// Fluid's status at the top level, as pages before Cohere Nano expect, and Nano's beside it.
     private var snapshot: [String: Any] {
-        var status = FluidSpeechAssets.status
+        var status = status(.fluid)
+        status["nano"] = self.status(.nano)
+        status["engine"] = FluidSpeechAssets.engine
         #if os(iOS)
         status["macSource"] = true
-        status["canCancel"] = cancellationToken != nil
-        status["available"] = available
         #endif
         return status
     }
+
+    private func status(_ model: FluidSpeechAssets.Model) -> [String: Any] {
+        var status = FluidSpeechAssets.status(model)
+        status["engine"] = nil
+        #if os(iOS)
+        status["canCancel"] = cancellationToken(model) != nil
+        status["available"] = available?.contains(model.rawValue) == true
+        #endif
+        return status
+    }
+
+    #if os(iOS)
+    /// Asks the Mac when needed. True tells the page to read the status again soon.
+    private func inventoryPending(_ source: MacVoiceSource) -> Bool {
+        let downloading = FluidSpeechAssets.Model.allCases.contains {
+            FluidSpeechAssets.status($0)["state"] as? String == "downloading"
+        }
+        guard poll.pending(asking: inventory != nil, downloading: downloading,
+                           at: ProcessInfo.processInfo.systemUptime) else { return false }
+        _ = refresh(source)
+        return true
+    }
+
+    private static func missing(_ model: FluidSpeechAssets.Model) -> Bool {
+        ["absent", "error"].contains(FluidSpeechAssets.status(model)["state"] as? String)
+    }
+    #endif
 
     static func install(in controller: WKUserContentController,
                         accepts: @escaping (WKWebView, WKSecurityOrigin) -> Bool) -> DictationModelBridge? {
@@ -110,16 +183,21 @@ final class DictationModelBridge: NSObject, WKScriptMessageHandler, WKScriptMess
         inventory?.cancel()
         cancelIntent = nil
         inventory = nil
-        available = false
+        available = nil
+        poll = MacInventoryPoll()
         #endif
     }
 
     private func allowed(_ op: DictationModelOperation) -> Bool {
         #if os(iOS)
-        if op == .download && (!available || source == nil) { return false }
+        if op.action == .download,
+           source == nil || op.model.map({ available?.contains($0.rawValue) == true }) != true { return false }
         #endif
-        let status = FluidSpeechAssets.status
-        return op.allowed(in: status["state"] as? String, canRemove: status["canRemove"] as? Bool == true)
+        // Apple can replace any installed model.
+        return (op.model.map { [$0] } ?? FluidSpeechAssets.Model.allCases).contains {
+            let status = FluidSpeechAssets.status($0)
+            return op.allowed(in: status["state"] as? String, canRemove: status["canRemove"] as? Bool == true)
+        }
     }
 
     private func operation(_ message: WKScriptMessage) -> DictationModelOperation? {
@@ -133,7 +211,7 @@ final class DictationModelBridge: NSObject, WKScriptMessageHandler, WKScriptMess
         guard message.name == Self.intent, message.webView?.window?.isKeyWindow == true,
               let op = operation(message), op != .status, !confirming else { return }
         #if os(iOS)
-        cancelIntent = op == .cancel ? cancellationToken : nil
+        cancelIntent = op.action == .cancel ? op.model.flatMap(cancellationToken) : nil
         #endif
         gesture = (op, ProcessInfo.processInfo.systemUptime)
     }
@@ -147,7 +225,16 @@ final class DictationModelBridge: NSObject, WKScriptMessageHandler, WKScriptMess
         }
         if op == .status {
             #if os(iOS)
-            if let source, let state = snapshot["state"] as? String, state == "absent" || state == "error" {
+            let models = FluidSpeechAssets.Model.allCases
+            if let source, models.contains(where: Self.missing) {
+                // An installed model works without the Mac, so its settings never wait for it.
+                if !models.allSatisfy(Self.missing) {
+                    let pending = inventoryPending(source)
+                    var reply = snapshot
+                    reply["inventoryPending"] = pending
+                    replyHandler(reply, nil)
+                    return
+                }
                 let document = generation
                 let request = refresh(source)
                 Task { @MainActor in
@@ -155,6 +242,7 @@ final class DictationModelBridge: NSObject, WKScriptMessageHandler, WKScriptMess
                         replyHandler(nil, refusal)
                         return
                     }
+                    self.poll.reported()
                     replyHandler(self.snapshot, nil)
                 }
                 return
@@ -171,46 +259,50 @@ final class DictationModelBridge: NSObject, WKScriptMessageHandler, WKScriptMess
             replyHandler(nil, refusal)
             return
         }
-        if op == .apple || op == .fluid {
-            guard FluidSpeechAssets.select(op == .apple ? .apple : .fluid) else {
+        if op.action == .select {
+            guard FluidSpeechAssets.select(op.model) else {
                 replyHandler(nil, refusal)
                 return
             }
-            if op == .apple { FluidSpeech.invalidate() }
-            else { FluidSpeech.prewarm() }
+            FluidSpeech.invalidate()
+            FluidSpeech.prewarm()
             replyHandler(snapshot, nil)
             return
         }
-        if op == .cancel {
+        guard let model = op.model else {
+            replyHandler(nil, refusal)
+            return
+        }
+        if op.action == .cancel {
             #if os(iOS)
-            guard let source, let token = cancelIntent, token == cancellationToken else {
+            guard let source, let token = cancelIntent, token == cancellationToken(model) else {
                 replyHandler(nil, refusal)
                 return
             }
-            FluidSpeechAssets.cancel(owner: source.server.id, token: token)
+            FluidSpeechAssets.cancel(model, owner: source.server.id, token: token)
             #else
-            FluidSpeechAssets.cancel()
+            FluidSpeechAssets.cancel(model)
             #endif
             replyHandler(snapshot, nil)
             return
         }
         confirming = true
         let document = generation
-        confirm(removing: op == .remove, on: view) { [weak self] approved in
+        confirm(model, removing: op.action == .remove, on: view) { [weak self] approved in
             self?.confirming = false
             guard let self, self.generation == document, self.operation(message) == op else {
                 replyHandler(nil, refusal)
                 return
             }
             if approved && self.allowed(op) {
-                if op == .remove {
-                    FluidSpeech.invalidate()
-                    FluidSpeechAssets.remove()
+                if op.action == .remove {
+                    if FluidSpeechAssets.selected == model { FluidSpeech.invalidate() }
+                    FluidSpeechAssets.remove(model)
                 } else {
                     #if os(iOS)
-                    if let source = self.source { FluidSpeechAssets.download(from: source) }
+                    if let source = self.source { FluidSpeechAssets.download(model, from: source) }
                     #else
-                    FluidSpeechAssets.download()
+                    FluidSpeechAssets.download(model)
                     #endif
                 }
             }
@@ -218,20 +310,21 @@ final class DictationModelBridge: NSObject, WKScriptMessageHandler, WKScriptMess
         }
     }
 
-    private func confirm(removing: Bool, on view: WKWebView, completion: @escaping (Bool) -> Void) {
+    private func confirm(_ model: FluidSpeechAssets.Model, removing: Bool, on view: WKWebView, completion: @escaping (Bool) -> Void) {
         let action = removing ? tr("Remove") : tr("Download")
-        let title = removing ? tr("Remove Fluid Speech Pro?") : tr("Download Fluid Speech Pro?")
+        let title = removing ? tr("Remove {model}?", ["model": model.name]) : tr("Download {model}?", ["model": model.name])
         #if os(iOS)
         let detail = removing
-            ? tr("All servers on this device will use Apple dictation. You can copy the model again from your Mac.")
+            ? (FluidSpeechAssets.selected == model ? tr("All servers on this device will use Apple dictation. You can copy the model again from your Mac.") : tr("You can copy the model again from your Mac."))
             : source.map {
-                tr("Copy about 652 MB from {server}? Dictation runs on this device for all servers.",
-                   ["server": $0.server.origin.description])
-            } ?? tr("Copy about 652 MB from your Mac? Dictation runs on this device for all servers.")
+                tr("Copy about {size} MB from {server}? Dictation runs on this device for all servers.",
+                   ["size": model.megabytes, "server": $0.server.origin.description])
+            } ?? tr("Copy about {size} MB from your Mac? Dictation runs on this device for all servers.", ["size": model.megabytes])
         #else
         let detail = removing
-            ? tr("All servers on this device will use Apple dictation. You can download the model again.")
-            : tr("Download about 652 MB from Hugging Face for on-device dictation across all servers? Wi-Fi is recommended.")
+            ? (FluidSpeechAssets.selected == model ? tr("All servers on this device will use Apple dictation. You can download the model again.") : tr("You can download the model again."))
+            : tr("Download about {size} MB from Hugging Face for on-device dictation across all servers? Wi-Fi is recommended.",
+                 ["size": model.megabytes])
         #endif
         #if os(iOS)
         guard let presenter = view.window?.rootViewController, presenter.presentedViewController == nil,

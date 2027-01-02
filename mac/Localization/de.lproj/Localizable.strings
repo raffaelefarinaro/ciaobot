@@ -139,8 +139,8 @@
 "Connecting to the Ciaobot engine…" = "Verbindung mit der Ciaobot-Engine wird hergestellt…";
 "Connecting" = "Verbindung wird hergestellt";
 "Connecting…" = "Verbinden…";
-"Copy about 652 MB from your Mac? Dictation runs on this device for all servers." = "Etwa 652 MB von deinem Mac kopieren? Das Diktat läuft für alle Server auf diesem Gerät.";
-"Copy about 652 MB from {server}? Dictation runs on this device for all servers." = "Etwa 652 MB von {server} kopieren? Das Diktat läuft für alle Server auf diesem Gerät.";
+"Copy about {size} MB from your Mac? Dictation runs on this device for all servers." = "Etwa {size} MB von deinem Mac kopieren? Das Diktat läuft für alle Server auf diesem Gerät.";
+"Copy about {size} MB from {server}? Dictation runs on this device for all servers." = "Etwa {size} MB von {server} kopieren? Das Diktat läuft für alle Server auf diesem Gerät.";
 "Could not activate voice playback." = "Sprachausgabe konnte nicht aktiviert werden.";
 "Could not check your existing Ciaobot" = "Dein bestehendes Ciaobot konnte nicht geprüft werden";
 "Could not disable Start at Sign In." = "„Bei Anmeldung starten“ konnte nicht deaktiviert werden.";
@@ -178,8 +178,8 @@
 "Dismiss" = "Ausblenden";
 "Docs" = "Dokumente";
 "Done" = "Fertig";
-"Download Fluid Speech Pro?" = "Fluid Speech Pro herunterladen?";
-"Download about 652 MB from Hugging Face for on-device dictation across all servers? Wi-Fi is recommended." = "Etwa 652 MB von Hugging Face für lokales Diktat mit allen Servern herunterladen? WLAN wird empfohlen.";
+"Download {model}?" = "{model} herunterladen?";
+"Download about {size} MB from Hugging Face for on-device dictation across all servers? Wi-Fi is recommended." = "Etwa {size} MB von Hugging Face für lokales Diktat mit allen Servern herunterladen? WLAN wird empfohlen.";
 "Download and install a verified Ciaobot update. Ciaobot waits until no chat is working, then restarts the app and its engine together." = "Ein geprüftes Ciaobot-Update laden und installieren. Ciaobot wartet, bis kein Chat mehr arbeitet, und startet dann App und Engine gemeinsam neu.";
 "Download and use {model}?" = "{model} laden und verwenden?";
 "Download and use" = "Laden und verwenden";
@@ -351,10 +351,9 @@
 "Quit" = "Beenden";
 "Reading aloud" = "Vorlesen";
 "Release" = "Release";
-"Remove Fluid Speech Pro?" = "Fluid Speech Pro entfernen?";
+"Remove {model}?" = "{model} entfernen?";
 "Remove the items Ciaobot could not read to send the rest." = "Entferne die Objekte, die Ciaobot nicht lesen konnte, um den Rest zu senden.";
 "Remove this model from this device for all servers?" = "Dieses Modell für alle Server von diesem Gerät entfernen?";
-"Remove {model}?" = "{model} entfernen?";
 "Remove {name}" = "{name} entfernen";
 "Remove {server} and its saved sign-in from this Mac? The server and its chats are unchanged." = "{server} und die gespeicherte Anmeldung von diesem Mac entfernen? Der Server und seine Chats bleiben unverändert.";
 "Remove" = "Entfernen";
@@ -580,6 +579,8 @@
 "Working" = "In Arbeit";
 "Workspace" = "Arbeitsbereich";
 "You are connected to your existing Ciaobot as before." = "Du bist wie zuvor mit deinem bestehenden Ciaobot verbunden.";
+"You can copy the model again from your Mac." = "Du kannst das Modell erneut von deinem Mac kopieren.";
+"You can download the model again." = "Du kannst das Modell erneut herunterladen.";
 "Your Ciaobot changed during the check" = "Dein Ciaobot hat sich während der Prüfung geändert";
 "Your Ciaobot data is kept in a custom location that the app cannot move. The existing Ciaobot stays in place." = "Deine Ciaobot-Daten liegen an einem eigenen Speicherort, den die App nicht verschieben kann. Das bestehende Ciaobot bleibt erhalten.";
 "Your Ciaobot data was not found" = "Deine Ciaobot-Daten wurden nicht gefunden";
@@ -673,6 +674,7 @@
 "Android speech recognition is busy. Try again in a moment." = "Die Android-Spracherkennung ist beschäftigt. Versuche es gleich noch einmal.";
 "Android speech timed out. Try again." = "Die Android-Stimme hat nicht rechtzeitig geantwortet. Versuche es erneut.";
 "Android’s offline recognizer stopped (error {code}). Try again." = "Die Offline-Erkennung von Android wurde beendet (Fehler {code}). Versuche es erneut.";
+"Cancel the Cohere Nano download?" = "Download von Cohere Nano abbrechen?";
 "Cancel the Fluid Speech Pro download?" = "Download von Fluid Speech Pro abbrechen?";
 "Can’t load Ciaobot" = "Ciaobot kann nicht geladen werden";
 "Can’t reach Ciaobot. Check that your computer is awake and connected to the same network or Tailscale." = "Ciaobot ist nicht erreichbar. Prüfe, ob dein Computer aktiv und mit demselben Netzwerk oder Tailscale verbunden ist.";
@@ -680,6 +682,7 @@
 "Check your connection to {server}, then try again." = "Prüfe deine Verbindung zu {server} und versuche es erneut.";
 "Checking server…" = "Server wird geprüft…";
 "Ciaobot took too long to respond. Try again." = "Ciaobot hat zu lange für die Antwort gebraucht. Versuche es erneut.";
+"Cohere Nano could not transcribe this recording. Try Android in Settings → Voice." = "Cohere Nano konnte diese Aufnahme nicht transkribieren. Versuche es mit Android unter Einstellungen → Stimme.";
 "Connected server" = "Verbundener Server";
 "Couldn’t attach {name}. Retry or remove it." = "{name} konnte nicht angehängt werden. Versuche es erneut oder entferne die Datei.";
 "Couldn’t load projects." = "Projekte konnten nicht geladen werden.";
@@ -689,6 +692,7 @@
 "Couldn’t start a new chat. Try again." = "Es konnte kein neuer Chat gestartet werden. Versuche es erneut.";
 "Delivery unconfirmed" = "Zustellung nicht bestätigt";
 "Dictation cancelled." = "Diktat abgebrochen.";
+"Download and use Cohere Nano (479 MB) from Hugging Face?" = "Cohere Nano (479 MB) von Hugging Face herunterladen und verwenden?";
 "Download and use Fluid Speech Pro (801 MB) from Hugging Face?" = "Fluid Speech Pro (801 MB) von Hugging Face herunterladen und verwenden?";
 "Download failed. The saved file may be incomplete." = "Download fehlgeschlagen. Die gespeicherte Datei ist möglicherweise unvollständig.";
 "Download offline dictation?" = "Offline-Diktat herunterladen?";
@@ -722,6 +726,7 @@
 "Record" = "Aufnehmen";
 "Recording stopped" = "Aufnahme beendet";
 "Another app is drawing over Ciaobot. Close it, then try again." = "Eine andere App wird über Ciaobot angezeigt. Schließe sie und versuche es erneut.";
+"Remove Cohere Nano and use Android dictation?" = "Cohere Nano entfernen und das Android-Diktat verwenden?";
 "Remove Fluid Speech Pro and use Android dictation?" = "Fluid Speech Pro entfernen und das Android-Diktat verwenden?";
 "Remove unreadable items to send the rest." = "Entferne nicht lesbare Elemente, um den Rest zu senden.";
 "Remove {server} and its sign-in from this device. Chats on your computer will stay there." = "Entfernt {server} und die Anmeldung von diesem Gerät. Die Chats auf deinem Computer bleiben erhalten.";
@@ -746,6 +751,7 @@
 "Updated just now" = "Gerade aktualisiert";
 "Updated {age}" = "Aktualisiert {age}";
 "Use Android for dictation?" = "Android für das Diktat verwenden?";
+"Use Cohere Nano for dictation?" = "Cohere Nano für das Diktat verwenden?";
 "Use Fluid Speech Pro for dictation?" = "Fluid Speech Pro für das Diktat verwenden?";
 "Use the HTTPS address shown in Devices & access. Check that Tailscale is connected." = "Verwende die HTTPS-Adresse unter „Geräte und Zugriff“. Prüfe, ob Tailscale verbunden ist.";
 "Use the microphone for this recording? Speech is recognized on this device. The transcript goes to {server}." = "Mikrofon für diese Aufnahme verwenden? Die Sprache wird auf diesem Gerät erkannt. Das Transkript geht an {server}.";

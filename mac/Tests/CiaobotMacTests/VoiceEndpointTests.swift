@@ -15,13 +15,35 @@ final class VoiceEndpointTests: XCTestCase {
         XCTAssertNil(try gate.observe(speech: 0.9) { 1 })
     }
 
+    func testSoftSpeechNeedsOneClearFrameNextToAnother() throws {
+        for (word, heard) in [([0.4, 0.8], true), ([0.8, 0.4], true), ([0.7, 0.7], false),
+                              ([0.3, 0.9], false), ([0.9], false)] as [([Float], Bool)] {
+            var gate = VoiceEndpoint.Gate()
+            var events = [VoiceEndpoint.Event]()
+            for speech in word + [0, 0, 0, 0] {
+                if let event = try gate.observe(speech: speech, completion: { 1 }) { events.append(event) }
+            }
+            XCTAssertEqual(events, heard ? [.endpoint] : [], "\(word)")
+        }
+    }
+
+    func testLowScoreIsCheckedAgainDuringTheSamePause() throws {
+        var gate = VoiceEndpoint.Gate()
+        for speech: Float in [1, 1, 0, 0, 0, 0] {
+            XCTAssertNil(try gate.observe(speech: speech) { 0.77 })
+        }
+        XCTAssertEqual(try gate.observe(speech: 0) { 0.95 }, .endpoint)
+        for _ in 0..<4 { XCTAssertNil(try gate.observe(speech: 0) { XCTFail("Duplicate inference"); return 1 }) }
+        XCTAssertEqual(try gate.observe(speech: 0) { 1 }, .endpointConfirmed)
+    }
+
     func testUnfinishedPauseStaysClosedUntilNewSpeech() throws {
         var gate = VoiceEndpoint.Gate()
         var calls = 0
-        for speech: Float in [1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0] {
+        for speech: Float in [1, 1] + Array(repeating: 0, count: 12) + [1, 1, 0, 0, 0] {
             XCTAssertNil(try gate.observe(speech: speech) { calls += 1; return 0.7 })
         }
-        XCTAssertEqual(calls, 1)
+        XCTAssertEqual(calls, 5)
         XCTAssertEqual(try gate.observe(speech: 0) { 0.9 }, .endpoint)
         XCTAssertEqual(try gate.observe(speech: 1) { 0 }, .continued)
     }

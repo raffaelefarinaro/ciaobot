@@ -2,51 +2,98 @@ import CryptoKit
 import Foundation
 
 enum FluidSpeechAssets {
-    enum Engine: String { case apple, fluid }
+    enum Engine: String { case apple, fluid, nano }
 
-    private static let store = Store(
-        support: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first,
-        manifest: manifest, defaults: .standard
-    )
+    /// The optional models. Each is installed, selected and removed on its own.
+    enum Model: String, CaseIterable, Sendable {
+        case fluid = "fluid-speech-pro"
+        case nano = "cohere-nano"
 
-    // Read the choice without constructing the store (manifest I/O and verification).
-    static var prefersFluid: Bool { Store.preference(in: .standard) == .fluid }
-    @MainActor static func select(_ engine: Engine) -> Bool { store.select(engine) }
-    static var installedURL: URL? { store.installedURL }
-    static var generation: Int { store.generation }
-    @MainActor static var status: [String: Any] { store.status }
+        var engine: Engine { self == .fluid ? .fluid : .nano }
+        var name: String { self == .fluid ? "Fluid Speech Pro" : "Cohere Nano" }
+        var megabytes: String { self == .fluid ? "652" : "532" }
+        fileprivate var resource: String { self == .fluid ? "fluid-speech" : "cohere-nano" }
+        /// SHA-256 of the bundled manifest.
+        fileprivate var pin: String {
+            self == .fluid ? "7242bd3543f79c8a2097169ed594a0cd77e246ec134006a68eeca54116817ae0"
+                : "8ab676284acc02f059e78a3a62edebc4b8313f32725503d1850d51f39e32cf22"
+        }
+        /// Below Application Support/Ciaobot. The engine serves the same folders (routes_voice_models.py).
+        fileprivate var folder: (parent: String, name: String) {
+            self == .fluid ? ("FluidSpeechPro", "fluid-speech-pro-coreml")
+                : ("CohereNano", "cohere-transcribe-2.0-nano-coreml-8bit")
+        }
+        #if !os(iOS)
+        fileprivate var base: URL {
+            URL(string: self == .fluid
+                ? "https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-coreml/resolve/3b9d38a93d606f84011e5a0a669b7ea146375a22"
+                : "https://huggingface.co/FluidVoice-Labs/cohere-transcribe-2.0-nano-coreml-8bit/resolve/50e66994fb31ee6d32d3945ccde0690ecbdcb14f")!
+        }
+        #endif
+    }
+
+    private static let stores = Dictionary(uniqueKeysWithValues: Model.allCases.map { model in
+        (model, Store(
+            support: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first,
+            manifest: manifest(model), defaults: .standard, model: model))
+    })
+    private static func store(_ model: Model) -> Store { stores[model]! }
+
+    // Read the choice without constructing a store (manifest I/O and verification).
+    static var selected: Model? {
+        let engine = Store.preference(in: .standard)
+        return Model.allCases.first { $0.engine == engine }
+    }
+    @MainActor static func select(_ model: Model?) -> Bool {
+        if let model { return store(model).select(model.engine) }
+        return Model.allCases.contains { store($0).select(.apple) }
+    }
+    static func installedURL(_ model: Model) -> URL? { store(model).installedURL }
+    static func generation(_ model: Model) -> Int { store(model).generation }
+    @MainActor static func status(_ model: Model) -> [String: Any] { store(model).status }
+    /// The chosen engine, or Apple while the chosen model cannot be used.
+    @MainActor static var engine: String {
+        selected.flatMap { status($0)["engine"] as? String } ?? Engine.apple.rawValue
+    }
     #if os(iOS)
-    @MainActor static func download(from source: MacVoiceSource) {
-        guard let manifest, let entries = try? Entry.parse(manifest) else { return }
-        store.download(owner: source.server.id, onInstalled: {
+    @MainActor static func download(_ model: Model, from source: MacVoiceSource) {
+        guard let manifest = manifest(model), let entries = try? Entry.parse(manifest) else { return }
+        store(model).download(owner: source.server.id, onInstalled: {
             FluidSpeech.invalidate()
             FluidSpeech.prewarm()
         }, using: { entry, target, progress in
             guard let index = entries.firstIndex(where: { $0.name == entry.name }) else {
                 throw CocoaError(.fileReadCorruptFile)
             }
-            try await source.download(model: MacVoiceSource.fluid, index: index, size: entry.size,
+            try await source.download(model: model.rawValue, index: index, size: entry.size,
                                       to: target, progress: progress)
         })
     }
-    @MainActor static func cancellationToken(for server: UUID) -> UUID? {
-        store.cancellationToken(for: server)
+    @MainActor static func cancellationToken(_ model: Model, for server: UUID) -> UUID? {
+        store(model).cancellationToken(for: server)
     }
-    @MainActor static func cancel(owner: UUID, token: UUID) { store.cancel(owner: owner, token: token) }
+    @MainActor static func cancel(_ model: Model, owner: UUID, token: UUID) {
+        store(model).cancel(owner: owner, token: token)
+    }
     #else
-    @MainActor static func download() { store.download() }
-    @MainActor static func cancel() { store.cancel() }
+    @MainActor static func download(_ model: Model) {
+        store(model).download(onInstalled: {
+            FluidSpeech.invalidate()
+            FluidSpeech.prewarm()
+        })
+    }
+    @MainActor static func cancel(_ model: Model) { store(model).cancel() }
     #endif
-    @MainActor static func remove() { store.remove() }
+    @MainActor static func remove(_ model: Model) { store(model).remove() }
 
-    static var manifest: String? {
+    static func manifest(_ model: Model) -> String? {
         #if os(iOS)
-        let resource = Bundle.main.url(forResource: "fluid-speech", withExtension: "sha256")
+        let resource = Bundle.main.url(forResource: model.resource, withExtension: "sha256")
         #else
-        let resource = AppAssets.imageURL(named: "fluid-speech", fileExtension: "sha256")
+        let resource = AppAssets.imageURL(named: model.resource, fileExtension: "sha256")
         #endif
         guard let url = resource, let bytes = try? Data(contentsOf: url),
-              hex(SHA256.hash(data: bytes)) == "7242bd3543f79c8a2097169ed594a0cd77e246ec134006a68eeca54116817ae0"
+              hex(SHA256.hash(data: bytes)) == model.pin
         else { return nil }
         return String(data: bytes, encoding: .utf8)
     }
@@ -154,6 +201,7 @@ enum FluidSpeechAssets {
         private let entries: [Entry]?
         private let fetch: Fetch
         private let defaults: UserDefaults
+        private let model: Model
         private static let engineKey = "dictationEngine"
         private var state: State = .checking
         private var progress = 0.0
@@ -163,12 +211,13 @@ enum FluidSpeechAssets {
         // An installed copy whose stamps moved, until its contents are checked again.
         private var rechecking = false
 
-        init(support: URL?, manifest: String?, defaults: UserDefaults,
-             fetch: @escaping Fetch = { try await transfer($0, $1, $2) }) {
+        init(support: URL?, manifest: String?, defaults: UserDefaults, model: Model = .fluid,
+             fetch: Fetch? = nil) {
             self.support = support
             self.defaults = defaults
+            self.model = model
             entries = manifest.flatMap { try? Entry.parse($0) }
-            self.fetch = fetch
+            self.fetch = fetch ?? { try await transfer(model, $0, $1, $2) }
             ready.enter()
             DispatchQueue.global(qos: .utility).async { [self] in
                 defer { ready.leave() }
@@ -193,11 +242,11 @@ enum FluidSpeechAssets {
         private func destination(create: Bool = false) throws -> URL {
             guard let support else { throw CocoaError(.fileReadUnknown) }
             let app = support.appendingPathComponent("Ciaobot")
-            let parent = app.appendingPathComponent("FluidSpeechPro")
+            let parent = app.appendingPathComponent(model.folder.parent)
             if create { try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true) }
             try requireDirectory(app, create: create)
             try requireDirectory(parent, create: create)
-            return parent.appendingPathComponent("fluid-speech-pro-coreml")
+            return parent.appendingPathComponent(model.folder.name)
         }
 
         // The parent lock covers stage creation through publication, including
@@ -325,8 +374,8 @@ enum FluidSpeechAssets {
                 transferToken = nil
                 self.stamps = stamps
                 if state == .downloading && result == .installed {
-                    defaults.set(Engine.fluid.rawValue, forKey: Self.engineKey)
-                } else if state == .removing && result == .absent {
+                    defaults.set(model.engine.rawValue, forKey: Self.engineKey)
+                } else if state == .removing && result == .absent && preference == model.engine {
                     defaults.set(Engine.apple.rawValue, forKey: Self.engineKey)
                 }
                 // Unchanged contents keep a warmed recognizer; damaged ones retire it.
@@ -489,21 +538,19 @@ enum FluidSpeechAssets {
     }
 
     #if os(iOS)
-    private static func transfer(_ entry: Entry, _ target: URL,
+    private static func transfer(_ model: Model, _ entry: Entry, _ target: URL,
                                  _ report: @escaping @Sendable (Int64) -> Void) async throws {
         throw URLError(.unsupportedURL)
     }
     #else
-    private static func transfer(_ entry: Entry, _ target: URL,
+    private static func transfer(_ model: Model, _ entry: Entry, _ target: URL,
                                  _ report: @escaping @Sendable (Int64) -> Void) async throws {
-        try await retrying { try await downloadFile(entry, target, report) }
+        try await retrying { try await downloadFile(model, entry, target, report) }
     }
 
-    private static func downloadFile(_ entry: Entry, _ target: URL,
+    private static func downloadFile(_ model: Model, _ entry: Entry, _ target: URL,
                                      _ report: @escaping @Sendable (Int64) -> Void) async throws {
-        let revision = "3b9d38a93d606f84011e5a0a669b7ea146375a22"
-        let base = URL(string: "https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-coreml/resolve/\(revision)")!
-        try await receive(URLRequest(url: base.appendingPathComponent(entry.name)), size: entry.size,
+        try await receive(URLRequest(url: model.base.appendingPathComponent(entry.name)), size: entry.size,
                           target: target, report: report)
     }
     #endif
