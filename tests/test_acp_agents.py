@@ -1084,6 +1084,30 @@ async def test_delete_session_warns_without_the_path_when_the_cli_file_cannot_go
     assert "secret-dir" not in caplog.text
 
 
+@pytest.mark.parametrize(
+    ("sent", "shown"),
+    [
+        ("/bin/zsh -lc 'touch notes.md'", "touch notes.md"),
+        ("/bin/bash -c 'echo \"a b\" > out.txt'", 'echo "a b" > out.txt'),
+        ("""/bin/zsh -lc 'echo '"'"'hi'"'"''""", "echo 'hi'"),
+        ("bash -lc ls", "ls"),
+        ("touch notes.md", "touch notes.md"),
+        ("zsh script.sh", "zsh script.sh"),
+        ("/bin/zsh -lc 'ls' extra", "/bin/zsh -lc 'ls' extra"),
+        ("/bin/zsh -lc 'unclosed", "/bin/zsh -lc 'unclosed"),
+    ],
+)
+def test_codex_activity_shows_the_command_without_its_shell_wrapper(sent: str, shown: str) -> None:
+    raw = {"command": sent, "cwd": "/work"}
+    [event] = UpdateNormalizer(agents.CODEX, "s1").feed({
+        "sessionUpdate": "tool_call", "toolCallId": "c1", "kind": "execute", "title": "x",
+        "status": "in_progress", "rawInput": raw,
+    })
+    assert isinstance(event, ToolUseEvent)
+    assert event.tool_input == shown
+    assert raw["command"] == sent
+
+
 def test_codex_mode_table_covers_every_bridge_mode() -> None:
     assert set(CODEX.modes) == set(get_args(BridgeMode))
     assert all(choices for choices in CODEX.modes.values())

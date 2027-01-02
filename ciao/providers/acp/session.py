@@ -263,6 +263,21 @@ def _opencode_provider_error(
     return f"{provider}: {text}" if provider else text
 
 
+# ACP's "Quota exceeded". codex-acp sends it with or without data; Claude's carries its own kind.
+_QUOTA_EXCEEDED = -32003
+
+
+def _iso_time(value: object) -> datetime | None:
+    """An RFC 3339 time with an offset, in UTC; anything else is None."""
+    if not isinstance(value, str) or len(value) > 64:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+        return parsed.astimezone(UTC) if parsed.tzinfo is not None else None
+    except (ValueError, OverflowError):
+        return None
+
+
 def _missing_session(exc: RequestError, session_id: str) -> bool:
     """Only an explicitly identified missing session can trigger replacement."""
     return (
@@ -1504,9 +1519,11 @@ class AcpSession:
         exc = task.exception()
         if isinstance(exc, RequestError):
             data = getattr(exc, "data", None)
+            reset_at: datetime | None = None
+            quota_limited = self.spec.id == "codex" and exc.code == _QUOTA_EXCEEDED
+            if quota_limited and isinstance(data, Mapping):
+                reset_at = _iso_time(data.get("resetsAt"))
             if isinstance(data, Mapping):
-                reset_at: datetime | None = None
-                quota_limited = False
                 if self.spec.id == "claude" and data.get("errorKind") == "rate_limit":
                     quota_limited = True
                     rate_limit = data.get("rateLimit")
@@ -1516,8 +1533,6 @@ class AcpSession:
                             reset_at = datetime.fromtimestamp(raw_reset, UTC)
                         except (OverflowError, OSError, ValueError):
                             pass
-                elif self.spec.id == "codex" and data.get("codexErrorInfo") == "usageLimitExceeded":
-                    quota_limited = True
                 elif self.spec.id == "opencode":
                     error_name = data.get("errorName")
                     if error_name == "provider.auth":
@@ -1534,12 +1549,12 @@ class AcpSession:
                             session_id=self.session_id, is_error=True,
                             quota_limited=error_name in _OPENCODE_QUOTA_ERRORS,
                         )
-                if quota_limited:
-                    return ResultEvent(
-                        type="result", result="Provider quota limit reached.",
-                        session_id=self.session_id, is_error=True,
-                        quota_limited=True, quota_reset_at=reset_at,
-                    )
+            if quota_limited:
+                return ResultEvent(
+                    type="result", result="Provider quota limit reached.",
+                    session_id=self.session_id, is_error=True,
+                    quota_limited=True, quota_reset_at=reset_at,
+                )
         if isinstance(exc, ConnectionError) or not self._connection.alive:
             return self._unexpected_stop()
         if exc is not None:
