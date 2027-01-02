@@ -28,14 +28,18 @@ function label() {
   <div class="route-skeleton" role="status" aria-live="polite" :aria-label="label()" :data-page="page">
     <ArtifactDetailShape v-if="page === 'artifacts' && detail" />
     <MemoryMapShape v-else-if="graph" />
-    <div v-else-if="page === 'memory' && route.params.section === 'queue'" class="page-grid page-grid--single mq-grid" aria-hidden="true">
-      <div class="card">
+    <div v-else-if="page === 'memory' && route.params.section === 'queue'" class="page-grid railed queue" aria-hidden="true">
+      <div class="page-main card">
         <span class="sk-line sk-line--title" />
         <div v-for="n in 4" :key="n" class="bar row">
           <span class="sk-pill" />
           <div class="queue-copy"><span class="sk-line" /><span class="sk-line sk-line--sub" /></div>
           <span class="sk-dot" />
         </div>
+      </div>
+      <div class="page-rail card">
+        <div class="bar"><span class="sk-line sk-line--title" /><span class="sk-line sk-line--label" /></div>
+        <div v-for="n in 3" :key="n" class="bar row"><span class="sk-line sk-line--sub" /><span class="sk-line sk-line--label" /></div>
       </div>
     </div>
     <div v-else-if="page === 'memory' && route.params.section === 'activity'" class="page-grid page-grid--single" aria-hidden="true">
@@ -45,7 +49,7 @@ function label() {
         <template v-for="n in 4" :key="n"><span class="sk-line sk-line--title" /><span class="sk-line sk-line--sub" /></template>
       </div>
     </div>
-    <div v-else-if="page === 'memory' && route.params.section === 'changes'" class="page-grid changes" aria-hidden="true">
+    <div v-else-if="page === 'memory' && route.params.section === 'changes'" class="page-grid railed changes" aria-hidden="true">
       <div class="page-main">
         <span class="sk-line sk-line--title" />
         <span class="sk-line" />
@@ -120,7 +124,7 @@ function label() {
 <style scoped>
 .queue-copy { display: grid; gap: var(--space-2); flex: 1; }
 .route-skeleton { flex: 1; min-width: 0; overflow: hidden; padding-block: var(--space-5); }
-.page-grid:not(.changes), .changes .page-main, .changes .page-rail, .board, .totals { display: grid; gap: var(--space-4); }
+.page-grid:not(.railed), .railed > .page-main, .railed > .page-rail, .board, .totals { display: grid; gap: var(--space-4); }
 .changes .page-main .row { min-height: 72px; }
 .bar, .filters { display: flex; align-items: center; gap: var(--space-2); }
 .bar { min-height: var(--touch); }
@@ -141,6 +145,7 @@ function label() {
 .totals, .board { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .board .sk-block, .totals .sk-block { height: 88px; }
 @container chat-pane (max-width: 940px) {
+  .queue > .page-rail .row { display: none; }
   .board { grid-template-columns: 1fr; }
   .board > :not(:first-child) { display: none; }
 }

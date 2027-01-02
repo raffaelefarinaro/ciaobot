@@ -120,7 +120,10 @@ components:
 Memory → Queue shows questions, Unsure findings and actionable proposals together.
 Use one **Waiting for you** count and a labelled row for every decision. Expand
 one row inline at any width. Only that row owns review shortcuts. Keep checked
-history and **Always loaded** below the list. Preserve undo across row changes.
+history below the list. Preserve undo across row changes. **Always loaded** is a
+docked window in the page rail, always open. Where the rail stacks, it sits
+below the list, closed, and opens from its title bar. State the guide’s token
+total once, in that title bar.
 **Captured activity** is a separate Memory destination for source excerpts and
 review history. It opens by saying that Ciaobot checks the excerpts and the
 person need not read them, or that checks are paused with Workspace care. Put
