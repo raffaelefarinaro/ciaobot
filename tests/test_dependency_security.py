@@ -20,9 +20,9 @@ wall-clock wait.
 
 ``multidict`` 6.7.1 carries CVE-2026-104874 (a reference leak in the
 ``CIMultiDict``/``MultiDict`` items-view union and subtraction paths,
-availability-only), fixed in 6.9.1. It is reached at runtime through ``mcp``
-1.29.0 → ``aiohttp`` 3.14.3 → ``multidict``, and ``aiohttp`` allows
-``multidict>=4.5,<7.0``, so the patched release is permitted. Unlike the PyJWT
+availability-only), fixed in 6.9.1. It is reached at runtime through
+``pywebpush`` → ``aiohttp`` → ``multidict``, and ``aiohttp`` allows
+``multidict>=4.5,<8.0``, so the patched release is permitted. Unlike the PyJWT
 pin, this one guards no reproduced Ciaobot behaviour: it is pinned for
 reachability, and the test asserts the installed floor rather than an app
 invariant.
@@ -31,8 +31,8 @@ invariant.
 unbounded memory/CPU and no initial request/header timeout) plus
 CVE-2026-111063 (low), both fixed in 3.14.4. ``mcp`` 1.29.0 carries
 CVE-2026-59951 (availability: unbounded session accumulation in the
-StreamableHTTP transport), fixed in 1.30.0. Both are runtime dependencies of
-the MCP server SDK, so they are pinned and asserted for the same reachability
+StreamableHTTP transport), fixed in 1.30.0. Both are reached at
+runtime, so they are pinned and asserted for the same reachability
 reason as ``multidict``.
 """
 
