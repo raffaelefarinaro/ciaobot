@@ -356,7 +356,9 @@ test.describe('Memory page chrome', () => {
     await page.screenshot({ path: 'test-results/care-chrome/care-desktop.png' })
     await page.goto('/memory/unsure')
     await expect(page.locator('.page-tag')).toContainText('Queue')
-    await expect(page.locator('.mm-review-rail')).toHaveCount(0)
+    // Queue's rail holds Always loaded alone, not the care window.
+    await expect(page.locator('.mm-review-rail section')).toHaveCount(1)
+    await expect(page.locator('.mm-review-rail').getByRole('heading', { name: 'Always loaded' })).toBeVisible()
     await expect(page.getByRole('button', { name: 'How memory works' })).toHaveCount(0)
     await page.screenshot({ path: 'test-results/care-chrome/unsure-desktop.png' })
     await page.goto('/memory/categories')
