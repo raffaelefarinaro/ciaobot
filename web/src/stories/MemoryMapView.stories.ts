@@ -201,8 +201,8 @@ export const TopicCitations: Story = {
   play: async ({ canvas, userEvent }) => {
     await userEvent.click(await canvas.findByRole('button', { name: 'Connections only' }))
     expect(await canvas.findByText('Note citations · 8')).toBeVisible()
-    expect(canvas.getByRole('button', { name: /Demo guide.*Sales/ })).toBeVisible()
-    expect(canvas.getByRole('button', { name: /Migration guide.*Engineering/ })).toBeVisible()
+    await waitFor(() => expect(canvas.getByRole('button', { name: /Demo guide.*Sales/ })).toBeVisible())
+    await waitFor(() => expect(canvas.getByRole('button', { name: /Migration guide.*Engineering/ })).toBeVisible())
     await assertSettled(canvas)
   },
 }

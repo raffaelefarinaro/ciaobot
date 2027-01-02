@@ -27,7 +27,7 @@
       <div v-if="dragging" class="compose-drop">{{ t('Drop images here') }}</div>
       <div class="compose-content">
         <div v-if="mic?.preparing" class="dictation-preparing" role="status">{{ t('Preparing dictation…') }}</div>
-        <div class="compose-field">
+        <div class="compose-field" :class="{ 'compose-field--voice': nativeVoice }">
           <textarea
             ref="inputEl"
             v-model="text"
@@ -434,7 +434,7 @@ defineExpose({ focus, attach })
   margin-top: 6px;
   overflow-wrap: anywhere;
 }
-.compose :deep(.waves) { top: 9px; transform: scaleY(-1); opacity: 1; }
+.compose-field--voice { padding-top: 24px; }
 .compose-input[rows="1"] { min-height: var(--touch); }
 .compose-input {
   display: block;

@@ -108,6 +108,8 @@ describe('SettingsDevices with an HTTPS address', () => {
 
     expect(writeClipboard).toHaveBeenCalledWith('https://mini.tail1.ts.net/')
     expect(wrapper.get('.devices-address button').text()).toBe('Copied')
+    expect(wrapper.get('.devices-address button').classes()).toContain('copied')
+    expect(wrapper.findAll('.copied')).toHaveLength(1)
     expect(wrapper.findAll('.devices-local button').every(b => b.text() === 'Copy')).toBe(true)
     wrapper.unmount()
   })

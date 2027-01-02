@@ -24,6 +24,44 @@ async function speak(type: string, text: string) {
 }
 afterEach(() => { vi.unstubAllGlobals(); postMessage.mockClear() })
 
+it.each([false, true])('paints only the accepted final at the rebased marker (reduced motion: %s)', async reduced => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+  vi.stubGlobal('matchMedia', () => ({ matches: reduced }))
+  const w = await field()
+  const input = w.get('textarea')
+  input.element.focus()
+  input.element.setSelectionRange(7, 12)
+  await w.get('[aria-label="Dictate"]').trigger('click')
+  await input.setValue('By Before after')
+  await w.get('[aria-label="Stop dictation"]').trigger('click')
+  await speak('recording', '')
+  expect(w.get('[role="status"]').text()).toBe('Transcribing audio')
+  expect(w.get('[role="status"]').classes()).toContain('sr-only')
+  expect(w.find('.dictation-wave.processing').exists()).toBe(true)
+  expect(w.find('.recording-pill').exists()).toBe(false)
+  const animate = vi.fn(() => ({}))
+  const original = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'animate')
+  Object.defineProperty(HTMLElement.prototype, 'animate', { configurable: true, value: animate })
+  try {
+    await speak('final', 'dinner')
+    await flushPromises()
+    expect(input.element.value).toBe('By Before dinner')
+    expect(w.find('.live-ink, .dictation-wave').exists()).toBe(false)
+    if (reduced) {
+      expect(animate).not.toHaveBeenCalled()
+    } else {
+      expect(w.get('.dictation-highlight > span').text()).toBe('dinner')
+      expect(animate).toHaveBeenCalledWith(expect.any(Array), expect.objectContaining({ duration: 175 }))
+      await input.setValue('Edited')
+      expect(w.find('.dictation-highlight').exists()).toBe(false)
+    }
+  } finally {
+    if (original) Object.defineProperty(HTMLElement.prototype, 'animate', original)
+    else Reflect.deleteProperty(HTMLElement.prototype, 'animate')
+    w.unmount()
+  }
+})
+
 it.each(['input', 'textarea'])('can stop a paused Mac %s without resuming', async tag => {
   vi.stubGlobal('ciaoBackgroundVoice', true)
   const w = await field(tag)

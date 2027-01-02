@@ -4,7 +4,8 @@
     modal
     @update:open="onOpenChange"
   >
-    <DialogOverlay as-child>
+    <Transition name="question" @before-leave="el => el.setAttribute('inert', '')">
+    <DialogOverlay v-if="request" force-mount as-child>
       <div class="prompt-backdrop">
         <DialogContent
           as="form"
@@ -44,6 +45,7 @@
         </DialogContent>
       </div>
     </DialogOverlay>
+    </Transition>
   </DialogRoot>
 </template>
 

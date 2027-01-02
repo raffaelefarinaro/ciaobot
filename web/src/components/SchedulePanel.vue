@@ -116,7 +116,7 @@
     <div v-if="draftId" class="scroll-body">
       <AutomationEditorSkeleton v-if="draftLoading" draft />
       <div v-else-if="draftError" class="schedule-load-state" role="alert">{{ draftError }}</div>
-      <div v-else-if="draftHref" class="page-grid page-grid--single">
+      <div v-else-if="draftHref" v-unfold="promptProposalSaved || showCreatedReceipt" class="page-grid page-grid--single">
         <div class="page-main">
           <p>{{ promptProposalSaved ? t('Prompt saved.') : t('Automation created. This draft can no longer create another automation.') }}</p>
           <a :href="draftHref" @click.prevent="openDraftReceipt">{{ t('Open saved automation') }}</a>
@@ -623,7 +623,7 @@
           <dl class="docked-facts" :class="{ 'docked-facts--end': !lastRunChat && !schedule.missed && scheduleHasRun(schedule) }">
             <div class="docked-fact">
               <dt>{{ t('State') }}</dt>
-              <dd :class="{ 'docked-attention': scheduleNeedsAttention(schedule) }">{{ scheduleStateLabel(schedule) }}</dd>
+              <dd v-status-change="schedule.enabled" :class="{ 'docked-attention': scheduleNeedsAttention(schedule) }">{{ scheduleStateLabel(schedule) }}</dd>
             </div>
             <div v-if="schedule.enabled && schedule.frequency !== 'manual'" class="docked-fact">
               <dt>{{ t('Next run') }}</dt><dd>{{ schedule.next_run ? relativeWhen(schedule.next_run) : t('Not scheduled') }}</dd>
@@ -684,6 +684,7 @@
 </template>
 
 <script setup lang="ts">
+import { vStatusChange, vUnfold } from './workflowMotion'
 import { formatLocale, locale, t } from '../i18n'
 import { offerUndo } from '../lib/listUndo'
 import DictationField from './DictationField.vue'
@@ -769,6 +770,7 @@ const canSavePromptProposal = computed(() => !dictating.value && !!promptProposa
 const draftLoading = ref(false)
 const draftError = ref('')
 const draftHref = ref('')
+const showCreatedReceipt = ref(false)
 let draftGeneration = 0
 watch([draftId, () => projectStore.activeWorkspace], async ([id, workspace]) => {
   const generation = ++draftGeneration
@@ -780,6 +782,7 @@ watch([draftId, () => projectStore.activeWorkspace], async ([id, workspace]) => 
   promptProposalError.value = ''
   promptProposalConflict.value = false
   draftHref.value = ''
+  showCreatedReceipt.value = false
   draftError.value = ''
   draftLoading.value = !!id
   if (!id) return
@@ -857,6 +860,8 @@ function onDraftCreated(receipt?: { schedule: Schedule; href: string }) {
     return
   }
   draftSeed.value = null
+  // The full-page editor redirects immediately. Only the peek keeps this receipt.
+  showCreatedReceipt.value = !!props.peekTarget
   draftHref.value = receipt.href
   if (!props.peekTarget) void nextTick(() => router.replace(receipt.href))
 }

@@ -1,10 +1,12 @@
 <template>
-  <DictationWave v-if="voice.inlineRecording" :levels="voice.levels.mic" />
+  <Teleport v-if="voice.inlineSignal && input?.parentElement" :to="input.parentElement">
+    <DictationWave :levels="voice.levels.mic" :since="voice.recordingSince" :processing="voice.finishing" />
+  </Teleport>
   <ChatVoiceButtons
     :dictation-only="!voice.inline"
     :dictating="voice.inline"
     :paused="voice.dictationPaused" @resume="voice.resumeDictation"
-    :cancel-only="voice.preparing"
+    :cancel-only="voice.preparing || voice.finishing"
     :available="!blocked && !voice.micBusy"
     @dictate="toggleDictation"
     @cancel="voice.requestEnd"

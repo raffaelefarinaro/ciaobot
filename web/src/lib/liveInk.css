@@ -1,3 +1,6 @@
+.dictation-field > span:is(.dictation-wave, .dictation-exit),
+.compose-field > span:is(.dictation-wave, .dictation-exit) { height: 22px; }
+:is(.dictation-field, .compose-field) > :is(.dictation-wave, .dictation-exit) svg { height: 18px; }
 .dictation-preparing {
   color: var(--fg2);
   font-size: var(--text-sm);
@@ -5,7 +8,21 @@
   padding-block: var(--space-1);
 }
 .composer-surface > .dictation-preparing { padding-inline: 12px; }
-.composer-surface:has(> .live-ink) { position: relative; }
+.composer-surface:has(> :is(.live-ink, .dictation-exit, .dictation-highlight)) { position: relative; }
+.dictation-highlight {
+  position: absolute;
+  box-sizing: border-box;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  color: transparent;
+}
+.dictation-highlight > span {
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--accent) 23%, transparent);
+}
 .field-ink, .composer-surface > .chat-input.live-ink { display: none; }
 @media (forced-colors: none) {
   :is(input, textarea).live-ink-active:has(+ .field-ink) {
@@ -16,7 +33,6 @@
   .composer-surface > textarea.live-ink-active {
     color: transparent;
     caret-color: transparent;
-    min-height: max(56px, var(--recording-height, 0px));
   }
   .live-ink-active::selection { background: transparent; color: transparent; }
   .live-ink mark { color: inherit; background: color-mix(in srgb, var(--accent) 28%, transparent); }
@@ -36,12 +52,28 @@
   }
   .live-ink > span { color: var(--fg); }
   .live-ink-active::placeholder { color: transparent !important; }
-  .live-ink .speech-caret { margin-inline: 5px 4px; }
-  .live-ink .speech-caret::before {
+  .live-ink .speech-caret {
+    display: inline-block;
+    vertical-align: text-bottom;
+    width: 2px;
+    margin-inline-end: -2px;
+    height: 1em;
+    background: var(--accent);
+  }
+  .dictation-stem {
+    position: absolute;
+    pointer-events: none;
+    width: 2px;
+    background: repeating-linear-gradient(color-mix(in srgb, var(--accent) 48%, transparent) 0 2px, transparent 2px 5px);
+  }
+  .dictation-stem::after {
     content: '';
     position: absolute;
-    inset: 1px auto 1px -5px;
+    bottom: -3px;
+    left: -2px;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
     background: var(--accent);
-    width: 2px;
   }
 }

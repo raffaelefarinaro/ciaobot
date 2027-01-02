@@ -31,7 +31,7 @@
         <button v-if="projectFilter" id="chat-search-filter" type="button" class="btn-chip active chat-search-filter" :disabled="askBusy" @click="clearProject">
           <span>{{ t('Project') }}: {{ projectFilter.name }}</span><span class="sr-only">{{ t('Remove filter') }}</span><AppIcon name="close" :size="14" />
         </button>
-        <div class="chat-search-body">
+        <div ref="body" class="chat-search-body">
         <p v-if="!step && !commandsOnly && !canSearch && !optionCount" class="chat-search-status" role="status">{{ minLength > 1 ? t('Type at least 2 characters to search.') : t('Type to search.') }}</p>
         <p v-if="step?.error" class="chat-search-status" role="alert">{{ step.error }}</p>
         <p v-if="!step?.text && (step || commandsOnly) && !optionCount" class="chat-search-status" role="status">{{ t('No matches') }}</p>
@@ -85,6 +85,7 @@ import { DialogContent, DialogDescription, DialogOverlay, DialogPortal, DialogRo
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { api } from '../lib/api'
 import { highlightSegments, plainText } from '../lib/searchText'
+import { prefersReducedMotion } from '../lib/motion'
 import { useProjectStore } from '../stores/projects'
 import AppIcon from './AppIcon.vue'
 
@@ -454,6 +455,8 @@ function select(item: SearchItem, kind: Kind) {
   } else if (item.path) emit('navigate', item.path, item.target)
   else emit('navigate', `/${kind === 'artifacts' ? 'artifacts' : 'schedules'}/${encodeURIComponent(item.id)}`)
 }
+const body = ref<HTMLElement>()
+let stepMotion: Animation | undefined
 watch(() => props.step?.label, (label, previous) => {
   if (!props.open) return
   if (!previous) rootQuery = query.value
@@ -461,6 +464,13 @@ watch(() => props.step?.label, (label, previous) => {
   void nextTick(() => {
     input.value?.focus()
     if (props.step?.text) input.value?.select()
+    stepMotion?.cancel()
+    if (props.open && !prefersReducedMotion()) {
+      stepMotion = body.value?.animate?.(
+        [{ translate: `${label ? 20 : -20}px 0`, opacity: .4 }, { translate: '0 0', opacity: 1 }],
+        { duration: 185, easing: 'cubic-bezier(.16,1,.3,1)' },
+      )
+    }
   })
 })
 // Preserve the selected entity when a slower source inserts rows above it.

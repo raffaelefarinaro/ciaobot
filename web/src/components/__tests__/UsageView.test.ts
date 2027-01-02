@@ -48,6 +48,32 @@ beforeEach(() => {
 })
 
 describe('UsageView', () => {
+  it('preserves the existing bars and their caption until a new range is confirmed', async () => {
+    const projects = [{ project_id: 'a', name: 'A', messages: 20 }, { project_id: 'b', name: 'B', messages: 10 }]
+    get.mockResolvedValueOnce({ ...SAMPLE, projects })
+    const wrapper = mountView()
+    await flushPromises()
+    const bars = wrapper.get('.usage-breakdown')
+    const bar = bars.findAll('.usage-bar-fill')[1].element
+    expect(bars.classes()).not.toContain('changing-range')
+    expect(bar.getAttribute('style')).toContain('50%')
+    const next = deferred<unknown>()
+    get.mockReturnValueOnce(next.promise)
+    await wrapper.findAll('.usage-range-btn')[0].trigger('click')
+    expect(bars.findAll('.usage-bar-fill')[1].element).toBe(bar)
+    expect(bars.text()).toContain('30 days')
+    next.resolve({ ...SAMPLE, projects: [projects[0], { ...projects[1], messages: 5 }] })
+    await flushPromises()
+    expect(bars.classes()).toContain('changing-range')
+    expect(bars.findAll('.usage-bar-fill')[1].element).toBe(bar)
+    expect(bar.getAttribute('style')).toContain('25%')
+    useProjectStore().activeWorkspace = 'other'
+    await nextTick()
+    expect(bars.classes()).not.toContain('changing-range')
+    expect(bars.find('.usage-bar-fill').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it('retries failed preferences and empty readings without reloading history', async () => {
     const history = vi.fn().mockResolvedValue(SAMPLE)
     const settings = vi.fn().mockRejectedValueOnce(new Error()).mockResolvedValue({ ...prefs, connected: true })

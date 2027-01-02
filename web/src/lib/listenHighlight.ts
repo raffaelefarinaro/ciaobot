@@ -164,6 +164,7 @@ export function listenHighlight(body: Element, unread?: Unread): Tracker | undef
   let index = -1
   let current = -1
   let active: Highlight | undefined
+  let painted: Range | undefined
   let preview: Highlight | undefined
   let hovered: Range | undefined
   let events = new AbortController()
@@ -213,9 +214,14 @@ export function listenHighlight(body: Element, unread?: Unread): Tracker | undef
         if (seek) bindSeeking(seek)
       }
     }
+    const range = i === PASSAGE ? passageRange(body, from, heard) : batches[index]?.ranges[i]
+    // A bridge can report the same marker repeatedly. Preserve the highlight
+    // unless the rendered text changed or a different reader took ownership.
+    if (range && range === painted && active && CSS.highlights.get(name) === active && !revealPending)
+      return inView(range)
     if (active && CSS.highlights.get(name) === active) CSS.highlights.delete(name)
     active = undefined
-    const range = i === PASSAGE ? passageRange(body, from, heard) : batches[index]?.ranges[i]
+    painted = range
     if (!range) return false
     if (range === hovered) previewRange()
     active = new Highlight(range)

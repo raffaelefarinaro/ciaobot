@@ -3,6 +3,7 @@ import { t } from '../i18n'
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { routeLocationKey, routerKey } from 'vue-router'
 import { useHousekeepingStore } from '../stores/housekeeping'
+import { disclosure } from '../lib/disclosureMotion'
 import { useProjectStore } from '../stores/projects'
 import type { OperatorAction } from '../lib/types'
 import NeedsYouRow, { type NeedsYouMenuItem } from './NeedsYouRow.vue'
@@ -485,6 +486,7 @@ watch(
     show the section is not rendered at all: there is no "all clear" row, so the
     page below does not move when a row appears or goes.
   -->
+  <Transition v-bind="disclosure">
   <section
     v-if="showNeedsYou"
     ref="groupEl"
@@ -499,7 +501,7 @@ watch(
          result is announced once focus has landed back on the list. -->
     <p class="needs-you-status" role="status">{{ groupStatus }}</p>
 
-    <ul v-if="rowCount" class="needs-you-list">
+    <TransitionGroup v-if="rowCount" v-bind="disclosure" tag="ul" class="needs-you-list">
       <NeedsYouRow
         v-for="check in housekeeping.healthErrors"
         :key="`health:${check.id}`"
@@ -591,8 +593,9 @@ watch(
         </template>
       </NeedsYouRow>
 
-    </ul>
+    </TransitionGroup>
   </section>
+  </Transition>
 </template>
 
 <style scoped>

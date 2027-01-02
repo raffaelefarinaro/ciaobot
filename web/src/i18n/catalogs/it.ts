@@ -1805,7 +1805,7 @@ export default {
   "Tap Send when you finish": "Tocca Invia quando hai finito",
   "Tap the microphone to speak": "Tocca il microfono per parlare",
   "Speak": "Parla",
-  "Transcribing…": "Trascrizione in corso…",
+  "Transcribing audio": "Trascrizione audio in corso",
   "Listen to message": "Ascolta messaggio",
   "Listening…": "In ascolto…",
   "Lists resources MCP servers expose; untrim it if your MCP servers serve resources.": "Elenca le risorse dei server MCP. Attivalo se i tuoi server offrono risorse.",

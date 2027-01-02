@@ -227,7 +227,7 @@ test('Mac Dictate marks the original insertion while typing elsewhere without pa
             for (const mic of [0.2, 0.56, 0.7, 0.3, 0.86, 0.35, 0.65, 0.4]) emit({ type: 'level', mic })
           }, { once: true })
         }
-        if (op === 'finish') queueMicrotask(() => emit({ type: 'final', text: 'the new' }))
+        if (op === 'finish') window.addEventListener('fixture-final', () => emit({ type: 'final', text: 'the new' }), { once: true })
       },
     } } } })
   })
@@ -258,28 +258,37 @@ test('Mac Dictate marks the original insertion while typing elsewhere without pa
     ref.remove()
     return accent === getComputedStyle(el).backgroundColor
   })).toBe(true)
-  expect((await box(surface.locator('.waves .mic'))).height).toBeGreaterThan(0)
-  await expect(marker).toHaveAttribute('data-elapsed', /^0:0[1-9]$/)
-  expect((await box(marker.locator('i').nth(1))).height).toBeGreaterThan(10)
+  const signal = surface.locator('.dictation-wave')
+  await expect(signal.locator('.recording-pill')).toHaveAttribute('data-elapsed', /^0:0[1-9]$/)
+  expect((await box(signal.locator('.mic').nth(12))).height).toBeGreaterThan(10)
   const frame = await box(surface)
   await page.screenshot({
     path: info.outputPath('mac-dictation.png'),
-    clip: { x: frame.x - 8, y: frame.y - 18, width: frame.width + 16, height: frame.height + 26 },
+    clip: { x: frame.x - 8, y: frame.y - 40, width: frame.width + 16, height: frame.height + 48 },
   })
   await page.getByRole('button', { name: 'Stop dictation' }).click()
+  await expect(signal).toHaveClass(/processing/)
+  await expect(surface.getByRole('status').filter({ hasText: 'Transcribing audio' })).toHaveClass(/sr-only/)
+  await expect(surface.getByTitle('Cancel dictation')).toBeVisible()
+  await expect(marker).toBeVisible()
+  await page.screenshot({
+    path: info.outputPath('mac-processing.png'),
+    clip: { x: frame.x - 8, y: frame.y - 40, width: frame.width + 16, height: frame.height + 48 },
+  })
+  await page.evaluate(() => window.dispatchEvent(new Event('fixture-final')))
   await expect(input).toHaveValue('Review the new launch notes tomorrow')
   await expect(marker).toHaveCount(0)
   await page.keyboard.type('!')
   await expect(input).toHaveValue('Review the new launch notes tomorrow!')
 })
 
-test('Phone dictation wraps the timer and leaves the draft untouched', async ({ page }, info) => {
+test('Phone dictation clamps the pill above a wrapped draft without moving text', async ({ page }, info) => {
   await page.setViewportSize({ width: 375, height: 812 })
   await isolate(page, `phone-dictate-${info.testId}`)
   await installVoice(page, 'light', 'at noon')
   await boot(page, '/chat/alpha-chat-1', COMPOSER)
   const input = page.locator(COMPOSER)
-  const prefix = 'Let’s schedule the project meeting '
+  const prefix = 'Let’s schedule the project meeting for the new team '
   await input.fill(prefix + 'tomorrow.')
   await input.evaluate((el: HTMLTextAreaElement, pos) => el.setSelectionRange(pos, pos), prefix.length)
   await page.getByRole('button', { name: 'Dictate', exact: true }).click()
@@ -287,13 +296,19 @@ test('Phone dictation wraps the timer and leaves the draft untouched', async ({ 
   await expect(marker).toBeInViewport({ ratio: 1 })
   await expect(input).toHaveValue(prefix + 'tomorrow.')
   const area = await box(input)
-  const pill = await box(marker)
-  expect(pill.y).toBeGreaterThan(area.y + 20)
-  expect(pill.y + pill.height).toBeLessThanOrEqual(area.y + area.height)
-  await page.locator('.chat-panel .composer-surface').screenshot({ path: info.outputPath('phone-dictation.png') })
-  // Tap just before the suffix on the new line. The native textarea
-  // alone would place this tap at the end of the draft.
-  await page.mouse.click(pill.x + pill.width + 5, pill.y + pill.height / 2)
+  const caret = await box(marker)
+  const pill = await box(page.locator('.dictation-wave'))
+  expect(caret.y).toBeGreaterThan(area.y + 20)
+  expect(pill.y + pill.height).toBeLessThanOrEqual(area.y)
+  expect(pill.x).toBeGreaterThanOrEqual(area.x - 1)
+  expect(pill.x + pill.width).toBeLessThanOrEqual(area.x + area.width + 1)
+  expect((await box(page.locator('.dictation-stem'))).x).toBeCloseTo(caret.x, 0)
+  const frame = await box(page.locator('.chat-panel .composer-surface'))
+  await page.screenshot({
+    path: info.outputPath('phone-dictation.png'),
+    clip: { x: frame.x - 8, y: frame.y - 40, width: frame.width + 16, height: frame.height + 48 },
+  })
+  await page.mouse.click(caret.x + 1, caret.y + caret.height / 2)
   expect(await input.evaluate((el: HTMLTextAreaElement) => el.selectionStart)).toBe(prefix.length)
   await page.getByRole('button', { name: 'Stop dictation' }).click()
   await expect(input).toHaveValue(prefix + 'at noon tomorrow.')
@@ -345,6 +360,7 @@ for (const mobile of [false, true]) {
           await expect(start).toBeVisible()
           await panel.scrollIntoViewIfNeeded()
           const idle = await box(start)
+          const idleArea = await box(input)
           if (name === 'delegate') await capture('idle')
           await start.click()
           const text = field.prefix + field.speech
@@ -356,35 +372,26 @@ for (const mobile of [false, true]) {
           await expect(ink.locator('.speech-caret')).toBeInViewport({ ratio: 1 })
           const wave = panel.locator('.waves')
           await expect(wave).toBeInViewport()
-          const trace = wave.locator('path.mic')
+          const trace = wave.locator('path.mic').nth(12)
           await expect.poll(() => trace.evaluate(path => path.getBoundingClientRect().height)).toBeGreaterThan(0)
           await expect(input).toHaveValue(field.prefix)
           await expect(ink).toHaveText(field.prefix)
           await expect(stop).toBeVisible()
           await capture('recording')
 
-          // The flipped SVG extends above its stroke. Measure the painted path
-          // including half its non-scaling stroke, not the SVG viewport.
+          // Keep the whole pill clear of labels and editable text.
           const above = name === 'delegate' ? panel.locator('label[for="task-delegate-instructions"]')
             : name === 'schedule' ? panel.locator('#nsf-prompt-hint') : null
           const boundary = await box(above ?? panel)
-          const stroke = await trace.evaluate(path => {
-            const rect = path.getBoundingClientRect()
-            const radius = parseFloat(getComputedStyle(path).strokeWidth) / 2
-            return { top: rect.top - radius, bottom: rect.bottom + radius }
-          })
-          const waveStyle = await wave.evaluate(el => {
-            const style = getComputedStyle(el)
-            return `Waveform top ${style.top}, transform ${style.transform}`
-          })
-          expect.soft(stroke.top, waveStyle).toBeGreaterThanOrEqual(boundary.y + (above ? boundary.height : 0))
+          const pill = await box(wave)
+          expect.soft(pill.y).toBeGreaterThanOrEqual(boundary.y + (above ? boundary.height : 0))
           const active = await box(stop)
           const area = await box(input)
-          expect(stroke.bottom).toBeLessThanOrEqual(area.y)
+          expect(pill.y + pill.height).toBeLessThanOrEqual(area.y)
           const mirror = await box(ink)
           // The comment toolbar inserts Cancel before Stop in the original mic slot.
           const slot = name === 'comment' ? await box(panel.getByTitle('Cancel dictation')) : active
-          expect(Math.abs(active.y - idle.y)).toBeLessThanOrEqual(2)
+          expect(Math.abs((active.y - area.y) - (idle.y - idleArea.y))).toBeLessThanOrEqual(2)
           if (name === 'comment') expect(active.x).toBeGreaterThanOrEqual(slot.x + slot.width)
           for (const axis of ['x', 'y'] as const) {
             expect(Math.abs(slot[axis] - idle[axis])).toBeLessThanOrEqual(2)

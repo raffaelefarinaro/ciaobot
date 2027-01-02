@@ -247,6 +247,7 @@
 </template>
 
 <script setup lang="ts">
+import { reviewGap, unfold } from './workflowMotion'
 import { t } from '../i18n'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useProjectStore } from '../stores/projects'
@@ -734,6 +735,7 @@ async function decide(op: 'approve' | 'dismiss', item: UnsureItem): Promise<void
   // Its neighbours and heading, so an Undo puts it back where it was.
   const before = items.value[at + 1]?.id ?? ''
   const after = items.value[at - 1]?.id ?? ''
+  const closeGap = reviewGap(root.value, ':scope > article', place)
   acting.value = true
   const problem = await unsure.act(op === 'approve' ? 'tick' : 'remove', item)
   acting.value = false
@@ -764,6 +766,7 @@ async function decide(op: 'approve' | 'dismiss', item: UnsureItem): Promise<void
   notice.value = { text: done, undo: true }
   say(`${done} ${where()}`)
   await settleFocus()
+  closeGap()
 }
 
 function approve(item: UnsureItem): void {
@@ -828,6 +831,7 @@ async function undo(): Promise<void> {
   notice.value = { text, undo: false }
   say(`${text} ${where()}`)
   await nextTick()
+  unfold(root.value?.querySelector('[data-unsure-row][aria-expanded="true"]')?.closest('article'))
   focusCurrent()
 }
 

@@ -1,5 +1,5 @@
 <template>
-  <span class="comment-chip file-chip" :class="{ 'is-uploading': upload }" :title="tooltip">
+  <span class="comment-chip file-chip" :class="{ 'is-uploading': upload }" :data-upload-id="upload && `file-${upload.id}`" :title="tooltip">
     <AppIcon class="comment-chip-icon" name="doc" :size="14" />
     <span class="file-chip-name">{{ name }}</span>
     <span v-if="inPlace" class="file-chip-tag">{{ t('in place') }}</span>

@@ -148,7 +148,7 @@
             <p v-if="actionError && !showUpdatePanel" class="action-result --error" role="alert">{{ actionError }}</p>
           </div>
 
-          <div v-if="packageResult" class="action-result">{{ packageResult }}</div>
+          <div v-if="packageResult" class="action-result" role="status">{{ packageResult }}</div>
         </div>
 
       </template>
@@ -318,7 +318,7 @@
         <SettingsMacDevice />
       </section>
       <template v-if="selected === 'advanced'">
-        <ServerHealth />
+        <ServerHealth @notifications="openNotifications" />
         <MacManagement />
         <!-- Start at sign-in. It changes whether the engine service starts at
              the *next* sign-in, never the engine running now, and never the
@@ -476,7 +476,7 @@
                       <span v-else-if="connKey !== 'opencode' && !conn.version && conn.detail">{{ conn.detail }}</span>
                     </p>
                   </div>
-                  <div class="set-row-actions provider-connection-actions">
+                  <div class="set-row-actions provider-connection-actions" :aria-busy="providerConnectionPending === connKey || undefined">
                     <ProviderStateBadge :conn-key="String(connKey)" :state="conn.state" />
                     <button
                       type="button"
@@ -2549,6 +2549,12 @@ onUnmounted(() => { if (settingsPane.value === searchPane) settingsPane.value = 
 // Take a search result once its section is on screen. Another navigation or
 // workspace drops the pending focus.
 let releaseSetting: (() => void) | undefined
+async function openNotifications(event: MouseEvent) {
+  if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
+  event.preventDefault()
+  if (await router.push('/settings#settings-notifications')) return
+  if (selected.value === 'notifications') searchTarget.value = { kind: 'setting', section: 'notifications', selector: '.notif-rows' }
+}
 function dropSettingFocus() {
   releaseSetting?.()
   releaseSetting = undefined
@@ -3199,6 +3205,24 @@ const updatesCompact = computed(() => {
   outline: 2px solid var(--accent);
   outline-offset: 3px;
   background: var(--bg3);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .settings-main :deep(.settings-found) {
+    animation: setting-reveal 240ms var(--ease);
+  }
+  .settings-main .action-result[role="status"],
+  .settings-main :deep(.setting-feedback) {
+    animation: setting-result 150ms var(--ease);
+  }
+  .provider-connection-actions[aria-busy="true"] {
+    animation: setting-reveal 240ms var(--ease);
+  }
+}
+@keyframes setting-reveal {
+  from { background-color: color-mix(in srgb, var(--accent) 16%, var(--bg2)); }
+}
+@keyframes setting-result {
+  from { opacity: .55; transform: translateY(-3px); }
 }
 .settings-heading .hint { margin-top: var(--space-2); }
 .extension-count { font-size: var(--text-base); color: var(--fg2); }

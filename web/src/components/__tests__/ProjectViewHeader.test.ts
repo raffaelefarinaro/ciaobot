@@ -81,6 +81,31 @@ describe('ProjectView header', () => {
     document.body.innerHTML = ''
   })
 
+  it('moves the tab marker and panel just once per selection and skips reduced motion', async () => {
+    seed()
+    const wrapper = await mountView()
+    const panel = wrapper.get('[role="tabpanel"]').element
+    const animate = vi.fn()
+    const original = Object.getOwnPropertyDescriptor(Element.prototype, 'animate')
+    Object.defineProperty(Element.prototype, 'animate', { configurable: true, value: animate })
+    try {
+      await wrapper.get('[data-tab="chats"]').trigger('click')
+      await nextTick()
+      expect(animate).not.toHaveBeenCalled()
+      vi.stubGlobal('matchMedia', () => ({ matches: false }))
+      await wrapper.get('[data-tab="details"]').trigger('click')
+      await nextTick()
+      expect(animate.mock.contexts).toEqual([wrapper.get('[data-tab="details"] .tab-marker').element, panel])
+      await wrapper.get('[data-tab="details"]').trigger('click')
+      await nextTick()
+      expect(animate).toHaveBeenCalledTimes(2)
+    } finally {
+      if (original) Object.defineProperty(Element.prototype, 'animate', original)
+      else Reflect.deleteProperty(Element.prototype, 'animate')
+      wrapper.unmount()
+    }
+  })
+
   it('only reports a missing project after bootstrap, and keeps a known project visible', async () => {
     const store = seed()
     const projects = store.projects

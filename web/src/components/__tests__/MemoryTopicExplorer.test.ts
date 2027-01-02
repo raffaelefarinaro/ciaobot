@@ -31,6 +31,28 @@ function render(props = { brains, edges, citations }) {
   })
 }
 describe('MemoryTopicExplorer', () => {
+  it('moves only between levels, reverses on Back and respects a changed motion preference', async () => {
+    const wrapper = render()
+    const cancel = vi.fn()
+    const animate = vi.fn(() => ({ cancel }))
+    Object.defineProperty(wrapper.get('.body').element, 'animate', { value: animate })
+    await wrapper.setProps({ refreshing: true })
+    await wrapper.setProps({ refreshing: false })
+    expect(animate).not.toHaveBeenCalled()
+    wrapper.vm.reveal('Agenda', true)
+    await flushPromises()
+    expect(animate).toHaveBeenCalledWith([expect.objectContaining({ transform: 'translateX(20px)' }), {}], expect.anything())
+    await wrapper.get('[aria-label="Back"]').trigger('click')
+    await flushPromises()
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(animate).toHaveBeenLastCalledWith([expect.objectContaining({ transform: 'translateX(-20px)' }), {}], expect.anything())
+    vi.stubGlobal('matchMedia', () => ({ matches: true }))
+    wrapper.vm.reveal('Diary', false)
+    await flushPromises()
+    expect(wrapper.get('.current').text()).toContain('Diary')
+    expect(animate).toHaveBeenCalledTimes(2)
+  })
+
   it('retains isolated shared focus and history across a scan without rendering the old note', async () => {
     const wrapper = render()
     const atlas = wrapper.getComponent(MemoryTopicAtlas)

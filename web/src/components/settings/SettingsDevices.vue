@@ -35,14 +35,14 @@
         <div class="devices-address">
           <span class="devices-live" aria-hidden="true"></span>
           <code class="devices-url">{{ primary.url }}</code>
-          <button class="btn-secondary btn-small" type="button" @click="copy(primary.url)">
+          <button class="btn-secondary btn-small" type="button" :class="{ copied: copied === primary.url }" @click="copy(primary.url)">
             {{ copied === primary.url ? t('Copied') : t('Copy') }}
           </button>
         </div>
         <ul v-if="otherSecure.length" class="devices-list devices-list--more" :aria-label="t('Other HTTPS addresses')">
           <li v-for="entry in otherSecure" :key="entry.url" class="device-row" data-kind="trusted">
             <code class="devices-url devices-url--small">{{ entry.url }}</code>
-            <button class="btn-secondary btn-small" type="button" @click="copy(entry.url)">
+            <button class="btn-secondary btn-small" type="button" :class="{ copied: copied === entry.url }" @click="copy(entry.url)">
               {{ copied === entry.url ? t('Copied') : t('Copy') }}
             </button>
           </li>
@@ -68,7 +68,7 @@
           <li v-for="entry in localAddresses" :key="entry.url" class="device-row" :data-kind="entry.kind">
             <code class="devices-url devices-url--small">{{ entry.url }}</code>
             <span class="set-tag">{{ entry.loopback ? t('This computer') : 'Wi-Fi' }}</span>
-            <button class="btn-secondary btn-small" type="button" @click="copy(entry.url)">
+            <button class="btn-secondary btn-small" type="button" :class="{ copied: copied === entry.url }" @click="copy(entry.url)">
               {{ copied === entry.url ? t('Copied') : t('Copy') }}
             </button>
           </li>
@@ -110,7 +110,7 @@
         <li v-for="entry in sameNetwork" :key="entry.url" class="device-row" :data-kind="entry.kind">
           <code class="devices-url">{{ entry.url }}</code>
           <span v-if="entry.loopback" class="set-tag">{{ t('This computer') }}</span>
-          <button class="btn-secondary btn-small" type="button" @click="copy(entry.url)">
+          <button class="btn-secondary btn-small" type="button" :class="{ copied: copied === entry.url }" @click="copy(entry.url)">
             {{ copied === entry.url ? t('Copied') : t('Copy') }}
           </button>
         </li>
@@ -230,6 +230,12 @@ onBeforeUnmount(() => clearInterval(refresh))
      also loads. -->
 
 <style scoped>
+@media (prefers-reduced-motion: no-preference) {
+  .copied { animation: copy-confirmed 240ms var(--ease); }
+}
+@keyframes copy-confirmed {
+  from { border-color: var(--accent); color: var(--accent); }
+}
 /* The pairing card: the QR beside who and what it pairs. */
 .devices-pair {
   display: grid;

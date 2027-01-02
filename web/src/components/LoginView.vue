@@ -265,6 +265,7 @@
         <div class="login-row">
           <input
             id="login-token"
+            ref="passwordInput"
             v-model="token"
             type="password"
             class="login-input"
@@ -280,7 +281,9 @@
             type="submit"
           >{{ loading ? t('Logging in…') : t('Log in') }}</button>
         </div>
-        <p v-if="error" id="login-error" class="login-error" role="alert">{{ error }}</p>
+        <Transition name="login-validation" :css="!prefersReducedMotion()">
+          <p v-if="error" id="login-error" class="login-error" role="alert">{{ error }}</p>
+        </Transition>
         <div v-if="biometricLabel" class="login-host">
           <button
             type="button"
@@ -310,7 +313,8 @@
 import { t } from '@/i18n'
 import Wordmark from './Wordmark.vue'
 import LoginSkeleton from './LoginSkeleton.vue'
-import { ref, computed, inject, onMounted, onUnmounted, watch } from 'vue'
+import { prefersReducedMotion } from '../lib/motion'
+import { ref, computed, inject, nextTick, onMounted, onUnmounted, watch } from 'vue'
 import CiaoMark from './CiaoMark.vue'
 import { useConnectingMark } from '../composables/useConnectingMark'
 import { useAuthStore } from '../stores/auth'
@@ -326,6 +330,7 @@ import { biometricBridge, isDesktopClient } from '../lib/pwaPlatform'
 const auth = useAuthStore()
 const token = ref('')
 const error = ref('')
+const passwordInput = ref<HTMLInputElement | null>(null)
 const loading = ref(false)
 const desktopClient = isDesktopClient()
 
@@ -658,6 +663,10 @@ async function doLogin() {
     error.value = loginErrorMessage(e)
   } finally {
     loading.value = false
+  }
+  if (error.value) {
+    await nextTick()
+    if (document.activeElement === document.body) passwordInput.value?.focus()
   }
 }
 
@@ -1087,6 +1096,12 @@ onUnmounted(() => {
   background: var(--bg3);
   color: var(--fg3);
   cursor: not-allowed;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .login-validation-enter-active, .login-validation-leave-active {
+    transition: opacity 120ms var(--ease), transform 120ms var(--ease);
+  }
+  .login-validation-enter-from, .login-validation-leave-to { opacity: .4; transform: translateY(-3px); }
 }
 .login-error {
   margin: 10px 0 0;

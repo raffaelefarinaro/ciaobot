@@ -172,7 +172,8 @@ export function createVoice(
     canPauseReading: iosPlayer || !!(window as Window & { ciaoVoicePause?: boolean }).ciaoVoicePause,
     get inlinePlayback(): boolean { return !!this.playing && (!iosPlayer || state.active) },
     readingPaused: false, toggleReading, dictationPaused: false,
-    get inlineRecording(): boolean { return this.inline && !this.preparing && !this.dictationPaused },
+    get inlineRecording(): boolean { return this.inline && !this.preparing && !this.dictationPaused && !this.finishing },
+    get inlineSignal(): boolean { return this.inlineRecording || (this.inline && this.finishing) },
     followUp: false, updateTranscript, resumeDictation, dictateFollowUp,
     autoListening: false, sendPending: false, keepListening,
     inline: false, inlineFinal: false, preparing: false, recordingSince: undefined as number | undefined, setComposing,
@@ -965,9 +966,13 @@ export function createVoice(
     }
     // Older bridges begin capture immediately and never send these events.
     if ((inline || (session && capture)) && (type === 'preparing' || type === 'recording')) {
+      // Stop can beat the engine announcement. Keep Fluid's background
+      // eligibility without restarting the timer or leaving processing.
+      if (type === 'recording') iosFluid = text === 'fluid' && isIosClient()
+      if (finishAction) return
       voice.preparing = type === 'preparing'
-      voice.recordingSince = voice.preparing || finishAction ? undefined : voice.recordingSince ?? performance.now()
-      iosFluid = type === 'recording' && text === 'fluid' && isIosClient()
+      if (voice.preparing) iosFluid = false
+      voice.recordingSince = voice.preparing ? undefined : voice.recordingSince ?? performance.now()
       return
     }
     if (type === 'phrase' && text && /^\d+$/.test(text)) {
@@ -1126,7 +1131,7 @@ export function createVoice(
     if (!current || !capture || finishAction) return
     clearGrace()
     finishAction = action
-    voice.finishing = !!session
+    voice.finishing = true
     voice.recordingSince = undefined
     if (inline && composing) finishAction = 'draft'
     if (pendingFinal) return flushFinal()

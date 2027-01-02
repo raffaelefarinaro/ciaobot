@@ -78,7 +78,8 @@ describe('HousekeepingStrip', () => {
   it('renders nothing at all with zero rows (no wrapper element)', () => {
     const store = useHousekeepingStore()
     store.actions = []
-    const wrapper = mount(HousekeepingStrip, { global: { plugins: [pinia] } })
+    // The test-utils transition stub itself renders an element.
+    const wrapper = mount(HousekeepingStrip, { global: { plugins: [pinia], stubs: { transition: false } } })
     // No wrapper element, no heading, no "all clear" row: with nothing to show
     // the page below does not move, because there is nothing above it.
     expect(wrapper.find('.needs-you').exists()).toBe(false)

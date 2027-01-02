@@ -19,6 +19,7 @@
           type="button"
           class="btn-primary btn-small"
           :disabled="runPending"
+          :aria-busy="runPending || undefined"
           @click="runNow"
         >{{ runPending ? t('Backing up...') : t('Back up now') }}</button>
       </div>
@@ -78,11 +79,11 @@
             @click="copyPrompt"
           >{{ copyPending ? t('Copying...') : t('Copy setup prompt') }}</button>
         </div>
-        <p v-if="setupChatId" class="action-result" role="status">
+        <p v-if="setupChatId" class="action-result setting-feedback" role="status">
           {{ t('Ciao is setting this up in a chat. This page updates on its own once the repository is connected.') }}
           <button type="button" class="set-link" @click="openChat">{{ t('Open the setup chat') }}</button>
         </p>
-        <p v-if="setupResult" class="action-result" role="status">{{ t(setupResult) }}</p>
+        <p v-if="setupResult" class="action-result setting-feedback" role="status">{{ t(setupResult) }}</p>
         <p v-if="error" class="action-result action-result--error" role="alert">{{ t(error) }}</p>
       </div>
 
@@ -124,7 +125,7 @@
             {{ loading ? t('Checking...') : t('Check again') }}
           </button>
         </div>
-        <p v-if="actionResult" class="action-result" role="status">{{ t(actionResult) }}</p>
+        <p v-if="actionResult" class="action-result setting-feedback" role="status">{{ t(actionResult) }}</p>
         <p v-if="error" class="action-result action-result--error" role="alert">{{ t(error) }}</p>
       </template>
     </template>

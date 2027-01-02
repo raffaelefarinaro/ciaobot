@@ -72,6 +72,7 @@
             class="nav-item"
             :class="{ 'nav-item--active': mode === 'chat' }"
             :title="t('Home')"
+            v-attention="[store.activeWorkspace, todayCount]"
             :data-count="todayCount || undefined"
             :aria-label="homeNavLabel"
           >
@@ -98,6 +99,7 @@
               'nav-item--warning': hasAutomationWarning
             }"
             :title="t('automations')"
+            v-attention="[store.activeWorkspace, hasAutomationWarning ? 'warning' : automationsCount]"
             :data-count="automationsCount || undefined"
             :aria-label="automationsNavLabel"
           >
@@ -121,6 +123,7 @@
             class="nav-item"
             :class="{ 'nav-item--active': mode === 'memory' }"
             :title="t('memory')"
+            v-attention="[store.activeWorkspace, memoryWaiting]"
             :data-count="memoryWaiting ? `${memoryWaiting}${memoryIncomplete ? '+' : ''}` : undefined"
             :aria-label="memoryNavSummary"
           >
@@ -146,6 +149,7 @@
             class="nav-item"
             :class="{ 'nav-item--active': mode === 'tasks' }"
             :title="t('tasks')"
+            v-attention="[store.activeWorkspace, tasksCount]"
             :data-count="tasksCount || undefined"
             :aria-label="tasksCount ? `${t('tasks')} — ${t('{n} waiting for review').replace('{n}', String(tasksCount))}` : t('tasks')"
           >
@@ -197,6 +201,7 @@
           <router-link
             to="/settings"
             class="nav-item"
+            v-attention="[store.activeWorkspace, Number(hasBlockingHousekeeping)]"
             :class="{ 'nav-item--active': mode === 'settings', 'nav-item--warning': hasBlockingHousekeeping }"
             :title="settingsNavLabel"
             :data-note="settingsNote || undefined"
@@ -657,6 +662,7 @@
             </DropdownMenuRoot>
 
             <!-- Chats in project -->
+            <Transition v-bind="disclosure">
             <TransitionGroup
               v-if="expandedProjects.has(project.project_id)"
               v-chat-rise="!dragChatId && !projectDrag.drag.value && expandedChats[project.project_id]"
@@ -805,6 +811,7 @@
                 </DropdownMenuRoot>
               </div>
             </TransitionGroup>
+            </Transition>
           </template>
           </div>
         </TransitionGroup>
@@ -955,6 +962,7 @@ import { openListSearch, searchTarget, type SearchScope, type SearchTarget } fro
 import { useProjectStore } from '../stores/projects'
 import { useHistoryNav } from '../composables/useHistoryNav'
 import { vChatRise } from '../lib/chatRise'
+import { disclosure, vAttention } from '../lib/disclosureMotion'
 import { errorMessage } from '../lib/errorMessage'
 import { useTaskStore } from '../stores/tasks'
 import { chunkError } from './chunkError'
@@ -2137,6 +2145,7 @@ async function confirmDeleteChat(chatId: string) {
      before that inline style applies. */
   width: 340px;
   min-width: 340px;
+  --expanded-sidebar-width: 339px;
   background: var(--bg2);
   border-right: 1px solid var(--border);
   display: flex;
@@ -2153,6 +2162,26 @@ async function confirmDeleteChat(chatId: string) {
 .sidebar.collapsed {
   width: 48px;
   min-width: 48px;
+}
+
+@media (width >= 768px) and (prefers-reduced-motion: no-preference) {
+  .sidebar {
+    transition: width 220ms var(--ease), min-width 220ms var(--ease);
+  }
+  .sidebar.collapsed { transition-duration: 167ms; }
+  /* Reveal the full-size rows through the clipped sidebar. A narrower
+     container would rewrap the toolbar and recenter its icons every frame. */
+  .sidebar:not(.collapsed) > :is(.sidebar-header, .sidebar-context, .workspace-scope) {
+    min-width: calc(var(--expanded-sidebar-width) - 2 * var(--sidebar-row-margin, 0px));
+    box-sizing: border-box;
+  }
+  .sidebar.collapsed > :is(.sidebar-header, .sidebar-history-rail) {
+    width: 47px;
+    box-sizing: border-box;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sidebar { transition: none; }
 }
 
 .sidebar-header {
@@ -2504,6 +2533,12 @@ async function confirmDeleteChat(chatId: string) {
   font-variant-numeric: tabular-nums;
 }
 .nav-item[data-count]::after { content: attr(data-count); }
+@media (prefers-reduced-motion: no-preference) {
+  .nav-item.count-changed[data-count]::after { animation: count-in 150ms var(--ease); }
+  .nav-item.count-changed.count-phase[data-count]::after { animation-name: count-next; }
+}
+@keyframes count-in { from { opacity: .45; transform: scale(.82); } }
+@keyframes count-next { from { opacity: .45; transform: scale(.82); } }
 .nav-item[data-note]::after { content: attr(data-note); font-family: var(--font); }
 
 .nav-item-alert {
@@ -2948,10 +2983,11 @@ async function confirmDeleteChat(chatId: string) {
 
 /* One workspace scope for the whole rail. */
 .workspace-scope {
+  --sidebar-row-margin: 12px;
   position: relative;
   z-index: 40;
   flex: none;
-  margin: auto 12px 12px;
+  margin: auto var(--sidebar-row-margin) 12px;
 }
 
 .workspace-scope-trigger,

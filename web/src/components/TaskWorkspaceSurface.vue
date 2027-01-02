@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { prefersReducedMotion } from '../lib/motion'
+import { arrive, unfold } from './workflowMotion'
 import { t } from '../i18n'
 /**
  * The workspace task board surface.
@@ -538,6 +540,26 @@ const drag = useDragSort({
 })
 
 const liveMessage = computed(() => placementMessage.value || drag.announcement.value)
+// TransitionGroup owns moves inside each lane. A status change remounts the
+// card in a different group; measure only that card, never the drag preview.
+watch([boardLanes, workspace], async ([next, scope], [previous, oldScope]) => {
+  const root = lanesEl.value
+  if (!root || scope !== oldScope || drag.drag.value || drag.settling.value || prefersReducedMotion()) return
+  const origins = new Map(previous.flatMap(lane => lane.tasks.map(task => [task.id, lane.status] as const)))
+  const moved = next.flatMap(lane => lane.tasks.filter(task => origins.has(task.id) && origins.get(task.id) !== lane.status))
+  if (moved.length !== 1) return
+  const selector = `[data-task-id="${CSS.escape(moved[0]!.id)}"]`
+  const before = root.querySelector(selector)?.getBoundingClientRect()
+  if (!before?.height) return
+  await nextTick()
+  if (root !== lanesEl.value || drag.drag.value || drag.settling.value) return
+  const card = root.querySelector(selector)
+  if (!card) return
+  const after = card.getBoundingClientRect()
+  const dx = before.left - after.left
+  const dy = before.top - after.top
+  if (dx || dy) arrive(card, { transform: `translate(${dx}px, ${dy}px)` }, 220)
+})
 watch(() => drag.drag.value?.id, (id) => { if (id) placementMessage.value = '' })
 
 /** The entries a lane draws: its cards in preview order, and `null` for the engine's placeholder. */
@@ -2025,6 +2047,18 @@ function refuseCloseForTitle(): void {
  * (the store adopts the answer onto the row) updates this without a second read.
  */
 const detailAttemptState = computed(() => detailTask.value?.attempt_state ?? '')
+function revealLog(event: Event) {
+  const details = event.target as HTMLDetailsElement
+  if (details.open) unfold(details.querySelector('.task-log'))
+}
+watch(detailTask, (task, previous) => {
+  if (!task || task.id !== previous?.id) return
+  if (task.attempt_summary && !previous.attempt_summary) {
+    unfold(paneEl.value?.querySelector('.task-agent-report'))
+  } else if (task.attempt_state !== previous.attempt_state) {
+    arrive(paneEl.value?.querySelector('.task-delegate-state'), { opacity: 0.35 }, 140)
+  }
+}, { flush: 'post' })
 const detailAttemptBadgeClass = computed(() =>
   detailTask.value ? attemptBadgeClass(detailTask.value) : 'badge--muted',
 )
@@ -4293,7 +4327,7 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
               <!-- eslint-disable-next-line vue/no-v-html — rendered via DOMPurify -->
               <div class="task-history-summary markdown" :aria-label="t('Agent report')" v-html="renderUserMarkdown(detailTask.attempt_summary)"></div>
             </div>
-            <details v-if="detailHeld?.delegation_log" class="task-log-details">
+            <details v-if="detailHeld?.delegation_log" class="task-log-details" @toggle="revealLog">
               <summary>{{ t('Delegation log') }}</summary>
               <pre class="task-log">{{ detailHeld.delegation_log }}</pre>
             </details>

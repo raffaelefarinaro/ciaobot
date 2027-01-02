@@ -252,7 +252,10 @@ test('a direct chat stays below the cost of also loading Home', async ({ page },
   // with the live frame measurement and duration disclosure (+1,008).
   // Load the detailed rows only when the reader opens the duration.
   expect([...assets].some(path => path.includes('TurnTimingDetail-'))).toBe(false)
-  checkBundleBudget('direct chat', chatBytes, 464_595)
+  // Dictation geometry and motion for the shared shell and active transcript
+  // load with chat. Node 24.22.1: 470,805 on 7033530e0 vs 476,311 here.
+  // Add just the 5,506-byte difference, preserving the existing warning.
+  checkBundleBudget('direct chat', chatBytes, 470_101)
 })
 
 test('Home loads chat and file code only when the user needs it', async ({ page }, testInfo) => {

@@ -109,10 +109,10 @@
             :id="`${uid}-${item.id}`" :data-tab="item.id"
             type="button" role="tab" :aria-selected="tab === item.id"
             :aria-controls="`${uid}-panel`" :tabindex="tab === item.id ? 0 : -1"
-            @click="tab = item.id"
-          >{{ item.label }}</button>
+            @click="selectTab(item.id)"
+          >{{ item.label }}<span v-if="tab === item.id" class="tab-marker" aria-hidden="true" /></button>
         </div>
-        <div :id="`${uid}-panel`" role="tabpanel" :aria-labelledby="`${uid}-${tab}`">
+        <div ref="tabPanel" :id="`${uid}-panel`" role="tabpanel" :aria-labelledby="`${uid}-${tab}`">
           <!-- Keep the editor mounted so switching tabs preserves a context draft. -->
           <div v-show="tab === 'details'" class="project-details">
             <section class="project-section project-context" aria-labelledby="project-context-title">
@@ -493,6 +493,7 @@ import { formatLocale, t } from '../i18n'
 import DictationField from './DictationField.vue'
 import SkeletonLoader from './SkeletonLoader.vue'
 import { ref, computed, watch, onBeforeUnmount, onMounted, nextTick, useId } from 'vue'
+import { prefersReducedMotion } from '../lib/motion'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRouter, type RouteLocationNormalized } from 'vue-router'
 import { useProjectStore } from '../stores/projects'
 import { useTaskStore } from '../stores/tasks'
@@ -549,12 +550,37 @@ const tabs = computed(() => [
 type ProjectTab = typeof tabs.value[number]['id']
 const tab = ref<ProjectTab>('overview')
 const tabList = ref<HTMLElement>()
+const tabPanel = ref<HTMLElement>()
 const creatingAutomation = ref(false)
 const automationForm = ref<InstanceType<typeof NewScheduleForm> | null>(null)
 
 function selectTab(id: ProjectTab) {
+  const previous = tab.value
+  const from = previous !== id && !prefersReducedMotion()
+    ? tabList.value?.querySelector('.tab-marker')?.getBoundingClientRect() : null
   tab.value = id
   tabList.value?.querySelector<HTMLButtonElement>(`[data-tab="${id}"]`)?.focus()
+  if (!from) return
+  void nextTick(() => {
+    const marker = tabList.value?.querySelector('.tab-marker')
+    if (!marker || tab.value !== id || !marker.animate) return
+    const to = marker.getBoundingClientRect()
+    const options = { duration: 185, easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)' }
+    marker.animate([
+      { transform: `translate(${from.left - to.left}px, ${from.top - to.top}px)`, width: `${from.width}px` },
+      { transform: 'none', width: `${to.width}px` },
+    ], options)
+    // On touch screens keep actions stationary from the first frame.
+    if (window.matchMedia?.('(pointer: coarse)').matches) {
+      tabPanel.value?.animate([{ opacity: 0.45 }, { opacity: 1 }], options)
+      return
+    }
+    const index = (key: ProjectTab) => tabs.value.findIndex(item => item.id === key)
+    tabPanel.value?.animate([
+      { opacity: 0.45, transform: `translateX(${index(id) > index(previous) ? 20 : -20}px)` },
+      { opacity: 1, transform: 'none' },
+    ], options)
+  })
 }
 
 function navigateTabs(event: KeyboardEvent) {
@@ -1337,9 +1363,9 @@ watch([() => props.projectId, () => project.value?.project_id, () => project.val
   cursor: pointer;
   overflow-wrap: anywhere;
 }
-.project-tabs button { border-bottom: 2px solid transparent; }
+.project-tabs button { position: relative; border-bottom: 2px solid transparent; }
+.tab-marker { position: absolute; left: 0; bottom: -2px; width: 100%; height: 2px; background: var(--accent); pointer-events: none; }
 .project-tabs button[aria-selected=true] {
-  border-color: var(--accent);
   color: var(--fg);
   font-weight: 600;
 }

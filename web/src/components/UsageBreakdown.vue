@@ -18,6 +18,10 @@ import type { StatsRange, UsageStats } from '../lib/usageStats'
 
 // Presentational only: UsageView owns the request and passes the normalized stats down.
 const props = defineProps<{ stats: UsageStats | null; rangeDays: StatsRange | number }>()
+const changingRange = ref(false)
+watch([() => props.stats, () => props.rangeDays], ([next, range], [previous, oldRange]) => {
+  changingRange.value = !!previous && !!next && range !== oldRange
+})
 
 const cells = computed(() => heatmapCells(props.stats?.daily_messages ?? []))
 const weeks = computed(() => Math.ceil(cells.value.length / 7))
@@ -49,7 +53,7 @@ function hourTitle(h: number, v: number | null): string {
 </script>
 
 <template>
-  <div class="usage-breakdown">
+  <div class="usage-breakdown" :class="{ 'changing-range': changingRange }">
     <section class="usage-card" aria-labelledby="usage-activity-title">
       <h3 id="usage-activity-title" class="usage-card-title">{{ t('Activity') }}</h3>
       <div v-if="cells.length" ref="heatScroll" class="usage-heat-scroll" tabindex="0" :style="{ '--usage-weeks': weeks }">
@@ -152,6 +156,10 @@ function hourTitle(h: number, v: number | null): string {
 .usage-bar-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .usage-bar-track { height: 8px; border-radius: 4px; background: var(--usage-heat-0); overflow: hidden; }
 .usage-bar-fill { display: block; height: 100%; border-radius: 4px; background: var(--accent); }
+@media (prefers-reduced-motion: no-preference) {
+  .changing-range .usage-bar-fill { transition: width 200ms var(--ease); }
+  .changing-range .usage-hour { transition: height 200ms var(--ease); }
+}
 .usage-bar-value { text-align: right; color: var(--fg2); font-variant-numeric: tabular-nums; }
 /* Beside a taller Models card the chart takes the spare height, not empty space under the caption. */
 .usage-card--fill { display: flex; flex-direction: column; }

@@ -38,8 +38,13 @@ test('tracks inline emphasis and ignores rendered code controls across requests'
   expect(first.phrases).toEqual(['Try foo_bar.', 'Try foobar.', 'Copy'])
   first.show(0)
   expect([...highlights.get('ciao-listen')!][0].toString()).toBe('Try foo_bar.')
+  const firstPaint = highlights.get('ciao-listen')
+  first.show(0)
+  highlight.refresh()
+  expect(highlights.get('ciao-listen')).toBe(firstPaint)
   body.querySelector('p')!.innerHTML = 'Try <em><mark>foo_bar</mark></em>.'
   await Promise.resolve()
+  expect(highlights.get('ciao-listen')).not.toBe(firstPaint)
   expect([...highlights.get('ciao-listen')!][0].toString()).toBe('Try foo_bar.')
   first.show(1)
   expect([...highlights.get('ciao-listen')!][0].toString()).toBe('Try foobar.')

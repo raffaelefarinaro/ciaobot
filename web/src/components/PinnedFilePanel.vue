@@ -539,6 +539,11 @@ const preEl = ref<HTMLElement>()
 const preCodeEl = ref<HTMLElement>()
 
 const cleanPath = computed(() => props.filePath.replace(/:\d+$/, '').replace(/[/\\]+$/, ''))
+watch([() => fileViewer.dockPosition, loading, bodyEl], ([position, busy, body]) => {
+  if (!position || props.inMemoryMap || busy || !body || position.path !== cleanPath.value) return
+  fileViewer.dockPosition = undefined
+  if (!error.value) body.scrollTop = position.fraction * (body.scrollHeight - body.clientHeight)
+}, { flush: 'post' })
 const isFolder = computed(() => isFolderPin(props.filePath))
 // The folder the docked browser is showing (it can move away from the pin).
 const browsedFolder = ref('')

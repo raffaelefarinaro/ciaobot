@@ -675,6 +675,8 @@ describe('ChatSearchDialog', () => {
     const wrapper = mount(ChatSearchDialog, { attachTo: document.body, props: { open: true, workspace: 'work', rows } })
     await settle()
     const input = await searchFor('new')
+    const animate = vi.fn(() => ({ cancel: vi.fn() }))
+    Object.defineProperty(document.querySelector('.chat-search-body')!, 'animate', { value: animate })
     const choices = [{ id: 'm', label: 'Model A', group: 'Models' }]
     const step = { label: 'Change model' }
     await wrapper.setProps({ step, rows: choices })
@@ -682,6 +684,10 @@ describe('ChatSearchDialog', () => {
     await press(input, { key: 'Enter', repeat: true })
     expect(wrapper.emitted('run')).toBeUndefined()
     await searchFor('model')
+    expect(animate).toHaveBeenCalledTimes(1)
+    expect(animate).toHaveBeenCalledWith(
+      [expect.objectContaining({ translate: '20px 0' }), expect.anything()], expect.objectContaining({ duration: 185 }),
+    )
     expect(post).toHaveBeenCalledTimes(1)
     await wrapper.setProps({ step: { ...step, busy: true } })
     await press(input, { key: 'Enter' })
@@ -692,6 +698,11 @@ describe('ChatSearchDialog', () => {
     document.querySelector<HTMLButtonElement>('button[aria-label="Back"]')!.click()
     expect(wrapper.emitted('back')).toHaveLength(1)
     await wrapper.setProps({ step: undefined, rows })
+    await nextTick()
+    expect(animate).toHaveBeenCalledTimes(2)
+    expect(animate).toHaveBeenLastCalledWith(
+      [expect.objectContaining({ translate: '-20px 0' }), expect.anything()], expect.anything(),
+    )
     expect(input.value).toBe('new')
     expect(localStorage.getItem('ciao:quick-actions')).toBeNull()
     wrapper.unmount()

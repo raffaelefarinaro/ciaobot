@@ -1,0 +1,65 @@
+/* Reka positions the wrapper. Animate its child, leaving coordinates,
+   collision handling and any centering transform on the surface intact. */
+@media (prefers-reduced-motion: no-preference) {
+  .restart-card.restart-leave-active { animation: dim-out 145ms ease-in forwards; }
+  [data-reka-popper-content-wrapper] > :is([role="menu"], [role="dialog"]),
+  .commands-picker, .notif-popover, .context-menu[role="menu"] {
+    transform-origin: var(--reka-popper-transform-origin, top right);
+    animation: menu-open 150ms var(--ease);
+  }
+
+  /* Release a focused menu synchronously. Reka restores focus on unmount;
+     keeping a live menu during dismissal could accept a second Enter. */
+  [data-reka-popper-content-wrapper] > :is([role="menu"], [role="dialog"])[data-state="closed"] {
+    animation: none;
+    pointer-events: none !important;
+  }
+
+  .notif-popover--sheet {
+    transform-origin: top center;
+    animation: sheet-open 220ms var(--ease);
+  }
+
+  @media (max-width: 768px), (max-height: 500px) {
+    .model-selector--mobile-sheet .model-selector__popover {
+      transform-origin: top center;
+      animation: sheet-open 220ms var(--ease);
+    }
+  }
+
+  :is(.confirm-backdrop, .prompt-backdrop, .newchat-backdrop, .fv-backdrop,
+      .wh-backdrop, .chat-search-backdrop, .repo-backdrop, .rcd-backdrop,
+      .move-backdrop, .mention-backdrop, .peek-backdrop, .modal-backdrop,
+      .notif-backdrop, .model-selector__backdrop) {
+    animation: dim-in 165ms var(--ease);
+  }
+
+  :is(.confirm-card, .prompt-card, .newchat-card,
+      .repo-card, .move-card, .mention-dialog, .peek-dialog,
+      .wh-backdrop > [role="dialog"], .rcd-modal) {
+    animation: dialog-open 190ms var(--ease);
+  }
+
+  /* Search accepts typing on its first frame. Keep the input stationary
+     and release it immediately so a second shortcut can reopen it. */
+  .chat-search[data-state="open"] { animation: dim-in 175ms var(--ease); }
+
+  /* Promise-based dialogs leave with their inert last render. */
+  .question-leave-active, .chat-search-backdrop[data-state="closed"] {
+    animation: dim-out 145ms ease-in forwards;
+    pointer-events: none !important;
+  }
+  .question-leave-active > [role="dialog"] {
+    animation: dialog-close 140ms ease-in forwards;
+    pointer-events: none !important;
+  }
+}
+
+@keyframes dim-in { from { opacity: 0; } }
+@keyframes dim-out { to { opacity: 0; } }
+/* Keep every touch target at its full size throughout the entrance. */
+@keyframes dialog-open { from { opacity: 0; translate: 0 9px; } }
+@keyframes dialog-close { to { opacity: 0; translate: 0 6px; scale: .99; } }
+/* Reveal without shrinking hit areas or moving the collision anchor. */
+@keyframes menu-open { from { opacity: 0; clip-path: inset(4% 2% round var(--radius)); } to { clip-path: inset(0 round var(--radius)); } }
+@keyframes sheet-open { from { opacity: 0; translate: 0 -14px; } }

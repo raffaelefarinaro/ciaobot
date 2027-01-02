@@ -1,5 +1,5 @@
 <template>
-  <span ref="chip" class="comment-chip image-preview" :class="{ 'is-uploading': upload }" :title="label">
+  <span ref="chip" class="comment-chip image-preview" :class="{ 'is-uploading': upload }" :data-upload-id="upload && `image-${upload.id}`" :title="label">
     <img v-if="url" :src="url" alt="" aria-hidden="true" class="image-preview-thumb" @click="open" />
     <button v-if="url" type="button" class="comment-chip-body image-ref-chip" :aria-label="t('Open {name}').replace('{name}', () => label.toLowerCase())" :title="t('Open image')" @click.stop.prevent="open">
       <span class="comment-chip-note">{{ label }}</span>

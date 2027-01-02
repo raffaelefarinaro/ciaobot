@@ -8,6 +8,7 @@ import { t } from '../i18n'
 import { formatTime } from '../lib/time'
 import { continueStalledChat } from '../lib/continueStalledChat'
 import { useProjectStore } from '../stores/projects'
+import { vStatusChange } from './workflowMotion'
 
 const props = defineProps<{ chatId: string }>()
 const emit = defineEmits<{ busy: [value: boolean] }>()
@@ -39,7 +40,7 @@ async function restart() {
     </p>
     <p v-if="stalled.disk === 'full'" class="stalled-turn-blocked">{{ t('The disk is full. Free some space, then continue.') }}</p>
     <div class="stalled-turn-actions">
-      <button type="button" class="btn-primary" :disabled="busy || stalled.disk === 'full'" @click="restart">{{ busy ? t('Restarting…') : t('Stop and continue') }}</button>
+      <button type="button" class="btn-primary" v-status-change="busy" :disabled="busy || stalled.disk === 'full'" @click="restart">{{ busy ? t('Restarting…') : t('Stop and continue') }}</button>
       <button type="button" class="btn-small" :disabled="busy" @click="store.stopChat(chatId)">{{ t('Stop') }}</button>
     </div>
   </section>

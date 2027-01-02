@@ -633,8 +633,10 @@ describe('OnboardingView short journey', () => {
   it('goes from access straight to finish, skipping care', async () => {
     stubShort('access_memory')
     vi.mocked(api.patch).mockResolvedValue({ schema: 1, revision: 5, installation: { status: 'in_progress', step: 'finish', journey: 'short' }, workspaces: {} } as never)
-    const wrapper = mount(OnboardingView)
+    const wrapper = mount(OnboardingView, { global: { stubs: { transition: false } } })
     await vi.waitFor(() => expect(wrapper.get('h1').text()).toBe('Access'))
+    const track = wrapper.get('.onboarding-steps').element
+    expect(wrapper.get('.onboarding-content').attributes('data-direction')).toBeUndefined()
     await vi.waitFor(() => expect(wrapper.get('footer button.continue').attributes('disabled')).toBeUndefined())
     await wrapper.get('footer button.continue').trigger('click')
     await vi.waitFor(() => expect(api.patch).toHaveBeenCalledWith('/api/onboarding', {
@@ -643,7 +645,14 @@ describe('OnboardingView short journey', () => {
       step: 'finish',
     }))
     await vi.waitFor(() => expect(wrapper.get('h1').text()).toBe('Finish'))
+    expect(wrapper.get('.onboarding-content').attributes('data-direction')).toBe('forward')
     // An adopted folder already has its own work: no first task here.
     expect(wrapper.find('#first-task').exists()).toBe(false)
+    await wrapper.get('footer button.back').trigger('click')
+    expect(wrapper.get('.onboarding-content').attributes('data-direction')).toBe('back')
+    expect(wrapper.get('.setup-step-leave-active').attributes('inert')).toBeDefined()
+    expect(wrapper.findAll('.onboarding-stage:not([inert])')).toHaveLength(1)
+    expect(wrapper.get('.onboarding-steps').element).toBe(track)
+    expect(wrapper.get('h1').text()).toBe('Access')
   })
 })

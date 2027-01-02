@@ -40,7 +40,7 @@
     </SkeletonLoader>
     <p v-else-if="!report" class="mc-note mc-note--error" role="alert">{{ t('Could not read the care report:') }} {{ care.error }}</p>
 
-    <div v-else class="mc-card">
+    <div v-else v-new-findings="needs.length" class="mc-card">
       <div class="mc-summary">
         <h3 class="mc-summary-title">
           <CareGlyph :kind="glyph" :size="18" />
@@ -209,6 +209,8 @@
 </template>
 
 <script setup lang="ts">
+import type { ObjectDirective } from 'vue'
+import { unfold } from './workflowMotion'
 import { t } from '../i18n'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
@@ -260,6 +262,11 @@ const summaryMeta = computed(() => (report.value ? careSummaryMeta(report.value)
 const stale = computed(() => (report.value ? careReportIsStale(report.value) : false))
 const lastRun = computed(() => (report.value ? careLastRunWords(report.value) : ''))
 const needs = computed(() => (report.value && !stale.value ? openNeeds(report.value) : []))
+const vNewFindings: ObjectDirective<HTMLElement, number> = {
+  updated(el, { value, oldValue }) {
+    if (value && !oldValue) unfold(el.querySelector('[aria-labelledby="mc-needs-title"]'))
+  },
+}
 const suggestions = computed(() => (report.value && !stale.value ? report.value.shared_suggestions ?? [] : []))
 /** Unsure lines waiting for the person now: the live count the sidebar badge shows, 0 until read. */
 const unsureWaiting = computed(() => (unsure.list && unsure.list.workspace === store.activeWorkspace ? unsure.list.counts.waiting : 0))
@@ -326,6 +333,7 @@ function onToggle(event: Event, which: Disclosure): void {
   // The toggle event also fires when the page itself sets `open`: only a
   // change the bound state did not make is the person's choice.
   if (open === shown) return
+  if (open) unfold((event.target as HTMLDetailsElement).querySelector('summary + *'))
   choice.value = { ...choice.value, [which]: open }
   try {
     sessionStorage.setItem(STORAGE[which], open ? 'open' : 'closed')

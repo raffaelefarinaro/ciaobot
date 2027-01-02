@@ -81,6 +81,7 @@
               :key="lane.key" :chats="entry.chats" />
             <EmptyChatSuggestion v-if="entry.key === 'quiet' && isActiveLane(lane) && entry.chats.some(mayBeEmpty)"
               :key="`empty:${lane.key}`" :chats="entry.chats" />
+            <Transition :css="false" :on-leave="entry.key === 'needsYou' ? disclosure.onLeave : undefined">
             <div
               v-if="entry.chats.length"
               v-chat-rise="isActiveLane(lane) && entry.chats"
@@ -191,6 +192,7 @@
               </div>
             </div>
 
+            </Transition>
           </template>
 
           <!-- Only passes that need the owner have an individual row. -->
@@ -238,6 +240,7 @@
 <script setup lang="ts">
 import { formatLocale, t } from '@/i18n'
 import { vChatRise, enterChat } from '../lib/chatRise'
+import { disclosure } from '../lib/disclosureMotion'
 import { computed, defineAsyncComponent, nextTick, ref, watch, type VNode } from 'vue'
 import { DEFAULT_CHAT_TITLE, useProjectStore } from '../stores/projects'
 import type { ChatInfo, ProjectInfo } from '../lib/types'

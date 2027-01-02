@@ -46,10 +46,12 @@
     <OpenUsageOffer v-if="usage.prefs?.supported && !usage.prefs.connected && !usage.prefs.dismissed" placement="home" />
     <OpenUsageLimits v-if="usage.prefsError || (usage.prefs?.connected && usage.prefs.home)" :usage="usage" compact />
     <div role="status" aria-atomic="true">
+      <Transition v-bind="disclosure">
       <div v-if="archiveStatus || projects.recentArchiveCount" class="home-archiving">
         <template v-if="archiveStatus"><ActivityGlyph kind="working" />{{ archiveStatus }}</template>
         <template v-else>{{ projects.recentArchiveCount === 1 ? t('1 chat archived') : t('{n} chats archived').replace('{n}', String(projects.recentArchiveCount)) }}</template>
       </div>
+      </Transition>
     </div>
   </section>
 </template>
@@ -59,6 +61,7 @@ import { t } from '@/i18n'
 import { computed, defineAsyncComponent, h, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useProjectStore } from '../stores/projects'
+import { disclosure } from '../lib/disclosureMotion'
 import { useTaskStore } from '../stores/tasks'
 import { useTaskSignalsStore } from '../stores/taskSignals'
 import type { Schedule } from '../lib/types'
