@@ -674,6 +674,7 @@
 "Android speech recognition is busy. Try again in a moment." = "Android konuşma tanıma meşgul. Birazdan tekrar dene.";
 "Android speech timed out. Try again." = "Android sesi zamanında yanıt vermedi. Tekrar dene.";
 "Android’s offline recognizer stopped (error {code}). Try again." = "Android çevrimdışı tanıma durdu (hata {code}). Tekrar dene.";
+"Cancel the Cohere Nano download?" = "Cohere Nano indirmesi iptal edilsin mi?";
 "Cancel the Fluid Speech Pro download?" = "Fluid Speech Pro indirmesi iptal edilsin mi?";
 "Can’t load Ciaobot" = "Ciaobot yüklenemiyor";
 "Can’t reach Ciaobot. Check that your computer is awake and connected to the same network or Tailscale." = "Ciaobot’a ulaşılamıyor. Bilgisayarının açık olduğunu ve aynı ağa veya Tailscale’e bağlı olduğunu kontrol et.";
@@ -681,6 +682,7 @@
 "Check your connection to {server}, then try again." = "Bağlantını kontrol edip tekrar dene: {server}";
 "Checking server…" = "Sunucu kontrol ediliyor…";
 "Ciaobot took too long to respond. Try again." = "Ciaobot’un yanıt vermesi çok uzun sürdü. Tekrar dene.";
+"Cohere Nano could not transcribe this recording. Try Android in Settings → Voice." = "Cohere Nano bu kaydı yazıya dökemedi. Ayarlar → Ses bölümünde Android’i dene.";
 "Connected server" = "Bağlı sunucu";
 "Couldn’t attach {name}. Retry or remove it." = "{name} eklenemedi. Tekrar dene veya kaldır.";
 "Couldn’t load projects." = "Projeler yüklenemedi.";
@@ -690,6 +692,7 @@
 "Couldn’t start a new chat. Try again." = "Yeni sohbet başlatılamadı. Tekrar dene.";
 "Delivery unconfirmed" = "Teslim doğrulanmadı";
 "Dictation cancelled." = "Dikte iptal edildi.";
+"Download and use Cohere Nano (479 MB) from Hugging Face?" = "Cohere Nano (479 MB) Hugging Face’ten indirilip kullanılsın mı?";
 "Download and use Fluid Speech Pro (801 MB) from Hugging Face?" = "Fluid Speech Pro (801 MB) Hugging Face’ten indirilip kullanılsın mı?";
 "Download failed. The saved file may be incomplete." = "İndirme başarısız oldu. Kaydedilen dosya eksik olabilir.";
 "Download offline dictation?" = "Çevrimdışı dikte indirilsin mi?";
@@ -723,6 +726,7 @@
 "Record" = "Kaydet";
 "Recording stopped" = "Kayıt durdu";
 "Another app is drawing over Ciaobot. Close it, then try again." = "Başka bir uygulama Ciaobot’un üzerinde görüntüleniyor. Kapatıp tekrar dene.";
+"Remove Cohere Nano and use Android dictation?" = "Cohere Nano kaldırılıp Android dikte kullanılsın mı?";
 "Remove Fluid Speech Pro and use Android dictation?" = "Fluid Speech Pro kaldırılıp Android dikte kullanılsın mı?";
 "Remove unreadable items to send the rest." = "Kalanları göndermek için okunamayan öğeleri kaldır.";
 "Remove {server} and its sign-in from this device. Chats on your computer will stay there." = "{server} ve oturum bilgileri bu cihazdan kaldırılır. Bilgisayarındaki sohbetler orada kalır.";
@@ -747,6 +751,7 @@
 "Updated just now" = "Az önce güncellendi";
 "Updated {age}" = "{age} güncellendi";
 "Use Android for dictation?" = "Dikte için Android kullanılsın mı?";
+"Use Cohere Nano for dictation?" = "Dikte için Cohere Nano kullanılsın mı?";
 "Use Fluid Speech Pro for dictation?" = "Dikte için Fluid Speech Pro kullanılsın mı?";
 "Use the HTTPS address shown in Devices & access. Check that Tailscale is connected." = "Cihazlar ve erişim bölümündeki HTTPS adresini kullan. Tailscale’in bağlı olduğunu kontrol et.";
 "Use the microphone for this recording? Speech is recognized on this device. The transcript goes to {server}." = "Bu kayıt için mikrofon kullanılsın mı? Konuşma bu cihazda tanınır. Metnin gönderileceği adres: {server}.";

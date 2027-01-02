@@ -93,7 +93,7 @@ export function settingsControls(mac: MacAppSettings | null, details: SearchInde
       app ? '#install-app' : '.install-platforms', 'Install app'])
   }
   if (!androidClient && hasVoiceModels()) index.voice.push(['Text-to-speech', '[aria-labelledby="voice-models-title"]', 'Download Apple Voice models'])
-  if (dictationHandler()) index.voice.push(['Dictation', 'section[aria-labelledby="dictation-title"]', androidClient ? 'Android' : 'Apple'], ['Fluid Speech Pro', '#dictation-picker, [data-dictation-op="download"]', 'Download'], ['Cohere Nano', '#dictation-picker', 'Download'])
+  if (dictationHandler()) index.voice.push(['Dictation', 'section[aria-labelledby="dictation-title"]', androidClient ? 'Android Cohere Nano' : 'Apple Cohere Nano'], ['Fluid Speech Pro', '#dictation-picker, [data-dictation-op="download"]', 'Download'])
   if (mac?.newChatShortcut) index.keyboard.unshift(['New chat from anywhere', '#mac-global-shortcut', 'New chat shortcut global quick entry hotkey'])
   if (mac?.hideDockIcon != null) index.mac.push(['Hide Dock icon', '#mac-dock-detail'])
   if (mac?.keepAwake != null) index.mac.push(['Keep this Mac awake', '#mac-awake-detail'])

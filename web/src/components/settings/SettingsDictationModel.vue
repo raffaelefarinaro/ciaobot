@@ -25,9 +25,9 @@
             <button type="button" :data-dictation-op="system" :aria-pressed="engine === system"
               :disabled="locked" @click="choose(system)">{{ systemLabel }}</button>
             <button v-for="model in models" :key="model.id" type="button" :data-dictation-op="model.op" :aria-pressed="engine === model.id"
-              :disabled="locked || model.state === 'checking' || (model.needsDownload && !model.canDownload)" @click="choose(model.op)">
+              :disabled="locked || (model.state !== 'installed' && (changing || !model.canDownload))" @click="choose(model.op)">
               {{ model.label }}
-              <span v-if="model.needsDownload"> · {{ !model.canDownload ? t('Unavailable') : model.state === 'error' ? t('Retry') : t('Download and use') }}</span>
+              <span v-if="model.needsDownload"> · {{ !model.canDownload ? (inventoryPending ? t('Checking…') : t('Unavailable')) : model.state === 'error' ? t('Retry') : t('Download and use') }}</span>
             </button>
           </div>
         </div>
@@ -55,7 +55,7 @@
       </div>
       <div v-for="model in removable" :key="model.id" class="dictation-info">
         <span v-if="engine" class="routine-name">{{ model.name }}<template v-if="model.state === 'installed'"> · {{ t('Installed') }}</template></span>
-        <ModelRemoveButton :data-dictation-op="model.ops.remove" :aria-label="t('Remove {model}').replace('{model}', model.name)" :disabled="!!busy" @click="run(model.ops.remove)" />
+        <ModelRemoveButton :data-dictation-op="model.ops.remove" :aria-label="t('Remove {model}').replace('{model}', model.name)" :disabled="busy || changing" @click="run(model.ops.remove)" />
       </div>
       <div class="model-actions">
         <span v-if="failed" class="action-result --error" role="alert">{{ t('Could not update the dictation model. Check its status and try again.') }}</span>
@@ -96,6 +96,8 @@ const fluidStatus = ref<DictationModelStatus>({ state: 'checking', progress: 0 }
 // Absent in apps from before Cohere Nano, which then offer Fluid Speech Pro only.
 const nanoStatus = ref<DictationModelStatus>()
 const macSource = ref(false)
+// The iPhone is still asking its Mac which models it has.
+const inventoryPending = ref(false)
 const macName = ref('')
 const mobile = computed(() => props.android || isIosClient() || macSource.value)
 const catalog = {
@@ -130,7 +132,7 @@ const changing = computed(() => fluid.value.state === 'checking' || models.value
 const subject = computed(() => models.value.find(model => model.state === 'downloading') ??
   models.value.find(model => model.state === 'error') ?? (engine.value ? undefined : fluid.value))
 const removable = computed(() => failed.value ? [] : models.value.filter(model => model.canRemove))
-const missing = computed(() => models.value.find(model => model.needsDownload && !model.canDownload))
+const missing = computed(() => inventoryPending.value ? undefined : models.value.find(model => model.needsDownload && !model.canDownload))
 const local = computed(() => mobile.value ? selected.value ?? (!engine.value && fluid.value.state === 'installed' ? fluid.value : undefined) : undefined)
 // Shown while a downloaded model is the choice but cannot take the interface language.
 const languageNote = computed(() => {
@@ -148,7 +150,9 @@ const downloading = computed(() => !failed.value && subject.value?.state === 'do
 const percent = computed(() => (subject.value?.progress ?? 0).toLocaleString(formatLocale.value, { style: 'percent' }))
 const busy = ref(false)
 const systemLabel = computed(() => `${props.android ? 'Android' : t('Apple Dictation')} · ${t('Built in')}`)
-const locked = computed(() => busy.value || failed.value || changing.value)
+// An installed model stays selectable while the other one downloads.
+const stuck = computed(() => changing.value && !models.value.some(model => model.state === 'installed'))
+const locked = computed(() => busy.value || failed.value || stuck.value)
 const open = ref(false)
 const picker = ref<HTMLElement>()
 const trigger = ref<HTMLButtonElement>()
@@ -196,14 +200,15 @@ async function run(op: DictationOp, retries = 2) {
   try {
     const reply = await props.handler.postMessage({ op })
     if (ticket !== sequence) return
-    const { engine: chosen, macSource: fromMac, nano: second, ...first } = reply
+    const { engine: chosen, macSource: fromMac, inventoryPending: pending, nano: second, ...first } = reply
     engine.value = chosen
     macSource.value = fromMac === true
+    inventoryPending.value = pending === true
     fluidStatus.value = first
     nanoStatus.value = second
-    if (!chosen || changing.value) open.value = false
+    if (!chosen || stuck.value) open.value = false
     failed.value = false
-    if (changing.value || second?.state === 'checking') {
+    if (changing.value || pending) {
       poll = setTimeout(refresh, 1000)
     }
   } catch {

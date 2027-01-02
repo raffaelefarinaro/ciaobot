@@ -49,6 +49,28 @@ enum DictationModelOperation: String {
     }
 }
 
+/// The page repeats a status read while the connected Mac is being asked for
+/// its models. Each answer settles one read, so polling ends and Recheck asks again.
+struct MacInventoryPoll {
+    private var answer: TimeInterval?
+    private var known = false
+
+    mutating func answered(at now: TimeInterval) {
+        answer = now
+        known = true
+    }
+
+    mutating func reported() { answer = nil }
+
+    mutating func pending(asking: Bool, downloading: Bool, at now: TimeInterval) -> Bool {
+        if asking { return true }
+        defer { answer = nil }
+        if let answer, now - answer < 5 { return false }
+        // Progress is read every second; the Mac need not be asked that often.
+        return !(downloading && known)
+    }
+}
+
 /// Only the isolated world can record the user's click. The page can never
 /// supply a model URL, a destination, or the text of the confirmation.
 @MainActor
@@ -69,6 +91,7 @@ final class DictationModelBridge: NSObject, WKScriptMessageHandler, WKScriptMess
     /// Models the connected Mac has, or nil until it answered once for this page.
     private var available: Set<String>?
     private var inventory: Task<Bool, Never>?
+    private var poll = MacInventoryPoll()
     private func refresh(_ source: MacVoiceSource) -> Task<Bool, Never> {
         if let inventory { return inventory }
         let task = Task { @MainActor [weak self] in
@@ -76,6 +99,7 @@ final class DictationModelBridge: NSObject, WKScriptMessageHandler, WKScriptMess
             guard !Task.isCancelled, let self else { return false }
             self.available = models ?? []
             self.inventory = nil
+            self.poll.answered(at: ProcessInfo.processInfo.systemUptime)
             return true
         }
         inventory = task
@@ -105,6 +129,17 @@ final class DictationModelBridge: NSObject, WKScriptMessageHandler, WKScriptMess
     }
 
     #if os(iOS)
+    /// Asks the Mac when needed. True tells the page to read the status again soon.
+    private func inventoryPending(_ source: MacVoiceSource) -> Bool {
+        let downloading = FluidSpeechAssets.Model.allCases.contains {
+            FluidSpeechAssets.status($0)["state"] as? String == "downloading"
+        }
+        guard poll.pending(asking: inventory != nil, downloading: downloading,
+                           at: ProcessInfo.processInfo.systemUptime) else { return false }
+        _ = refresh(source)
+        return true
+    }
+
     private static func missing(_ model: FluidSpeechAssets.Model) -> Bool {
         ["absent", "error"].contains(FluidSpeechAssets.status(model)["state"] as? String)
     }
@@ -149,6 +184,7 @@ final class DictationModelBridge: NSObject, WKScriptMessageHandler, WKScriptMess
         cancelIntent = nil
         inventory = nil
         available = nil
+        poll = MacInventoryPoll()
         #endif
     }
 
@@ -191,23 +227,22 @@ final class DictationModelBridge: NSObject, WKScriptMessageHandler, WKScriptMess
             #if os(iOS)
             let models = FluidSpeechAssets.Model.allCases
             if let source, models.contains(where: Self.missing) {
-                let document = generation
-                let request = refresh(source)
                 // An installed model works without the Mac, so its settings never wait for it.
                 if !models.allSatisfy(Self.missing) {
+                    let pending = inventoryPending(source)
                     var reply = snapshot
-                    if available == nil, Self.missing(.nano), var nano = reply["nano"] as? [String: Any] {
-                        nano["state"] = "checking"
-                        reply["nano"] = nano
-                    }
+                    reply["inventoryPending"] = pending
                     replyHandler(reply, nil)
                     return
                 }
+                let document = generation
+                let request = refresh(source)
                 Task { @MainActor in
                     guard await request.value, self.generation == document, self.operation(message) == .status else {
                         replyHandler(nil, refusal)
                         return
                     }
+                    self.poll.reported()
                     replyHandler(self.snapshot, nil)
                 }
                 return

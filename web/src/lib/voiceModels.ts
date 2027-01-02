@@ -22,6 +22,8 @@ export interface DictationModelStatus {
 export interface DictationStatus extends DictationModelStatus {
   engine?: 'apple' | 'android' | 'fluid' | 'nano'
   macSource?: boolean
+  /** The iPhone is still asking its Mac; read the status again for `available`. */
+  inventoryPending?: boolean
   nano?: DictationModelStatus
 }
 export interface DictationHandler {

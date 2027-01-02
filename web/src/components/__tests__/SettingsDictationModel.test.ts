@@ -303,18 +303,40 @@ it('keeps the installed model usable while the iPhone asks its Mac about Cohere 
   vi.stubGlobal('ciaobotNative', { platform: 'ios' })
   const { render, postMessage } = setup()
   const fluid = { ...status('installed', 1), engine: 'fluid' as const, macSource: true }
-  postMessage.mockResolvedValueOnce({ ...fluid, nano: status('checking') })
-    .mockResolvedValueOnce({ ...fluid, nano: { ...status('absent'), available: false } })
+  const missing = { ...fluid, nano: { ...status('absent'), available: false } }
+  postMessage.mockResolvedValueOnce({ ...missing, inventoryPending: true }).mockResolvedValueOnce(missing)
+    .mockResolvedValueOnce({ ...missing, inventoryPending: true })
     .mockResolvedValueOnce({ ...fluid, nano: { ...status('absent'), available: true } })
   const wrapper = render()
   await flushPromises()
   expect(wrapper.get('#dictation-picker').attributes('aria-disabled')).toBe('false')
+  expect(wrapper.get('[data-dictation-op="download-nano"]').text()).toContain('Checking…')
+  expect(wrapper.text()).not.toContain('The connected Mac')
   await vi.advanceTimersByTimeAsync(1000)
   expect(wrapper.get('[data-dictation-op="download-nano"]').attributes('disabled')).toBeDefined()
   expect(wrapper.get('[role="status"]').text()).toMatch(/^Cohere Nano: The connected Mac/)
   await wrapper.get('.model-actions .set-link').trigger('click')
   await flushPromises()
+  await vi.advanceTimersByTimeAsync(1000)
   expect(wrapper.get('[data-dictation-op="download-nano"]').attributes('disabled')).toBeUndefined()
+  await vi.advanceTimersByTimeAsync(5000)
+  expect(postMessage).toHaveBeenCalledTimes(4)
+})
+
+it('keeps installed models selectable while Cohere Nano downloads', async () => {
+  const { render, postMessage } = setup()
+  const loading = { ...status('installed', 1), engine: 'fluid' as const, nano: status('downloading', 0.3) }
+  postMessage.mockResolvedValueOnce(loading).mockResolvedValue({ ...loading, engine: 'apple' })
+  const wrapper = render()
+  await flushPromises()
+  const picker = wrapper.get('#dictation-picker')
+  await picker.trigger('click')
+  expect(wrapper.get('[data-dictation-op="nano"]').attributes('disabled')).toBeDefined()
+  expect(wrapper.get('[data-dictation-op="remove"]').attributes('disabled')).toBeDefined()
+  await wrapper.get('[data-dictation-op="apple"]').trigger('click')
+  await flushPromises()
+  expect(picker.text()).toContain('Apple Dictation')
+  expect(wrapper.find('[data-dictation-op="cancel-nano"]').exists()).toBe(true)
 })
 
 it('offers only Fluid Speech Pro in apps without Cohere Nano', async () => {

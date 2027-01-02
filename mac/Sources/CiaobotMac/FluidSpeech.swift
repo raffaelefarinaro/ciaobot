@@ -164,6 +164,36 @@ enum FluidSpeech {
             return try await decode(samples)
         }
     }
+
+    // A task group would still wait for an uncooperative Core ML load on exit.
+    // Only this turn's waiter is cancelled; the shared weights can finish warming.
+    @MainActor
+    static func bounded(
+        _ decoder: @escaping @MainActor () async throws -> Decoder?,
+        waitForDeadline: @escaping @Sendable () async throws -> Void
+    ) async throws -> Decoder? {
+        let (results, reply) = AsyncThrowingStream<Decoder, Error>.makeStream()
+        let preparation = Task {
+            guard !Task.isCancelled else { return }
+            let decode = try? await decoder()
+            if Task.isCancelled {
+                reply.finish(throwing: CancellationError())
+                return
+            }
+            if let decode { reply.yield(decode) }
+            reply.finish()
+        }
+        let timer = Task {
+            do { try await waitForDeadline() } catch { return }
+            reply.finish()
+        }
+        defer {
+            preparation.cancel()
+            timer.cancel()
+        }
+        var iterator = results.makeAsyncIterator()
+        return try await iterator.next()
+    }
 }
 
 #if os(macOS)
@@ -176,6 +206,8 @@ final class PendingDictation: VoiceRecording {
     private var recording: VoiceRecording?
     private var work: Task<Void, Never>?
     private let result: NativeVoice.RecognitionCallback
+    // Covers asset verification after launch, not Nano's first Neural Engine preparation.
+    private static let preparationLimit: Duration = .seconds(5)
 
     static func make(language: String, result: @escaping NativeVoice.RecognitionCallback) -> VoiceRecording? {
         #if arch(arm64)
@@ -190,13 +222,14 @@ final class PendingDictation: VoiceRecording {
     }
 
     init(prepare: @escaping @MainActor () async throws -> FluidSpeech.Decoder?,
+         waitForDeadline: @escaping @Sendable () async throws -> Void = { try await Task.sleep(for: preparationLimit) },
          start: @escaping (FluidSpeech.Decoder?) -> VoiceRecording,
          result: @escaping NativeVoice.RecognitionCallback) {
         self.result = result
         work = Task { [weak self] in
-            // Missing assets, Core ML load errors and decoder initialization
-            // failures all select Apple before any microphone audio is taken.
-            let decode = try? await prepare()
+            // Missing assets, Core ML load errors, decoder initialization failures
+            // and a slow load all select Apple before any microphone audio is taken.
+            let decode = try? await FluidSpeech.bounded(prepare, waitForDeadline: waitForDeadline)
             guard !Task.isCancelled, let self else { return }
             self.recording = start(decode)
             self.recording?.endpoint = self.endpoint

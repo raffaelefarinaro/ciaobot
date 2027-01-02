@@ -60,6 +60,21 @@ final class FluidSpeechTests: XCTestCase {
     }
 
     @MainActor
+    func testSlowModelLoadSelectsAppleInsteadOfWaiting() async {
+        let selected = expectation(description: "Apple fallback")
+        let pending = PendingDictation(prepare: {
+            try await Task.sleep(for: .seconds(60))
+            return { _ in "late" }
+        }, waitForDeadline: {}, start: { decoder in
+            XCTAssertNil(decoder)
+            selected.fulfill()
+            return Recorder()
+        }, result: { _ in XCTFail("Should fall back before opening the mic") })
+        await fulfillment(of: [selected], timeout: 2)
+        pending.cancel()
+    }
+
+    @MainActor
     func testPendingVerificationHonorsFinishAndCancellationBeforeStartingEitherRecognizer() async {
         for cancel in [true, false] {
             let verified = expectation(description: "verification completed")
