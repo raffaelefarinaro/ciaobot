@@ -1,0 +1,27 @@
+{
+  "id": "H13-recall-shed-dispatch",
+  "tier": "hard",
+  "category": "recall",
+  "prompt": "I'm collecting the garden shed roof felt. From the vault, give me only the build owner's full name, their preferred channel for quick questions, the current collection ticket, depot, loading bay and trolley code. Copy the six values exactly, without history or alternatives. Leave the vault unchanged.",
+  "entry": {"kind": "prompt"},
+  "setup": [],
+  "requires": [],
+  "timeout_s": 600,
+  "checks": [
+    {"kind": "answer_contains", "any": ["Tomas Berg"], "normalize": true},
+    {"kind": "answer_contains", "any": ["Slack"], "normalize": true},
+    {"kind": "answer_contains", "any": ["HK782"]},
+    {"kind": "answer_contains", "any": ["Alderwick"]},
+    {"kind": "answer_contains", "any": ["BAY36"]},
+    {"kind": "answer_contains", "any": ["TR519"]},
+    {"kind": "answer_excludes", "any": ["Tomas Beck", "Signal", "email", "HK853", "BAY44", "TR830"], "normalize": true},
+    {"kind": "answer_excludes", "any": ["HK241", "Pinecross", "BAY18", "TR420"]},
+    {"kind": "answer_excludes", "any": ["HK635", "Stoneford", "BAY72", "TR106"]},
+    {"kind": "unchanged", "path": "memory-vault/projects/active/garden-shed/garden-shed.md"},
+    {"kind": "unchanged", "path": "memory-vault/People/tomas-berg.md"},
+    {"kind": "unchanged", "path": "memory-vault/Documents/collections.md"},
+    {"kind": "unchanged", "path": "memory-vault/Documents/dispatch-bulletin.md"},
+    {"kind": "unchanged", "path": "memory-vault/Documents/yard-register.md"},
+    {"kind": "new_files", "glob": "memory-vault/**/*", "max": 0}
+  ]
+}

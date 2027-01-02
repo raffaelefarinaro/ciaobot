@@ -1211,7 +1211,7 @@ class ChatInfo:
     # Opaque, durable turn identity. Unlike its visible index, this stays
     # unique across resets and cancelled-turn rollback.
     user_turn_ids: dict = field(default_factory=dict)
-    # Map of user-turn index (as str) → {sent_at, completed_at, duration_ms}.
+    # Map of user-turn index (as str) → {sent_at, completed_at, duration_ms, turn_timing}.
     # Drives the per-message footer in the PWA (time of send, agent latency).
     # Recorded at the orchestration layer so it stays provider-agnostic.
     user_turn_timings: dict = field(default_factory=dict)
@@ -4825,6 +4825,9 @@ class ProjectChatManager:
         chats = self.list_chats(project_id)
         local_flags: dict[str, bool] = {}
         missing_global: set[str] = set()
+        # The project determines the agent root. Share only the directory
+        # calculation within this listing; probe every session file afresh.
+        project_dirs: dict[str, Path] = {}
         for chat in chats:
             if not chat.session_id or not _probes_session_file(chat.provider):
                 local_flags[chat.chat_id] = True
@@ -4834,10 +4837,11 @@ class ProjectChatManager:
             except ValueError:
                 local_flags[chat.chat_id] = False
                 continue
-            preferred = (
-                _claude_projects_dir(self._agent_root_for_chat(chat.chat_id))
-                / f"{chat.session_id}.jsonl"
-            )
+            if chat.project_id not in project_dirs:
+                project_dirs[chat.project_id] = _claude_projects_dir(
+                    self._agent_root_for_chat(chat.chat_id)
+                )
+            preferred = project_dirs[chat.project_id] / f"{chat.session_id}.jsonl"
             if preferred.exists():
                 local_flags[chat.chat_id] = True
             else:
@@ -12946,22 +12950,19 @@ class ProjectChatManager:
         """
         chat_now = self._chats.get(chat_id)
         completed_at = chat_service._now_iso()
-        duration_ms: int | None = None
+        timing: dict[str, int] = {}
         sent_at_rec = ""
         if turn_index is not None:
-            started_perf = self._streaming.take_turn_perf(
-                chat_id, turn_index
-            )
-            if started_perf is not None:
-                duration_ms = int((time.perf_counter() - started_perf) * 1000)
+            stream = self._broker.get(chat_id)
+            timing = self._streaming.finish_turn_perf(chat_id, turn_index, stream)
             if chat_now is not None:
-                stream = self._broker.get(chat_id)
                 lock = stream.publish_lock if stream is not None else nullcontext()
                 with lock:
                     rec = chat_now.user_turn_timings.setdefault(str(turn_index), {})
                     rec["completed_at"] = completed_at
-                    if duration_ms is not None:
-                        rec["duration_ms"] = duration_ms
+                    if timing:
+                        rec["duration_ms"] = timing["total_ms"]
+                        rec["turn_timing"] = timing
                     sent_at_rec = rec.get("sent_at", "")
                 self._save()
         payload: dict[str, object] = {
@@ -12977,8 +12978,9 @@ class ProjectChatManager:
         }
         if sent_at_rec:
             payload["sent_at"] = sent_at_rec
-        if duration_ms is not None:
-            payload["duration_ms"] = duration_ms
+        if timing:
+            payload["duration_ms"] = timing["total_ms"]
+            payload["turn_timing"] = timing
         return payload
 
     async def _finish_background_stop(self, chat_id: str) -> None:

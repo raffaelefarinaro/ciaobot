@@ -408,6 +408,7 @@ Reuse production spacing and radius roles. Squared tags label attributes; pills 
 
 ## Components
 
+- When timing data is available, underline the closing reply’s duration with dots. Open a compact list below the actions on tap or keyboard activation. Server intervals can overlap. Label the estimated delay from receiving to rendering the first text separately and show it only on the device that observed it live.
 - Touch navigation returns to a neutral row after a tap. PostCSS limits `:hover` to hover-capable devices. Keep keyboard focus, press feedback and real selections in separate selectors, outside any `:is()` containing `:hover`.
 
 - Queued messages use the same inline references and live chat titles as sent messages. Keep draft text literal and restore the original tokens on Edit.

@@ -168,6 +168,42 @@ def test_list_chats_dicts_marks_opencode_chats_local(
     assert by_id[chat.chat_id]["local"] is True
 
 
+def test_list_chats_dicts_resolves_directory_once_per_project_per_listing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    pcm = _make_manager(tmp_path)
+    projects = ["a", "b", "a", "b"]
+    resolved: list[str] = []
+
+    def agent_root(chat_id: str) -> Path:
+        project = pcm._chats[chat_id].project_id
+        resolved.append(project)
+        return tmp_path / project
+
+    monkeypatch.setattr(pcm, "_agent_root_for_chat", agent_root)
+    for i, project in enumerate(projects):
+        chat = ChatInfo(
+            chat_id=f"chat-{i}", project_id=project,
+            session_id=f"00000000-0000-4000-8000-{i:012d}",
+        )
+        pcm._chats[chat.chat_id] = chat
+        directory = tmp_path / ".claude" / "projects" / claude_project_slug(tmp_path / project)
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / f"{chat.session_id}.jsonl").touch()
+
+    # Each file should be found in its preferred directory without a global scan.
+    def no_fallback(missing: set[str]) -> set[str]:
+        assert not missing
+        return set()
+
+    monkeypatch.setattr("ciao.web.project_chats._global_sessions_present", no_fallback)
+    for _ in range(2):
+        resolved.clear()
+        assert [row["local"] for row in pcm.list_chats_dicts()] == [True] * 4
+        assert sorted(resolved) == ["a", "b"]
+
+
 def test_list_chats_dicts_batches_fresh_claude_presence_by_slug(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

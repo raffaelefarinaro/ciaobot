@@ -36,7 +36,9 @@ release PR opens. Keep the same version and update the existing PR in place.
    versions, better alternatives and what is not paying off in the release PR. Merge the skill updates into `develop` first. Record the reviewed
    `develop` SHA, findings, skipped checks and blockers in the release PR.
    On a refresh, compare the last reviewed SHA with the new verified head.
-   Repeat affected checks and any incomplete ones. Without a recorded
+   On **every cut and refresh**, run [performance upkeep](../ciao-upkeep/references/performance.md)
+   (§ 9). Include the comparison, gaps and regression decisions in the release
+   PR for that SHA. Repeat affected checks and any incomplete ones. Without a recorded
    baseline, run the full pass. Route fixes and upgrades through separate
    reviewed `develop` PRs. Keep advisory findings visible.
    Start the mandatory [release coverage table](../ciao-upkeep/SKILL.md#release-coverage)

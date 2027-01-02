@@ -10,7 +10,7 @@ import { isHostConnectionUnavailableMessage } from './chatWs'
 import { subagentCardFromHistory } from './subagentCard'
 import { shellCardFromHistory } from './shellCard'
 import { scheduleCardFromHistory } from './scheduleCard'
-import type { ChatMessage } from './types'
+import { timingFields, type ChatMessage, type TurnTiming } from './types'
 
 export function stripLegacyContextPrefix(content: string): string {
   const lines = content.split('\n')
@@ -155,6 +155,7 @@ export function mergeMessageFields(sMsg: ChatMessage, lMsg: ChatMessage): ChatMe
   if (lMsg.is_error !== undefined && sMsg.is_error === undefined) merged.is_error = lMsg.is_error
   if (lMsg.turn_index != null && sMsg.turn_index == null) merged.turn_index = lMsg.turn_index
   if (lMsg.duration_ms != null && sMsg.duration_ms == null) merged.duration_ms = lMsg.duration_ms
+  if (lMsg.turn_timing && !sMsg.turn_timing) merged.turn_timing = lMsg.turn_timing
   // Loop/schedule marker observed live but missing on the server row (older
   // servers, or a row built before the turn was recorded) — keep the ↻.
   if (lMsg.unattended && !sMsg.unattended) merged.unattended = lMsg.unattended
@@ -344,6 +345,16 @@ export type ServerRow = Omit<ChatMessage,
   schedule?: unknown
 }
 
+export function turnTiming(raw?: TurnTiming): TurnTiming | undefined {
+  if (!raw) return
+  let result: TurnTiming | undefined
+  for (const key of timingFields) {
+    const ms = raw[key]
+    if (typeof ms === 'number' && Number.isFinite(ms) && ms >= 0) (result ??= {})[key] = ms
+  }
+  return result
+}
+
 export const toChatMessage = (m: ServerRow) => ({
   role: m.role as 'user' | 'assistant' | 'system',
   content: m.content,
@@ -363,6 +374,7 @@ export const toChatMessage = (m: ServerRow) => ({
   // through to msgs.push and renders a second copy of the same turn.
   turn_index: m.turn_index,
   duration_ms: m.duration_ms,
+  turn_timing: turnTiming(m.turn_timing),
   is_error: m.is_error,
   // Loop/schedule tick marker (↻). The backend records it per turn at
   // send time; without mapping it here a reload made automated turns
