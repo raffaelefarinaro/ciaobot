@@ -1,5 +1,5 @@
 <template>
-  <div class="pinned-file-panel" ref="rootEl">
+  <div class="pinned-file-panel">
     <PaneHeader no-server-chip @open-sidebar="$emit('close')">
       <template #title>
         <div class="header-left">
@@ -532,7 +532,6 @@ async function installLibreofficeInChat(): Promise<void> {
   }
 }
 
-const rootEl = ref<HTMLElement>()
 const mainEl = ref<HTMLElement>()
 const bodyEl = ref<HTMLElement>()
 const mdEl = ref<HTMLElement>()

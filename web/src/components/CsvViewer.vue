@@ -12,7 +12,7 @@
         <span class="csv-hint">{{ t('Click a cell to comment') }}</span>
       </div>
       <div v-if="!table.headers.length" class="csv-empty">{{ t('Empty CSV.') }}</div>
-      <div v-else class="csv-scroll" ref="scrollEl">
+      <div v-else class="csv-scroll">
         <table class="csv-table">
           <thead>
             <tr>
@@ -118,7 +118,6 @@ const emit = defineEmits<{
 }>()
 
 const rootEl = ref<HTMLElement>()
-const scrollEl = ref<HTMLElement>()
 const table = ref<CsvTable>({ headers: [], rows: [], hasHeader: false })
 const parseError = ref('')
 const lastEmitted = ref('')

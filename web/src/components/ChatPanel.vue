@@ -802,7 +802,7 @@
       <ArchiveSuggestion
         v-else-if="chat.archive_suggested && afterAnswer"
         :key="chat.chat_id" :chat="chat" />
-      <div ref="scrollAnchor"></div>
+      <div></div>
 
       <!-- Floating "Comment" pill is teleported to body so it isn't clipped by
            .messages (position: relative + overflow-y: auto). -->
@@ -838,7 +838,6 @@
       <CommentComposePopover
         v-if="editingChatCommentId && chipEditAnchor"
         :key="editingChatCommentId"
-        ref="commentComposeEditRef"
         :anchor="editingChatCommentId ? chipEditAnchor : null"
         v-model="editingChatCommentText"
         v-model:images="editingChatCommentImages"
@@ -2106,7 +2105,6 @@ function primaryAction() {
 const slash = useSlashCommands({ draft: inputText, input: inputEl })
 const messagesEl = ref<HTMLElement>()
 const messagesContentEl = ref<HTMLElement>()
-const scrollAnchor = ref<HTMLElement>()
 const editingTitle = ref(false)
 const titleValue = ref('')
 const titleInputEl = ref<HTMLInputElement | null>(null)
@@ -2751,7 +2749,6 @@ let lastBodyScrollTop = 0
 const copiedMessageKey = ref<string | null>(null)
 const forkLoadingKey = ref<string | null>(null)
 const commentComposeDraftRef = ref<InstanceType<typeof CommentComposePopover> | null>(null)
-const commentComposeEditRef = ref<InstanceType<typeof CommentComposePopover> | null>(null)
 const isNearBottom = ref(true)
 watch(() => store.lastQueueStart, start => {
   if (!start || start.chatId !== props.chatId || props.inactive || !isNearBottom.value) return
