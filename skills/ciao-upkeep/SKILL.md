@@ -249,8 +249,8 @@ driver (#3138 C2b), so this check is by hand.
    `TRIM_OPTIONS` nor `KEPT_CLAUDE_TOOLS` is unclassified.
 2. Classify each one in `ciao/claude_trim.py`:
    - It duplicates a PWA surface or bypasses Ciaobot (scheduling, notifications,
-     settings writers): a `TrimOption` with `default_trimmed=True`, plus
-     `locked=True` if it bypasses the scheduler.
+     settings writers): a `TrimOption` with `default_trimmed=True`, or
+     `ALWAYS_DENIED_TOOLS` if it bypasses the scheduler and needs no switch.
    - It is useful but costs context: a `TrimOption` with `default_trimmed=False`.
    - It is core to how Ciaobot works: a `KEPT_CLAUDE_TOOLS` entry with a one-line reason.
 3. New `disable*` settings, from the CLI the adapter drives (the `claude` on
