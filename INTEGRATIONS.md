@@ -24,7 +24,7 @@ same from a shell (`--print-only` prints the command).
 ### Claude
 
 Claude runs through the `claude-agent-acp` adapter, pinned at
-`@agentclientprotocol/claude-agent-acp@0.115.0` in `ciao/adapter_install.py`.
+`@agentclientprotocol/claude-agent-acp@0.120.1` in `ciao/adapter_install.py`.
 It drives the user's own `claude`, passed as an absolute path in
 `CLAUDE_CODE_EXECUTABLE`. Node 22 or newer is required.
 
@@ -48,19 +48,19 @@ runs the same command:
 claude auth login
 ```
 
-MCP servers reach the adapter as a `--mcp-config` argument, so a server's
-`env` and `headers` are visible in the process list to other users on the
-machine.
+The adapter passes MCP servers and settings to `claude` over stdin, so a
+server's `env` and `headers` do not show in the process list. This needs Claude
+Code 2.1.327 or newer.
 
 ### Codex
 
-Codex runs through `codex-acp`, pinned at `@agentclientprotocol/codex-acp@2.13.0`
+Codex runs through `codex-acp`, pinned at `@agentclientprotocol/codex-acp@2.18.0`
 and found or installed the same way as the Claude adapter. It runs the user's
 own `codex`, passed in `CODEX_PATH`. When no `codex` resolves, the Settings
 install line also installs the CLI at the version the adapter is built against.
 
 ```bash
-npm install -g @openai/codex@0.172.0                # only when no codex resolves
+npm install -g @openai/codex@0.180.0                # only when no codex resolves
 <engine python> -m ciao.adapter_install codex-acp
 codex login
 ```

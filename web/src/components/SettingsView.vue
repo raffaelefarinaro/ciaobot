@@ -469,7 +469,7 @@
                       <span v-if="conn.version">{{ conn.version }}</span>
                       <span v-if="connKey === 'claude' && conn.auth === 'oauth'">OAuth</span>
                       <span v-if="connKey === 'claude' && conn.auth === 'oauth' && conn.account">{{ conn.account }}</span>
-                      <span v-if="connKey === 'agy' && conn.state === 'failed'">
+                      <span v-if="(connKey === 'agy' && conn.state === 'failed') || (connKey === 'claude' && conn.auth === 'unsupported_version')">
                         {{ conn.detail }}
                         <code v-if="conn.auth === 'unsupported_version'">{{ conn.command }}</code>
                       </span>

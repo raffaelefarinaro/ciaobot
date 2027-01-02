@@ -410,7 +410,7 @@ def test_every_emitted_terminal_action_is_allowlisted(
     monkeypatch.setattr(setup_status, "claude_cli_path", lambda: "")
     rows.append(claude_row())
     monkeypatch.setattr(setup_status, "claude_cli_path", lambda: "/bin/claude")
-    monkeypatch.setattr(setup_status, "_cli_version", lambda _b: "2.0.0")
+    monkeypatch.setattr(setup_status, "_cli_version", lambda _b: "2.1.358")
     for status in ({"logged_in": True}, {"logged_in": False, "cli_too_old": True}, {"logged_in": False}):
         monkeypatch.setattr(setup_status, "claude_auth_status", lambda *a, s=status, **k: s)
         rows.append(claude_row())

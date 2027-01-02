@@ -744,6 +744,50 @@ async def test_managed_session_can_use_the_agent_startup_budget(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("message", "data", "replaced"), [
+    ("Resource not found", {"sessionId": "gone"}, True),  # claude-agent-acp 0.120.1
+    ("Session not found: gone", {"sessionId": "gone"}, True),  # codex-acp 2.18.0
+    ("Resource not found", {"sessionId": "another"}, False),
+    ("Resource not found", {"uri": "gone"}, False),
+    ("Session not found: gone", None, False),  # agy 1.6.7 names the session only in its text
+])
+async def test_managed_chat_replaces_only_a_session_the_agent_names_as_missing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, message: str, data: dict[str, Any] | None, replaced: bool,
+) -> None:
+    config, calls = _install(monkeypatch, tmp_path,
+                             initialize={"mcpCapabilities": {"http": True}, "loadSession": True},
+                             load_error=message, load_error_data=data, sessions=["fresh"],
+                             prompts=[_text_turn("done")])
+    registry = AgentSessionRegistry()
+    token, principal = registry.issue(chat_id="chat", project_id="project", workspace="work", provider="fake")
+    original = AcpSession.open.__func__
+
+    async def opened_then_discover(cls, *args, **kwargs):  # type: ignore[no-untyped-def]
+        session = await original(cls, *args, **kwargs)
+        assert registry.mark_discovered(token)
+        return session
+
+    monkeypatch.setattr(AcpSession, "open", classmethod(opened_then_discover))
+    service = ProviderService(config)  # type: ignore[arg-type]
+    try:
+        result = (await _turn(service, _request(
+            "first", resume_session="gone", stable_context_prefix="[context] ",
+            managed_mcp=ManagedMcpAttachment("http://127.0.0.1:123/mcp", principal.token_id, token, registry),
+        )))[-1]
+        assert isinstance(result, ResultEvent)
+        assert result.is_error is not replaced
+        if not replaced:
+            assert _count(calls, "session/new") == _count(calls, "session/prompt") == 0
+            return
+        assert result.session_id == "fresh"
+        assert _count(calls, "session/load") == _count(calls, "session/new") == 1
+        sent = [(call["sessionId"], call["prompt"][0]["text"]) for call in _methods(calls, "session/prompt")]
+        assert sent == [("fresh", "[context] first")]
+    finally:
+        await service.disconnect()
+
+
+@pytest.mark.asyncio
 async def test_managed_slow_load_gets_fresh_discovery_budget(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -2457,7 +2501,7 @@ async def test_an_adapter_that_is_not_ready_says_why_in_the_result(
 
     config, _ = _install(monkeypatch, tmp_path)
     _as_managed_adapter(monkeypatch)
-    sentence = "The ACP adapter claude-agent-acp 0.115.0 is not installed for Ciaobot yet. npm was not found on this machine."
+    sentence = "The ACP adapter claude-agent-acp 0.120.1 is not installed for Ciaobot yet. npm was not found on this machine."
 
     def launch(name: str) -> list[str]:
         raise adapter_install.AdapterNotReady(sentence)
