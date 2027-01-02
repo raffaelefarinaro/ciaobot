@@ -7,6 +7,45 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class WidgetDataTest {
+    private val origin = "https://example.org"
+    private val cookie = "ciao_session=first-test-session"
+    private val session = requireNotNull(WidgetSession.from(origin, cookie))
+
+    @Test fun cachedListsCannotCrossLoginsOrAdoptLegacyRows() {
+        val other = WidgetSession.from(origin, "ciao_session=another-test-session")
+        val elsewhere = WidgetSession.from("https://other.example.org", cookie)
+        val chatList = ListSnapshot(Instant.EPOCH, listOf(ChatRow("a", "Private", "Work", "", false, false, true)))
+        val taskList = ListSnapshot(Instant.EPOCH, board = TaskBoard(listOf(
+            TaskCard("a".repeat(32), "Private", "To do", "Demo", null, false)), 0, false), workspace = "Work")
+        for (list in listOf(chatList, taskList)) for (failed in listOf(true, false)) {
+            val snapshot = list.copy(failed = failed)
+            val chat = snapshot.board == null
+            val raw = snapshot.encode(null, session)
+            assertFalse(raw.contains(cookie.substringAfter('=')))
+            assertEquals(snapshot, ListSnapshot.decode(raw, chat, null, WidgetSession.from(origin, cookie)))
+            for (wrong in listOf(other, elsewhere, null)) assertNull(ListSnapshot.decode(raw, chat, null, wrong))
+            val legacy = JSONObject(raw).apply { remove("session") }.toString()
+            assertNull(ListSnapshot.decode(legacy, chat, null, session))
+        }
+        assertNull(WidgetSession.from(origin, ""))
+        assertNull(WidgetSession.from(origin, null))
+    }
+
+    @Test fun aReplacedCookieInvalidatesTheOriginalRequest() {
+        assertTrue(session.matches(cookie))
+        assertFalse(session.matches("ciao_session=replacement"))
+        assertFalse(session.matches(null))
+    }
+
+    @Test fun accessFailuresAreDistinctFromTransientErrors() {
+        val snapshot = ListSnapshot(Instant.EPOCH, board = TaskBoard(emptyList(), 0, false), workspace = "Work")
+        for (code in listOf(403, 404)) assertNull(snapshot.retry(Refused(code).removed, "Work"))
+        for (code in listOf(429, 503)) {
+            assertEquals(snapshot.copy(failed = true), snapshot.retry(Refused(code).removed, "Work"))
+            assertNull(snapshot.retry(Refused(code).removed, "Other"))
+        }
+    }
+
     @Test fun listCacheIsScopedAndKeepsTheOriginalTimeAcrossFailure() {
         val now = Instant.parse("2026-12-31T12:00:00Z")
         assertTrue(fresh(now, now.plusSeconds(899)))
@@ -15,15 +54,15 @@ class WidgetDataTest {
         val board = parseTasks(JSONObject("""{"workspace":"Work","tasks":[{"id":"${"a".repeat(32)}",
             "title":"Prepare","status":"in_progress","attempt_state":"running","description":"private"}]}"""), JSONArray(), "Work")
         val tasks = ListSnapshot(now, board = board, workspace = "Work", failed = true)
-        val raw = tasks.encode("Work")
+        val raw = tasks.encode("Work", session)
         assertFalse(raw.contains("private"))
-        assertEquals(tasks, ListSnapshot.decode(raw, false, "Work"))
-        assertNull(ListSnapshot.decode(raw, false, "Other"))
-        assertNull(ListSnapshot.decode(raw, false, null))
-        assertNull(ListSnapshot.decode(raw, true, "Work"))
-        assertNull(ListSnapshot.decode("{}", true, null))
+        assertEquals(tasks, ListSnapshot.decode(raw, false, "Work", session))
+        assertNull(ListSnapshot.decode(raw, false, "Other", session))
+        assertNull(ListSnapshot.decode(raw, false, null, session))
+        assertNull(ListSnapshot.decode(raw, true, "Work", session))
+        assertNull(ListSnapshot.decode("{}", true, null, session))
         val chats = ListSnapshot(now, listOf(ChatRow("a", "Title", "Work", "", false, false, true, "Demo", "blue")))
-        assertEquals(chats, ListSnapshot.decode(chats.encode(null), true, null))
+        assertEquals(chats, ListSnapshot.decode(chats.encode(null, session), true, null, session))
         val reply = chats.copy(chats = listOf(chats.chats.single().copy(working = false, unread = true)))
         assertEquals(setOf("a"), reply.arrivals(chats))
         assertTrue(reply.arrivals(reply).isEmpty())

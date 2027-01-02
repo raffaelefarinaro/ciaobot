@@ -2,7 +2,23 @@ package com.raffaelefarinaro.ciaobot
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.security.MessageDigest
 import java.time.Instant
+import java.util.Base64
+
+/** Captured from the request, never inferred from the cookie present when a response arrives. */
+internal class WidgetSession private constructor(val origin: String, val fingerprint: String) {
+    fun matches(cookie: String?) = from(origin, cookie)?.fingerprint == fingerprint
+    fun current() = matches(Servers.cookie(origin))
+
+    companion object {
+        fun from(origin: String, cookie: String?): WidgetSession? {
+            if (cookie.isNullOrBlank()) return null
+            val bytes = MessageDigest.getInstance("SHA-256").digest("$origin\u0000$cookie".toByteArray())
+            return WidgetSession(origin, Base64.getEncoder().encodeToString(bytes))
+        }
+    }
+}
 
 /** Persist only what the launcher needs, never task descriptions, transcripts or project metadata. */
 internal data class ListSnapshot(
@@ -11,6 +27,10 @@ internal data class ListSnapshot(
     val board: TaskBoard? = null, val workspace: String? = null, val color: String? = null,
     val failed: Boolean = false
 ) {
+    /** A default workspace can change even though the widget choice stays null. */
+    fun retry(removed: Boolean, resolved: String? = null): ListSnapshot? =
+        if (removed || resolved != null && workspace != resolved) null else copy(failed = true)
+
     /** Only animate a known item changing state. A redraw or the first load has no transition. */
     fun arrivals(previous: ListSnapshot?): Set<String> {
         if (previous == null || failed || previous.failed || !fresh(previous.updated, updated)) return emptySet()
@@ -27,8 +47,9 @@ internal data class ListSnapshot(
         } == true }.mapTo(mutableSetOf()) { it.id }
     }
 
-    fun encode(choice: String?): String {
-        val json = JSONObject().put("time", updated.toEpochMilli()).put("failed", failed).put("choice", choice)
+    fun encode(choice: String?, session: WidgetSession): String {
+        val json = JSONObject().put("session", session.fingerprint)
+            .put("time", updated.toEpochMilli()).put("failed", failed).put("choice", choice)
         if (board == null) {
             json.put("attention", attention).put("chats", JSONArray(chats.map {
                 JSONObject().put("chat_id", it.id).put("title", it.title).put("workspace", it.workspace)
@@ -46,9 +67,11 @@ internal data class ListSnapshot(
     }
 
     companion object {
-        fun decode(raw: String?, chat: Boolean, choice: String?): ListSnapshot? = runCatching {
+        fun decode(raw: String?, chat: Boolean, choice: String?, session: WidgetSession?): ListSnapshot? = runCatching {
+            if (session == null) return null
             val json = JSONObject(raw ?: return null)
-            if (json.opt("choice") != choice || json.has("chats") != chat) return null
+            if (json.opt("session") != session.fingerprint) return null
+            if ((json.opt("choice") as? String) != choice || json.has("chats") != chat) return null
             val updated = Instant.ofEpochMilli(json.getLong("time"))
             val failed = json.getBoolean("failed")
             if (chat) {

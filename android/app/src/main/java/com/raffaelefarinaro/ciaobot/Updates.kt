@@ -185,7 +185,9 @@ private class ForegroundEvents(val app: Application) : Application.ActivityLifec
 }
 
 internal class SignedOut : IOException()
-internal class Refused(val code: Int) : IOException()
+internal class Refused(val code: Int) : IOException() {
+    val removed get() = code == 403 || code == 404
+}
 
 class UpdateWorker(context: Context, params: WorkerParameters) : Worker(context, params) {
     private val app = applicationContext
@@ -212,15 +214,17 @@ class UpdateWorker(context: Context, params: WorkerParameters) : Worker(context,
             if (target != null && origin != target.origin) continue
             if (isStopped) break
             val cookie = Servers.cookie(origin)
+            val session = WidgetSession.from(origin, cookie)
             try {
-                if (cookie.isNullOrBlank()) throw SignedOut()
-                if (target != null) Widgets.checking(app, target)
+                if (cookie == null || session == null) throw SignedOut()
+                Widgets.begin(app, session, target)
                 fun get(path: String): String {
-                    if (isStopped) throw IOException()
+                    if (isStopped || !session.current()) throw IOException()
                     val request = Request.Builder().url(origin + path).header("Cookie", cookie).build()
                     val current = client.newCall(request)
                     call = current
                     current.execute().use { response ->
+                        if (isStopped || !session.current()) throw IOException()
                         if (response.code == 401 || response.code == 403) throw SignedOut()
                         if (!response.isSuccessful) throw Refused(response.code)
                         val source = response.body?.source() ?: throw IOException()
@@ -231,26 +235,37 @@ class UpdateWorker(context: Context, params: WorkerParameters) : Worker(context,
                     }
                 }
                 var chats = emptyList<ChatRow>()
+                var feedRemoved = false
                 val feed = if (target?.chat == false) null else try {
                     JSONObject(get("/api/menubar-chats?limit=50&widget=1")).also { chats = parseChats(it) }
                 } catch (e: SignedOut) {
                     throw e
                 } catch (e: Exception) {
                     // A failed chat endpoint must not block a valid task board.
-                    if (isStopped || Servers.cookie(origin) != cookie) throw e
+                    if (isStopped || !session.current()) throw e
+                    feedRemoved = e is Refused && e.removed
                     null
                 }
+                if (isStopped || !session.current()) throw IOException()
                 if (feed != null && target == null) deliver(origin, chats)
-                Widgets.update(app, origin, feed, chats, target, { isStopped || Servers.cookie(origin) != cookie }, ::get)
+                Widgets.update(app, session, feed, chats, target, feedRemoved, { isStopped || !session.current() }, ::get)
             } catch (_: SignedOut) {
-                clear(origin)
-                Widgets.signedOut(app, origin)
-            } catch (_: Exception) {
-                // Never discard deduplication state because a server is offline.
-                if (!isStopped && Servers.cookie(origin).isNullOrBlank()) {
+                if (Servers.cookie(origin) == cookie) {
                     clear(origin)
                     Widgets.signedOut(app, origin)
-                } else if (!isStopped) Widgets.offline(app, origin, target)
+                }
+            } catch (_: Exception) {
+                // Never discard deduplication state because a server is offline.
+                if (!isStopped && session?.current() == true) Widgets.offline(app, session, target)
+            } finally {
+                // A login can change after the HTTP read, including during rendering. Never
+                // relabel an in-flight answer with a new cookie or leave its rows on screen.
+                val current = Servers.cookie(origin)
+                if (current != cookie) {
+                    clear(origin)
+                    val next = WidgetSession.from(origin, current)
+                    if (next == null) Widgets.signedOut(app, origin) else Widgets.begin(app, next, null)
+                }
             }
         }
         return Result.success()
