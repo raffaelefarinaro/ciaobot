@@ -2,6 +2,63 @@ import XCTest
 @testable import Ciaobot
 
 final class WidgetWorkingRefreshTests: XCTestCase {
+    func testReplacementLoginClearsBothWidgetCaches() throws {
+        guard AppGroup.containerURL != nil else { throw XCTSkip("Requires shared widget storage") }
+        let id = UUID()
+        defer { SessionVault.remove(serverID: id) }
+        SessionVault.save(.init(value: "first", expires: nil), serverID: id)
+        let task = TaskWidgetSnapshot(glance: .example, updatedAt: .now)
+        task.store(serverID: id, workspace: nil)
+        WidgetSnapshot.store(.init(feed: feed([("a", true)]), working: ["a"], updatedAt: .now), serverID: id)
+        SessionVault.save(.init(value: "first", expires: nil), serverID: id)
+        XCTAssertNotNil(TaskWidgetSnapshot.load(serverID: id, workspace: nil))
+        XCTAssertNotNil(WidgetSnapshot.load(serverID: id))
+        SessionVault.save(.init(value: "replacement", expires: nil), serverID: id)
+        XCTAssertNil(TaskWidgetSnapshot.load(serverID: id, workspace: nil))
+        XCTAssertNil(WidgetSnapshot.load(serverID: id))
+    }
+
+    func testTaskCacheSeparatesAutomaticAndExplicitChoicesAndClearsOnlyOneServer() throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let first = UUID(), second = UUID()
+        let snapshot = TaskWidgetSnapshot(glance: .example, updatedAt: Date(timeIntervalSince1970: 100))
+        let name = snapshot.glance.workspace
+        snapshot.store(serverID: first, workspace: name, directory: directory)
+        XCTAssertEqual(TaskWidgetSnapshot.load(serverID: first, workspace: name, directory: directory), snapshot)
+        XCTAssertNil(TaskWidgetSnapshot.load(serverID: first, workspace: nil, directory: directory))
+        XCTAssertNil(TaskWidgetSnapshot.load(serverID: second, workspace: name, directory: directory))
+        snapshot.store(serverID: first, workspace: "Other", directory: directory)
+        XCTAssertNil(TaskWidgetSnapshot.load(serverID: first, workspace: "Other", directory: directory))
+        snapshot.store(serverID: second, workspace: nil, directory: directory)
+        TaskWidgetSnapshot.remove(serverID: first, directory: directory)
+        XCTAssertNil(TaskWidgetSnapshot.load(serverID: first, workspace: name, directory: directory))
+        XCTAssertEqual(TaskWidgetSnapshot.load(serverID: second, workspace: nil, directory: directory), snapshot)
+    }
+
+    func testWorkingExpiryKeepsRowsAndAttentionWithoutClaimingLiveActivity() throws {
+        let server = Server(origin: try XCTUnwrap(ServerOrigin("https://studio.example.com")))
+        let sample = ChatsEntry.sample(server: server)
+        guard case let .feed(_, original, count, time, true) = sample.displayState else { return XCTFail() }
+        XCTAssertTrue(original.contains { $0.tier == .working })
+        let expiry = time.addingTimeInterval(MobileWidgetTiming.lifetime)
+        XCTAssertLessThan(MobileWidgetTiming.nextCheck(after: time, active: true), expiry)
+        XCTAssertEqual(MobileWidgetTiming.nextCheck(after: time, active: false), expiry)
+        let expired = ChatsEntry(date: expiry, state: sample.state, stale: true)
+        guard case let .feed(_, rows, attention, updatedAt, false) = expired.displayState else { return XCTFail() }
+        XCTAssertEqual(rows.map(\.id), original.map(\.id))
+        XCTAssertFalse(rows.contains { $0.tier == .working })
+        XCTAssertEqual(attention, count)
+        XCTAssertEqual(updatedAt, time)
+    }
+
+    func testChatListOpensOnlyTheSpecifiedServer() {
+        let link = DeepLink.chats(server: UUID())
+        XCTAssertEqual(DeepLink(url: link.url), link)
+        XCTAssertNil(DeepLink(url: URL(string: "ciaobot://chats/unknown")!))
+        XCTAssertNil(DeepLink(url: link.url.appendingPathComponent("extra")))
+    }
+
     private func feed(_ rows: [(String, Bool?)]) -> ChatFeed {
         ChatFeed(
             chats: rows.map { id, working in

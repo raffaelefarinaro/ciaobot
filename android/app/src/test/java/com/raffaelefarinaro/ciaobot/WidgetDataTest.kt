@@ -7,6 +7,33 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class WidgetDataTest {
+    @Test fun listCacheIsScopedAndKeepsTheOriginalTimeAcrossFailure() {
+        val now = Instant.parse("2026-12-31T12:00:00Z")
+        assertTrue(fresh(now, now.plusSeconds(899)))
+        assertFalse(fresh(now, now.plusSeconds(900)))
+        assertFalse(fresh(now, now.minusSeconds(1)))
+        val board = parseTasks(JSONObject("""{"workspace":"Work","tasks":[{"id":"${"a".repeat(32)}",
+            "title":"Prepare","status":"in_progress","attempt_state":"running","description":"private"}]}"""), JSONArray(), "Work")
+        val tasks = ListSnapshot(now, board = board, workspace = "Work", failed = true)
+        val raw = tasks.encode("Work")
+        assertFalse(raw.contains("private"))
+        assertEquals(tasks, ListSnapshot.decode(raw, false, "Work"))
+        assertNull(ListSnapshot.decode(raw, false, "Other"))
+        assertNull(ListSnapshot.decode(raw, false, null))
+        assertNull(ListSnapshot.decode(raw, true, "Work"))
+        assertNull(ListSnapshot.decode("{}", true, null))
+        val chats = ListSnapshot(now, listOf(ChatRow("a", "Title", "Work", "", false, false, true, "Demo", "blue")))
+        assertEquals(chats, ListSnapshot.decode(chats.encode(null), true, null))
+        val reply = chats.copy(chats = listOf(chats.chats.single().copy(working = false, unread = true)))
+        assertEquals(setOf("a"), reply.arrivals(chats))
+        assertTrue(reply.arrivals(reply).isEmpty())
+        assertTrue(reply.arrivals(chats.copy(failed = true)).isEmpty())
+        assertTrue(reply.arrivals(chats.copy(updated = now.minusSeconds(900))).isEmpty())
+        val review = tasks.copy(failed = false, board = board.copy(cards = listOf(board.cards.single().copy(review = true, mark = null))))
+        assertEquals(setOf("a".repeat(32)), review.arrivals(tasks.copy(failed = false)))
+        assertTrue(review.arrivals(review).isEmpty())
+    }
+
     @Test fun originsAndRoutesStayOnTheSavedServer() {
         assertTrue(validOrigin("https://example.org"))
         assertTrue(validOrigin("https://192.168.1.2:8123"))

@@ -32,6 +32,11 @@ enum SessionVault {
 
     static func save(_ session: Session, serverID: UUID) {
         guard let data = try? JSONEncoder().encode(session) else { return }
+        // A replacement sign-in may arrive without a logout callback, e.g.
+        // after the previous cookie expired while the app was suspended.
+        if self.session(serverID: serverID)?.value != session.value {
+            clearWidgetData(serverID: serverID)
+        }
         let query = baseQuery(serverID)
         let update = [kSecValueData as String: data]
         let updated = SecItemUpdate(query as CFDictionary, update as CFDictionary)
@@ -48,6 +53,12 @@ enum SessionVault {
 
     static func remove(serverID: UUID) {
         SecItemDelete(baseQuery(serverID) as CFDictionary)
+        clearWidgetData(serverID: serverID)
+    }
+
+    private static func clearWidgetData(serverID: UUID) {
+        WidgetSnapshot.remove(serverID: serverID)
+        TaskWidgetSnapshot.remove(serverID: serverID)
     }
 
     static func cookieHeader(serverID: UUID) -> String? {

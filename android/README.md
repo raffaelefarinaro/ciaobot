@@ -63,13 +63,22 @@ the page reports the choice, and Auto uses the phone's languages. `tr("…")`
 to all five. The widget picker and launcher shortcuts always follow the phone,
 from `res/values-*`. `tests/test_native_strings.py` checks both.
 
-Chats, Tasks, Usage and Quick Actions widgets match the iOS widgets' tiers,
-words, glyphs and workspace colours at small, medium and large sizes. Each
-follows the active server, and the Tasks and usage widgets its first workspace, until the
-launcher's widget settings (`WidgetSettings.kt`) choose others. A forgotten
-server asks for a new choice instead of showing another one. Offline,
-Chats keeps its last list without a Working state and shows its age. Signing
-out clears it. **New chat**, **Voice** and **Dictate** create a chat in the
+Chats and Tasks show attention and review items first. On a full list tap the
+heading or count to open the list, a row to open that item, or the time to
+check just that widget. A second tap while Checking is ignored. Narrow or
+short sizes keep a single item. Usage and Quick Actions retain their own
+layouts. Each widget follows the active server, and Tasks and Usage its first
+workspace, until the launcher's widget settings (`WidgetSettings.kt`) choose
+others. A forgotten server asks for a new choice instead of showing another one.
+
+Chats and Tasks retain the last successful scoped rows and time on failure,
+with Retry. Signing out clears them. While a recent check confirms work, the
+launcher runs the grid locally with a ViewFlipper; reduced motion uses a still
+grid. A failed check suppresses Working immediately. A non-waking alarm asks
+Android to redraw after 15 minutes with Last and without Working. Android may
+delay the alarm and scheduled checks. No network requests drive animation.
+
+**New chat**, **Voice** and **Dictate** create a chat in the
 default project and open it inside the loaded page, so drafts survive. A tap
 expires after 15 seconds, and each recording still asks for confirmation.
 

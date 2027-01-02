@@ -10,7 +10,6 @@ import android.text.Spanned
 import android.text.TextPaint
 import android.text.TextUtils
 import android.text.format.DateFormat
-import android.text.style.TypefaceSpan
 import android.text.style.UnderlineSpan
 import android.util.SizeF
 import android.util.TypedValue
@@ -31,7 +30,10 @@ import kotlin.math.roundToInt
  */
 internal class WidgetViews(
     private val context: Context, private val size: SizeF, private val server: String,
-    private val open: (String) -> PendingIntent?, private val quick: (String) -> PendingIntent?
+    private val open: (String) -> PendingIntent?, private val quick: (String) -> PendingIntent?,
+    private val refresh: PendingIntent? = null, private val checking: Boolean = false,
+    private val motion: Boolean = android.animation.ValueAnimator.areAnimatorsEnabled(),
+    private val arrivals: Set<String> = emptySet()
 ) {
     private val small = size.width < 220 || bodyHeight(footer = true) < sp(ROW)
     private val large = !small && size.height >= 260
@@ -43,71 +45,134 @@ internal class WidgetViews(
     private fun sp(value: Float) = length(value, TypedValue.COMPLEX_UNIT_SP)
     private fun dp(value: Float) = length(value, TypedValue.COMPLEX_UNIT_DIP)
 
-    private val heading = sp(HEADING)
 
     /** What `widget_card.xml` leaves between its header and its footer. */
     private fun bodyHeight(footer: Boolean) =
         size.height - dp(14f) - dp(6f) - dp(8f) - sp(22f) - if (footer) dp(1f) + sp(34f) else 0f
 
+    private val listHeight = size.height - dp(48f) * 2 - dp(1f)
+    private val listFits = size.width >= 220 && listHeight >= dp(48f)
+    private val listRows = (listHeight / maxOf(dp(48f), sp(38f) + dp(5f))).toInt().coerceIn(1, 4)
+
     fun chats(rows: List<ChatRow>, attention: Int, updated: Instant, live: Boolean, now: Instant): RemoteViews {
-        val age = if (now.epochSecond - updated.epochSecond < 60) tr("Updated just now")
-            else tr("Updated {age}", "age" to Language.ago(updated, now))
-        val card = card(tr("Chats"), rows.firstOrNull()?.color, rows.firstOrNull()?.let { "/chat/${it.id}" } ?: "/")
-        if (!small) footer(card, if (live) attentionText(attention) else age, tr("New chat"), quick("chat"))
-        if (rows.isEmpty()) return card.also { it.add(message(tr("No open chats"), if (small && !live) age else "")) }
-        if (small) {
-            val top = rows.first()
-            val more = rows.drop(1).count { it.tier != Tier.EARLIER }
-            card.add(focus(top.title, top.tier.takeIf { it != Tier.EARLIER }?.heading, icon(top.tier), top.tier.glyphName,
-                top.project.ifEmpty { top.workspace }, top.color,
-                if (more > 0) tr("+{n} more", "n" to more) else if (!live) age else ""))
-            return card
+        val current = live && fresh(updated, now)
+        val asks = rows.count { it.needsInput }
+        val unread = rows.count { it.tier == Tier.UNREAD }
+        val summary = if (attention > asks + unread) attentionText(attention) else listOfNotNull(
+            when (asks) {
+                0 -> null
+                1 -> tr("1 needs you")
+                else -> tr("{n} need you", "n" to asks)
+            },
+            if (unread > 0) tr("{n} unread", "n" to unread) else null
+        ).joinToString(" · ")
+        val items = rows.map { row ->
+            val tier = if (!current && row.tier == Tier.WORKING) Tier.EARLIER else row.tier
+            Item(row.id, row.title, row.project.ifEmpty { row.workspace }, tier.heading.replaceFirstChar { it.titlecase(Language.locale) },
+                icon(tier), "/chat/${row.id}", row.color)
         }
-        val fits = fitting(rows, bodyHeight(footer = true), sp(ROW), if (large) heading + dp(1f) else 0f,
-            if (large) dp(GAP) else 0f) { if (large) it.tier else 0 }
-        val shortDate = DateTimeFormatter.ofPattern(DateFormat.getBestDateTimePattern(Language.locale, "MMMd"), Language.locale)
-        var previous: Tier? = null
-        for (chat in rows.take(fits)) {
-            if (large && chat.tier != previous) card.add(heading(chat.tier.heading, rule = true, first = previous == null))
-            previous = chat.tier
-            val row = row(chat.title, strong = chat.tier != Tier.EARLIER, chat.project.ifEmpty { chat.workspace },
-                chat.color, if (large || chat.tier == Tier.EARLIER) "" else chat.tier.phrase, open("/chat/${chat.id}"))
-            glyph(row, R.id.widget_glyph, icon(chat.tier), chat.color, chat.tier.glyphName, View.INVISIBLE)
-            row.setViewVisibility(R.id.widget_state, View.GONE)
-            row.setTextViewText(R.id.widget_time, parseTime(chat.activity)?.let {
-                shortAge(it, now) ?: shortDate.format(it.atZone(ZoneId.systemDefault()))
-            }.orEmpty())
-            card.add(row)
-        }
-        return card
+        return list(true, items, summary, tr("No chats yet"), "/", quick("chat"), updated, live, now)
     }
 
-    fun tasks(board: TaskBoard, color: String?, workspace: String): RemoteViews {
-        fun path(id: String) = scopedPath("/widget/tasks/$id", workspace)
-        val card = card(tr("Tasks"), color, path(board.cards.firstOrNull()?.id ?: "new"))
-        val progress = tr("{n} in progress", "n" to board.working)
-        if (!small) footer(card, progress, tr("New task"), open(path("new")), open(scopedPath("/widget/tasks", workspace)))
-        if (board.cards.isEmpty()) {
-            card.add(message(if (board.unreadable) tr("Check task board") else tr("No open tasks"), if (small) progress else ""))
+    fun tasks(board: TaskBoard, color: String?, workspace: String, updated: Instant = Instant.now(),
+              live: Boolean = true, now: Instant = updated): RemoteViews {
+        val items = board.cards.map { task ->
+            val mark = task.mark.takeUnless { it == Tier.WORKING && (!live || !fresh(updated, now)) }
+            val review = task.review || task.inReview
+            val state = when {
+                mark != null -> mark.heading.replaceFirstChar { it.titlecase(Language.locale) }
+                review -> tr("Review")
+                else -> task.lane
+            }
+            Item(task.id, task.title, task.project, state, mark?.let(::icon) ?: if (review) R.drawable.list_review else R.drawable.list_todo,
+                scopedPath("/widget/tasks/${task.id}", workspace), color)
+        }
+        val summary = if (board.reviews > 0) tr("{n} for review", "n" to board.reviews) else ""
+        return list(false, items, summary, if (board.unreadable) tr("Check task board") else tr("No open tasks"),
+            scopedPath("/widget/tasks", workspace), open(scopedPath("/widget/tasks/new", workspace)), updated, live, now)
+    }
+
+    fun unavailable(chat: Boolean) = list(chat, emptyList(), "", tr("Can't connect"), "/",
+        null, null, false, Instant.now())
+
+    private data class Item(val id: String, val title: String, val project: String, val state: String, val icon: Int,
+                            val path: String, val color: String?)
+
+    private fun list(chat: Boolean, items: List<Item>, summary: String, empty: String, path: String,
+                     create: PendingIntent?, updated: Instant?, live: Boolean, now: Instant): RemoteViews {
+        val title = if (chat) tr("Chats") else tr("Tasks")
+        val time = updated?.let {
+            DateTimeFormatter.ofPattern(DateFormat.getBestDateTimePattern(Language.locale,
+                if (DateFormat.is24HourFormat(context)) "Hm" else "hm"), Language.locale).format(it.atZone(ZoneId.systemDefault()))
+        }.orEmpty()
+        val stale = updated == null || !fresh(updated, now)
+        val prefix = if (!live) tr("Retry") else if (stale) tr("Last") else ""
+        val stamp = if (checking) tr("Checking…") else listOf(prefix, time).filter(String::isNotEmpty).joinToString(" · ")
+        val top = items.firstOrNull()
+        if (!listFits) {
+            val card = card(title, top?.color, top?.path ?: path)
+            card.setTextViewText(R.id.widget_source, stamp)
+            card.setOnClickPendingIntent(R.id.widget_source, refresh)
+            card.add(if (top == null) message(empty, "") else focus(top.title, top.state, top.icon, top.state,
+                top.project, top.color, summary))
             return card
         }
-        if (small) {
-            val top = board.cards.first()
-            card.add(focus(top.title, medium(top.lane), icon(top), markName(top), top.project, color, progress))
-            return card
-        }
-        // Without room for a heading above a whole row, the row names its lane instead.
-        val headed = bodyHeight(footer = true) >= heading + sp(ROW)
-        val fits = fitting(board.cards, bodyHeight(footer = true), sp(ROW), if (headed) heading else 0f,
-            if (headed) dp(GAP) else 0f) { if (headed) it.lane else "" }
-        var previous: String? = null
-        for (task in board.cards.take(fits)) {
-            if (headed && task.lane != previous) card.add(heading(task.lane, rule = false, first = previous == null))
-            previous = task.lane
-            val row = row(task.title, strong = true, task.project, color, if (headed) "" else task.lane, open(path(task.id)))
-            row.setViewVisibility(R.id.widget_glyph, View.GONE)
-            row.setViewVisibility(R.id.widget_time, View.GONE)
-            glyph(row, R.id.widget_state, icon(task), color, markName(task), View.GONE)
+        val card = RemoteViews(context.packageName, R.layout.widget_list)
+        val inset = if (size.width < 300) 10 else 16
+        val px = (inset * context.resources.displayMetrics.density).roundToInt()
+        card.setViewPadding(android.R.id.background, px, 0, px, 0)
+        val width = size.width - 2 * inset
+        card.setTextViewText(R.id.widget_title, title)
+        card.setImageViewResource(R.id.widget_mark, if (chat) R.drawable.list_chats else R.drawable.list_tasks)
+        card.setContentDescription(R.id.widget_header, "$title, $server")
+        card.setOnClickPendingIntent(R.id.widget_header, open(path))
+        card.setTextViewText(R.id.widget_refresh, stamp)
+        card.setContentDescription(R.id.widget_refresh, listOf(if (checking || !live) stamp else tr("Refresh"),
+            title, time.takeIf { live }).filterNotNull().joinToString(", "))
+        card.setOnClickPendingIntent(R.id.widget_refresh, refresh)
+        card.recolor(R.id.widget_refresh, if (!live || stale) R.color.list_accent else R.color.list_secondary)
+        val sync = !checking && textWidth(stamp, 14f) + textWidth(title, 18f) + 62 < width
+        card.setTextViewCompoundDrawablesRelative(R.id.widget_refresh, 0, 0, if (sync) R.drawable.list_sync else 0, 0)
+        card.fit(R.id.widget_refresh, 14f, textWidth(stamp, 14f), width - 90 - if (sync) 24 else 0)
+        val footer = summary.ifEmpty { tr("View all") }
+        val action = if (chat) tr("New chat") else tr("New task")
+        footer(card, footer, "＋ $action", create, open(path))
+        card.setViewVisibility(R.id.widget_action, if (updated == null) View.GONE else View.VISIBLE)
+        card.fit(R.id.widget_status, 14f, textWidth(footer, 14f), width - textWidth("＋ $action", 14f, true) - 10)
+        card.removeAllViews(R.id.widget_body)
+        if (items.isEmpty()) card.add(message(empty, "").also { it.setInt(R.id.widget_row_title, "setGravity", android.view.Gravity.CENTER) })
+        val count = minOf(items.size, listRows)
+        items.take(count).forEachIndexed { index, item ->
+            val row = RemoteViews(context.packageName, R.layout.widget_row)
+            row.setViewVisibility(R.id.widget_rule, if (index == 0) View.GONE else View.VISIBLE)
+            row.setTextViewText(R.id.widget_row_title, item.title)
+            row.setTextViewText(R.id.widget_project, item.project)
+            if (listHeight / count < sp(38f) + dp(4f)) row.setViewVisibility(R.id.widget_project, View.GONE)
+            row.setTextViewText(R.id.widget_state, item.state)
+            row.fit(R.id.widget_state, 14f, textWidth(item.state, 14f), width * .37f)
+            row.setContentDescription(R.id.widget_row, listOf(item.title, item.project, item.state).filter(String::isNotEmpty).joinToString(", "))
+            row.setOnClickPendingIntent(R.id.widget_row, open(item.path))
+            val color = when (item.icon) {
+                R.drawable.list_ask, R.drawable.list_review -> R.color.list_accent
+                R.drawable.widget_unread -> R.color.list_blue
+                else -> R.color.list_secondary
+            }
+            row.recolor(R.id.widget_state, color)
+            if (item.icon == R.drawable.widget_working && motion) {
+                // The host flips only this glyph while visible. No app timers or per-frame IPC.
+                row.removeAllViews(R.id.widget_icon)
+                row.addView(R.id.widget_icon, RemoteViews(context.packageName, R.layout.widget_chase))
+            } else {
+                if (motion && live && !stale && item.id in arrivals &&
+                    (item.icon == R.drawable.widget_unread || item.icon == R.drawable.list_review)) {
+                    row.removeAllViews(R.id.widget_icon)
+                    row.addView(R.id.widget_icon, RemoteViews(context.packageName, R.layout.widget_arrival))
+                }
+                row.setImageViewResource(R.id.widget_glyph, item.icon)
+                val tint = if (item.icon == R.drawable.widget_working) R.color.list_accent else color
+                if (Build.VERSION.SDK_INT >= 31) row.setColor(R.id.widget_glyph, "setColorFilter", tint)
+                else row.setInt(R.id.widget_glyph, "setColorFilter", context.getColor(tint))
+            }
             card.add(row)
         }
         return card
@@ -362,22 +427,6 @@ internal class WidgetViews(
         if (statusTap != null) card.setOnClickPendingIntent(R.id.widget_status, statusTap)
     }
 
-    private fun heading(text: String, rule: Boolean, first: Boolean) =
-        RemoteViews(context.packageName, R.layout.widget_heading).also {
-            it.setTextViewText(R.id.widget_heading, if (rule) text else medium(text))
-            it.setViewVisibility(R.id.widget_rule, if (rule) View.VISIBLE else View.GONE)
-            it.setViewVisibility(R.id.widget_gap, if (first) View.GONE else View.VISIBLE)
-        }
-
-    private fun row(title: String, strong: Boolean, project: String, color: String?, phrase: String, tap: PendingIntent?) =
-        RemoteViews(context.packageName, R.layout.widget_row).also {
-            it.setTextViewText(R.id.widget_row_title, if (strong) medium(title) else title)
-            it.setTextViewText(R.id.widget_project, listOf(project, phrase).filter(String::isNotEmpty).joinToString(" · "))
-            it.setViewVisibility(R.id.widget_dot, if (project.isEmpty()) View.GONE else View.VISIBLE)
-            it.tint(R.id.widget_dot, color)
-            it.setOnClickPendingIntent(R.id.widget_row, tap)
-        }
-
     private fun focus(
         title: String, heading: CharSequence?, icon: Int?, iconName: String?, project: String, color: String?, note: String
     ) = RemoteViews(context.packageName, R.layout.widget_focus).also {
@@ -458,19 +507,12 @@ internal class WidgetViews(
         setSpan(UnderlineSpan(), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
     }
 
-    private fun medium(text: String) = SpannableString(text).apply {
-        setSpan(TypefaceSpan("sans-serif-medium"), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-    }
-
     private fun icon(tier: Tier) = when (tier) {
-        Tier.NEEDS_YOU -> R.drawable.widget_needs_you
+        Tier.NEEDS_YOU -> R.drawable.list_ask
         Tier.UNREAD -> R.drawable.widget_unread
         Tier.WORKING -> R.drawable.widget_working
-        Tier.EARLIER -> null
+        Tier.EARLIER -> R.drawable.list_earlier
     }
-
-    private fun icon(task: TaskCard) = if (task.review) R.drawable.widget_dot else task.mark?.let(::icon)
-    private fun markName(task: TaskCard) = if (task.review) tr("ready to review") else task.mark?.glyphName
 
     private class WindowIds(val name: Int, val value: Int, val track: Int, val bar: Int, val reset: Int)
 
@@ -478,8 +520,6 @@ internal class WidgetViews(
         val SESSION = WindowIds(R.id.widget_session_name, R.id.widget_session_value, R.id.widget_session_track, R.id.widget_session_bar, R.id.widget_session_reset)
         val WEEKLY = WindowIds(R.id.widget_weekly_name, R.id.widget_weekly_value, R.id.widget_weekly_track, R.id.widget_weekly_bar, R.id.widget_weekly_reset)
         const val ROW = 42f
-        const val HEADING = 21f
-        const val GAP = 8f
         const val TITLE_LINE = 18f
 
         /** --error-text, dark and light. */

@@ -43,6 +43,10 @@ struct WidgetSnapshot: Codable, Equatable {
         return try? JSONDecoder().decode(WidgetSnapshot.self, from: data)
     }
 
+    static func remove(serverID: UUID, directory: URL? = AppGroup.containerURL) {
+        if let url = url(serverID, in: directory) { try? FileManager.default.removeItem(at: url) }
+    }
+
     static func store(_ snapshot: WidgetSnapshot, serverID: UUID, directory: URL? = AppGroup.containerURL) {
         guard let url = url(serverID, in: directory), let data = try? JSONEncoder().encode(snapshot) else { return }
         try? data.write(to: url, options: .atomic)

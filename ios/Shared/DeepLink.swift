@@ -5,6 +5,7 @@ import Foundation
 /// local id and a chat by its validated id; it can never carry a URL.
 enum DeepLink: Equatable {
     case open
+    case chats(server: UUID)
     case newChat(server: UUID?)
     case chat(server: UUID, chatID: String)
     case task(server: UUID, workspace: String, id: String?)
@@ -30,6 +31,9 @@ enum DeepLink: Equatable {
         let parts = url.pathComponents.filter { $0 != "/" }
         switch url.host {
         case "open": self = .open
+        case "chats":
+            guard parts.count == 1, let server = UUID(uuidString: parts[0]) else { return nil }
+            self = .chats(server: server)
         case "add-server": self = .addServer
         case "new":
             if parts.isEmpty { self = .newChat(server: nil) }
@@ -59,6 +63,7 @@ enum DeepLink: Equatable {
     var url: URL {
         switch self {
         case .open: return URL(string: "ciaobot://open")!
+        case .chats(let server): return URL(string: "ciaobot://chats/\(server.uuidString)")!
         case .task(let server, let workspace, let id):
             var parts = URLComponents()
             parts.scheme = Self.scheme; parts.host = "tasks"; parts.path = "/" + server.uuidString + (id.map { "/" + $0 } ?? "")

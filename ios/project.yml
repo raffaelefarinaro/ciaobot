@@ -53,6 +53,8 @@ targets:
       - path: ../mac/Sources/CiaobotWidgetData/WorkingGlyphFrame.swift
       # Also in the app for its Debug widget preview (-CiaobotDebugWidgets).
       - path: Widgets/ChatsWidgetView.swift
+      - path: Widgets/MobileTasksView.swift
+      - path: Widgets/RefreshMobileWidgetIntent.swift
       - path: Widgets/QuickActionsView.swift
       - path: Widgets/UsageRemainingView.swift
     preBuildScripts:
@@ -126,7 +128,6 @@ targets:
       - path: ../mac/Localization
         includes: ["*.lproj/Localizable.strings"]
       - path: ../mac/Sources/CiaobotWidgetData/TaskGlance.swift
-      - path: ../mac/Sources/CiaobotWidgetData/TaskGlanceView.swift
       - path: ../mac/Sources/CiaobotWidgetData/UsageGlance.swift
       - path: ../mac/Sources/CiaobotWidgetData/UsageGlanceView.swift
       - path: ../mac/Sources/CiaobotWidgetData/WorkingGlyphFrame.swift

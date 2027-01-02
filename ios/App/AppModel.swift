@@ -200,7 +200,7 @@ final class AppModel: ObservableObject {
         selectedID = id
         store.selectedID = id
         if let language = reportedLanguages[id] { languageReported(language, by: id) }
-        WidgetReloads.request(QuickAction.widgetKind, UsageGlance.kind, UsageLimits.kind)
+        WidgetReloads.request(WidgetSnapshot.kind, TaskGlance.kind, QuickAction.widgetKind, UsageGlance.kind, UsageLimits.kind)
         visibleChatID = nil
         Haptic.selection.play()
     }
@@ -260,6 +260,10 @@ final class AppModel: ObservableObject {
         webViews.cancelQuickAction()
         switch link {
         case .open: break
+        case .chats(let server):
+            guard servers.contains(where: { $0.id == server }) else { return }
+            select(server)
+            webViews.navigate(server, path: "/")
         case .addServer: addServer(.scan)
         case .newChat(let server):
             QuickActionDispatcher.shared.submit(.chat, server: server)
@@ -307,7 +311,7 @@ final class AppModel: ObservableObject {
             SessionVault.save(session, serverID: serverID)
             if changed {
                 restartStream(serverID)
-                WidgetReloads.request(UsageGlance.kind, UsageLimits.kind)
+                WidgetReloads.request(TaskGlance.kind, UsageGlance.kind, UsageLimits.kind)
                 Task { await refreshFeed(serverID) }
                 Notifications.requestAuthorizationIfNeeded()
             }
@@ -355,6 +359,7 @@ final class AppModel: ObservableObject {
                 }
             }
         case .background:
+            WidgetReloads.reloadNow()
             webViews.backgroundVoice()
             isActive = false
             // Keep the sockets for the short grace iOS gives, so a turn that
@@ -480,11 +485,13 @@ final class AppModel: ObservableObject {
 
     @discardableResult
     func refreshFeed(_ id: UUID) async -> ChatFeed? {
-        guard let server = servers.first(where: { $0.id == id }) else { return nil }
+        guard let server = servers.first(where: { $0.id == id }),
+              let session = SessionVault.session(serverID: id) else { return nil }
         let previous = WidgetSnapshot.load(serverID: id)
         let generation = workingGeneration[id] ?? 0
         do {
             let feed = try await CiaoClient(server: server).chatFeed()
+            guard SessionVault.session(serverID: id) == session else { return nil }
             let streamChanged = (workingGeneration[id] ?? 0) != generation
             let snapshot = WidgetSnapshot.applyFeedRefresh(
                 feed,
@@ -499,7 +506,7 @@ final class AppModel: ObservableObject {
             if id == selected?.id { Notifications.setBadge(feed.attentionCount) }
             return feed
         } catch {
-            if case CiaoClientError.signedOut = error { WidgetReloads.request(WidgetSnapshot.kind, UsageGlance.kind, UsageLimits.kind) }
+            if case CiaoClientError.signedOut = error { WidgetReloads.request(WidgetSnapshot.kind, TaskGlance.kind, UsageGlance.kind, UsageLimits.kind) }
             return nil
         }
     }

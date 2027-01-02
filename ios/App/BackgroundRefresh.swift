@@ -32,7 +32,9 @@ enum BackgroundRefresh {
         for server in ServerStore.shared.servers {
             let client = CiaoClient(server: server)
             let previous = WidgetSnapshot.load(serverID: server.id)
-            if let feed = try? await client.chatFeed() {
+            if let session = SessionVault.session(serverID: server.id),
+               let feed = try? await client.chatFeed(),
+               SessionVault.session(serverID: server.id) == session {
                 WidgetSnapshot.applyFeedRefresh(
                     feed,
                     serverID: server.id,

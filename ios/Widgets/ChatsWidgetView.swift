@@ -11,6 +11,14 @@ struct ChatsEntry: TimelineEntry {
 
     let date: Date
     let state: State
+    var stale = false
+
+    var displayState: State {
+        guard case .feed(let server, let rows, let attention, let updatedAt, let live) = state,
+              stale || !live else { return state }
+        let quiet = rows.map { $0.tier == .working ? TieredChat(chat: $0.chat, tier: .earlier) : $0 }
+        return .feed(server, quiet, attention: attention, updatedAt: updatedAt, live: false)
+    }
 
     /// The gallery placeholder, and the app's Debug widget preview.
     static func sample(server: Server, now: Date = .now) -> ChatsEntry {
@@ -29,13 +37,10 @@ struct ChatsEntry: TimelineEntry {
     }
 }
 
-/// Home Screen and Lock Screen chats, in the app's own tiers, words and
-/// glyphs: needs you, unread, working, earlier, each with the mark the sidebar
-/// and Home draw (a still frame of the working grid, since a widget can't
-/// animate).
+/// Home Screen and Lock Screen chats, in the app's own attention order.
 struct ChatsWidgetView: View {
     @Environment(\.widgetFamily) private var environmentFamily
-    @Environment(\.widgetRenderingMode) private var rendering
+    @Environment(\.widgetContentMargins) private var margins
     @Environment(\.colorScheme) private var scheme
     let entry: ChatsEntry
     /// The app's Debug preview draws every family on one screen.
@@ -44,6 +49,46 @@ struct ChatsWidgetView: View {
     private var family: WidgetFamily { familyOverride ?? environmentFamily }
 
     var body: some View {
+        if family == .systemMedium, case .feed(let server, let rows, _, let updatedAt, let live) = entry.displayState {
+            medium(server: server, rows: rows, updatedAt: updatedAt, live: live)
+        } else if family == .systemMedium, case .unavailable(let server) = entry.state {
+            medium(server: server, rows: [], updatedAt: nil, live: false)
+        } else {
+            standard
+                .padding(familyOverride == nil ? margins : EdgeInsets())
+                .containerBackground(for: .widget) { Color.primary.opacity(0.035) }
+        }
+    }
+
+    private func medium(server: Server, rows: [TieredChat], updatedAt: Date?, live: Bool) -> some View {
+        MobileGlanceView(
+            title: tr("Chats"), symbol: "bubble.left", list: DeepLink.chats(server: server.id).url,
+            createTitle: tr("New chat"), create: DeepLink.newChat(server: server.id).url,
+            summary: summary, rows: rows.prefix(2).map { row in
+                let status: MobileGlanceView.Status
+                switch row.tier {
+                case .needsYou: status = .needsYou
+                case .unread: status = .unread
+                case .working: status = .working
+                case .earlier: status = .earlier
+                }
+                return .init(id: row.id, title: row.chat.title, project: row.chat.project ?? row.chat.workspace,
+                             status: status, destination: DeepLink.chat(server: server.id, chatID: row.id).url)
+            },
+            empty: updatedAt == nil ? tr("Can't connect") : tr("No chats yet"),
+            updatedAt: updatedAt, failed: !live && !entry.stale, stale: entry.stale
+        )
+    }
+
+    private var summary: String {
+        let c = counts
+        var parts: [String] = []
+        if c.needsYou > 0 { parts.append(c.needsYou == 1 ? tr("1 needs you") : tr("{n} need you", ["n": c.needsYou])) }
+        if c.unread > 0 { parts.append(tr("{n} unread", ["n": c.unread])) }
+        return parts.isEmpty ? tr("View all") : parts.joined(separator: " · ")
+    }
+
+    @ViewBuilder private var standard: some View {
         switch family {
         case .accessoryInline: inline
         case .accessoryCircular: circular
@@ -55,7 +100,7 @@ struct ChatsWidgetView: View {
     // MARK: Home Screen
 
     @ViewBuilder private var home: some View {
-        switch entry.state {
+        switch entry.displayState {
         case .noServer:
             Message(symbol: "qrcode.viewfinder", title: tr("Add a server"), detail: tr("Open Ciaobot to connect."), url: DeepLink.addServer.url)
         case .signedOut(let server):
@@ -73,11 +118,10 @@ struct ChatsWidgetView: View {
                         .foregroundStyle(Color("MutedInkColor"))
                     Spacer(minLength: 0)
                 } else {
-                    switch family {
-                    case .systemSmall: SmallFocus(server: server, rows: rows, live: live, updatedAt: updatedAt)
-                    case .systemLarge: Sections(server: server, rows: rows)
-                    default:
-                        Rows(server: server, rows: Array(rows.prefix(2)), labelsTier: true)
+                    if family == .systemSmall {
+                        SmallFocus(server: server, rows: rows, live: live, updatedAt: updatedAt)
+                    } else {
+                        Sections(server: server, rows: rows)
                     }
                     Spacer(minLength: 0)
                 }
@@ -102,7 +146,7 @@ struct ChatsWidgetView: View {
     /// Accessory families draw SF Symbols: Home Screen glyphs are shapes, and
     /// the Lock Screen's inline line can only carry a symbol.
     private var counts: (needsYou: Int, unread: Int, working: Int) {
-        guard case .feed(_, let rows, _, _, _) = entry.state else { return (0, 0, 0) }
+        guard case .feed(_, let rows, _, _, _) = entry.displayState else { return (0, 0, 0) }
         return (rows.filter { $0.tier == .needsYou }.count, rows.filter { $0.tier == .unread }.count,
                 rows.filter { $0.tier == .working }.count)
     }
@@ -125,7 +169,7 @@ struct ChatsWidgetView: View {
     }
 
     @ViewBuilder private var inline: some View {
-        switch entry.state {
+        switch entry.displayState {
         case .feed:
             let c = counts
             if c.needsYou + c.unread > 0 {
@@ -160,7 +204,7 @@ struct ChatsWidgetView: View {
     }
 
     @ViewBuilder private var rectangular: some View {
-        switch entry.state {
+        switch entry.displayState {
         case .feed(let server, let rows, _, _, _):
             let top = rows.first(where: { $0.tier != .earlier }) ?? rows.first
             VStack(alignment: .leading, spacing: 0) {
@@ -222,7 +266,7 @@ private struct Sections: View {
                             .accessibilityAddTraits(.isHeader)
                         Divider()
                     }
-                    Rows(server: server, rows: group.rows, labelsTier: false)
+                    Rows(server: server, rows: group.rows)
                 }
             }
         }
@@ -232,14 +276,12 @@ private struct Sections: View {
 private struct Rows: View {
     let server: Server
     let rows: [TieredChat]
-    /// Medium has no section headings, so a row says its tier itself.
-    let labelsTier: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: labelsTier ? 7 : 9) {
+        VStack(alignment: .leading, spacing: 9) {
             ForEach(rows) { row in
                 Link(destination: DeepLink.chat(server: server.id, chatID: row.chat.chatID).url) {
-                    ChatRow(row: row, labelsTier: labelsTier)
+                    ChatRow(row: row)
                 }
             }
         }
@@ -250,7 +292,6 @@ private struct ChatRow: View {
     @Environment(\.widgetRenderingMode) private var rendering
     @Environment(\.colorScheme) private var scheme
     let row: TieredChat
-    let labelsTier: Bool
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 9) {
@@ -267,7 +308,7 @@ private struct ChatRow: View {
                     Spacer(minLength: 4)
                     trailing
                 }
-                ProjectLine(chat: row.chat, phrase: labelsTier && row.tier != .earlier ? row.tier.phrase : nil)
+                ProjectLine(chat: row.chat)
             }
         }
         .accessibilityElement(children: .combine)
@@ -283,42 +324,30 @@ private struct ChatRow: View {
     }
 }
 
-/// The chat's project, after a dot in its workspace's colour, then, where no
-/// tier label sits above the row, Home's status phrase. Falls back to the
-/// workspace name on engines that don't send projects yet.
+/// Older engines send the workspace without a project.
 private struct ProjectLine: View {
     @Environment(\.colorScheme) private var scheme
     let chat: ChatSummary
-    let phrase: String?
 
     var body: some View {
-        let name = chat.project ?? (chat.workspace.isEmpty ? nil : chat.workspace)
-        if name != nil || phrase != nil {
+        if let name = chat.project ?? (chat.workspace.isEmpty ? nil : chat.workspace) {
             HStack(spacing: 5) {
-                if let name {
-                    Circle()
-                        .fill(WorkspaceAccent.color(chat.workspaceColor, scheme: scheme))
-                        .frame(width: 6, height: 6)
-                        .accessibilityHidden(true)
-                    Text(name)
-                        .font(.caption)
-                        .foregroundStyle(Color("MutedInkColor"))
-                        .lineLimit(1)
-                }
-                if let phrase {
-                    Text(name == nil ? phrase : "· \(phrase)")
-                        .font(.caption)
-                        .foregroundStyle(Color("MutedInkColor"))
-                        .lineLimit(1)
-                }
+                Circle()
+                    .fill(WorkspaceAccent.color(chat.workspaceColor, scheme: scheme))
+                    .frame(width: 6, height: 6)
+                    .accessibilityHidden(true)
+                Text(name)
+                    .font(.caption)
+                    .foregroundStyle(Color("MutedInkColor"))
+                    .lineLimit(1)
             }
-            .accessibilityLabel([name.map { tr("Project {name}", ["name": $0]) }, phrase].compactMap { $0 }.joined(separator: ", "))
+            .accessibilityLabel(tr("Project {name}", ["name": name]))
         }
     }
 }
 
 /// Small: the first chat under its tier, Home's way - the tier's glyph and
-/// word, the title, then the project and the status phrase.
+/// word, the title, then the project.
 private struct SmallFocus: View {
     @Environment(\.widgetRenderingMode) private var rendering
     @Environment(\.colorScheme) private var scheme
@@ -348,7 +377,7 @@ private struct SmallFocus: View {
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(Color("InkColor"))
                 .lineLimit(3)
-            ProjectLine(chat: top.chat, phrase: nil)
+            ProjectLine(chat: top.chat)
             if more > 0 {
                 Text(tr("+{n} more", ["n": more]))
                     .font(.caption2)

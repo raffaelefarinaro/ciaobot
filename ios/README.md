@@ -227,16 +227,23 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
   and new installs and covers every server on this device. Disabling clears
   queued and delivered notifications and the icon badge; in-app toasts and widgets continue.
 - **Foreground replies.** With notifications enabled, the active, uncovered page of the notification’s server has 500 ms to confirm delivery. Ordinary replies appear in the conversation or as unread activity. Engine notices and failures require a visible toast for the same event ID. Needs-you notices always retain system delivery. Another workspace, another server, a covered or loading page, navigation, and a missing reply also keep the system notification. The icon badge still comes from the chat feed.
-- **Widgets.** Chats and Tasks share a transparent C mark, a trailing server label and workspace colour dots. Medium and large Chats widgets fit whole rows between the header and footer. Edit Tasks to choose a server and pick one of its workspaces. Tap a task to open it or New task to compose on its board. On small widgets the whole surface opens the first task (or a new draft on an empty board). Home Screen (small/medium/large) and Lock Screen (inline,
+- **Widgets.** Medium Chats and Tasks show up to two rows with a project and
+  status. Tap the time to refresh, the heading to open the list, or a row to
+  open that item. Edit Tasks to choose a server and pick one of its workspaces.
+  Tap New task to compose on its board. On small widgets the whole surface
+  opens the first task (or a new draft on an empty board). Home Screen chats
+  (small/medium/large) and Lock Screen chats (inline,
   circular, rectangular) use the app's own tiers, words and glyphs — needs you,
   unread, working, earlier, with the sidebar's alert triangle, unread eye and
   still working grid — from `GET /api/menubar-chats` with the shared session.
   A successful refresh replaces cached Working flags with the server's current
-  list, preserving live updates received during the request. Offline, cached
-  chats have no live Working indicator and show their age where space allows. The live
-  event stream asks WidgetKit for a reload on chat and task changes, coalesced
-  to one a second; iOS may still defer it, and in the background the widget
-  refreshes when the system runs the background task.
+  list, preserving live updates received during the request. Offline, widgets
+  retain saved rows for the same server and board without a live Working mark.
+  The event stream groups changes within half a second. Providers request
+  another check after five minutes during active work or 15 minutes otherwise.
+  iOS controls delivery. A timeline entry retires Working after 15 minutes
+  without confirmation. WidgetKit can animate status changes briefly; no
+  timer or background fetch drives the glyph.
 - **Usage.** Edit the Home Screen widget to choose a server and workspace.
   The default is the server's first workspace. Small shows messages sent and
   chats opened today. Medium adds completed tasks and daily averages over
