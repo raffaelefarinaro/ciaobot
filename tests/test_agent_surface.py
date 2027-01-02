@@ -273,7 +273,7 @@ def test_task_operations_register_reads_writes_and_destructive_delete(
     for name in ("task_create", "task_update", "task_action", "task_delegate"):
         annotations = mcp_server.OPERATIONS_BY_NAME[name].annotations
         assert annotations == mcp_server._WRITE, name
-        assert annotations.readOnlyHint is False
+        assert annotations.read_only_hint is False
     for name in ("task_delete", "task_attempt_action"):
         assert (
             mcp_server.OPERATIONS_BY_NAME[name].annotations

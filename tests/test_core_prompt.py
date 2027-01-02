@@ -132,12 +132,12 @@ def test_managed_mcp_guides_attended_task_edits_and_signed_delegation(tmp_path):
     # The procedures the core no longer repeats are stated by the tools themselves.
     service = CiaoMcpService(SimpleNamespace(state_path=tmp_path / "state"))
     task = next(tool for tool in domain_tools(service) if tool.name == "task")
-    assert {"complete", "delete", "delegate", "report"} <= set(task.inputSchema["properties"]["action"]["enum"])
+    assert {"complete", "delete", "delegate", "report"} <= set(task.input_schema["properties"]["action"]["enum"])
     assert "only when the user clearly said it is done" in task.description
     assert "the user approves those" in task.description
     assert "does not delete the task" in task.description
     assert "Delete task <id>" in task.description
-    assert "permanent" in task.inputSchema["properties"]
+    assert "permanent" in task.input_schema["properties"]
     assert "`task {action:'report'}`" in guidance
 
 

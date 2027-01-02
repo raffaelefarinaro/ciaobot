@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 from pathlib import Path
 
-import httpx
+import httpx2
 import pytest
 from starlette.responses import JSONResponse
 from starlette.testclient import TestClient
@@ -1227,7 +1227,7 @@ async def test_attended_draft_uses_normal_provider_and_reply_has_no_queue_author
     chat_path = f"/api/chats/{chat.chat_id}"
 
     async def post(suffix, body):
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver",
+        async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app), base_url="http://testserver",
                                      cookies=client.cookies) as browser:
             return await browser.post(f"{chat_path}/{suffix}", json=body)
 
