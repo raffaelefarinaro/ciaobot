@@ -5,12 +5,12 @@
   <script>try{var t=localStorage.getItem("ciao-site-theme");if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Companion tools · Ciaobot</title>
-  <meta name="description" content="Ask Ciaobot to set up browser access, usage tracking and Google Workspace for your agent.">
+  <meta name="description" content="See your remaining AI usage in Ciaobot with OpenUsage, and give your agent a browser and Google Workspace.">
   <link rel="canonical" href="https://www.raffaelefarinaro.com/ciaobot/companions.html">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Ciaobot">
   <meta property="og:title" content="Companion tools · Ciaobot">
-  <meta property="og:description" content="Ask Ciaobot to set up browser access, usage tracking and Google Workspace for your agent.">
+  <meta property="og:description" content="See your remaining AI usage in Ciaobot with OpenUsage, and give your agent a browser and Google Workspace.">
   <meta property="og:url" content="https://www.raffaelefarinaro.com/ciaobot/companions.html">
   <meta property="og:image" content="https://www.raffaelefarinaro.com/ciaobot/assets/img/og.png">
   <meta property="og:image:type" content="image/png">
@@ -19,7 +19,7 @@
   <meta property="og:image:alt" content="Ciaobot — a personal assistant that remembers.">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Companion tools · Ciaobot">
-  <meta name="twitter:description" content="Ask Ciaobot to set up browser access, usage tracking and Google Workspace for your agent.">
+  <meta name="twitter:description" content="See your remaining AI usage in Ciaobot with OpenUsage, and give your agent a browser and Google Workspace.">
   <meta name="twitter:image" content="https://www.raffaelefarinaro.com/ciaobot/assets/img/og.png">
   <link rel="icon" href="assets/img/favicon.png">
   <link rel="stylesheet" href="assets/style.css">
@@ -46,19 +46,44 @@
   <main class="narrow">
     <section>
       <h1>Tools to pair with Ciaobot</h1>
-      <p class="lead">Give your agent a browser, check your usage limits or connect Google Workspace.</p>
+      <p class="lead">See your remaining AI usage inside Ciaobot, give your agent a browser or connect Google Workspace.</p>
       <ul class="toc" aria-label="On this page">
         <li><a href="#why">Why use companion tools?</a></li>
+        <li><a href="#usage">OpenUsage, integrated in Ciaobot</a></li>
         <li><a href="#browser">A browser for the agent</a></li>
-        <li><a href="#usage">How much usage is left</a></li>
         <li><a href="#google">Google Workspace</a></li>
       </ul>
     </section>
 
     <section id="why">
       <h2>Why use companion tools?</h2>
-      <p>If you switch agents, you can keep using the same tools. For example, set up Google Workspace once and each agent can check your calendar.</p>
-      <p>Copy the “Ask Ciaobot” line under a tool into a chat. Your agent can install it and walk you through any sign-in steps.</p>
+      <p><strong>OpenUsage</strong> works inside Ciaobot: its numbers appear on Home, on the Usage page and on your phone.</p>
+      <p><strong>ego lite</strong> and <strong>Google Workspace CLI</strong> are tools for your agent. If you switch agents, you can keep using them. Copy the “Ask Ciaobot” line under a tool into a chat, and your agent can install it and walk you through any sign-in steps.</p>
+    </section>
+
+    <section id="usage">
+      <h2>OpenUsage is integrated in Ciaobot</h2>
+      <p>See how much of your Claude, Codex and other AI subscriptions is left, and when each limit resets, without leaving Ciaobot. The numbers come from <a href="https://github.com/robinebers/openusage">OpenUsage</a>, a free, separate Mac app. Once it’s installed, Ciaobot finds it for you.</p>
+      <video controls muted playsinline preload="none" width="960" height="540" style="width: 100%; height: auto; margin-bottom: 16px; border-radius: var(--radius)" aria-label="Choose Show on Home to see the session and weekly usage left for each account" src="assets/demos/openusage.mp4" poster="assets/demos/openusage.jpg"></video>
+      <div class="grid">
+        <div class="card">
+          <h3>Set it up</h3>
+          <ol>
+            <li><a href="https://github.com/robinebers/openusage/releases/latest">Download OpenUsage</a> on the Mac that runs Ciaobot, open it and add your accounts.</li>
+            <li>Open the <strong>Usage</strong> page in Ciaobot and choose <strong>Show on Home</strong>. If you don’t see it yet, choose <strong>Check again</strong>.</li>
+            <li>Pick which accounts to show in <strong>Settings → Appearance &amp; language → Home</strong>.</li>
+          </ol>
+        </div>
+        <div class="card">
+          <h3>Where you’ll see it</h3>
+          <ul>
+            <li><strong>Home:</strong> what’s left this session and this week.</li>
+            <li><strong>Usage page:</strong> every account, with its reset times.</li>
+            <li><strong>Your phone:</strong> the same numbers in the app, plus a <strong>Usage remaining</strong> widget. On iPhone, the widget needs companion app 1.4.0 or later.</li>
+          </ul>
+        </div>
+      </div>
+      <p>You need Ciaobot 2.4.0 or later running on a Mac. Ciaobot only reads the limits OpenUsage has already fetched and never signs in to your accounts. If a reading is out of date, refresh it in OpenUsage.</p>
     </section>
 
     <section id="browser">
@@ -70,22 +95,6 @@
         <p class="note ask">Ask Ciaobot: <code>Install ego lite from https://github.com/citrolabs/ego-lite and set it up for this agent</code></p>
       </div>
       <p>The agent acts with your accounts in that browser, so treat it like handing someone your unlocked laptop.</p>
-    </section>
-
-    <section id="usage">
-      <h2>How much usage is left</h2>
-      <p>Claude and other subscriptions limit how much you can use them in a session and in a week. A usage tracker shows how much is left before a long task stops halfway.</p>
-      <div class="card">
-        <h3><a href="https://github.com/robinebers/openusage">OpenUsage</a></h3>
-        <p>Shows how much of each AI subscription you have used and how much is left, so you can see a limit coming.</p>
-        <p>On a Mac, Ciaobot can show what is left on Home and the Usage page, including on your paired phone:</p>
-        <ol>
-          <li><a href="https://github.com/robinebers/openusage/releases/latest">Download OpenUsage</a> on the Mac that runs Ciaobot, open it and add your accounts.</li>
-          <li>In Ciaobot, open Home and choose <strong>Show on Home</strong>.</li>
-          <li>Choose which accounts appear in <strong>Settings → Appearance &amp; language → Home</strong>.</li>
-        </ol>
-        <p class="note ask">Ask Ciaobot: <code>Install OpenUsage from https://github.com/robinebers/openusage</code></p>
-      </div>
     </section>
 
     <section id="google">
@@ -114,7 +123,7 @@
   <footer class="site-footer">
     <div class="inner">
       <span>Ciaobot is open source under the MIT License. No telemetry, and this site runs no analytics.</span>
-      <span>Last updated 27 December 2026</span>
+      <span>Last updated 2 January 2027</span>
       <span><a href="https://github.com/raffaelefarinaro/ciaobot">GitHub</a> · <a href="releases.html">Release notes</a> · <a href="https://github.com/raffaelefarinaro/ciaobot/issues">Report an issue</a></span>
     </div>
   </footer>
