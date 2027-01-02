@@ -1,4 +1,12 @@
 export default {
+  "Response timing": "Temps de réponse",
+  "Provider setup": "Initialisation du fournisseur",
+  "Time to first text": "Délai avant le premier texte",
+  "Response stream": "Transmission de la réponse",
+  "Tool calls": "Appels aux outils",
+  "Server total": "Total sur le serveur",
+  "First text render on this device (estimate)": "Affichage du premier texte sur cet appareil (estimation)",
+  "Server timings can overlap.": "Les durées côté serveur peuvent se chevaucher.",
   "Change model": "Changer de modèle",
   "Change permission mode": "Changer le mode d’autorisation",
   "Move to project": "Déplacer vers un projet",

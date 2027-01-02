@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia'
 import { ref, shallowRef, computed, nextTick, onScopeDispose, watch, toRaw, reactive } from 'vue'
+import { firstTextSample, type PaintSample } from '../lib/turnTiming'
 import { api } from '../lib/api'
 import { UPDATE_TOAST_SEEN_KEY } from '../lib/releaseKeys'
 import {
@@ -360,6 +361,7 @@ export const useProjectStore = defineStore('projects', () => {
   const openChats = ref(new Set<string>())
   const streaming = ref<Record<string, boolean>>({})
   const streamingText = ref<Record<string, string>>({})
+  const streamingPaint = ref<Record<string, PaintSample | undefined>>({})
   // A socket answer can precede both the broker's done event and the
   // transcript write. Track the exact row so a later turn never inherits it.
   const pendingFinal = ref<Record<string, ChatMessage | undefined>>({})
@@ -7100,7 +7102,14 @@ export const useProjectStore = defineStore('projects', () => {
     }, {
       changed: persistMessages,
       resync: id => pendingStreamResync.delete(id),
+      firstText(chatId) {
+        if (!isViewedChat(chatId)) return
+        const sample = firstTextSample()
+        streamingPaint.value[chatId] = sample
+        return sample
+      },
       start(chatId) {
+        delete streamingPaint.value[chatId]
         delete optimisticStreamOwner[chatId]
         if (!streaming.value[chatId]) {
           streaming.value[chatId] = true
@@ -7190,6 +7199,7 @@ export const useProjectStore = defineStore('projects', () => {
       },
       discard: clearStreamingState,
       finish(chatId, event, entries, text, finishedAt) {
+        delete streamingPaint.value[chatId]
         delete pendingTrace.value[chatId]
         const compacting = compactState.value[chatId]?.running || entries.some(e => e.kind === 'status')
         settleCompactState(chatId)
@@ -7646,7 +7656,7 @@ export const useProjectStore = defineStore('projects', () => {
     // State
     projects, chats, workspaces, workspaceRegistryStatus, workspaceRegistryError, workspaceScopeReady, lastWorkspaceSwitch,
     workspaceProviderOptions, claudeTrimOptions, activeWorkspace, activeChatId, besideChatId, bootstrapped, chatsHealth, messages, messageHistoryLoading, unread, lastResultSnippet, lastResultSnippetAt, lastResultSnippetNeedsRebase,
-    streaming, streamingText, streamingThinking, pendingImages, pendingComments, pendingChatComments, fileComments, queuedMessages,
+    streaming, streamingText, streamingPaint, streamingThinking, pendingImages, pendingComments, pendingChatComments, fileComments, queuedMessages,
     projectStreaming, runningShells, wakeStreaming, isWakeStreaming, toasts, pendingPermissions, permissionSubmissions, activeQuestions, questionSubmissions, activeCapabilityQuestions, creatingChatProjectIds,
     chatActions, pendingChatModeWrites,
     serverRestarting, serverRestartMessage,

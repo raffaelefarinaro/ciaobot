@@ -406,6 +406,8 @@ Reuse production spacing and radius roles. Squared tags label attributes; pills 
 
 ## Components
 
+- When timing data is available, underline the closing reply’s duration with dots. Open a compact list below the actions on tap or keyboard activation. Server intervals can overlap. Label the estimated delay from receiving to rendering the first text separately and show it only on the device that observed it live.
+
 - Queued messages use the same inline references and live chat titles as sent messages. Keep draft text literal and restore the original tokens on Edit.
 - A sent chat mention uses one underlined title link. Put the sidebar’s activity and unread marks inside that link, with the chat header’s archive box alone for archived targets. Idle, read chats need no mark. Include the state in the accessible name and tooltip. Honor reduced motion. Keep task, file, project, agent, command and skill references inline with their type icon, a quiet accent tint and a visible focus outline. The task lane is text. Inspecting a command, agent or skill never starts it.
 

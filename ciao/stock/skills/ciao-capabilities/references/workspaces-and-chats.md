@@ -2,6 +2,8 @@
 
 ## Chats, projects, and workspaces
 
+- **Why did a reply take so long?** Open the duration on a completed reply to see the measurements available for that turn. Time to first text includes preparation and any tools the agent ran before replying. A long wait there can have several causes. The agent may also run tools between parts of the reply, so the times overlap. Use the total for elapsed time. The browser can estimate how long it took to display incoming text only while watching the live reply. Older replies may show just a total.
+
 - **Switch chats:** The numbers beside the project name show activity in other open chats in this workspace. Tap the title or a count to see the list. **All** puts up to three chats you recently opened on this browser first, then groups the rest by status. Choose **To read**, **Working** or **Earlier** to see all matching chats, including recent ones. You can still swipe across the title or use its left and right arrow keys.
 
 - **Mentions in messages.** Type `@` in a chat to pick a chat, project, task, file or agent. Queued and sent messages show the same references. Editing a queued message restores the original text. A chat mention shows its current title. The pixel grid means working, the eye means unread and the archive box means archived. An idle, read chat shows its title alone. Select the title or symbol to open the chat. Opening an archived chat keeps it archived. Use Back to return.

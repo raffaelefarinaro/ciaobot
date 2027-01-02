@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { toolCall, snapshot, sentRun } from '../test/agUiFixtures'
+import { localPaint } from '../lib/turnTiming'
 import { afterEach, beforeEach, describe, expect, it, test, vi, type Mock } from 'vitest'
 import { createPinia as newPinia, getActivePinia, setActivePinia } from 'pinia'
 import { continueStalledChat } from '../lib/continueStalledChat'
@@ -1834,6 +1835,39 @@ describe('per-chat WS auto-reconnect', () => {
     expect(store.currentStreamingText).toBe('')
     expect(store.currentTimeline.some(e => e.kind === 'tool' && e.content.includes('Bash'))).toBe(true)
     expect(store.currentTimeline.some(e => e.kind === 'tool' && e.content.includes('Read'))).toBe(false)
+  })
+
+  test('only the first visible parent delta starts a sample and only its run inherits it', () => {
+    const store = useProjectStore()
+    const id = 'timings'
+    store.activeChatId = id
+    store.connectWs(id)
+    const send = (event: object) => fakeSockets[0].onmessage?.({ data: JSON.stringify(event) })
+    const start = (runId: string) => send({ type: 'RUN_STARTED', threadId: id, runId })
+    const result = { text: 'same', turn_timing: { first_text_ms: 25 } }
+    const end = (runId: string) => send({ type: 'RUN_FINISHED', threadId: id, runId, result })
+    start('a')
+    send({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'a', delta: '  ' })
+    send({ type: 'TEXT_MESSAGE_CONTENT', messageId: 's', delta: 'Child', subagentRunId: 'child' })
+    send({ type: 'REASONING_MESSAGE_CONTENT', messageId: 'm', delta: 'Thinking' })
+    expect(store.streamingPaint[id]).toBeUndefined()
+    send({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'a', delta: 'sa' })
+    const sample = store.streamingPaint[id]
+    expect(sample).toBeDefined()
+    send({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'a', delta: 'me' })
+    end('a')
+    const row = store.messages[id].at(-1)!
+    expect(row.turn_timing).toEqual(result.turn_timing)
+    expect(row[localPaint]).toBe(sample)
+    sample!.ms = 321
+    expect(JSON.stringify(row)).not.toContain('"ms":321')
+    start('b')
+    end('b')
+    expect(store.messages[id].at(-1)![localPaint]).toBeUndefined()
+    start('c')
+    send({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'c', delta: 'same' })
+    end('different')
+    expect(store.messages[id].at(-1)![localPaint]).toBeUndefined()
   })
 
   test('a live whole-turn result keeps Claude updates out of the answer and preserves recovery metadata', () => {

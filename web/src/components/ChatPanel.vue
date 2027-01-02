@@ -401,7 +401,7 @@
         <div v-else-if="item.kind === 'assistant'" class="message-wrap assistant">
           <div class="message-row">
             <div class="message assistant" :data-msg-id="item.msg.timestamp ? `msg-${item.msg.timestamp}` : `msg-asst-${i}`" :data-msg-index="i" data-msg-role="assistant">
-              <div class="message-content" v-html="renderAssistantMarkdown(item.msg.content)"></div>
+              <div v-first-text="item.msg[localPaint]" class="message-content" v-html="renderAssistantMarkdown(item.msg.content)"></div>
             </div>
             <!-- The reply's own footer: Outputs, Copy, Fork, and the turn's
                  facts. The row always takes its height; Copy, Fork and the
@@ -482,10 +482,22 @@
                    and out; the context-window share stays in the rail, which
                    shows it against the window's size. -->
               <div v-if="item.meta" class="message-meta">
-                <span v-if="turnMetaText(item.meta)">{{ turnMetaText(item.meta) }}</span>
+                <span v-if="item.meta.timing">
+                  <template v-if="item.meta.timestamp">{{ formatTime(item.meta.timestamp) }} · </template>
+                  <button
+                    type="button" class="turn-duration"
+                    :aria-expanded="timingReply === item.key"
+                    :aria-label="t('Response timing')"
+                    @click="timingReply = timingReply === item.key ? null : item.key"
+                  >{{ formatDuration(item.meta.duration_ms ?? item.meta.timing.turn_timing?.total_ms) || t('Response timing') }}</button>
+                  <template v-if="item.meta.effective_model"> · {{ item.meta.effective_model }}</template>
+                </span>
+                <span v-else-if="turnMetaText(item.meta)">{{ turnMetaText(item.meta) }}</span>
                 <span v-if="formatTokenUsage(item.meta.usage)" class="tokens-group" v-html="formatTokenUsage(item.meta.usage)"></span>
               </div>
             </div>
+            <TurnTimingDetail v-if="item.meta?.timing && timingReply === item.key"
+              :server="item.meta.timing.turn_timing" :local="item.meta.timing[localPaint]?.ms" />
           </div>
         </div>
         <!-- System message (errors, etc) -->
@@ -635,6 +647,7 @@
                 :id="domId('live-update-body')"
                 :key="liveUpdateKey"
                 ref="liveUpdateBodyEl"
+                v-first-text="store.streamingPaint[props.chatId]"
                 class="trace-text live-update-body"
                 :class="{ 'trace-streaming': liveUpdateStreaming, 'live-update-body--expanded': liveUpdateExpanded }"
                 v-html="liveUpdateHtml"
@@ -727,7 +740,7 @@
             ></div>
             <div v-else class="trace-step trace-step--note">
               <span class="trace-step-icon" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v11H9l-5 4z" /></svg></span>
-              <div class="trace-text" v-html="renderMarkdown(entry.content)"></div>
+              <div v-first-text="store.streamingPaint[props.chatId]" class="trace-text" v-html="renderMarkdown(entry.content)"></div>
             </div>
           </template>
           <div v-if="hasLiveThinking" class="trace-step trace-step--thought trace-step--now">
@@ -746,7 +759,7 @@
           </div>
           <div v-if="liveUpdateStreaming" class="trace-step trace-step--note trace-step--now">
             <span class="trace-step-icon" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v11H9l-5 4z" /></svg></span>
-            <div class="trace-text trace-streaming" v-html="liveUpdateHtml"></div>
+            <div v-first-text="store.streamingPaint[props.chatId]" class="trace-text trace-streaming" v-html="liveUpdateHtml"></div>
           </div>
         </div>
       </div>
@@ -1778,6 +1791,7 @@ import { handleOpenLocalFileClick } from '../lib/openWorkspaceFile'
 import { errorQuickAction, isProviderAuthError } from '../lib/errorAttribution'
 import { formatTime } from '../lib/time'
 import { formatDuration } from '../lib/elapsedTime'
+import { localPaint, vFirstText } from '../lib/turnTiming'
 import ActivityGlyph from './ActivityGlyph.vue'
 import {
   activityLines,
@@ -1866,6 +1880,7 @@ const CommentComposePopover = defineAsyncComponent(() => import('./CommentCompos
  *  model answered and what it cost. Collected across the turn's assistant
  *  messages and rendered once, on the turn's last bubble. */
 type TurnMeta = {
+  timing?: ChatMessage
   timestamp?: string
   duration_ms?: number
   effective_model?: string
@@ -4887,6 +4902,10 @@ function openMessageImage(ref: string, event?: MouseEvent): void {
   )
 }
 
+const TurnTimingDetail = defineAsyncComponent(() => import('./TurnTimingDetail.vue'))
+const timingReply = ref<string | null>(null)
+watch(() => props.chatId, () => { timingReply.value = null })
+
 /** Fold a turn's footer facts into one record.
  *
  * The fields do not arrive together. The merged final-answer row carries
@@ -4906,6 +4925,9 @@ function turnMetaFrom(buffer: ChatMessage[], base: TurnMeta | null = null): Turn
     if (m.role !== 'assistant') continue
     if (m.timestamp) meta.timestamp = m.timestamp
     if (m.duration_ms) meta.duration_ms = m.duration_ms
+    if (m.duration_ms != null || m.turn_timing || m[localPaint]) {
+      meta.timing = m.turn_timing || m[localPaint]?.ms != null ? m : undefined
+    }
     if (m.effective_model) meta.effective_model = m.effective_model
     if (m.usage) meta.usage = m.usage
   }
@@ -7497,6 +7519,21 @@ onMounted(() => {
   overscroll-behavior-inline: contain;
 }
 .message-actions .message-meta > :first-child { margin-left: auto; }
+.turn-duration {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  padding: 4px 2px;
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.turn-duration:is(:hover, :focus-visible, [aria-expanded="true"]) { color: var(--fg); }
+@media (hover: none), (pointer: coarse) {
+  .turn-duration { min-width: var(--touch); min-height: var(--touch); }
+}
+.message-wrap .message-actions > .message-meta:has(.turn-duration[aria-expanded="true"]) { opacity: 1; }
 .message-actions > span.message-meta { justify-content: flex-end; }
 
 .message-action-btn--busy {

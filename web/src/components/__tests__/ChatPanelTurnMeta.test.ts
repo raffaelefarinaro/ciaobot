@@ -7,11 +7,14 @@ import { flushPromises, shallowMount, type VueWrapper } from '@vue/test-utils'
 import { api } from '../../lib/api'
 import { toChatMessage, type ServerRow } from '../../lib/chatHistory'
 import { formatTime } from '../../lib/time'
+import { localPaint } from '../../lib/turnTiming'
+import { historyRows, type ChatEvent } from '../../lib/agUi'
 import type { ChatInfo, ChatMessage, ProjectInfo } from '../../lib/types'
 import { useProjectStore } from '../../stores/projects'
 import { useTaskStore } from '../../stores/tasks'
 import ChatTurnActivity from '../ChatTurnActivity.vue'
 import ChatPanel from '../ChatPanel.vue'
+import TurnTimingDetail from '../TurnTimingDetail.vue'
 
 const PaneHeaderStub = defineComponent({
   name: 'PaneHeaderStub',
@@ -119,6 +122,7 @@ async function mountPanel(): Promise<{
       plugins: [pinia],
       stubs: {
         ChatOutputRow: false,
+        TurnTimingDetail,
         PaneHeader: PaneHeaderStub,
         ModelSelector: ChildStub,
         ChatCommentPopover: ChatCommentPopoverStub,
@@ -152,6 +156,46 @@ describe('ChatPanel turn footer placement', () => {
     scrollProto.scrollTo = originalScrollTo
     vi.restoreAllMocks()
     localStorage.clear()
+  })
+
+  it('discloses only recorded server timings on replay, including zero, and keeps legacy durations plain', async () => {
+    const { wrapper, store } = await mountPanel()
+    const turn_timing = { context_ms: 0, memory_ms: -1, tools_ms: 300, first_text_ms: 850, total_ms: 1000 }
+    const result = { text: 'Done', duration_ms: 1000, turn_timing }
+    store.messages['chat-1'] = historyRows([
+      { type: 'RUN_STARTED', threadId: 'chat-1', runId: 'r' },
+      { type: 'RUN_FINISHED', threadId: 'chat-1', runId: 'r', result },
+    ] as ChatEvent[])
+    await flushPromises()
+    const toggle = wrapper.get('.turn-duration')
+    expect(toggle.attributes('aria-expanded')).toBe('false')
+    expect(wrapper.find('.turn-timing').exists()).toBe(false)
+    await toggle.trigger('click')
+    expect(wrapper.findAll('.turn-timing dt').map(el => el.text()))
+      .toEqual(['Context', 'Time to first text', 'Tool calls', 'Server total'])
+    expect(wrapper.get('.turn-timing').text()).toContain('Server timings can overlap.')
+    // A background refresh can replace the message object while the reader
+    // is inspecting the same reply.
+    store.messages['chat-1'] = store.messages['chat-1'].map(row => ({ ...row }))
+    await flushPromises()
+    expect(wrapper.get('.turn-duration').attributes('aria-expanded')).toBe('true')
+    await toggle.trigger('click')
+    expect(wrapper.find('.turn-timing').exists()).toBe(false)
+    store.messages['chat-1'] = [toChatMessage({ role: 'assistant', content: 'Old', duration_ms: 1000 })]
+    await flushPromises()
+    expect(wrapper.find('.turn-duration').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('keeps the local estimate distinct from a snapshot’s server timings', async () => {
+    const { wrapper, store } = await mountPanel()
+    const row = toChatMessage({ role: 'assistant', content: 'Reply', turn_timing: { total_ms: 350 } })
+    store.messages['chat-1'] = [{ ...row, [localPaint]: { ms: 17 } }]
+    await flushPromises()
+    await wrapper.get('.turn-duration').trigger('click')
+    expect(wrapper.get('.turn-timing').text()).toContain('Server total350ms')
+    expect(wrapper.get('.turn-timing').text()).toContain('First text render on this device (estimate)17ms')
+    wrapper.unmount()
   })
 
   it('shows the turn footer once, on the last assistant bubble', async () => {

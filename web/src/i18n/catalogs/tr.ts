@@ -1,4 +1,12 @@
 export default {
+  "Response timing": "Yanıt süreleri",
+  "Provider setup": "Sağlayıcı hazırlığı",
+  "Time to first text": "İlk metne kadar geçen süre",
+  "Response stream": "Yanıt akışı",
+  "Tool calls": "Araç çağrıları",
+  "Server total": "Sunucu toplamı",
+  "First text render on this device (estimate)": "İlk metnin bu cihazda görüntülenmesi (tahmini)",
+  "Server timings can overlap.": "Sunucu süreleri çakışabilir.",
   "Change model": "Modeli değiştir",
   "Change permission mode": "İzin modunu değiştir",
   "Move to project": "Projeye taşı",

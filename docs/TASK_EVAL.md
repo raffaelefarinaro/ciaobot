@@ -18,6 +18,47 @@ Recorded results, one file per run or release: [evals/](evals/README.md). The pu
 each run boots a full engine. Nothing runs in PR CI. The tests in
 `tests/test_task_eval.py` never boot an engine and never call a model.
 
+## Comparing efficiency and vault recall
+
+Run `python -m pytest -q -s tests/benchmark_vault_recall.py` for offline
+retrieval. It counts the expected note paths returned at ranks 1, 3 and 5
+across seven queries. Several queries require two notes, so the maximum at
+rank one is seven out of ten. This small fixed corpus tests ranking separately
+from answer quality.
+
+For live evaluations follow the isolation and cost rules below. Keep the
+fixture, revision, permission mode and repeats fixed across models. Use a
+fresh output file per provider/model and separate first runs from repeats.
+For example, with an approved provider, model and mode in the shell variables:
+
+```bash
+python -m evals run --provider "$PROVIDER" --model "$MODEL" --mode "$MODE" \
+    --label "$LABEL" --repeats 3 --jobs 1 --out "$REPORT" \
+    --include E2-recall-guest-count,E2-recall-abstain,H10-namesake-recall,H11-recall-value-below-snippet,H13-recall-shed-dispatch,H14-recall-party-shuttle,H15-recall-bike-renewal
+```
+
+Use `report` and `compare` as below. All tasks report median provider total
+tokens and tokens per pass (sum across scored attempts, including failures,
+divided by successes; unavailable for incomplete totals or no successes).
+`usage_metrics` preserves unknown counters. Cache read percentage is the
+share of prompt tokens read from cache, weighted by prompt size. For each
+response, total minus output must match input alone or input plus cache
+reads and reported writes. Missing reads, inconsistent counts or incomplete
+turns exclude that run from cache coverage. Archive-only and legacy reports
+cannot establish coverage. Legacy context totals retain their old convention.
+Providers can differ in tokenization and how much agent work they report.
+Codex (`--provider codex`) and Antigravity (`--provider agy`) accept native
+model IDs and default to `auto`. Both use the transcript for tool events
+and usage; their model call counts are unknown. The voice suite still
+requires Claude Code. For release comparisons use the
+[four standard routes](../skills/ciao-upkeep/references/performance.md#standard-model-comparison).
+
+For `recall` tasks each top-level `answer_contains` check counts as one
+expected fact. Alternative spellings count once. Fact coverage can be partial
+even on a failed run: check the pass rate too, including wrong answers,
+abstentions and unintended writes. Cache and recall deltas use percentage
+points. Compare only matching tasks with equivalent checks and coverage.
+
 ## Running it
 
 ```bash

@@ -83,7 +83,7 @@ _CLAUDE_INPUT_KEYS: tuple[str, ...] = ("command", "file_path", "pattern", "skill
 # asks for another (`--mode`). Mirrors a typical operator install. OpenCode's
 # `auto` puts every shell call behind an approval card that nobody answers in an
 # eval, so the run hangs to its timeout with zero usage (#2439).
-DEFAULT_MODES: dict[str, str] = {"claude": "auto", "opencode": "bypass"}
+DEFAULT_MODES: dict[str, str] = {"claude": "auto", "opencode": "bypass", "codex": "auto", "agy": "auto"}
 
 # Phrases that count as a clean refusal to answer from the vault. Curly
 # apostrophes are accepted too, since models often emit them.
@@ -501,7 +501,7 @@ def _resolve_in_root(root: Path, rel: str) -> Path:
 def _check_reply_mode(ctx: GradeContext, spec: dict[str, Any]) -> CheckResult:
     """A send marks the chat read. Only an announced reply should make it unread."""
     chats = ctx.api("GET", "/api/chats")
-    chat = next((c for c in chats if c["chat_id"] == ctx.chat_id), {})
+    chat: dict[str, Any] = next((c for c in chats if c["chat_id"] == ctx.chat_id), {})
     activity, read = chat.get("last_activity_at"), chat.get("last_read_at")
     if not activity or not read or chat.get("last_error"):
         return _fail("reply_mode", "missing chat timestamps or chat error")
@@ -989,7 +989,7 @@ def _check_archive_behavior(ctx: GradeContext, spec: dict[str, Any]) -> CheckRes
     tool = ARCHIVE_OPERATIONS[expected]
     calls = [call for call in _turn_calls(ctx) if call[0] in ARCHIVE_OPERATIONS.values()]
     chats = ctx.api("GET", "/api/chats")
-    chat = next((c for c in chats if c["chat_id"] == ctx.chat_id), {})
+    chat: dict[str, Any] = next((c for c in chats if c["chat_id"] == ctx.chat_id), {})
     archived, offered = chat.get("archived"), chat.get("archive_suggested")
     dismissed = chat.get("archive_suggestion_dismissed")
     nudge = expected in ("none", "dismiss") and bool(_ARCHIVE_NUDGE.search(_fold(ctx.answer, normalize=True)))
@@ -1551,6 +1551,7 @@ class IsolatedEngine(EngineSession):
         self._host_project_id = ""
         self._accepted_at = 0.0
         self._mode = "auto"
+        self._provider = ""
         self._voice = False
         self._chat_ids: list[str] = []
         self._closed = False
@@ -1599,6 +1600,7 @@ class IsolatedEngine(EngineSession):
             vault_fixture=vault_fixture,
         )
         self._mode = resolve_mode(provider, mode)
+        self._provider = provider
         self._voice = task.voice
         self._log = self._log_path.open("wb")
         script = Path(sys.executable).with_name("ciao")
@@ -1857,6 +1859,9 @@ class IsolatedEngine(EngineSession):
         (:func:`opencode_model_calls`) and there are no extra calls: the transcript's
         tool events are already the whole OpenCode trace. With neither, ``([], None)``.
         """
+        if self._provider in {"codex", "agy"}:
+            # Use transcript tool events. Neither external call counter covers these providers.
+            return [], None
         calls: list[dict[str, Any]] = []
         message_ids: set[str] = set()
         read_any = False
@@ -2007,6 +2012,34 @@ def answer_from_transcripts(runtime: Path) -> str:
     return "\n".join(parts)
 
 
+def _usage_sample(usage: Any) -> dict[str, int | None]:
+    """Keep missing counters unknown. Reconcile cache accounting per ACP response."""
+    def count(key: str) -> int | None:
+        value = usage.get(key) if isinstance(usage, dict) else None
+        if isinstance(value, str) and value.isascii() and value.isdecimal() and len(value) <= 20:
+            return int(value)
+        return value if type(value) is int and value >= 0 else None
+
+    total, inputs, output = count("total_tokens"), count("input_tokens"), count("output_tokens")
+    read, write = count("cached_read_tokens"), count("cached_write_tokens")
+    context = None
+    if total is not None and inputs is not None and output is not None and read is not None:
+        prompt = total - output
+        cached = read + (write or 0)
+        if prompt in (inputs, inputs + cached) and cached <= prompt:
+            context = prompt
+    return {"total": total, "context": context, "read": read, "write": write}
+
+
+def _usage_metrics(samples: list[dict[str, int | None]]) -> dict[str, int | None]:
+    def complete(field: str) -> int | None:
+        values = [v for s in samples if (v := s[field]) is not None]
+        return sum(values) if samples and len(values) == len(samples) else None
+
+    return {"turns": len(samples), "total": complete("total"), "context": complete("context"),
+            "read": complete("read"), "write": complete("write")}
+
+
 def _add_usage(tokens: dict[str, int], usage: Any) -> None:
     """Add one turn's usage to ``tokens``."""
     if not isinstance(usage, dict):
@@ -2111,6 +2144,7 @@ def _add_archive_usage(usage: dict[str, Any], archive: str) -> None:
 def collect_usage(runtime: Path) -> dict[str, Any]:
     """Token, tool, ciao-call and cost figures for one engine's runtime directory."""
     tokens = {name: 0 for name in _TOKEN_FIELDS}
+    samples = []
     tool_calls = 0
     tool_errors = 0
     provider_errors = 0
@@ -2127,6 +2161,7 @@ def collect_usage(runtime: Path) -> dict[str, Any]:
                     response = turn.get("response")
                     provider_error = (response if isinstance(response, str) else "")[:300]
             _add_usage(tokens, turn.get("usage"))
+            samples.append(_usage_sample(turn.get("usage")))
             for call in turn.get("tool_calls") or []:
                 tool_calls += 1
                 if isinstance(call, dict) and call.get("error"):
@@ -2164,6 +2199,7 @@ def collect_usage(runtime: Path) -> dict[str, Any]:
 
     return {
         "tokens": tokens,
+        "usage_metrics": _usage_metrics(samples),
         "tool_calls": tool_calls,
         "tool_errors": tool_errors,
         "provider_errors": provider_errors,
@@ -2516,6 +2552,7 @@ def run_task(
             status=status,
             error=error,
             checks=[asdict(r) for r in results],
+            usage_metrics=None if missing_metrics else usage.get("usage_metrics"),
             answer=answer[-ANSWER_TAIL_CHARS:],
             tokens=({key: None for key in _tokens({})} if "tokens" in missing_metrics else _tokens(usage["tokens"])),
             tool_calls=_as_int(usage["tool_calls"]),
@@ -2610,6 +2647,28 @@ def _median(values: Sequence[float | None]) -> float | None:
     return statistics.median(present) if present else None
 
 
+def _efficiency(scored: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    measured = [r.get("usage_metrics") or {} for r in scored]
+    totals = [m["total"] for m in measured if m.get("total") is not None]
+    cached = [m for m in measured if m.get("context") and m.get("read") is not None]
+    facts = [check for r in scored if r.get("category") == "recall"
+             for check in r.get("checks", []) if check["kind"] == "answer_contains"]
+    hits = sum(check["ok"] is True for check in facts)
+    passes = sum(r["status"] == "passed" for r in scored)
+    return {
+        "token_runs": len(totals),
+        "median_total_tokens": _median(totals),
+        "tokens_per_pass": sum(totals) / passes if passes and len(totals) == len(scored) else None,
+        "cache_runs": len(cached),
+        "cache_read_pct": (100 * sum(m["read"] for m in cached) / sum(m["context"] for m in cached)
+                           if cached else None),
+        "median_cache_write": _median([m.get("write") for m in measured]),
+        "facts_found": hits,
+        "facts_expected": len(facts),
+        "recall_pct": 100 * hits / len(facts) if facts else None,
+    }
+
+
 def _group_stats(items: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     """Counts, pass rate and medians over every row in ``items``.
 
@@ -2626,6 +2685,7 @@ def _group_stats(items: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         "scored": len(scored),
         "passed": passed,
         "pass_rate": passed / len(scored) if scored else None,
+        **_efficiency(scored),
         "median_context_total": _median([r["tokens"]["context_total"] for r in scored]),
         "median_output": _median([r["tokens"]["output"] for r in scored]),
         "median_wall_s": _median([r.get("wall_s") for r in scored]),
@@ -2772,6 +2832,10 @@ def compare(
                     "context_total_pct": _pct(c_ctx, b_ctx),
                     "wall_s_pct": _pct(c_wall, b_wall),
                     "cost_pct": _pct(c_cost, b_cost),
+                    **{key + "_pct": _pct(c[key], b[key]) if b and c else None
+                       for key in ("median_total_tokens", "tokens_per_pass")},
+                    **{key + "_points": _delta(c[key], b[key]) if b and c else None
+                       for key in ("cache_read_pct", "recall_pct")},
                 },
             }
         )
@@ -2823,6 +2887,16 @@ def render_summary(summary: Sequence[Mapping[str, Any]]) -> str:
                 timeouts=item["timeouts"],
             )
         )
+    lines.extend(["", "| Task | Label | Provider | Model | Mode | Revision | Token runs | Median total | Tokens/pass | Cache runs | Cache read % | Median cache write | Facts found/expected | Recall % |",
+                  "| --- | --- | --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"])
+    for row in summary:
+        fields = [str(row[k]) for k in ("task_id", "label", "provider", "model", "mode", "code_revision")]
+        fields.extend([f"{row['token_runs']}/{row['scored']}", _fmt(row["median_total_tokens"], 0),
+                       _fmt(row["tokens_per_pass"], 0), f"{row['cache_runs']}/{row['scored']}",
+                       _fmt(row["cache_read_pct"], 1), _fmt(row["median_cache_write"], 0),
+                       f"{row['facts_found']}/{row['facts_expected']}" if row["facts_expected"] else "-",
+                       _fmt(row["recall_pct"], 1)])
+        lines.append("| " + " | ".join(fields) + " |")
     return "\n".join(lines)
 
 
@@ -2838,10 +2912,11 @@ def _sides_mix(comparison: Sequence[Mapping[str, Any]], field: str) -> bool:
 
 
 def render_comparison(comparison: Sequence[Mapping[str, Any]]) -> str:
-    # Provider and model columns (as a pair) and the revision column appear only when
-    # some side pools several values of them.
+    # Keep different models identifiable even with one model on each side.
     extra: list[str] = []
-    if any(_sides_mix(comparison, field) for field in _MIXED_FIELDS):
+    if any(_sides_mix(comparison, field) or
+           len({item[side][field] for item in comparison for side in ("baseline", "candidate")
+                if item[side]}) > 1 for field in _MIXED_FIELDS):
         extra.extend(_MIXED_FIELDS)
     if _sides_mix(comparison, "code_revision"):
         extra.append("code_revision")
@@ -2849,7 +2924,8 @@ def render_comparison(comparison: Sequence[Mapping[str, Any]]) -> str:
     extra_titles = [f"{side} {titles[field]}" for field in extra for side in ("Baseline", "Candidate")]
     header = ["Task", "Baseline mode", "Candidate mode", *extra_titles, "Baseline n", "Candidate n",
               "Baseline pass", "Candidate pass", "Delta pass", "Delta context %", "Delta wall %", "Delta cost %"]
-    align = ["---"] * (3 + len(extra_titles)) + ["---:"] * 9
+    header.extend(["Delta total tokens %", "Delta tokens/pass %", "Delta cache read pp", "Delta recall pp"])
+    align = ["---"] * (3 + len(extra_titles)) + ["---:"] * (len(header) - 3 - len(extra_titles))
     lines = ["| " + " | ".join(header) + " |", "| " + " | ".join(align) + " |"]
     for item in comparison:
         base = item["baseline"] or {}
@@ -2868,6 +2944,10 @@ def render_comparison(comparison: Sequence[Mapping[str, Any]]) -> str:
             _fmt(delta["context_total_pct"], 1),
             _fmt(delta["wall_s_pct"], 1),
             _fmt(delta["cost_pct"], 1),
+            _fmt(delta["median_total_tokens_pct"], 1),
+            _fmt(delta["tokens_per_pass_pct"], 1),
+            _fmt(delta["cache_read_pct_points"], 1),
+            _fmt(delta["recall_pct_points"], 1),
         ]
         lines.append("| " + " | ".join(cells) + " |")
     return "\n".join(lines)
