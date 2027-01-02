@@ -179,7 +179,8 @@ class FakeAgent:
         return meta or None
 
     async def new_session(self, cwd: str, additional_directories: Any = None,
-                          mcp_servers: Any = None, **kwargs: Any) -> Any:
+                          mcp_servers: Any = None,
+                          system_prompt: Any = None, config_options: Any = None, **kwargs: Any) -> Any:
         session_id = self._next_session_id()
         self.log("session/new", {
             "cwd": cwd,
@@ -207,7 +208,8 @@ class FakeAgent:
         })
 
     async def load_session(self, cwd: str, session_id: str, mcp_servers: Any = None,
-                           additional_directories: Any = None, **kwargs: Any) -> Any:
+                           additional_directories: Any = None,
+                           system_prompt: Any = None, config_options: Any = None, **kwargs: Any) -> Any:
         self.log("session/load", {
             "cwd": cwd,
             "sessionId": session_id,
@@ -228,7 +230,8 @@ class FakeAgent:
         return LoadSessionResponse.model_validate({"configOptions": self.scenario.get("config_options", [])})
 
     async def resume_session(self, session_id: str, cwd: str, additional_directories: Any = None,
-                             mcp_servers: Any = None, **kwargs: Any) -> Any:
+                             mcp_servers: Any = None,
+                             system_prompt: Any = None, config_options: Any = None, **kwargs: Any) -> Any:
         self.log("session/resume", {
             "cwd": cwd,
             "sessionId": session_id,

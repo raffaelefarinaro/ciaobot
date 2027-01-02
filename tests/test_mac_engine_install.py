@@ -25,8 +25,8 @@ SPEC.loader.exec_module(ei)
 REAL_RUN = ei._run
 
 HOST = "https://files.pythonhosted.org/packages"
-RUNTIME_NAME = "cpython-3.12.16+20261110-aarch64-apple-darwin-install_only.tar.gz"
-RUNTIME_URL = f"{ei.engine_fetch.RUNTIME_PREFIX}20261110/cpython-3.12.16%2B20261110-aarch64-apple-darwin-install_only.tar.gz"
+RUNTIME_NAME = "cpython-3.12.16+20261215-aarch64-apple-darwin-install_only.tar.gz"
+RUNTIME_URL = f"{ei.engine_fetch.RUNTIME_PREFIX}20261215/cpython-3.12.16%2B20261215-aarch64-apple-darwin-install_only.tar.gz"
 DERIVED_WHEEL = "http_ece-1.2.1-py2.py3-none-any.whl"
 D1_NOISE_FAKE = b'{"name": "http-ece", "version": "1.2.1", "wheel": {"filename": "x", "size": 1, "sha256": "0"}}'
 PYPROJECT = '[project]\nname = "x"\nversion = "1"\ndependencies = ["foo==1.0"]\n'
@@ -184,7 +184,7 @@ def env(tmp_path, monkeypatch):
         (destination / "bin").mkdir(parents=True)
         (destination / "bin/python3.12").write_text("#!/bin/sh\n")
         (destination / "bin/pip3").write_text("#!/bin/sh\n")
-        _dist(site, "pip", "26.3")
+        _dist(site, "pip", "26.3.1")
 
     def fake_run(argv, env_, cwd, timeout):
         state.calls.append((argv, env_, cwd, timeout))
@@ -356,7 +356,7 @@ def test_install_publishes_prefix_requirements_and_receipt_only(env):
     assert sorted(p.name for p in dest.iterdir()) == ["install-receipt.json", "prefix", "requirements.txt"]
     assert json.loads((dest / "install-receipt.json").read_text()) == receipt
     assert receipt["inputs"] == env.hashes
-    assert receipt["pip_version"] == "26.3"
+    assert receipt["pip_version"] == "26.3.1"
     assert receipt["openssl_version"] == "OpenSSL 3.0.99 1 Jan 2099"
     assert receipt["removed_scripts"] == ["foo-cli"]
     paths = {row["path"] for row in receipt["inventory"]}
@@ -623,7 +623,7 @@ def test_runtime_pip_version_is_pinned(env, monkeypatch):
 def _site(tmp_path: Path) -> Path:
     site = tmp_path / "prefix/lib/python3.12/site-packages"
     site.mkdir(parents=True)
-    _dist(site, "pip", "26.3")
+    _dist(site, "pip", "26.3.1")
     return site
 
 
@@ -683,7 +683,7 @@ def test_inconsistent_trees_are_refused(tmp_path, case):
         other.mkdir()
         (other / "METADATA").write_text("Name: Bar\nVersion: 2.0.0\n")
     elif case == "pip-version":
-        (site / "pip-26.3.dist-info/METADATA").write_text("Name: pip\nVersion: 26.2\n")
+        (site / "pip-26.3.1.dist-info/METADATA").write_text("Name: pip\nVersion: 26.2\n")
     with pytest.raises(ei.InstallError):
         _validate(site, rows)
 

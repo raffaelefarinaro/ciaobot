@@ -32,8 +32,8 @@ UNSET = object()
 # The canary a stdin-reading child would echo back into the log if the script
 # failed to redirect its stdin.
 STDIN_CANARY = b"STDIN-CANARY\n"
-X86_64_DIGEST = "5acfd9177cfecf0bf87578f059728215ccc884388988f55f7a65041b57387d91"
-AARCH64_DIGEST = "74f2f5c6024d397481db228db8fc25eed420db192243f88438c118e7e013e585"
+X86_64_DIGEST = "5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9"
+AARCH64_DIGEST = "8c02faed8eca1fba99194a9ee56c4795ff78d894bb28559cc2898257d7a88fef"
 WHEEL_URL_2_0_0 = (
     "https://github.com/raffaelefarinaro/ciaobot/releases/download/v2.0.0/"
     "ciaobot-2.0.0-py3-none-any.whl"

@@ -20,8 +20,8 @@ ef = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(ef)
 
 HOST = "https://files.pythonhosted.org/packages"
-RUNTIME_URL = f"{ef.RUNTIME_PREFIX}20261110/cpython-3.12.16%2B20261110-aarch64-apple-darwin-install_only.tar.gz"
-RUNTIME_NAME = "cpython-3.12.16+20261110-aarch64-apple-darwin-install_only.tar.gz"
+RUNTIME_URL = f"{ef.RUNTIME_PREFIX}20261215/cpython-3.12.16%2B20261215-aarch64-apple-darwin-install_only.tar.gz"
+RUNTIME_NAME = "cpython-3.12.16+20261215-aarch64-apple-darwin-install_only.tar.gz"
 
 
 def _sha(data: bytes) -> str:
