@@ -1052,7 +1052,7 @@
          action becomes a new card. MCP recovery remains in Chat details. -->
     <NeedsYouStack v-if="needsYouActions.length" :chat-id="chat.chat_id" :actions="needsYouActions" :numbered-id="numberedRequest?.id" />
 
-    <div v-for="draft in store.unsentFor(chat.chat_id)" :key="draft.send_id" class="queued-chip">
+    <div v-for="draft in store.unsentFor(chat.chat_id)" :key="draft.send_id" class="queued-chip unsent">
       <div class="queued-body">
         <span class="queued-label">{{ draft.rejection ? t('Not sent') : t('Send unconfirmed') }}</span>
         <QueuedMessageContent :text="draft.text" :images="draft.images" :chat-id="chat.chat_id" />
@@ -8462,6 +8462,13 @@ onMounted(() => {
   color: var(--fg2);
 }
 .queued-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+@media (prefers-reduced-motion: no-preference) {
+  .unsent {
+    clip-path: inset(0);
+    transition: clip-path 190ms var(--ease), opacity 140ms var(--ease);
+    @starting-style { clip-path: inset(0 0 100%); opacity: .35; }
+  }
+}
 .queued-body {
   flex: 1000 1 240px;
   min-width: 0;

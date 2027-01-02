@@ -143,8 +143,9 @@ export const Dismiss: Story = {
     const close = canvas.getByRole('button', { name: 'Dismiss' })
     expect(close.closest('.toast')).toBe(toastOf(canvasElement))
     await userEvent.click(close)
-    // The stack itself goes away with its last toast.
-    await waitFor(() => expect(canvasElement.querySelector('.toast-stack')).toBeNull())
+    // The transition group remains mounted to finish the last exit.
+    await waitFor(() => expect(canvasElement.querySelector('.toast')).toBeNull())
+    expect(canvas.queryByRole('button', { name: 'Dismiss' })).toBeNull()
   },
 }
 

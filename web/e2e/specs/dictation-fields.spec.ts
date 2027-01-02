@@ -271,6 +271,10 @@ test('Mac Dictate marks the original insertion while typing elsewhere without pa
   await expect(surface.getByRole('status').filter({ hasText: 'Transcribing audio' })).toHaveClass(/sr-only/)
   await expect(surface.getByTitle('Cancel dictation')).toBeVisible()
   await expect(marker).toBeVisible()
+  await page.screenshot({
+    path: info.outputPath('mac-processing.png'),
+    clip: { x: frame.x - 8, y: frame.y - 40, width: frame.width + 16, height: frame.height + 48 },
+  })
   await page.evaluate(() => window.dispatchEvent(new Event('fixture-final')))
   await expect(input).toHaveValue('Review the new launch notes tomorrow')
   await expect(marker).toHaveCount(0)
@@ -299,7 +303,11 @@ test('Phone dictation clamps the pill above a wrapped draft without moving text'
   expect(pill.x).toBeGreaterThanOrEqual(area.x - 1)
   expect(pill.x + pill.width).toBeLessThanOrEqual(area.x + area.width + 1)
   expect((await box(page.locator('.dictation-stem'))).x).toBeCloseTo(caret.x, 0)
-  await page.locator('.chat-panel .composer-surface').screenshot({ path: info.outputPath('phone-dictation.png') })
+  const frame = await box(page.locator('.chat-panel .composer-surface'))
+  await page.screenshot({
+    path: info.outputPath('phone-dictation.png'),
+    clip: { x: frame.x - 8, y: frame.y - 40, width: frame.width + 16, height: frame.height + 48 },
+  })
   await page.mouse.click(caret.x + 1, caret.y + caret.height / 2)
   expect(await input.evaluate((el: HTMLTextAreaElement) => el.selectionStart)).toBe(prefix.length)
   await page.getByRole('button', { name: 'Stop dictation' }).click()

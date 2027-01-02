@@ -1,3 +1,6 @@
+.dictation-field > span:is(.dictation-wave, .dictation-exit),
+.compose-field > span:is(.dictation-wave, .dictation-exit) { height: 22px; }
+:is(.dictation-field, .compose-field) > :is(.dictation-wave, .dictation-exit) svg { height: 18px; }
 .dictation-preparing {
   color: var(--fg2);
   font-size: var(--text-sm);

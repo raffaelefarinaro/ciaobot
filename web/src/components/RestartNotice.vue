@@ -6,7 +6,7 @@
   <div
     ref="cardEl"
     class="restart-card"
-    :class="{ 'restart-card--moved': initiallyMoved, 'restart-card--dragging': dragging, 'restart-card--placed': placed }"
+    :class="{ 'restart-card--moved': !!pos, 'restart-card--dragging': dragging, 'restart-card--placed': placed }"
     :style="cardStyle"
     role="status"
     aria-live="polite"
@@ -63,7 +63,6 @@ const KEY_STEP = 16
 
 const cardEl = ref<HTMLElement | null>(null)
 const pos = ref<{ x: number; y: number } | null>(loadPos())
-const initiallyMoved = !!pos.value
 const placed = ref(false)
 const dragging = ref(false)
 // Grab offset inside the card, plus the size measured at drag start so a

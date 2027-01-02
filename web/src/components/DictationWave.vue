@@ -54,8 +54,6 @@ function bar(i: number) {
 }
 .embedded { position: relative; inset: auto; min-width: 0; margin-inline: auto; }
 svg { flex: 1; min-width: 0; height: 26px; }
-:is(.dictation-field, .compose-field) > :is(.dictation-wave, .dictation-exit) { height: 22px; }
-:is(.dictation-field, .compose-field) > :is(.dictation-wave, .dictation-exit) svg { height: 18px; }
 path { stroke: var(--warm); stroke-linecap: round; stroke-width: 2.5; transform-origin: center; }
 .processing path:nth-child(3n + 1) { stroke: var(--rose); }
 .processing path:nth-child(3n + 2) { stroke: var(--violet); }

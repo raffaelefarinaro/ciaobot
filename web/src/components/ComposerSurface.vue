@@ -1,11 +1,33 @@
 <template>
-  <component :is="as" class="composer-surface">
+  <component :is="as" class="composer-surface" @click.capture="trackRemoval">
     <slot />
   </component>
 </template>
 
 <script setup lang="ts">
+import { prefersReducedMotion } from '../lib/motion'
+import { arrive } from './workflowMotion'
+
 withDefaults(defineProps<{ as?: 'div' | 'form' }>(), { as: 'div' })
+
+// Only a manual removal should shift the remaining chips. Upload completion,
+// restoring a draft and sending the entire tray have their own lifecycles.
+function trackRemoval(event: MouseEvent) {
+  if (!(event.target instanceof Element)) return
+  const tray = event.target.closest('.comment-chip-remove, .remove-drop')?.closest('.pending-attachments')
+  if (!tray || prefersReducedMotion() || !tray.animate) return
+  const starts = Array.from(tray.children, chip => [chip, chip.getBoundingClientRect()] as const)
+  requestAnimationFrame(() => {
+    if (!tray.isConnected || tray.children.length >= starts.length) return
+    for (const [chip, before] of starts) {
+      if (chip.parentElement !== tray) continue
+      const after = chip.getBoundingClientRect()
+      const x = before.left - after.left
+      const y = before.top - after.top
+      if (x || y) arrive(chip, { translate: `${x}px ${y}px` }, 180)
+    }
+  })
+}
 </script>
 
 <!-- The controls belong to the caller's slots. Scope their shared styles to
