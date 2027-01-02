@@ -1302,6 +1302,7 @@
             ref="inputEl"
             v-model="inputText"
             v-live-ink="liveInk"
+            v-draft-mentions="draftMentions"
             class="chat-input"
             :data-idle-composer="!inputText && !composing && !voice.open ? '' : undefined"
             :placeholder="voice.inlineRecording ? t('Dictating…') : inputPlaceholder"
@@ -1756,6 +1757,7 @@ import DictationWave from './DictationWave.vue'
 import { useComposerDictation } from '../composables/useComposerDictation'
 import { useWindowVoice } from '../composables/useWindowVoice'
 import { vLiveInk } from '../lib/liveInk'
+import { vDraftMentions } from '../lib/draftMentions'
 import { markChatRailArrival, takeChatRailArrival, useChatRail } from '../composables/useChatRail'
 import { chatDetailsClosed, rememberChatDetails } from '../lib/chatDetailsPref'
 import { useChatView } from '../composables/useChatView'
@@ -4455,6 +4457,10 @@ const knownChatLinks = computed(() => {
   for (const [id, title] of pairs) known.set(id, title)
   return known
 })
+
+// The composer names only chats a sent mention could open from this workspace.
+const draftChatTitles = computed(() => new Map(mentionChats.value.map(item => [item.chat_id, item.title])))
+const draftMentions = computed(() => inlineMentions.draft(inputText.value, draftChatTitles.value))
 
 const mdCache = new Map<string, string>()
 // User bubbles render through a different pipeline (raw HTML is escaped, see
