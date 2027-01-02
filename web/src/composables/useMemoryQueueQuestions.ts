@@ -42,7 +42,8 @@ export function useMemoryQueueQuestions(workspace: () => string, requested: () =
     try {
       const cursor = after ? `&questions_after=${encodeURIComponent(after)}` : ''
       const page = await (home && !after
-        ? home.firstPage<QueueQuestionPage>(url(name))
+        // The same read as the Queue's proposals, so the two share one request.
+        ? home.firstPage<QueueQuestionPage>(`${url(name)}&actionable=1`)
         : api.get<QueueQuestionPage>(url(name) + cursor))
       if (request !== read) return
       if (page.workspace !== name) throw new Error(t('Could not confirm these questions belong to the current workspace.'))

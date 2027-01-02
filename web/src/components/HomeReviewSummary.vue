@@ -209,6 +209,8 @@ const careLine = computed(() => {
     }
   }
   const state = careState(report)
+  // A clean run is not news: its report stays in Memory › Workspace care.
+  if (state === 'complete') return null
   const tone = careRailTone(report)
   return {
     // A run that left something for the person wears the ring-and-exclamation

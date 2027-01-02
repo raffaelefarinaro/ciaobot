@@ -1530,6 +1530,10 @@ ID order. Continue with `&after=<next_after>` even for a zero count until a
 match or the end. A positive count with a cursor is a lower bound. Questions
 retain their independent page and `questions_after` cursor. The default list
 and exact question lookups are unchanged.
+Add `&actionable=1` without `summary` to list only receipts holding one of
+those proposals, in the default page shape. It checks up to 256 receipts per
+page, so an empty page can still carry `next_after`: continue until a row or the
+end.
 
 `GET /api/memory/managed-queue?workspace=<name>&question_id=<id>` looks up one
 question regardless of its page or either cursor. It returns the same page

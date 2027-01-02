@@ -216,10 +216,10 @@ def test_overlapping_captured_activity_loads(tmp_path: Path, monkeypatch: pytest
     contended = Event()
     review_page = CaptureStore.review_page
 
-    def hold_page(self, after):
+    def hold_page(self, after, **options):
         reading.set()
         assert contended.wait(timeout=5)
-        return review_page(self, after)
+        return review_page(self, after, **options)
 
     def claim(config):
         try:
@@ -324,6 +324,19 @@ def test_home_summary_scans_past_capture_pages_without_returning_evidence(
     tail = client.get(f"{summary}&after={ids[74]}").json()
     assert tail["actionable_proposals"] == 2 and tail["questions"] == [] and tail["next_after"] is None
     assert client.get(f"{summary}&after=invalid").status_code == 400
+
+    # The Queue lists the same two, however much captured activity sorts first.
+    actionable = f"{path}&actionable=1"
+    empty = client.get(actionable).json()
+    assert not empty["proposals"] and not empty["captures"] and empty["next_after"] == ids[74]
+    assert empty["questions"] == page["questions"]
+    rest = client.get(f"{actionable}&after={ids[74]}").json()
+    assert [row["statement"] for row in rest["proposals"]] == ["Approved.", "Pending."]
+    assert not rest["captures"] and rest["next_after"] is None
+    monkeypatch.setattr(memory_queue_capture, "_SUMMARY_SCAN_LIMIT", 256)
+    monkeypatch.setattr(memory_queue_capture, "_REVIEW_PAGE_SIZE", 1)
+    first = client.get(actionable).json()
+    assert [row["statement"] for row in first["proposals"]] == ["Approved."] and first["next_after"] == ids[-2]
 
 
 def test_question_validation_and_pagination_keep_workspace_capture_review_intact(tmp_path: Path) -> None:

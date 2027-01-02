@@ -93,7 +93,7 @@ def _question(row: QueueQuestion, current_bindings: set[str]) -> dict:
 def _queue_request(
     config: CiaoConfig, workspace: WorkspaceConfig, after: str, questions_after: str | None,
     question_id: str | None, question_item_id: str | None, change: _Change | None,
-    allowed: Callable[[], bool], on_host: bool, summary: bool,
+    allowed: Callable[[], bool], on_host: bool, summary: bool, actionable: bool,
 ) -> dict | JSONResponse:
     if question_item_id is not None:
         if question_id is not None or not is_line_id(question_item_id):
@@ -159,7 +159,7 @@ def _queue_request(
                         "next_questions_after": next_questions_after,
                         "questions": [_question(row, bindings) for row in questions],
                     }
-                rows, next_after = store.review_page(after) if questions_after is None else ([], None)
+                rows, next_after = store.review_page(after, actionable=actionable) if questions_after is None else ([], None)
             else:
                 rows, next_after = [], None
                 questions, next_questions_after = [store.read_question(question_id)], None
@@ -241,7 +241,7 @@ async def managed_memory_queue(request: Request) -> JSONResponse:
                 payload = await asyncio.to_thread(
                     _queue_request, config, workspace, request.query_params.get("after", ""),
                     request.query_params.get("questions_after"), question_id, question_item_id, change, allowed, on_host,
-                    request.query_params.get("summary") == "1",
+                    request.query_params.get("summary") == "1", request.query_params.get("actionable") == "1",
                 )
                 break
             except WorkspaceRegistryBusy:
