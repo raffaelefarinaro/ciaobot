@@ -673,6 +673,7 @@
 "Android speech recognition is busy. Try again in a moment." = "La reconnaissance vocale d’Android est occupée. Réessayez dans un instant.";
 "Android speech timed out. Try again." = "La voix Android n’a pas répondu à temps. Réessayez.";
 "Android’s offline recognizer stopped (error {code}). Try again." = "La reconnaissance hors ligne d’Android s’est arrêtée (erreur {code}). Réessayez.";
+"Cancel the Cohere Nano download?" = "Annuler le téléchargement de Cohere Nano ?";
 "Cancel the Fluid Speech Pro download?" = "Annuler le téléchargement de Fluid Speech Pro ?";
 "Can’t load Ciaobot" = "Impossible de charger Ciaobot";
 "Can’t reach Ciaobot. Check that your computer is awake and connected to the same network or Tailscale." = "Ciaobot est injoignable. Vérifiez que votre ordinateur est actif et connecté au même réseau ou à Tailscale.";
@@ -680,6 +681,7 @@
 "Check your connection to {server}, then try again." = "Vérifiez votre connexion à {server}, puis réessayez.";
 "Checking server…" = "Vérification du serveur…";
 "Ciaobot took too long to respond. Try again." = "Ciaobot a mis trop de temps à répondre. Réessayez.";
+"Cohere Nano could not transcribe this recording. Try Android in Settings → Voice." = "Cohere Nano n’a pas pu transcrire cet enregistrement. Essayez Android dans Paramètres → Voix.";
 "Connected server" = "Serveur connecté";
 "Couldn’t attach {name}. Retry or remove it." = "Impossible de joindre {name}. Réessayez ou retirez le fichier.";
 "Couldn’t load projects." = "Impossible de charger les projets.";
@@ -689,6 +691,7 @@
 "Couldn’t start a new chat. Try again." = "Impossible de démarrer une nouvelle discussion. Réessayez.";
 "Delivery unconfirmed" = "Envoi non confirmé";
 "Dictation cancelled." = "Dictée annulée.";
+"Download and use Cohere Nano (479 MB) from Hugging Face?" = "Télécharger et utiliser Cohere Nano (479 Mo) depuis Hugging Face ?";
 "Download and use Fluid Speech Pro (801 MB) from Hugging Face?" = "Télécharger et utiliser Fluid Speech Pro (801 Mo) depuis Hugging Face ?";
 "Download failed. The saved file may be incomplete." = "Échec du téléchargement. Le fichier enregistré est peut-être incomplet.";
 "Download offline dictation?" = "Télécharger la dictée hors ligne ?";
@@ -722,6 +725,7 @@
 "Record" = "Enregistrer";
 "Recording stopped" = "Enregistrement arrêté";
 "Another app is drawing over Ciaobot. Close it, then try again." = "Une autre app s’affiche par-dessus Ciaobot. Fermez-la, puis réessayez.";
+"Remove Cohere Nano and use Android dictation?" = "Supprimer Cohere Nano et utiliser la dictée Android ?";
 "Remove Fluid Speech Pro and use Android dictation?" = "Supprimer Fluid Speech Pro et utiliser la dictée Android ?";
 "Remove unreadable items to send the rest." = "Retirez les éléments illisibles pour envoyer le reste.";
 "Remove {server} and its sign-in from this device. Chats on your computer will stay there." = "Supprime {server} et sa connexion de cet appareil. Les discussions sur votre ordinateur y resteront.";
@@ -746,6 +750,7 @@
 "Updated just now" = "Mis à jour à l’instant";
 "Updated {age}" = "Mis à jour {age}";
 "Use Android for dictation?" = "Utiliser Android pour la dictée ?";
+"Use Cohere Nano for dictation?" = "Utiliser Cohere Nano pour la dictée ?";
 "Use Fluid Speech Pro for dictation?" = "Utiliser Fluid Speech Pro pour la dictée ?";
 "Use the HTTPS address shown in Devices & access. Check that Tailscale is connected." = "Utilisez l’adresse HTTPS affichée dans Appareils et accès. Vérifiez que Tailscale est connecté.";
 "Use the microphone for this recording? Speech is recognized on this device. The transcript goes to {server}." = "Utiliser le micro pour cet enregistrement ? La parole est reconnue sur cet appareil. La transcription est envoyée à {server}.";

@@ -9,15 +9,33 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class VoiceTest {
-    @Test fun fluidAcceptsSupportedLanguagesAndAuto() {
-        assertTrue(FluidModel.supports("auto"))
-        assertTrue(FluidModel.supports("it"))
-        assertTrue(FluidModel.supports("en"))
-        assertFalse(FluidModel.supports("tr"))
+    @Test fun fluidDetectsTheLanguageAndLeavesUnsupportedOnesToAndroid() {
+        assertEquals("auto", SpeechModels.fluid.language("tr", auto = true))
+        assertEquals("it", SpeechModels.fluid.language("it", auto = false))
+        assertNull(SpeechModels.fluid.language("tr", auto = false))
     }
 
-    @Test fun fluidChecksSizeAndDigestBeforeInstallation() {
-        val file = FluidFile("sample", 3, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+    @Test fun nanoAlwaysGetsALanguageItSupports() {
+        val nano = SpeechModels.nano
+        assertEquals("it", nano.language("it", auto = true))
+        assertEquals("en", nano.language("tr", auto = true))
+        assertEquals("ja", nano.language("ja", auto = false))
+        assertNull(nano.language("tr", auto = false))
+    }
+
+    @Test fun bundledNanoGraphsMatchTheirPins() {
+        val bundled = SpeechModels.nano.files.filter { it.bundled }
+        assertEquals(listOf("encoder.onnx", "decoder.onnx"), bundled.map { it.name })
+        for (file in bundled) java.io.File("src/main/assets/nano", file.name).inputStream().use { file.verify(it) }
+    }
+
+    @Test fun updatesKeepAnInstalledFluidModel() {
+        assertEquals("fluid", SpeechModels.fluid.id)
+        assertEquals("fluid-fa588e9f87f1b9ad0ca2e2d8f7eaf84dc3803581", SpeechModels.fluid.folder)
+    }
+
+    @Test fun modelFilesCheckSizeAndDigestBeforeInstallation() {
+        val file = ModelFile("sample", 3, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
         file.verify("abc".byteInputStream())
         for (invalid in listOf("ab", "abd", "abcd")) {
             org.junit.Assert.assertThrows(IllegalStateException::class.java) {

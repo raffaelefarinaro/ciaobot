@@ -47,5 +47,11 @@ Ciaobot drives the agent CLIs installed on your machine; it bundles none of them
 - [python-build-standalone](https://github.com/astral-sh/python-build-standalone): the Mac app's bundled Python
 - [uv](https://github.com/astral-sh/uv) (MIT or Apache-2.0): the Linux installer
 
+## Android app
+
+- [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache-2.0) and [ONNX Runtime](https://github.com/microsoft/onnxruntime) (MIT): offline dictation
+- [Fluid Speech Pro](https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-onnx/tree/fa588e9f87f1b9ad0ca2e2d8f7eaf84dc3803581) (CC BY 4.0): optional dictation model by FluidVoice
+- [Cohere Transcribe 2.0 Nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano) (Apache-2.0): optional dictation model built by Cohere, in [Sporer's sherpa-onnx export](https://huggingface.co/Sporer/sherpa-onnx-cohere-transcribe-2.0-nano-int4/tree/3091c248d38d4a3f4b139c8d08e51c542cc09525) with [modified graphs](../android/app/src/main/assets/ThirdPartyLicenses/NOTICE-cohere-nano)
+
 The PWA, site and Mac app use system fonts and ship no font files or
 third-party icon sets.

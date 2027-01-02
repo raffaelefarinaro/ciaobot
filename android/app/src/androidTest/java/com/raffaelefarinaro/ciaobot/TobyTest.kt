@@ -59,7 +59,7 @@ class TobyTest {
             }
             try {
                 assertEquals("supported", events.poll(60, TimeUnit.SECONDS))
-                val engines = if (android.os.Build.VERSION.SDK_INT >= 31) setOf("android", "fluid") else setOf("legacy")
+                val engines = if (android.os.Build.VERSION.SDK_INT >= 31) setOf("android", "fluid", "nano") else setOf("legacy")
                 assertTrue(events.poll(10, TimeUnit.SECONDS) in engines)
                 for (event in listOf("loading", "Preparing Phonon…", "ready", "end")) {
                     assertEquals(event, events.poll(60, TimeUnit.SECONDS))
