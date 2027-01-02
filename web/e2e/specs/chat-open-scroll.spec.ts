@@ -1,6 +1,6 @@
 import { sentRun, snapshot, toolCall } from '../../src/test/agUiFixtures'
 import { devices, expect, test, type Locator, type Page } from '@playwright/test'
-import { attachComposerFile, boot, COMPOSER, isolate } from '../support/app'
+import { attachComposerFile, boot, COMPOSER, isolate, quiesce } from '../support/app'
 
 test.describe('phone keyboard', () => {
   test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
@@ -589,6 +589,8 @@ test.describe('on a phone', () => {
     }))
     await boot(page, '/chat/alpha-chat-1', COMPOSER)
     await page.getByRole('button', { name: 'Open sidebar', exact: true }).click()
+    // Mid-slide, a tap aimed at the visible part of the row lands on its "…" button.
+    await quiesce(page)
     await page.getByRole('link', { name: /alpha second conversation/ }).first().click()
     await expect(page).toHaveURL(/\/chat\/alpha-chat-2$/)
     const transcript = page.locator('.chat-panel .messages')

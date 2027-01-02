@@ -8,6 +8,8 @@
     :class="{ 'guide-budget--over': guideOverCap }"
     :title="t('Always loaded')"
     id="guide-budget-title"
+    :collapsible="collapsible"
+    start-closed
   >
     <template v-if="guideLoading" #head>
       <span class="guide-budget-muted">{{ t('loading…') }}</span>
@@ -59,13 +61,14 @@
       </div>
       <div class="guide-card-title">
         <span class="guide-budget-path" :title="guidePathLabel">{{ guidePathLabel }}</span>
-        <span
-          class="guide-budget-tokens"
-          :title="t('The bars count entry text inside the markers; this is the whole file, markers and headings included')"
-        >≈ {{ guideStats.totalTokens.toLocaleString(formatLocale) }} {{ guideStats.totalTokens === 1 ? t('token') : t('tokens') }}</span>
       </div>
     </template>
-    <p v-else-if="!guideLoading" class="guide-budget-note">{{ t('No guide file found for this workspace.') }}</p>
+    <div v-else-if="guideLoading" class="guide-card-regions" aria-hidden="true">
+      <div v-for="n in 3" :key="n" class="guide-region guide-region--loading">
+        <span class="sk-line sk-line--title" /><span class="sk-line" /><span class="sk-line sk-line--sub" />
+      </div>
+    </div>
+    <p v-else class="guide-budget-note">{{ t('No guide file found for this workspace.') }}</p>
     <div class="guide-budget-actions" :class="{ 'guide-budget-actions--trim': needsTrim }">
       <p class="guide-budget-hint">{{ t('Trim these with a chat. Ciaobot asks before changing anything.') }}</p>
       <div class="guide-budget-buttons">
@@ -93,6 +96,11 @@ import DockedWindow from './DockedWindow.vue'
 
 /** At or above this share of its cap a region asks to be trimmed. */
 const TRIM_AT_PCT = 85
+
+defineProps<{
+  /** Fold into its title bar, for a rail stacked under the page. */
+  collapsible?: boolean
+}>()
 
 const store = useProjectStore()
 const fileViewer = useFileViewerStore()
@@ -236,6 +244,11 @@ async function optimize(): Promise<void> {
   border-top: 1px solid var(--border);
 }
 
+.guide-region--loading {
+  display: grid;
+  gap: 10px;
+}
+
 .guide-region-head {
   display: flex;
   justify-content: space-between;
@@ -246,7 +259,6 @@ async function optimize(): Promise<void> {
 }
 
 .guide-region-count,
-.guide-budget-tokens,
 .guide-region-pct {
   color: var(--fg3);
   font-family: var(--font-mono);

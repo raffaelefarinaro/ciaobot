@@ -222,7 +222,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "run",
         help="Run catalog tasks on isolated engines (explicit; makes real model calls).",
     )
-    tasks_run.add_argument("--provider", default="claude", choices=["claude", "opencode"])
+    tasks_run.add_argument("--provider", default="claude", choices=["claude", "opencode", "codex", "agy"])
     tasks_run.add_argument(
         "--model",
         required=True,
@@ -254,7 +254,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--mode", choices=PERMISSION_MODES, default=None,
         help=(
             "Permission mode the run's chats start in (default per provider: "
-            "claude auto, opencode bypass). Recorded on every row."
+            "claude, codex and agy auto; opencode bypass). Recorded on every row."
         ),
     )
     tasks_run.add_argument(

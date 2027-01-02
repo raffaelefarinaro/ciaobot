@@ -65,7 +65,7 @@ _DETAILS = {
     "shell", "shell_background", "tool_name", "is_error", "background", "subagent_status",
     "exit_code", "output_tail", "shell_id", "shell_pid", "output_path", "schedule", "artifact",
 }
-_ERROR_DETAILS = _DETAILS | {"effective_model", "sent_at", "completed_at", "duration_ms", "turn_index"}
+_ERROR_DETAILS = _DETAILS | {"effective_model", "sent_at", "completed_at", "duration_ms", "turn_index", "turn_timing"}
 _WIRE_IDS = {
     "runId", "threadId", "messageId", "toolCallId", "subagentRunId", "parentMessageId",
     "parentToolCallId", "parentSubagentRunId", "parentRunId",

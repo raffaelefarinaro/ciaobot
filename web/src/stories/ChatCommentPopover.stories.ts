@@ -185,7 +185,7 @@ export const DraftIgnored: Story = {
 export const Narrow: Story = {
   // The popover is a fixed-position overlay teleported to <body>, so the
   // narrow viewport is the story viewport, not a wrapper.
-  parameters: { viewport: { defaultViewport: 'narrow' } },
+  globals: { viewport: { value: 'narrow' } },
   render: () => renderPopoverHost([SB_COMMENT_A]),
   play: async ({ userEvent: event }) => {
     await pinnedPopover(event)

@@ -85,6 +85,7 @@
         id="home-intake-prompt"
         ref="promptEl"
         v-model="inputText"
+        v-draft-mentions="draftMentions"
         class="chat-input"
         rows="1"
         autocomplete="off"
@@ -252,6 +253,8 @@ import { t } from '@/i18n'
 import { captureSendLift, rememberHomeLift } from '../lib/sendLift'
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, toRefs, watch } from 'vue'
 import { useProjectStore, type NewChatRuntime } from '../stores/projects'
+import { vDraftMentions } from '../lib/draftMentions'
+import { addToken, findTokens, maskCode, type TokenIndex } from '../lib/inlineTokens'
 import { useTaskStore } from '../stores/tasks'
 import { homeNewChatProjectId, openNewChatPicker } from '../lib/newChat'
 import { isApplePlatform } from '../lib/platform'
@@ -340,6 +343,17 @@ const inputText = computed<string>({
 })
 watch(inputText, () => resizeComposerInput(promptEl.value), { flush: 'post' })
 const slash = useSlashCommands({ draft: inputText, input: promptEl })
+const commandTokens = computed(() => {
+  const index: TokenIndex = new Map()
+  for (const command of slash.commands.value) addToken(index, `/${command.name}`)
+  return index
+})
+const draftMentions = computed(() => ({
+  text: inputText.value,
+  items: [...findTokens(maskCode(inputText.value), commandTokens.value)]
+    .filter(({ token }) => token.startsWith('/'))
+    .map(({ start, token }) => ({ start, end: start + token.length, label: token })),
+}))
 watch(prompt, () => { quickError.value = '' })
 const incoming = ref<SharedContent | null>(null)
 const shareError = ref('')

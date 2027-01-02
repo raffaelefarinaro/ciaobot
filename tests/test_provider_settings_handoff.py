@@ -5,7 +5,7 @@ import socket
 import threading
 import time
 
-import httpx
+import httpx2
 import pytest
 import uvicorn
 from itsdangerous import URLSafeTimedSerializer
@@ -46,10 +46,10 @@ async def test_mcp_provider_settings_requires_active_execution(tmp_path, monkeyp
     monkeypatch.setattr("ciao.setup_status.warm_claude_discovery_cache", lambda: None)
     monkeypatch.setattr("ciao.tool_path.login_shell_path", lambda: "")
     app = create_app(SimpleNamespace(pwa_auth_token="test"), mcp_service=service)
-    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 1234))
+    transport = httpx2.ASGITransport(app=app, client=("127.0.0.1", 1234))
     async with app.router.lifespan_context(app):
-        async with httpx.AsyncClient(transport=transport, headers={"Authorization": f"Bearer {token}"}) as http:
-            async with streamable_http_client(service.mcp_url, http_client=http) as (read, write, _):
+        async with httpx2.AsyncClient(transport=transport, headers={"Authorization": f"Bearer {token}"}) as http:
+            async with streamable_http_client(service.mcp_url, http_client=http) as (read, write):
                 async with ClientSession(read, write) as session:
                     await session.initialize()
                     assert "request_action" in {tool.name for tool in (await session.list_tools()).tools}
@@ -59,7 +59,7 @@ async def test_mcp_provider_settings_requires_active_execution(tmp_path, monkeyp
                         )
                     if phase == "after":
                         service.registry.end_execution(token)
-                    result = (await session.call_tool("request_action", {"action": "provider_settings", "destination": destination})).structuredContent
+                    result = (await session.call_tool("request_action", {"action": "provider_settings", "destination": destination})).structured_content
     if phase in {"attended", "unattended"}:
         assert result["ok"] is True
         assert result["data"]["status"] == "pending"
@@ -213,7 +213,7 @@ def test_start_over_tcp_rejects_proxy_and_requires_session(tmp_path):
         cookie = app.state.serializer.dumps({"user": "owner"})
         headers = {"Origin": base}
         body = {"step": "authorize_launch"}
-        with httpx.Client(trust_env=False, timeout=5) as client:
+        with httpx2.Client(trust_env=False, timeout=5) as client:
             assert client.post(url, headers=headers, json=body).status_code == 401
             client.cookies.set(SESSION_COOKIE, cookie)
             assert client.post(url, headers=headers, json=body).status_code == 200

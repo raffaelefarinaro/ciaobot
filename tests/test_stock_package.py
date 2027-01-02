@@ -229,7 +229,7 @@ def test_stock_instructions_name_only_real_commands_and_tools(tmp_path: Path) ->
         for name in set(tool_like.findall(text)) - tools.keys() - _FIELD_NAMES:
             problems.append(f"{relative}: `{name}` is not an MCP tool")
         for name, action in re.findall(r"`(\w+) \{action:'(\w+)'", text):
-            if name not in tools or action not in tools[name].inputSchema["properties"].get("action", {}).get("enum", []):
+            if name not in tools or action not in tools[name].input_schema["properties"].get("action", {}).get("enum", []):
                 problems.append(f"{relative}: unknown MCP action {name} {action}")
         if "agent CLI" in text and "open-source agent CLI" not in text:
             problems.append(f"{relative}: names the removed agent CLI")

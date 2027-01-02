@@ -191,7 +191,7 @@ def test_the_offer_keeps_its_boundaries() -> None:
 
 def test_the_offer_is_registered_as_a_nonexecuting_operation() -> None:
     operation = OPERATIONS_BY_NAME["chat_needs_action"]
-    assert operation.annotations.readOnlyHint is True
+    assert operation.annotations.read_only_hint is True
     assert "chat_terminal_offer" not in OPERATIONS_BY_NAME
 
 

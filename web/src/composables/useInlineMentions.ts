@@ -2,6 +2,8 @@ import { computed, h, ref, render, toValue, watch, type MaybeRefOrGetter } from 
 import { useRouter } from 'vue-router'
 import AppIcon, { type AppIconName } from '../components/AppIcon.vue'
 import { t } from '../i18n'
+import type { DraftMentions } from '../lib/draftMentions'
+import { addToken, findTokens, maskCode, sortTokens, type TokenIndex } from '../lib/inlineTokens'
 import type { SlashCommand } from '../lib/types'
 import { useFileViewerStore } from '../stores/fileViewer'
 import { useItemPeekStore } from '../stores/itemPeek'
@@ -33,7 +35,9 @@ const icons: Record<Target['kind'], AppIconName> = {
 }
 const glyphs = new Map<AppIconName, Element>()
 
-// v-html cannot mount components. Render the six static AppIcon glyphs once.
+// v-html cannot mount components. Render the static AppIcon glyphs once, from
+// setup: inside another component's render, Vue adds the icon's vnode to that
+// component's block and later patches one glyph into another.
 function glyph(name: AppIconName) {
   let icon = glyphs.get(name)
   if (!icon) {
@@ -64,12 +68,8 @@ function control(token: string, target: Target) {
   return button
 }
 
-const start = /(?:^|[\s([“‘"'])([@/])(?=\S)/gu
-const end = /^(?:$|\s|[.,;:!?…)\]”’"']+(?=$|\s))/u
-const taskToken = /^@task\/[a-zA-Z0-9_-]+/
-const firstWord = /^([@/][^\s.,;:!?…)\]”’"']*)/u
-
 export function useInlineMentions(options: Options) {
+  for (const name of [...Object.values(icons), 'comment' as const]) glyph(name)
   const router = useRouter()
   const store = useProjectStore()
   const peek = useItemPeekStore()
@@ -77,11 +77,11 @@ export function useInlineMentions(options: Options) {
   const selected = ref('')
 
   const catalog = computed((previous?: {
-    targets: Map<string, Target | null>; tokens: Map<string, string[]>; unavailable: string; key: string
+    targets: Map<string, Target | null>; tokens: TokenIndex; unavailable: string; key: string
   }) => {
     const workspace = toValue(options.workspace)
     const targets = new Map<string, Target | null>()
-    const tokens = new Map<string, string[]>()
+    const tokens: TokenIndex = new Map()
     const unavailable = t('Task unavailable')
     function add(token: string, target: Target) {
       if (!target.name.trim() || token.length < 2) return
@@ -90,12 +90,7 @@ export function useInlineMentions(options: Options) {
         return
       }
       targets.set(token, target)
-      // Vault paths can include spaces. Index by first word and prefer the
-      // longest exact match so a short filename never steals a longer one.
-      const key = firstWord.exec(token)![0]
-      const list = tokens.get(key) ?? []
-      list.push(token)
-      tokens.set(key, list)
+      addToken(tokens, token)
     }
     if (workspace && store.activeWorkspace === workspace) {
       for (const row of toValue(options.commands)) {
@@ -127,9 +122,31 @@ export function useInlineMentions(options: Options) {
     // Keep the transcript cache valid and focused controls mounted.
     const key = JSON.stringify([workspace, unavailable, [...targets]])
     if (previous?.key === key) return previous
-    for (const list of tokens.values()) list.sort((a, b) => b.length - a.length)
+    sortTokens(tokens)
     return { targets, tokens, unavailable, key }
   })
+
+  /** The same references in an unsent draft. A name equal to its token is
+   * only tinted; `chats` maps the openable ids to their titles. */
+  function draft(text: string, chats: ReadonlyMap<string, string>): DraftMentions {
+    const items: DraftMentions['items'] = []
+    if (!/[@/]\S/.test(text)) return { text, items }
+    const masked = maskCode(text)
+    const { targets, tokens } = catalog.value
+    for (const { start, token } of findTokens(masked, tokens)) {
+      const target = targets.get(token)
+      if (target) items.push({
+        start, end: start + token.length, label: target.name,
+        icon: target.name === token ? undefined : glyph(icons[target.kind]),
+      })
+    }
+    for (const { index, 0: token, 1: id } of masked.matchAll(/(?<![^\s([{<"'])@chat\/(chat-[0-9a-f]{8})(?![\w/\\-]|\.\w)/g)) {
+      const title = chats.get(id)?.trim()
+      if (title) items.push({ start: index, end: index + token.length, label: title, icon: glyph('comment') })
+    }
+    items.sort((a, b) => a.start - b.start)
+    return { text, items }
+  }
 
   /** Only pass completed, sanitized bubble HTML. Never scan attributes or
    * re-interpret catalog strings as markup. */
@@ -167,15 +184,7 @@ export function useInlineMentions(options: Options) {
       const text = node.data
       let cursor = 0
       const fragment = document.createDocumentFragment()
-      for (const match of text.matchAll(start)) {
-        const index = match.index! + match[0].length - 1
-        if (index < cursor) continue
-        const rest = text.slice(index)
-        const key = firstWord.exec(rest)![0]
-        const token = tokens.get(key)?.find(value =>
-          rest.startsWith(value) && end.test(rest.slice(value.length)),
-        ) ?? taskToken.exec(rest)?.[0]
-        if (!token || !end.test(rest.slice(token.length))) continue
+      for (const { start: index, token } of findTokens(text, tokens)) {
         const target = targets.get(token)
         if (!target && !token.startsWith('@task/')) continue
         fragment.append(text.slice(cursor, index), target ? control(token, target) : unavailable)
@@ -217,5 +226,5 @@ export function useInlineMentions(options: Options) {
     return true
   }
 
-  return { catalog, decorate, handleClick, detail, close }
+  return { catalog, decorate, draft, handleClick, detail, close }
 }

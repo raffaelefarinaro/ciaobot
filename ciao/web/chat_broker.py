@@ -13,10 +13,12 @@ import logging
 import re
 import shlex
 import threading
+import time
 import uuid
 from collections import deque
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Coroutine, NamedTuple
 
@@ -855,6 +857,63 @@ class CareDispatchToken(NamedTuple):
     stops: int
 
 
+@dataclass(slots=True)
+class TurnTiming:
+    """Monotonic observations for one admitted turn. Only durations leave the engine."""
+
+    context: float | None = None
+    memory: float | None = None
+    provider_lookup: float = 0.0
+    provider_start: float | None = None
+    written: float | None = None
+    first_text: float | None = None
+    calls: dict[tuple[str, str], float] = field(default_factory=dict)
+    intervals: list[tuple[float, float]] = field(default_factory=list)
+
+    def add_context(self, start: float, *, memory: bool = False) -> None:
+        elapsed = time.perf_counter() - start
+        self.context = (self.context or 0) + elapsed
+        if memory:
+            self.memory = (self.memory or 0) + elapsed
+
+    def observe(self, event: StreamEvent) -> None:
+        if isinstance(event, AssistantTextDelta):
+            if self.first_text is None and not event.parent_tool_use_id and event.text.strip():
+                self.first_text = time.perf_counter()
+        elif isinstance(event, ToolUseEvent) and event.tool_use_id:
+            key = (event.parent_tool_use_id or "", event.tool_use_id)
+            if event.type == "tool_result":
+                start = self.calls.pop(key, None)
+                if start is not None:
+                    self.intervals.append((start, time.perf_counter()))
+            elif event.type == "tool_use":
+                self.calls.setdefault(key, time.perf_counter())
+
+    def finish(self, start: float, end: float) -> dict[str, int]:
+        # Memory is part of context. First text is a milestone, and the
+        # prompt-write-to-result window includes tools, reasoning and waits.
+        seconds = {"total_ms": end - start}
+        if self.context is not None:
+            seconds["context_ms"] = self.context
+        if self.memory is not None:
+            seconds["memory_ms"] = self.memory
+        if self.written is not None and self.provider_start is not None:
+            seconds["provider_init_ms"] = self.provider_lookup + (self.written - self.provider_start)
+            seconds["stream_ms"] = end - self.written
+        if self.first_text is not None:
+            seconds["first_text_ms"] = self.first_text - start
+        if self.intervals:
+            # Union of observed start/result pairs; never guess an end for
+            # an abandoned call or count simultaneous calls twice.
+            cursor = start
+            tools = 0.0
+            for left, right in sorted(self.intervals):
+                tools += max(0.0, right - max(cursor, left))
+                cursor = max(cursor, right)
+            seconds["tools_ms"] = tools
+        return {key: int(value * 1000) for key, value in seconds.items()}
+
+
 class ChatStream:
     """A single in-flight chat response, buffered for replay."""
 
@@ -869,6 +928,7 @@ class ChatStream:
         "_pending_id_seq",
         # The user-turn index of the turn now running.
         "running_turn_index",
+        "turn_timing",
         # Serializes the human Stop/stream-finish transition with a managed
         # proposal's final queue replacement. Held only across os.replace.
         "publish_lock",
@@ -953,6 +1013,7 @@ class ChatStream:
         self._draining: list[dict] = []
         self._pending_id_seq = 0
         self.running_turn_index: int | None = None
+        self.turn_timing = TurnTiming()
         self.publish_lock = threading.Lock()
         self.publish_generation = 0
         self.publish_turn_index: int | None = None
@@ -1381,6 +1442,7 @@ class ChatStream:
             self.publish_turn_index = turn_index
             self.publish_active = turn_index is not None
             self.running_turn_index = turn_index
+            self.turn_timing = TurnTiming()
             return self.publish_generation
 
     def end_publish_turn(self, generation: int) -> None:
@@ -1425,11 +1487,15 @@ class ChatStream:
             if (fact := _dispatch_fact(event)) is not None:
                 yield fact
 
-    async def conversation_events(self) -> AsyncIterator[dict]:
+    async def conversation_events(self, *, mark_buffered_text: bool = False) -> AsyncIterator[dict]:
         """Replay and follow the same canonical AG-UI events."""
         queue: asyncio.Queue[dict | None] = asyncio.Queue()
         # Replay the buffer before accepting live events.
         for ev in self._events:
+            # Per-subscriber only: a newly opened tab cannot infer that the
+            # first text it receives has already been delivered elsewhere.
+            if mark_buffered_text and ev["type"] == "TEXT_MESSAGE_CONTENT":
+                ev = {**ev, "ciao": {**(ev.get("ciao") or {}), "buffered": True}}
             queue.put_nowait(ev)
         if self._done:
             queue.put_nowait(None)

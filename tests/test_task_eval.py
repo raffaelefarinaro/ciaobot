@@ -1186,6 +1186,66 @@ def test_summarize_and_compare() -> None:
     assert "E2-recall-guest-count" in te.render_comparison(comparison)
 
 
+def test_timeout_after_completed_turn_cannot_report_partial_usage(tmp_path: Path, stable_provenance: None):
+    class Timeout(FakeSession):
+        def send_prompt(self, chat_id: str, prompt: str) -> None:
+            self.settled = False
+
+        def usage(self):
+            return {**super().usage(), "usage_metrics": {"total": 180, "context": 160, "read": 50}}
+
+    check = {"kind": "answer_contains", "any": ["insurance"]}
+    task = _insurance_task(checks=[check], entry={"kind": "prompt", "follow_ups": [
+        {"prompt": "What next?", "checks": [check]},
+    ]})
+    session = Timeout(tmp_path)
+    row = te.run_task(task, provider="claude", model="haiku", label="test", repeat=1,
+                      session_factory=lambda _: session)
+    assert row["timed_out"] and row["usage_metrics"] is None
+    summary = te.summarize([row])[0]
+    assert summary["pass_rate"] == 0
+    assert summary["cache_runs"] == summary["token_runs"] == 0
+
+
+def test_efficiency_reconciles_cache_and_counts_partial_recall() -> None:
+    def measured(status, total, inputs, reads, hits):
+        sample = te._usage_sample({"input_tokens": inputs, "output_tokens": "10",
+                                   "cached_read_tokens": reads, "total_tokens": total})
+        return {**_row(status=status), "category": "recall", "usage_metrics": te._usage_metrics([sample]),
+                "checks": [{"kind": "answer_contains", "ok": ok} for ok in hits]
+                          + [{"kind": "answer_excludes", "ok": True}]}
+
+    first = measured("passed", 110, 20, 80, [True, True])
+    second = measured("failed", 310, 300, 60, [True, False])
+    summary = te.summarize([first, second, _row(status="error")])
+    group = summary[0]
+    assert group["median_total_tokens"] == 210
+    assert group["tokens_per_pass"] == 420
+    assert group["cache_read_pct"] == 35
+    assert group["recall_pct"] == 75
+    assert "3/4" in te.render_summary(summary)
+    result = te.compare([first], [second])
+    assert result[0]["delta"]["recall_pct_points"] == -50
+    assert result[0]["delta"]["cache_read_pct_points"] == -60
+    assert result[0]["candidate"]["tokens_per_pass"] is None
+    assert "Delta recall pp" in te.render_comparison(result)
+
+
+def test_missing_cache_is_distinct_from_zero_and_never_inferred_from_old_rows() -> None:
+    raw = {"input_tokens": 15, "output_tokens": 5, "total_tokens": 20}
+    zero = te._usage_sample(dict(raw, cached_read_tokens=0))
+    missing = te._usage_sample(raw)
+    assert zero["context"] == 15 and missing["context"] is None
+    assert te._usage_sample(dict(raw, cached_read_tokens=22))["context"] is None
+    assert te._usage_sample(dict(raw, cached_read_tokens=2, total_tokens=23))["context"] is None
+    assert te._usage_metrics([zero, missing])["context"] is None
+    assert te._usage_metrics([zero, te._usage_sample(None)])["total"] is None
+    group = te.summarize([{**_row(), "usage_metrics": te._usage_metrics([zero])}, _row()])[0]
+    assert group["cache_runs"] == 1 and group["cache_read_pct"] == 0
+    assert group["tokens_per_pass"] is None and group["recall_pct"] is None
+    assert te.summarize([_row()])[0]["cache_read_pct"] is None
+
+
 def test_summarize_excludes_errors_from_pass_rate() -> None:
     rows = [
         _row(status="passed"),
@@ -2024,6 +2084,11 @@ def test_comparison_table_hides_provider_model_and_revision_when_uniform() -> No
     assert "revision" not in header.lower()
 
 
+def test_compare_identifies_two_different_models() -> None:
+    comparison = te.compare([_row()], [{**_row(), "model": "sonnet"}])
+    assert "| haiku | sonnet |" in te.render_comparison(comparison)
+
+
 def test_comparison_table_shows_revision_when_a_side_mixes_revisions() -> None:
     candidate = [_row(label="candidate"), {**_row(label="candidate"), "code_revision": "rev-b"}]
 
@@ -2088,6 +2153,10 @@ def test_eval_rejects_anthropic_on_opencode_before_preflight(
     ("opencode", "openrouter/google/gemini-2.5-flash"), ("opencode", "local/sonnet-inspired"),
     ("opencode", "databricks/databricks-gpt-oss-120b"), ("opencode", "gitlab/duo-chat-gpt-5"),
     ("opencode", "nano-gpt/Gemma-4-31B-Claude-4.6-Opus-Reasoning-Distilled"),
+    ("opencode", "openai/gpt-6.1-terra"),
+    ("codex", "gpt-6.1-terra"),
+    ("opencode", "ollama-cloud/deepseek-v4.1-flash:1214"),
+    ("agy", "gemini-helium-xhigh"),
 ])
 def test_eval_passes_permitted_pair_through_unchanged(
     provider: str, model: str, monkeypatch: pytest.MonkeyPatch,

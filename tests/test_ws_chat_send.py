@@ -416,6 +416,7 @@ def test_failed_provider_run_on_raw_wire(admission_case, monkeypatch):
     assert detail["quota"] == {"left": "2"} and detail["usage"] == {"input_tokens": "3"}
     assert detail["session_id"] == "native" and detail["effective_model"] == "model"
     assert detail["completed_at"] and detail["sent_at"] and detail["duration_ms"] >= 0
+    assert detail["turn_timing"] == {"total_ms": detail["duration_ms"]}
 
 
 def test_provider_exception_retry_has_one_new_wire_run(admission_case, monkeypatch):

@@ -52,7 +52,7 @@ def claude_cli_present(monkeypatch):
     )
     # Claude chats run through the ACP adapter, so the adapter counts as installed too.
     monkeypatch.setattr("ciao.adapter_install.detect", lambda name: "ready")
-    monkeypatch.setattr("ciao.setup_status._cli_version", lambda binary: "2.0.0 (Claude Code)")
+    monkeypatch.setattr("ciao.setup_status._cli_version", lambda binary: "2.1.358 (Claude Code)")
     monkeypatch.setattr(
         "ciao.setup_status.claude_auth_status",
         lambda *args, **kwargs: {
@@ -2954,7 +2954,7 @@ def test_claude_cli_without_the_acp_adapter_is_not_ready(monkeypatch) -> None:
     # is named, and the npm line is the fallback. Never the circular
     # "use Install in Settings → Providers" text, which is shown inside it.
     assert row["detail"] == (
-        "The ACP adapter claude-agent-acp 0.115.0 is not installed for Ciaobot yet. "
+        "The ACP adapter claude-agent-acp 0.120.1 is not installed for Ciaobot yet. "
         "Install it with the button below, or run: "
         f"{adapter_install.install_command(adapter_install.CLAUDE_ADAPTER)}"
     )
@@ -3230,11 +3230,13 @@ def test_setup_finish_has_no_native_branch() -> None:
     assert caught.value.code == 2
 
 
-def _claude_state_row(monkeypatch, *, cli: str, adapter: str, logged_in: bool) -> dict:
+def _claude_state_row(
+    monkeypatch, *, cli: str, adapter: str, logged_in: bool, version: str = "2.1.358 (Claude Code)",
+) -> dict:
     monkeypatch.setattr("ciao.setup_status.claude_cli_path", lambda: cli)
     monkeypatch.setattr("ciao.setup_status.claude_app_path", lambda: "")
     monkeypatch.setattr("ciao.adapter_install.detect", lambda name: adapter)
-    monkeypatch.setattr("ciao.setup_status._cli_version", lambda binary: "2.1.326 (Claude Code)")
+    monkeypatch.setattr("ciao.setup_status._cli_version", lambda binary: version)
     monkeypatch.setattr("ciao.setup_status.discover_claude_system_skills", lambda: [])
     monkeypatch.setattr("ciao.provider_versions.release_check", lambda *a, **k: {"state": "current"})
     monkeypatch.setattr(
@@ -3267,6 +3269,29 @@ def test_claude_state_ready_when_cli_adapter_and_login_are_present(monkeypatch) 
 
     assert row["state"] == "ready"
     assert row["ok"] is True
+
+
+@pytest.mark.parametrize("logged_in", [True, False])
+def test_claude_cli_older_than_the_adapter_needs_says_to_update(monkeypatch, logged_in: bool) -> None:
+    row = _claude_state_row(
+        monkeypatch, cli="/fake/claude", adapter="ready", logged_in=logged_in, version="2.1.326 (Claude Code)",
+    )
+
+    assert row["ok"] is False
+    assert row["auth"] == "unsupported_version"
+    assert row["detail"] == (
+        "Claude Code 2.1.327 or newer is required. Installed: 2.1.326 (Claude Code). Update it, then check again."
+    )
+    # An install action would leave a present CLI as it is, so the row offers the update line alone.
+    assert row["command"] == "/fake/claude update"
+    assert "terminal_action" not in row
+
+
+@pytest.mark.parametrize("version", ["2.1.327 (Claude Code)", "2.2.0 (Claude Code)", "installed"])
+def test_claude_cli_at_the_floor_or_unreadable_is_not_refused(monkeypatch, version: str) -> None:
+    assert _claude_state_row(
+        monkeypatch, cli="/fake/claude", adapter="ready", logged_in=True, version=version,
+    )["ok"] is True
 
 
 def test_claude_state_failed_when_signed_out(monkeypatch) -> None:

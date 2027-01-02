@@ -7,7 +7,6 @@ import { useHomeQueueStore } from '../stores/homeQueue'
 import MemoryUnsurePanel from './MemoryUnsurePanel.vue'
 import MemorySkillsPanel from './MemorySkillsPanel.vue'
 import ManagedMemoryQueue from './ManagedMemoryQueue.vue'
-import MemoryGuideBudget from './MemoryGuideBudget.vue'
 
 const route = useRoute()
 const store = useProjectStore()
@@ -55,7 +54,6 @@ async function advance(from: Source) {
   await nextTick()
   list.value?.querySelector<HTMLElement>('.rq-row[aria-expanded="true"]')?.focus()
 }
-const showBudget = ref(false)
 </script>
 
 <template>
@@ -84,10 +82,6 @@ const showBudget = ref(false)
         />
       </MemoryUnsurePanel>
     </section>
-    <details class="mq-budget" @toggle="showBudget = true">
-      <summary>{{ t('Always loaded') }}</summary>
-      <MemoryGuideBudget v-if="showBudget" />
-    </details>
   </div>
 </template>
 
@@ -100,6 +94,4 @@ const showBudget = ref(false)
   overflow: clip;
 }
 .rq-list-head { min-height: 54px; }
-.mq-budget { margin-top: var(--space-3); color: var(--fg2); font-size: var(--text-sm); }
-.mq-budget summary { cursor: pointer; min-height: var(--touch); padding: var(--space-3) var(--space-4); }
 </style>

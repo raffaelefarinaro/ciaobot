@@ -132,12 +132,12 @@ def test_managed_mcp_guides_attended_task_edits_and_signed_delegation(tmp_path):
     # The procedures the core no longer repeats are stated by the tools themselves.
     service = CiaoMcpService(SimpleNamespace(state_path=tmp_path / "state"))
     task = next(tool for tool in domain_tools(service) if tool.name == "task")
-    assert {"complete", "delete", "delegate", "report"} <= set(task.inputSchema["properties"]["action"]["enum"])
+    assert {"complete", "delete", "delegate", "report"} <= set(task.input_schema["properties"]["action"]["enum"])
     assert "only when the user clearly said it is done" in task.description
     assert "the user approves those" in task.description
     assert "does not delete the task" in task.description
     assert "Delete task <id>" in task.description
-    assert "permanent" in task.inputSchema["properties"]
+    assert "permanent" in task.input_schema["properties"]
     assert "`task {action:'report'}`" in guidance
 
 
@@ -294,3 +294,9 @@ def test_core_says_chat_started_work_ends_with_the_session() -> None:
     core = mi.managed_mcp_core()
     assert "ends when its agent session closes" in core
     assert "OS service (launchd, systemd)" in core
+
+
+def test_core_waits_for_pull_requests_with_a_watching_loop() -> None:
+    core = mi.managed_mcp_core()
+    assert "with a background shell that polls or sleeps" in core
+    assert "`loop {action:'start', watch:'<pull request URL>'}`" in core

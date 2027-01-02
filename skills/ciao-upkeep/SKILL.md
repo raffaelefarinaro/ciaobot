@@ -249,8 +249,8 @@ driver (#3138 C2b), so this check is by hand.
    `TRIM_OPTIONS` nor `KEPT_CLAUDE_TOOLS` is unclassified.
 2. Classify each one in `ciao/claude_trim.py`:
    - It duplicates a PWA surface or bypasses Ciaobot (scheduling, notifications,
-     settings writers): a `TrimOption` with `default_trimmed=True`, plus
-     `locked=True` if it bypasses the scheduler.
+     settings writers): a `TrimOption` with `default_trimmed=True`, or
+     `ALWAYS_DENIED_TOOLS` if it bypasses the scheduler and needs no switch.
    - It is useful but costs context: a `TrimOption` with `default_trimmed=False`.
    - It is core to how Ciaobot works: a `KEPT_CLAUDE_TOOLS` entry with a one-line reason.
 3. New `disable*` settings, from the CLI the adapter drives (the `claude` on
@@ -593,6 +593,14 @@ to judge one change: a merged fix does nothing until that Mac runs it.
 Update every row's result and verdict. Fewer than 10 uses is `too early`, never
 `working`. If a machine could not be read, say so. Transcripts, reports and
 vault notes stay on that machine: commit counts and general causes only.
+
+## 9. Chat and engine performance
+
+Run [the performance comparison](references/performance.md) on every release
+cut and candidate refresh. Compare against the previous release and retain
+the last reviewed candidate on refresh. Report the measured change, scope,
+missing observations and decision in the release PR. Recheck installed turn
+timings after rollout when enough comparable samples exist.
 
 ## Reporting
 

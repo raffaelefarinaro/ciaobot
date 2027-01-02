@@ -1094,8 +1094,8 @@ describe('MemoryMapView sections', () => {
     await panel.get('.mu-group-title').trigger('click')
     expect(panel.findAll('.rq-row-title').map(t => t.text())).toEqual(['Do you prefer tea?', 'Ada is a client.'])
     expect(panel.text()).toContain('Previously checked')
-    expect(wrapper.get('.mq-budget summary').text()).toBe('Always loaded')
-    expect(wrapper.find('.mm-review-rail').exists()).toBe(false)
+    expect(wrapper.get('.page-rail #guide-budget-title').text()).toBe('Always loaded')
+    expect(wrapper.find('.page-main .guide-budget').exists()).toBe(false)
     wrapper.unmount()
   })
 
@@ -1130,7 +1130,6 @@ describe('MemoryMapView sections', () => {
     expect(wrapper.get('.pane-header').text()).toContain('Memory · Queue')
     expect(apiGet).toHaveBeenCalledWith('/api/memory/proposals?workspace=personal')
     expect(wrapper.get('.msk').findAll('.rq-row-title').map(t => t.text())).toEqual(['Ask for the dates first'])
-    expect(wrapper.find('.mm-review-rail').exists()).toBe(false)
     wrapper.unmount()
   })
 
@@ -1174,7 +1173,7 @@ describe('MemoryMapView sections', () => {
     wrapper.unmount()
   })
 
-  it('loads the Always loaded budget only when expanded below Queue', async () => {
+  it('shows the Always loaded budget open in the Queue rail', async () => {
     const guide = '# Guide\n\n<!-- ciao:memory:start -->\nPrefers short briefs\n<!-- ciao:memory:end -->\n'
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
       const path = new URL(String(input), 'http://localhost').searchParams.get('path')
@@ -1192,9 +1191,8 @@ describe('MemoryMapView sections', () => {
     )
     const { wrapper } = await mountSection('unsure')
     const rail = wrapper.get('.mq-budget')
-    expect(rail.find('.guide-budget').exists()).toBe(false)
-    await rail.trigger('toggle')
-    await flushPromises()
+    // Wide pane: a plain window, nothing to unfold.
+    expect(rail.find('.dock-toggle').exists()).toBe(false)
     // The vault's numbers live on the map's toolbar now.
     expect(rail.find('.rail-kv').exists()).toBe(false)
     expect(rail.get('.guide-budget-path').text()).toBe('personal/AGENTS.md')

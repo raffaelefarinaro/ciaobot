@@ -164,14 +164,14 @@ def domain_tools(service: Any, *, claims: dict[str, Any] | None = None) -> list[
         if definitions:
             combined["$defs"] = definitions
         tools.append(types.Tool(
-            name=name, inputSchema=combined,
+            name=name, input_schema=combined,
             description="Pass action and only its fields (? optional). Omit unused fields; never invent placeholders.\n"
             + "\n\n".join(descriptions),
             annotations=types.ToolAnnotations(
-                readOnlyHint=all(h.readOnlyHint for h in hints),
-                destructiveHint=any(h.destructiveHint for h in hints),
-                idempotentHint=all(h.idempotentHint for h in hints),
-                openWorldHint=any(h.openWorldHint for h in hints),
+                read_only_hint=all(h.read_only_hint for h in hints),
+                destructive_hint=any(h.destructive_hint for h in hints),
+                idempotent_hint=all(h.idempotent_hint for h in hints),
+                open_world_hint=any(h.open_world_hint for h in hints),
             ),
             _meta={"anthropic/alwaysLoad": True} if name == "request_action" else None,
         ))
@@ -179,6 +179,6 @@ def domain_tools(service: Any, *, claims: dict[str, Any] | None = None) -> list[
         if op not in _GROUPED and op not in blocked:
             tool = service.tool_for(operation)
             tools.append(types.Tool(
-                name=op, description=tool.description, inputSchema=tool.parameters, annotations=tool.annotations,
+                name=op, description=tool.description, input_schema=tool.parameters, annotations=tool.annotations,
             ))
     return tools

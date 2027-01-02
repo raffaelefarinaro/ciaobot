@@ -2,7 +2,7 @@
 
 from types import SimpleNamespace
 
-import httpx
+import httpx2
 import pytest
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
@@ -30,12 +30,12 @@ async def test_file_surface_mcp_execution_window(tmp_path, monkeypatch, mode, ph
     monkeypatch.setattr("ciao.setup_status.warm_claude_discovery_cache", lambda: None)
     monkeypatch.setattr("ciao.tool_path.login_shell_path", lambda: "")
     app = create_app(SimpleNamespace(pwa_auth_token="test"), mcp_service=service)
-    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 1234))
+    transport = httpx2.ASGITransport(app=app, client=("127.0.0.1", 1234))
     initial = chat_pin_payload(chat)
     other_initial = chat_pin_payload(other_chat)
     async with app.router.lifespan_context(app):
-        async with httpx.AsyncClient(transport=transport, headers={"Authorization": f"Bearer {token}"}) as http:
-            async with streamable_http_client(service.mcp_url, http_client=http) as (read, write, _):
+        async with httpx2.AsyncClient(transport=transport, headers={"Authorization": f"Bearer {token}"}) as http:
+            async with streamable_http_client(service.mcp_url, http_client=http) as (read, write):
                 async with ClientSession(read, write) as session:
                     await session.initialize()
                     assert "file_surface" in {tool.name for tool in (await session.list_tools()).tools}
@@ -45,7 +45,7 @@ async def test_file_surface_mcp_execution_window(tmp_path, monkeypatch, mode, ph
                         )
                     if phase == "after":
                         service.registry.end_execution(token)
-                    result = (await session.call_tool("file_surface", {"path": "synthetic.md"})).structuredContent
+                    result = (await session.call_tool("file_surface", {"path": "synthetic.md"})).structured_content
                     if phase in {"during", "unattended"}:
                         # An unattended run surfaces files like an attended one.
                         assert result["ok"] is True and result["data"]["pinned"] is True

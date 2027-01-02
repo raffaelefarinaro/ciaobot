@@ -2441,7 +2441,7 @@ def test_the_operation_annotations_keep_the_auto_approved_split() -> None:
 
     declared = {op.name: op.annotations for op in mcp_server.OPERATIONS}
     assert declared["task_delegate"] == mcp_server._WRITE
-    assert declared["task_delegate"].readOnlyHint is False
+    assert declared["task_delegate"].read_only_hint is False
     assert declared["task_attempt_action"] == mcp_server._DESTRUCTIVE
 
 

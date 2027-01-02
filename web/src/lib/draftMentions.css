@@ -1,0 +1,42 @@
+.composer-surface:has(> .draft-mentions) { position: relative; }
+.draft-mentions {
+  position: absolute;
+  box-sizing: border-box;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  color: transparent;
+}
+/* Dictation paints its own copy of the text. */
+.live-ink-active ~ .draft-mentions { display: none; }
+/* The raw token stays in flow so the copy wraps like the field. Its name
+   covers it at the same width, so the native caret stays true. */
+.draft-mention {
+  position: relative;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+.draft-mention > span {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  gap: .2em;
+  border-radius: inherit;
+  background: color-mix(in srgb, var(--accent) 10%, var(--bg2));
+  color: var(--accent);
+  white-space: pre;
+}
+.draft-mention > span > b { font-weight: inherit; }
+/* Only a name that replaces its token may be shortened. One that repeats it
+   fits by definition, but sub-pixel rounding would still cut it in WebKit. */
+.draft-mention > span > .app-icon + b { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.draft-mention > span > .app-icon { flex: none; }
+/* Editing a token, or one that wraps across lines, shows what was typed. */
+.draft-mention.is-raw { background: none; }
+.draft-mention:is(.is-raw, .is-split) > span { display: none; }
+@media (forced-colors: active) { .draft-mentions { display: none; } }

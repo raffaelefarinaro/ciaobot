@@ -129,7 +129,7 @@ const rows = computed(() => {
 .below { transform: rotate(45deg); }
 .home-today-avg {
   color: var(--fg2);
-  font-size: var(--text-xs);
+  font-size: calc(8px * var(--font-scale));
   overflow-wrap: anywhere;
 }
 </style>

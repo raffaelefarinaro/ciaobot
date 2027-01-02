@@ -1,5 +1,4 @@
 /* The same inline review list on desktop and phone. */
-.page-grid.mq-grid { max-width: 880px; }
 .mq-list :is(.rq-notice, .rq-care-note, .rq-actions) { margin: var(--space-3) var(--space-4); }
 .mq-list .rq-state { padding-inline: var(--space-4); }
 .mq-list .rq-skeleton-row {

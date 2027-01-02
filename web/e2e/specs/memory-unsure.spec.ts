@@ -193,7 +193,7 @@ test.describe('Memory › Unsure', () => {
     const button = first.locator('button.rq-row')
     await expect(button).toHaveAttribute('aria-expanded', 'true')
     await expect(first.locator('.mq-detail')).toBeVisible()
-    await expect(page.locator('.rq-list-pane, .mm-review-rail, [data-review-card], .mm-queue-switch')).toHaveCount(0)
+    await expect(page.locator('.rq-list-pane, [data-review-card], .mm-queue-switch')).toHaveCount(0)
     await button.press('Space')
     await expect(button).toHaveAttribute('aria-expanded', 'false')
     await expect(first.locator('.mq-detail')).toBeHidden()
