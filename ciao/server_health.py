@@ -28,9 +28,11 @@ from typing import Any, TypeVar
 
 from ciao import __version__
 from ciao.error_log import ERROR_LOG_NAME
+from ciao.package_version import running_from_app_bundle
 
 logger = logging.getLogger(__name__)
 T = TypeVar("T")
+D = TypeVar("D")
 
 # Metric thresholds for stable alert codes.
 CPU_HIGH_PERCENT = 90.0
@@ -118,7 +120,7 @@ def _check(check_id: str, status: str, label: str, detail: str) -> dict[str, str
     return {"id": check_id, "status": status, "label": label, "detail": detail}
 
 
-def _safe_call(fn: Callable[[], T], default: T) -> T:
+def _safe_call(fn: Callable[[], T], default: D) -> T | D:
     try:
         return fn()
     except Exception:  # noqa: BLE001 — one failed probe must not break the snapshot
@@ -425,10 +427,14 @@ def _macos_service_check() -> dict[str, str]:
     return _check("service", "warning", "Background service", "The Ciaobot LaunchAgent is not running.")
 
 
-def service_check(platform: str) -> dict[str, str]:
+def service_check(platform: str) -> dict[str, str] | None:
+    """Return the service check, or ``None`` when no service runs this engine."""
     if platform == "linux":
         return _linux_service_check()
     if platform == "macos":
+        # Ciaobot for Mac runs the engine as its own child, without a LaunchAgent.
+        if running_from_app_bundle():
+            return None
         return _macos_service_check()
     return _check("service", "unknown", "Background service", "Service status is not supported here.")
 
@@ -482,14 +488,10 @@ def _linux_reverse_proxy_check(port: int) -> dict[str, str]:
     )
 
 
-def reverse_proxy_check(platform: str, port: int) -> dict[str, str]:
+def reverse_proxy_check(platform: str, port: int) -> dict[str, str] | None:
+    """Return the proxy check, or ``None`` off Linux, where nothing is probed."""
     if platform != "linux":
-        return _check(
-            "reverse_proxy",
-            "unknown",
-            "Reverse proxy",
-            "Reverse proxy checks apply to Linux services.",
-        )
+        return None
     return _linux_reverse_proxy_check(port)
 
 
@@ -948,9 +950,9 @@ def _build_base_snapshot(state: Any) -> dict[str, Any]:
     update_alerts: list[str] = _safe_call(lambda: _update_alerts(state, platform), [])
 
     alerts = _metric_alerts(cpu, memory, disk)
-    if service["status"] == "warning":
+    if service is not None and service["status"] == "warning":
         alerts.append(ALERT_SERVICE_UNHEALTHY)
-    if reverse_proxy["status"] == "warning":
+    if reverse_proxy is not None and reverse_proxy["status"] == "warning":
         alerts.append(ALERT_REVERSE_PROXY_UNHEALTHY)
     alerts.extend(update_alerts)
 
@@ -961,7 +963,7 @@ def _build_base_snapshot(state: Any) -> dict[str, Any]:
         "disk": disk,
         "uptime_seconds": _uptime_seconds(state),
         "version": str(__version__),
-        "checks": [service, reverse_proxy],
+        "checks": [check for check in (service, reverse_proxy) if check is not None],
         "events": events,
         "alerts": alerts,
     }

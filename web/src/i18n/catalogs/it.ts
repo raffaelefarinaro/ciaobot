@@ -4631,7 +4631,6 @@ export default {
   "Installed reverse proxy is not active: {names}.": "Proxy inverso installato ma inattivo: {names}.",
   "{names} is active; routing to Ciaobot is not verified.": "In esecuzione: {names}. Instradamento verso Ciaobot non verificato.",
   "No verified local reverse proxy route was detected.": "Nessun percorso verificato tramite proxy inverso locale.",
-  "Reverse proxy checks apply to Linux services.": "I controlli del proxy inverso si applicano ai servizi Linux.",
   "Reverse proxy status could not be read.": "Impossibile leggere lo stato del proxy inverso.",
   "Memory backup status is unavailable.": "Stato del backup della memoria non disponibile.",
   "Memory backup is configured and ready.": "Il backup della memoria è configurato e pronto.",
