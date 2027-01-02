@@ -75,7 +75,8 @@ for (const phone of [false, true]) {
       await boot(page, '/chat/alpha-chat-1', COMPOSER)
     })
 
-    test('queued mentions show titles, signals and inline controls without sending', async ({ page }, info) => {
+    test('queued mentions show titles, signals and inline controls without sending', async ({ page, browserName }, info) => {
+      test.skip(browserName === 'webkit', 'the mocked agent catalog is not served after a reload in WebKit')
       const text = `Check @chat/${working} with @reviewer and share the results in @project/alpha-notes.`
       await seedInbox(page, { chats: { 'alpha-chat-1': { pending_queue: [{ id: 'q1', text }] } } })
       await page.reload()
@@ -97,6 +98,47 @@ for (const phone of [false, true]) {
       await expect(page).toHaveURL(`/chat/${working}`)
       await page.goBack()
       await expect(link).toBeFocused()
+    })
+
+    test('a draft names its references without changing the text', async ({ page }, info) => {
+      const input = page.locator(COMPOSER)
+      const text = `Ask @reviewer if @chat/${working} needs /impeccable in @project/alpha-notes `
+      await input.fill(text)
+      const mentions = page.locator('.composer-surface .draft-mention')
+      await expect(mentions).toHaveCount(4)
+      await expect(mentions.nth(1).locator('b')).toHaveText('Navigation fix')
+      await expect(mentions.nth(2).locator('b')).toHaveText('/impeccable')
+      await expect(input).toHaveValue(text)
+      // A name that repeats its token is never shortened; a title may be.
+      await expect(mentions.nth(2).locator('b')).toHaveCSS('text-overflow', 'clip')
+      await expect(mentions.nth(1).locator('b')).toHaveCSS('text-overflow', 'ellipsis')
+      // A project keeps its folder, in the draft and the sent bubble.
+      for (const icon of [mentions.nth(3).locator('svg'), page.locator('.message-wrap.user button[data-inline-mention^="@project/"] svg')]) {
+        await expect(icon.locator('> *')).toHaveCount(1)
+        await expect(icon.locator('path')).toHaveAttribute('d', 'M3 5h6l2 3h10v11H3z')
+      }
+      // The painted copy must wrap exactly like the field, line by line.
+      const heights = await input.evaluate((el: HTMLTextAreaElement) => {
+        const layer = el.parentElement!.querySelector<HTMLElement>('.draft-mentions')!
+        const field = el.cloneNode() as HTMLTextAreaElement
+        field.value = el.value
+        field.style.cssText = 'height:0;min-height:0;position:absolute;visibility:hidden'
+        el.after(field)
+        const height = layer.style.height
+        layer.style.height = '0px'
+        const result = [field.scrollHeight, layer.scrollHeight]
+        layer.style.height = height
+        field.remove()
+        return result
+      })
+      expect(Math.abs(heights[0] - heights[1])).toBeLessThanOrEqual(1)
+      await page.locator('.composer-surface').screenshot({ path: info.outputPath(`${mode}-draft.png`) })
+      // The caret inside a token reveals what was typed, and edits stay plain.
+      await input.evaluate((el: HTMLTextAreaElement, at) => el.setSelectionRange(at, at), text.indexOf(working) + 3)
+      await expect(mentions.nth(1)).toHaveClass(/is-raw/)
+      await expect(mentions.nth(1).locator('b')).toBeHidden()
+      await page.keyboard.press('Backspace')
+      await expect(mentions).toHaveCount(3)
     })
 
     test('the picker inserts a stable task token without sending', async ({ page }) => {

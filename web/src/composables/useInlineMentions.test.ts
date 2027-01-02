@@ -44,6 +44,28 @@ function setup() {
   return { mentions, tasks, commands, bubble }
 }
 
+describe('draft references', () => {
+  const chat = 'chat-0123abcd'
+  const read = (text: string) => setup().mentions.draft(text, new Map([[chat, 'Navigation fix']])).items
+    .map(({ start, end, label, icon }) => [text.slice(start, end), label, !!icon])
+
+  it('names every known reference in order and keeps its exact span', () => {
+    expect(read(`/review with @reviewer: @chat/${chat}, @${file} @project/mobile @task/${id}.`)).toEqual([
+      ['/review', '/review', false], ['@reviewer', '@reviewer', false], [`@chat/${chat}`, 'Navigation fix', true],
+      [`@${file}`, 'Navigation.md', true], ['@project/mobile', 'Mobile', true], [`@task/${id}`, hostile, true],
+    ])
+  })
+
+  it('leaves unknown, partial, embedded and code references as typed', () => {
+    expect(read([
+      `@unknown /rev me@reviewer @chat/chat-99999999 @chat/${chat}0 x@chat/${chat} @task/missing https://e.org/?q=@chat/${chat}`,
+      `\`/review\` \`@chat/${chat}\``, '```', '/review', '```',
+    ].join('\n'))).toEqual([])
+    // A lone backtick is not code.
+    expect(read('a ` then /review')).toHaveLength(1)
+  })
+})
+
 describe.each([['user', renderUserMarkdown], ['assistant', renderMarkdown]] as const)('%s inline mentions', (_, markdown) => {
   it('uses inert text and routes verified references to the existing destinations', () => {
     const { mentions, bubble } = setup()
