@@ -40,7 +40,7 @@ final class MacVoiceSourceTests: XCTestCase {
         XCTAssertEqual(list.url?.absoluteString, "https://mac.example:8443/api/voice-models")
         XCTAssertEqual(list.value(forHTTPHeaderField: "Cookie"), "ciao_session=test-session")
         XCTAssertFalse(list.httpShouldHandleCookies)
-        for id in [MacVoiceSource.fluid, "phonon-40m-de"] {
+        for id in ["fluid-speech-pro", "cohere-nano", "phonon-40m-de"] {
             let request = try source.request(model: id, index: 0)
             XCTAssertEqual(request.url?.absoluteString, "https://mac.example:8443/api/voice-models/\(id)/files/0")
             XCTAssertEqual(request.httpMethod, "GET")
@@ -49,7 +49,7 @@ final class MacVoiceSourceTests: XCTestCase {
         for id in ["../other", "https://vendor.example", VoiceModel.bundled] {
             XCTAssertThrowsError(try source.request(model: id, index: 0))
         }
-        XCTAssertThrowsError(try source.request(model: MacVoiceSource.fluid, index: -1))
+        XCTAssertThrowsError(try source.request(model: "cohere-nano", index: -1))
         XCTAssertThrowsError(try MacVoiceSource(server: Server(origin: server.origin)).request())
         let insecure = MacVoiceSource(server: Server(origin: ServerOrigin("http://mac.example")!))
         XCTAssertThrowsError(try insecure.request()) {

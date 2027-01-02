@@ -5,6 +5,7 @@ import FluidAudio
 import CiaobotWidgetData
 #endif
 
+/// On-device dictation with a downloaded model (`FluidSpeechAssets.Model`), all run by FluidAudio.
 enum FluidSpeech {
     typealias Decoder = @Sendable ([Float]) async throws -> String
 
@@ -14,8 +15,13 @@ enum FluidSpeech {
         "lv", "lt", "mt", "pl", "pt", "ro", "sk", "sl", "es", "sv", "ru", "uk",
     ]
 
-    static func supports(_ language: String) -> Bool {
-        language == "auto" || languages.contains(String(language.prefix { $0 != "-" }))
+    // Cohere Nano's cohere_v2.json.
+    private static let nanoLanguages: Set<String> = [
+        "ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh",
+    ]
+
+    static func supports(_ language: String, model: FluidSpeechAssets.Model? = FluidSpeechAssets.selected) -> Bool {
+        language == "auto" || (model == .nano ? nanoLanguages : languages).contains(String(language.prefix { $0 != "-" }))
     }
 
     // Share weights, never a turn's decoder state. Verification may block,
@@ -50,24 +56,59 @@ enum FluidSpeech {
         }
     }
 
-    @MainActor private static let cache = ModelCache<AsrModels> {
+    /// Loaded weights of one model. `decoder` starts a turn on them.
+    struct Loaded: Sendable {
+        let model: FluidSpeechAssets.Model
+        let decoder: @Sendable () async throws -> Decoder
+    }
+
+    @MainActor private static let cache = ModelCache<Loaded> {
         try Task.checkCancellation()
-        guard let directory = FluidSpeechAssets.installedURL else { return nil }
+        guard let model = FluidSpeechAssets.selected,
+              let directory = FluidSpeechAssets.installedURL(model) else { return nil }
         // Initial verification can publish a new generation while waiting.
-        let generation = FluidSpeechAssets.generation
+        let generation = FluidSpeechAssets.generation(model)
         try Task.checkCancellation()
-        let models = try await AsrModels.loadLocalOnly(from: directory, version: .fluidParakeetPro)
+        let loaded = try await load(model, from: directory)
         try Task.checkCancellation()
-        return (generation, models)
+        return (generation, loaded)
+    }
+
+    static func load(_ model: FluidSpeechAssets.Model, from directory: URL) async throws -> Loaded {
+        switch model {
+        case .fluid:
+            let weights = try await AsrModels.loadLocalOnly(from: directory, version: .fluidParakeetPro)
+            return Loaded(model: model) {
+                let manager = AsrManager()
+                try await manager.initialize(models: weights)
+                return { try await manager.transcribe($0).text }
+            }
+        case .nano:
+            guard #available(macOS 15, iOS 18, *) else { throw CocoaError(.featureUnsupported) }
+            let manager = CohereV2AsrManager()
+            try await manager.loadModels(from: directory)
+            // The manager keeps nothing between turns, so they share it.
+            return Loaded(model: model) { { try await nano(manager, $0) } }
+        }
+    }
+
+    @available(macOS 15, iOS 18, *)
+    private static func nano(_ manager: CohereV2AsrManager, _ samples: [Float]) async throws -> String {
+        // Word times join the windows of a longer recording. One window needs none, and is faster without.
+        if let window = await manager.manifest?.windowSamples, samples.count <= window {
+            return try await manager.transcribeWindow(samples: samples, language: "auto", timed: false).text
+        }
+        return try await manager.transcribe(audioSamples: samples, language: "auto").text
     }
 
     @MainActor static func invalidate() { cache.invalidate() }
 
     // Checking file stamps also touches disk. Recheck ownership after suspending:
     // a picker change or memory warning may already have replaced this load.
-    @MainActor private static func current(_ load: ModelCache<AsrModels>.Load, generation: Int) async throws -> Bool {
+    @MainActor private static func current(_ load: ModelCache<Loaded>.Load, _ model: FluidSpeechAssets.Model,
+                                          generation: Int) async throws -> Bool {
         try Task.checkCancellation()
-        let latest = await Task.detached { FluidSpeechAssets.generation }.value
+        let latest = await Task.detached { FluidSpeechAssets.generation(model) }.value
         try Task.checkCancellation()
         guard cache.cached == load else { return false }
         guard generation == latest else {
@@ -86,7 +127,7 @@ enum FluidSpeech {
 
     @MainActor static func prewarm() {
         guard supportedDevice else { return }
-        cache.start(selected: FluidSpeechAssets.prefersFluid)
+        cache.start(selected: FluidSpeechAssets.selected != nil)
     }
 
     static func prepare(_ audio: [Float]) -> [Float] {
@@ -110,18 +151,17 @@ enum FluidSpeech {
     @MainActor static func decoder() async throws -> Decoder? {
         guard supportedDevice else { return nil }
         try Task.checkCancellation()
-        guard let load = cache.start(selected: FluidSpeechAssets.prefersFluid),
+        guard let load = cache.start(selected: FluidSpeechAssets.selected != nil),
               let (generation, loaded) = try await load.value,
-              try await current(load, generation: generation) else { return nil }
-        let manager = AsrManager()
-        try await manager.initialize(models: loaded)
-        guard try await current(load, generation: generation) else { return nil }
+              try await current(load, loaded.model, generation: generation) else { return nil }
+        let decode = try await loaded.decoder()
+        guard try await current(load, loaded.model, generation: generation) else { return nil }
         return { audio in
             try Task.checkCancellation()
             let samples = prepare(audio)
             guard !samples.isEmpty else { return "" }
             try Task.checkCancellation()
-            return try await manager.transcribe(samples).text
+            return try await decode(samples)
         }
     }
 }

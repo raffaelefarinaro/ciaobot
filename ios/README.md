@@ -50,7 +50,7 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
 - **On-device recognition.** `{op: "listen", id, language}` requires exactly one of
   `manual: true` (a voice conversation turn) or `continuous: true` (standalone
   dictation); requests with neither or both are rejected. It uses the chosen
-  dictation engine (Fluid when available and supported, otherwise Apple) and the
+  dictation engine (the selected downloaded model when available and supported, otherwise Apple) and the
   selected language (`auto` uses the device locale for Apple). On iOS 26+, Apple
   recognition uses SpeechAnalyzer with an installed language model. Only
   microphone permission is required. If the model is unavailable, listening
@@ -117,13 +117,17 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
   Send `{op: "finish", id}` to collect the transcript or `{op: "cancel", id}` to discard.
   On a physical iPhone or iPad, Settings → Voice lets you copy from your Mac or remove
   [Fluid Speech Pro by FluidVoice](https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-coreml)
-  (about 652 MB, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)).
-  A verified copy selects Fluid. Existing installations keep using Fluid until
+  (about 652 MB, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)) or
+  [Cohere Nano](https://huggingface.co/FluidVoice-Labs/cohere-transcribe-2.0-nano-coreml-8bit) (about 532 MB, Apache 2.0, 14 languages).
+  A verified copy is selected, and each model is removed on its own. What follows
+  about Fluid applies to both. Existing installations keep using Fluid until
   you choose **Apple Dictation**. Switch between the two in Settings → Voice
   without deleting the model. The choice persists across restarts for all
   servers on this device. Removing Fluid resets dictation to Apple.
   When the app opens or returns to the foreground, it starts loading the selected,
   verified Fluid model locally. Installing or selecting Fluid also starts a load.
+  The first load of Cohere Nano after installing it can take over a minute, while
+  the system prepares it for the Neural Engine; until then recordings use Apple.
   This uses neither the microphone nor the network. After microphone permission,
   capture waits up to two seconds for the Fluid decoder, sharing
   any pending load. If it takes longer, that recording uses Apple on-device
@@ -140,8 +144,8 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
   Fluid. Finish a Fluid recording before 30 minutes to stay within the audio
   buffer limit. Unsupported languages, missing models, initialization failures
   and Simulator use Apple on-device recognition. A failure after capture starts
-  reports an error without replaying audio. A Fluid `recording` event includes
-  `text: "fluid"`. After Stop, switching apps releases microphone access and
+  reports an error without replaying audio. A `recording` event of either downloaded
+  model includes `text: "fluid"`. After Stop, switching apps releases microphone access and
   clears activation. The finished take stays in memory and returns only to the
   same visible page. If iOS interrupts inference, the app retries locally once on
   return. Cancel, navigation and server changes discard the take. Force-quitting

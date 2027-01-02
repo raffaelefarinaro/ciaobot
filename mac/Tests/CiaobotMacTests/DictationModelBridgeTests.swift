@@ -5,7 +5,8 @@ import WebKit
 final class DictationModelBridgeTests: XCTestCase {
     func testOnlyVoiceSettingsAndFixedOperations() throws {
         let settings = try XCTUnwrap(URL(string: "https://host.example/settings/advanced#voice-models"))
-        for op in ["status", "download", "cancel", "remove", "apple", "fluid"] {
+        for op in ["status", "download", "cancel", "remove", "apple", "fluid",
+                   "nano", "download-nano", "cancel-nano", "remove-nano"] {
             XCTAssertEqual(DictationModelOperation.request(["op": op], at: settings)?.rawValue, op)
             XCTAssertNil(DictationModelOperation.request(["op": op, "engine": "fluid"], at: settings))
             for path in ["/quick", "/settings/advanced", "/chat#voice-models", "/settings/advanced#other"] {
@@ -26,6 +27,12 @@ final class DictationModelBridgeTests: XCTestCase {
             XCTAssertEqual(DictationModelOperation.remove.allowed(in: state), state == "installed")
             XCTAssertEqual(DictationModelOperation.apple.allowed(in: state), state == "installed")
             XCTAssertEqual(DictationModelOperation.fluid.allowed(in: state), state == "installed")
+            for (nano, fluid) in [(DictationModelOperation.nano, DictationModelOperation.fluid), (.downloadNano, .download),
+                                  (.cancelNano, .cancel), (.removeNano, .remove)] {
+                XCTAssertEqual(nano.allowed(in: state), fluid.allowed(in: state))
+                XCTAssertEqual(nano.model, .nano)
+                XCTAssertEqual(fluid.model, .fluid)
+            }
         }
     }
 

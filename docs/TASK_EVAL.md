@@ -446,7 +446,7 @@ only between runs with the same `--jobs`.
 `python -m evals dictation` measures the other direction: how well the Mac app
 hears real recordings, and whether **Send automatically** would fire at the right
 moment. It makes no model calls and runs only on an Apple silicon Mac with Xcode,
-Fluid Speech Pro and the Apple models for the recorded languages installed.
+the Apple models for the recorded languages and at least one downloaded model installed.
 
 ```bash
 python -m evals dictation run --label baseline
@@ -461,7 +461,7 @@ python -m evals dictation compare --baseline <before>.jsonl --candidate <after>.
 Run `run` from the worktree that holds the change. It builds the Mac tests, then
 `DictationRecordingsTests` replays the newest take of each sentence through the
 app's own code: `LiveSpeechAnalyzer` (Apple), `FluidInput` and `FluidSpeech`
-(Fluid Speech Pro), and `VoiceEndpoint.Detector` (pauses). In ordinary test runs
+(Fluid Speech Pro and Cohere Nano), and `VoiceEndpoint.Detector` (pauses). In ordinary test runs
 that test is skipped.
 
 Recordings are someone's voice, so they and the results stay outside the repository,

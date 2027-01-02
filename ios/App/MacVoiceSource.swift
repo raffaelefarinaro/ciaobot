@@ -3,7 +3,6 @@ import Foundation
 /// The paired Mac supplies files only. The app owns the catalog and verifies
 /// each file before publishing it to either local speech engine.
 struct MacVoiceSource: Sendable {
-    static let fluid = "fluid-speech-pro"
     let server: Server
 
     final class NoRedirect: NSObject, URLSessionTaskDelegate {
@@ -18,7 +17,7 @@ struct MacVoiceSource: Sendable {
         guard server.origin.isSecure else { throw URLError(.secureConnectionFailed) }
         var path = "/api/voice-models"
         if let model, let index, index >= 0,
-           model == Self.fluid || VoiceModel.catalog.contains(where: { $0.id == model && model != VoiceModel.bundled }) {
+           FluidSpeechAssets.Model(rawValue: model) != nil || VoiceModel.catalog.contains(where: { $0.id == model && model != VoiceModel.bundled }) {
             path += "/\(model)/files/\(index)"
         } else if model != nil || index != nil { throw URLError(.badURL) }
         guard let cookie = SessionVault.cookieHeader(serverID: server.id) else {

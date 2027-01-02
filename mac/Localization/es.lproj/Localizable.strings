@@ -139,8 +139,8 @@
 "Connecting to the Ciaobot engine…" = "Conectando con el motor de Ciaobot…";
 "Connecting" = "Conectando";
 "Connecting…" = "Conectando…";
-"Copy about 652 MB from your Mac? Dictation runs on this device for all servers." = "¿Copiar unos 652 MB desde tu Mac? El dictado funciona en este dispositivo para todos los servidores.";
-"Copy about 652 MB from {server}? Dictation runs on this device for all servers." = "¿Copiar unos 652 MB desde {server}? El dictado funciona en este dispositivo para todos los servidores.";
+"Copy about {size} MB from your Mac? Dictation runs on this device for all servers." = "¿Copiar unos {size} MB desde tu Mac? El dictado funciona en este dispositivo para todos los servidores.";
+"Copy about {size} MB from {server}? Dictation runs on this device for all servers." = "¿Copiar unos {size} MB desde {server}? El dictado funciona en este dispositivo para todos los servidores.";
 "Could not activate voice playback." = "No se pudo activar la reproducción de voz.";
 "Could not check your existing Ciaobot" = "No se pudo comprobar tu Ciaobot actual";
 "Could not disable Start at Sign In." = "No se pudo desactivar «Iniciar al iniciar sesión».";
@@ -178,8 +178,8 @@
 "Dismiss" = "Descartar";
 "Docs" = "Documentos";
 "Done" = "Listo";
-"Download Fluid Speech Pro?" = "¿Descargar Fluid Speech Pro?";
-"Download about 652 MB from Hugging Face for on-device dictation across all servers? Wi-Fi is recommended." = "¿Descargar unos 652 MB de Hugging Face para el dictado local con todos los servidores? Se recomienda usar Wi-Fi.";
+"Download {model}?" = "¿Descargar {model}?";
+"Download about {size} MB from Hugging Face for on-device dictation across all servers? Wi-Fi is recommended." = "¿Descargar unos {size} MB de Hugging Face para el dictado local con todos los servidores? Se recomienda usar Wi-Fi.";
 "Download and install a verified Ciaobot update. Ciaobot waits until no chat is working, then restarts the app and its engine together." = "Descarga e instala una actualización verificada de Ciaobot. Ciaobot espera a que no haya ningún chat en curso y reinicia la app y su motor a la vez.";
 "Download and use {model}?" = "¿Descargar y usar {model}?";
 "Download and use" = "Descargar y usar";
@@ -351,7 +351,6 @@
 "Quit" = "Salir";
 "Reading aloud" = "Lectura en voz alta";
 "Release" = "Versión";
-"Remove Fluid Speech Pro?" = "¿Quitar Fluid Speech Pro?";
 "Remove the items Ciaobot could not read to send the rest." = "Quita los elementos que Ciaobot no pudo leer para enviar el resto.";
 "Remove this model from this device for all servers?" = "¿Eliminar este modelo del dispositivo para todos los servidores?";
 "Remove {model}?" = "¿Eliminar {model}?";
@@ -580,6 +579,8 @@
 "Working" = "En curso";
 "Workspace" = "Espacio de trabajo";
 "You are connected to your existing Ciaobot as before." = "Estás conectado a tu Ciaobot actual como antes.";
+"You can copy the model again from your Mac." = "Puedes volver a copiar el modelo desde tu Mac.";
+"You can download the model again." = "Puedes volver a descargar el modelo.";
 "Your Ciaobot changed during the check" = "Tu Ciaobot cambió durante la comprobación";
 "Your Ciaobot data is kept in a custom location that the app cannot move. The existing Ciaobot stays in place." = "Tus datos de Ciaobot están en una ubicación personalizada que la app no puede mover. El Ciaobot actual se queda como está.";
 "Your Ciaobot data was not found" = "No se encontraron tus datos de Ciaobot";

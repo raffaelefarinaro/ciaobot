@@ -37,6 +37,10 @@ targets:
         buildPhase: resources
       - path: ../mac/Sources/CiaobotMac/Resources/FluidSpeechPro-Attribution.txt
         buildPhase: resources
+      - path: ../mac/Sources/CiaobotMac/Resources/cohere-nano.sha256
+        buildPhase: resources
+      - path: ../mac/Sources/CiaobotMac/Resources/CohereNano-Attribution.txt
+        buildPhase: resources
       - path: Shared
       - path: ../mac/Sources/CiaobotWidgetData/CiaoRing.swift
       - path: ../mac/Sources/CiaobotWidgetData/GlanceGlyphs.swift

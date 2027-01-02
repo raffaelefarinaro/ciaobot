@@ -17,7 +17,7 @@ missing in one app and needs an issue or a recorded decision.
 | Share text, links and files to a project | yes | yes | Same |
 | Haptics | yes | yes | Same |
 | Live events in the app, periodic checks in the background | yes | yes | Same |
-| Fluid Speech Pro dictation | copied from the Mac | downloaded from Hugging Face | Same result, different source |
+| Fluid Speech Pro and Cohere Nano dictation | copied from the Mac | downloaded from Hugging Face | Same result, different source |
 | Lock Screen widgets | yes | only where the device hosts them | Platform |
 | Tasks and Servers from the app icon | no | launcher shortcuts | Gap (iPhone) |
 | Siri, Shortcuts or assistant actions | Ask Ciaobot, open chat, new chat | no | Gap (Android) |

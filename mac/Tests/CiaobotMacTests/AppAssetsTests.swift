@@ -134,7 +134,8 @@ final class AppAssetsTests: XCTestCase {
         }
         let module = resources.appendingPathComponent(AppAssets.resourceBundleName)
         let bundle = try XCTUnwrap(Bundle(url: module))
-        for (name, ext) in [("FluidSpeechPro-Attribution", "txt"), ("fluid-speech", "sha256")] {
+        for (name, ext) in [("FluidSpeechPro-Attribution", "txt"), ("fluid-speech", "sha256"),
+                            ("CohereNano-Attribution", "txt"), ("cohere-nano", "sha256")] {
             let packaged = try XCTUnwrap(bundle.url(forResource: name, withExtension: ext))
             let source = packageRoot.appendingPathComponent("Sources/CiaobotMac/Resources/\(name).\(ext)")
             XCTAssertEqual(try sha256(of: packaged), try sha256(of: source))

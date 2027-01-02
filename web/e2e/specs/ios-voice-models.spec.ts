@@ -123,6 +123,48 @@ test('dictation switches locally without removing Fluid or changing playback', a
   await page.screenshot({ path: info.outputPath('dictation-narrow.png') })
 })
 
+test('Cohere Nano downloads and switches beside Fluid at phone widths', async ({ page }, info) => {
+  await isolate(page, `nano-${info.project.name}`)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'userAgent', { value: 'Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X)' })
+    let engine = 'fluid'
+    let nano = { state: 'absent', progress: 0, available: true }
+    Object.assign(window, { ciaobotNative: { platform: 'ios' }, finishNano: () => {
+      nano = { ...nano, state: 'installed', progress: 1 }
+      engine = 'nano'
+    }, webkit: { messageHandlers: {
+      ciaobotDictationModel: { postMessage: async ({ op }: { op: string }) => {
+        if (op === 'download-nano') nano = { ...nano, state: 'downloading', progress: 0.42 }
+        if (op === 'fluid' || op === 'nano') engine = op
+        return { engine, state: 'installed', progress: 1, macSource: true, nano }
+      } },
+    } } })
+  })
+  await boot(page, '/settings/advanced#voice-models', '#dictation-picker')
+  const card = page.locator('[aria-labelledby="dictation-title"].card')
+  const picker = page.locator('#dictation-picker')
+  await picker.tap()
+  const nano = card.locator('.dictation-choices button').nth(2)
+  await expect(nano).toContainText('Cohere Nano · 14 languages · 532 MB')
+  await page.screenshot({ path: info.outputPath('nano-choices.png') })
+  await nano.tap()
+  await expect(card.locator('.transfer')).toContainText('Cohere Nano')
+  await card.screenshot({ path: info.outputPath('nano-progress.png') })
+  await page.evaluate(() => (Reflect.get(window, 'finishNano') as () => void)())
+  await expect(picker).toContainText('Cohere Nano')
+  await expect(card.locator('[data-dictation-op="remove"]')).toBeVisible()
+  await expect(card.locator('[data-dictation-op="remove-nano"]')).toBeVisible()
+  await card.screenshot({ path: info.outputPath('nano-installed.png') })
+  await page.setViewportSize({ width: 320, height: 800 })
+  await page.addStyleTag({ content: ':root { --font-scale: 1.2 !important; }' })
+  expect(await card.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1)
+  await picker.tap()
+  await card.locator('[data-dictation-op="fluid"]').tap()
+  await expect(picker).toContainText('Fluid Speech Pro')
+})
+
 test('iOS keeps missing and installed models usable at phone widths', async ({ page }, info) => {
   await isolate(page, 'ios-voice-models')
   await page.setViewportSize({ width: 320, height: 780 })

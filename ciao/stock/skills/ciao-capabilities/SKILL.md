@@ -56,7 +56,7 @@ Each area has a reference file next to this one. Open only the file the question
 | Skills, models | skills, subagents, slash commands, skill proposals, providers, handover and Continue, permission modes, message queue | `references/models-and-extensions.md` |
 | Task board | the Tasks page, Delegate to agent, Approve Done | `references/tasks.md` |
 | Terminal | where commands run, mobile keys, Paste and Insert, session recovery, Close vs End or Remove, grants, socket protocol, suggested commands and agent limits | `references/terminal.md` |
-| App and system | Settings, Android pairing and sharing, widgets, Fluid Speech Pro dictation, Phonon Read Aloud, floating voice controls, speech model transfers, interface language, MCP, installation, updates, devices, Face ID, Touch ID, app lock, forgotten password, Linux, local API | `references/install-and-settings.md` |
+| App and system | Settings, Android pairing and sharing, widgets, Fluid Speech Pro and Cohere Nano dictation, Phonon Read Aloud, floating voice controls, speech model transfers, interface language, MCP, installation, updates, devices, Face ID, Touch ID, app lock, forgotten password, Linux, local API | `references/install-and-settings.md` |
 
 ## Short demos
 

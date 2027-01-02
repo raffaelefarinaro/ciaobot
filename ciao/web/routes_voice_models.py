@@ -40,6 +40,11 @@ _CATALOG = {
     key: tuple(Asset(*row) for row in rows)
     for key, rows in json.loads(files("ciao.stock").joinpath("voice-models.json").read_text(encoding="utf-8")).items()
 }
+# The Mac app's folders for dictation models (FluidSpeechAssets.Model.folder). The rest are playback voices.
+_DICTATION = {
+    "fluid-speech-pro": "FluidSpeechPro/fluid-speech-pro-coreml",
+    "cohere-nano": "CohereNano/cohere-transcribe-2.0-nano-coreml-8bit",
+}
 _CHUNK = 256 * 1024
 _HEADERS = {"Cache-Control": "no-store, no-transform"}
 # One catalog's worth of stamps. Stripe verification so concurrent requests
@@ -130,12 +135,11 @@ class _Download(StreamingResponse):
 
 def _verified(root: Path, model: str, index: int | None = None) -> _Download | None:
     assets = _CATALOG[model]
-    fluid = model == "fluid-speech-pro"
-    folder = root / "FluidSpeechPro/fluid-speech-pro-coreml" if fluid else root / "VoiceModels" / model
+    folder = root / (_DICTATION.get(model) or f"VoiceModels/{model}")
     with _directory(folder) as directory, ExitStack() as opened:
         if os.fstat(directory).st_uid != os.getuid():
             raise OSError("invalid owner")
-        if not fluid:
+        if model not in _DICTATION:
             names = {asset.name for asset in assets}
             with os.scandir(directory) as entries:
                 if any(entry.name not in names for entry in entries):

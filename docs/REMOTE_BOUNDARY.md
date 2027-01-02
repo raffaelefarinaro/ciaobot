@@ -146,7 +146,8 @@ carried by the session.
 - `GET /api/voice-models` and `GET /api/voice-models/{model_id}/files/{index}`
   use the signed session, including from a remote device. Any signed-in client
   can read these optional assets. The Mac reads only catalog entries below
-  `~/Library/Application Support/Ciaobot/FluidSpeechPro/fluid-speech-pro-coreml`
+  `~/Library/Application Support/Ciaobot/FluidSpeechPro/fluid-speech-pro-coreml`,
+  `~/Library/Application Support/Ciaobot/CohereNano/cohere-transcribe-2.0-nano-coreml-8bit`
   and `~/Library/Application Support/Ciaobot/VoiceModels/<catalog-id>`.
   Requests select a known ID and file ordinal, never a path or URL. Directory
   traversal uses no-follow descriptors; files must be single-link regular

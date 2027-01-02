@@ -1,0 +1,8 @@
+Built by Cohere, quantized by FluidVoice.
+Cohere Transcribe 2 Nano by Cohere and Cohere Labs, converted to Core ML with 8-bit weights by FluidVoice.
+The optional download contains that conversion, unmodified, under the Apache License 2.0.
+https://www.apache.org/licenses/LICENSE-2.0
+https://huggingface.co/FluidVoice-Labs/cohere-transcribe-2.0-nano-coreml-8bit/tree/50e66994fb31ee6d32d3945ccde0690ecbdcb14f
+
+The download includes LICENSE and NOTICE alongside the model. Both files are
+also available at the source link above.

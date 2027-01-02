@@ -26,7 +26,7 @@ from typing import Any
 
 REPO = Path(__file__).resolve().parents[1]
 RECORDINGS = Path.home() / "Library/Application Support/Ciaobot Voice Eval"
-ENGINES = {"apple": "Apple", "fluid": "Fluid Speech Pro"}
+ENGINES = {"apple": "Apple", "fluid": "Fluid Speech Pro", "nano": "Cohere Nano"}
 LANGUAGES = {"en": "en-US", "it": "it-IT"}
 
 # The page's own rule for a sentence that is not finished: `incomplete` in
@@ -150,7 +150,7 @@ def sent_at(pauses: Iterable[Mapping[str, Any]]) -> float | None:
     pending = False
     for pause in pauses:
         if pause["event"] == "endpoint":
-            # Fluid has no words yet, so only Apple's can show an unfinished sentence.
+            # The downloaded models have no words yet, so only Apple's can show an unfinished sentence.
             pending = pause.get("heard") is None or not unfinished(pause["heard"])
         elif pause["event"] == "continued":
             pending = False

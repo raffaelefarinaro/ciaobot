@@ -308,7 +308,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     heard = tasks_sub.add_parser("dictation", help="Score dictation on your own recordings (this Mac only, no model calls).")
     heard_sub = heard.add_subparsers(dest="dictation_action", required=True)
-    heard_run = heard_sub.add_parser("run", help="Transcribe every recording with both recognizers and score it.")
+    heard_run = heard_sub.add_parser("run", help="Transcribe every recording with every installed recognizer and score it.")
     heard_score = heard_sub.add_parser("score", help="Score another recognizer's transcripts of the same recordings.")
     heard_score.add_argument("transcripts", type=Path, help='JSONL rows: {"id": ..., "text": ..., "seconds": ...}.')
     for command in (heard_run, heard_score):

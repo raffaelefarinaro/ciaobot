@@ -474,8 +474,10 @@ final class VoiceTests: XCTestCase {
         XCTAssertTrue(VoiceEndpointAssets.available)
         XCTAssertNotNil(Bundle.main.url(forResource: "VoiceEndpoint-Licenses", withExtension: "txt",
                                         subdirectory: "ThirdPartyLicenses"))
-        XCTAssertNotNil(FluidSpeechAssets.manifest)
-        XCTAssertNotNil(Bundle.main.url(forResource: "FluidSpeechPro-Attribution", withExtension: "txt"))
+        for model in FluidSpeechAssets.Model.allCases { XCTAssertNotNil(FluidSpeechAssets.manifest(model)) }
+        for notice in ["FluidSpeechPro-Attribution", "CohereNano-Attribution"] {
+            XCTAssertNotNil(Bundle.main.url(forResource: notice, withExtension: "txt"))
+        }
         XCTAssertNotNil(Bundle.main.url(forResource: "LICENSE", withExtension: nil,
                                         subdirectory: "ThirdPartyLicenses/FluidAudio"))
         #if targetEnvironment(simulator)

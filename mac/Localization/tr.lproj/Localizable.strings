@@ -139,8 +139,8 @@
 "Connecting to the Ciaobot engine…" = "Ciaobot motoruna bağlanılıyor…";
 "Connecting" = "Bağlanıyor";
 "Connecting…" = "Bağlanıyor…";
-"Copy about 652 MB from your Mac? Dictation runs on this device for all servers." = "Mac’inden yaklaşık 652 MB kopyalansın mı? Dikte, tüm sunucular için bu aygıtta çalışır.";
-"Copy about 652 MB from {server}? Dictation runs on this device for all servers." = "Yaklaşık 652 MB kopyalansın mı? Kaynak: {server}. Dikte, tüm sunucular için bu aygıtta çalışır.";
+"Copy about {size} MB from your Mac? Dictation runs on this device for all servers." = "Mac’inden yaklaşık {size} MB kopyalansın mı? Dikte, tüm sunucular için bu aygıtta çalışır.";
+"Copy about {size} MB from {server}? Dictation runs on this device for all servers." = "Yaklaşık {size} MB kopyalansın mı? Kaynak: {server}. Dikte, tüm sunucular için bu aygıtta çalışır.";
 "Could not activate voice playback." = "Sesli okuma etkinleştirilemedi.";
 "Could not check your existing Ciaobot" = "Mevcut Ciaobot kontrol edilemedi";
 "Could not disable Start at Sign In." = "“Oturum açıldığında başlat” kapatılamadı.";
@@ -178,8 +178,8 @@
 "Dismiss" = "Gizle";
 "Docs" = "Belgeler";
 "Done" = "Bitti";
-"Download Fluid Speech Pro?" = "Fluid Speech Pro indirilsin mi?";
-"Download about 652 MB from Hugging Face for on-device dictation across all servers? Wi-Fi is recommended." = "Tüm sunucularda aygıt üzerinde dikte için Hugging Face’ten yaklaşık 652 MB indirilsin mi? Wi-Fi önerilir.";
+"Download {model}?" = "{model} indirilsin mi?";
+"Download about {size} MB from Hugging Face for on-device dictation across all servers? Wi-Fi is recommended." = "Tüm sunucularda aygıt üzerinde dikte için Hugging Face’ten yaklaşık {size} MB indirilsin mi? Wi-Fi önerilir.";
 "Download and install a verified Ciaobot update. Ciaobot waits until no chat is working, then restarts the app and its engine together." = "Doğrulanmış bir Ciaobot güncellemesini indirip yükle. Ciaobot çalışan sohbet kalmayana kadar bekler, ardından uygulamayı ve motorunu birlikte yeniden başlatır.";
 "Download and use {model}?" = "{model} indirilip kullanılsın mı?";
 "Download and use" = "İndir ve kullan";
@@ -351,7 +351,6 @@
 "Quit" = "Çık";
 "Reading aloud" = "Sesli okunuyor";
 "Release" = "Sürüm";
-"Remove Fluid Speech Pro?" = "Fluid Speech Pro kaldırılsın mı?";
 "Remove the items Ciaobot could not read to send the rest." = "Diğerlerini göndermek için Ciaobot’un okuyamadığı öğeleri kaldır.";
 "Remove this model from this device for all servers?" = "Bu model tüm sunucular için bu cihazdan kaldırılsın mı?";
 "Remove {model}?" = "{model} kaldırılsın mı?";
@@ -580,6 +579,8 @@
 "Working" = "Çalışıyor";
 "Workspace" = "Çalışma alanı";
 "You are connected to your existing Ciaobot as before." = "Önceki gibi mevcut Ciaobot’a bağlısın.";
+"You can copy the model again from your Mac." = "Modeli Mac’inden yeniden kopyalayabilirsin.";
+"You can download the model again." = "Modeli yeniden indirebilirsin.";
 "Your Ciaobot changed during the check" = "Kontrol sırasında Ciaobot değişti";
 "Your Ciaobot data is kept in a custom location that the app cannot move. The existing Ciaobot stays in place." = "Ciaobot verilerin uygulamanın taşıyamadığı özel bir konumda. Mevcut Ciaobot yerinde kalıyor.";
 "Your Ciaobot data was not found" = "Ciaobot verilerin bulunamadı";

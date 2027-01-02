@@ -19,6 +19,7 @@ from ciao.web.auth import SESSION_COOKIE
 BASE = "/api/voice-models"
 VOICE = "phonon-40m-de"
 FLUID = "fluid-speech-pro"
+NANO = "cohere-nano"
 CONFIG = b"{}"
 WEIGHTS = bytes(range(256)) * 2050
 URL = f"{BASE}/{VOICE}/files"
@@ -26,11 +27,14 @@ URL = f"{BASE}/{VOICE}/files"
 
 def test_packaged_manifest_matches_swift_file_order_and_pins():
     mac = Path(__file__).resolve().parents[1] / "mac/Sources/CiaobotMac"
-    fluid = (mac / "Resources/fluid-speech.sha256").read_text()
-    expected = {FLUID: tuple(
+    expected = {model: tuple(
         hub.Asset(path, int(size), digest)
-        for digest, size, path in (line.split() for line in fluid.splitlines())
-    )}
+        for digest, size, path in (line.split() for line in (mac / f"Resources/{name}.sha256").read_text().splitlines())
+    ) for model, name in ((FLUID, "fluid-speech"), (NANO, "cohere-nano"))}
+    assets_swift = (mac / "FluidSpeechAssets.swift").read_text()
+    for model, folder in hub._DICTATION.items():
+        parent, name = folder.split("/")
+        assert f'= "{model}"' in assets_swift and f'("{parent}", "{name}")' in assets_swift
     swift = (mac / "VoiceModel.swift").read_text()
     assert 'static let bundled = "phonon-31m-en"' in swift
     catalog = swift.split("static let catalog:", 1)[1]
@@ -237,3 +241,13 @@ async def test_midstream_change_aborts_and_closes_verified_descriptor(root):
         await response({"type": "http", "asgi": {"spec_version": "2.4"}}, receive, send)
     assert sent == WEIGHTS[:hub._CHUNK]
     assert response.file.closed
+
+
+def test_cohere_nano_is_served_from_its_own_folder(client, root, monkeypatch):
+    weights = root / hub._DICTATION[NANO] / "CohereEncoder1.mlmodelc/weights"
+    weights.mkdir(parents=True)
+    (weights / "weight.bin").write_bytes(WEIGHTS)
+    asset = hub.Asset("CohereEncoder1.mlmodelc/weights/weight.bin", len(WEIGHTS), hashlib.sha256(WEIGHTS).hexdigest())
+    monkeypatch.setattr(hub, "_CATALOG", {**hub._CATALOG, NANO: (asset,)})
+    assert NANO in client.get(BASE).json()["models"]
+    assert client.get(f"{BASE}/{NANO}/files/0").content == WEIGHTS

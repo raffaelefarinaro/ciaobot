@@ -3,7 +3,7 @@
     <div class="settings-card-header">
       <h2 id="dictation-title" class="section-title">{{ t('Dictation') }}</h2>
     </div>
-    <SkeletonLoader v-if="!engine && !failed && state === 'checking'" variant="custom" :label="t('Checking…')">
+    <SkeletonLoader v-if="!engine && !failed && fluid.state === 'checking'" variant="custom" :label="t('Checking…')">
       <div class="setting-row">
         <div class="voice-picker"><span class="sk-line sk-line--label"></span><span class="sk-input"></span></div>
         <span class="sk-line sk-line--sub"></span>
@@ -17,60 +17,63 @@
           <button id="dictation-picker" ref="trigger" type="button" class="routine-select" data-dictation-op=""
             aria-controls="dictation-options" :aria-expanded="open" :aria-disabled="locked"
             @click="open = !locked && !open" @keydown.down.prevent="focusChoice(1)" @keydown.up.prevent="focusChoice(-1)">
-            {{ engine === 'fluid' ? fluidLabel : systemLabel }}
+            {{ selected?.label ?? systemLabel }}
           </button>
           <!-- Native clients authorize each operation from a trusted button click. -->
           <div v-show="open" id="dictation-options" class="dictation-choices" role="group" aria-labelledby="dictation-title"
             @keydown.down.prevent="focusChoice(1)" @keydown.up.prevent="focusChoice(-1)">
             <button type="button" :data-dictation-op="system" :aria-pressed="engine === system"
               :disabled="locked" @click="choose(system)">{{ systemLabel }}</button>
-            <button type="button" :data-dictation-op="fluidOp" :aria-pressed="engine === 'fluid'"
-              :disabled="locked || (needsDownload && !canDownload)" @click="choose(fluidOp)">
-              {{ fluidLabel }}
-              <span v-if="needsDownload"> · {{ !canDownload ? t('Unavailable') : state === 'error' ? t('Retry') : t('Download and use') }}</span>
+            <button v-for="model in models" :key="model.id" type="button" :data-dictation-op="model.op" :aria-pressed="engine === model.id"
+              :disabled="locked || model.state === 'checking' || (model.needsDownload && !model.canDownload)" @click="choose(model.op)">
+              {{ model.label }}
+              <span v-if="model.needsDownload"> · {{ !model.canDownload ? t('Unavailable') : model.state === 'error' ? t('Retry') : t('Download and use') }}</span>
             </button>
           </div>
         </div>
       </div>
-      <div v-if="engine && downloading" class="transfer">
-        <TransferFill :percent="progress * 100" />
-        <span>{{ fluidName }} · {{ t('Downloading…') }}</span>
+      <div v-if="engine && downloading && subject" class="transfer">
+        <TransferFill :percent="subject.progress * 100" />
+        <span>{{ subject.name }} · {{ t('Downloading…') }}</span>
         <span class="transfer-status">{{ percent }}</span>
       </div>
       <div class="dictation-info">
         <div class="routine-info">
-          <span v-if="engine === system && state === 'installed'" class="routine-name">{{ fluidName }} · {{ t('Installed') }}</span>
           <span v-if="!engine" class="routine-name">Fluid Speech Pro</span>
-          <p v-if="android" class="hint">{{ t('Fluid Speech Pro transcribes offline. Android handles unsupported languages.') }}</p>
-          <p v-else-if="localFluid" class="hint">{{ t('Fluid Speech Pro transcribes offline on your {device}. Your audio stays there. Apple handles unsupported languages and voice mode.').replace('{device}', isPhone() ? 'iPhone' : 'iPad') }}</p>
+          <p v-if="android" class="hint">{{ t('{model} transcribes offline. Android handles unsupported languages.').replace('{model}', (selected ?? fluid).name) }}</p>
+          <p v-else-if="local" class="hint">{{ t('{model} transcribes offline on your {device}. Your audio stays there. Apple handles unsupported languages and voice mode.').replace('{model}', local.name).replace('{device}', isPhone() ? 'iPhone' : 'iPad') }}</p>
           <p v-else-if="engine" class="hint">{{ t('Dictation runs on this device. Stop recording to insert the text at the cursor. Apple handles unsupported languages and voice mode.') }}</p>
           <p v-else class="hint">{{ t('Apple handles dictation by default. After this optional download (about 652 MB), Dictate automatically uses Fluid Speech Pro on this device for supported languages. Voice mode stays the same.') }}</p>
           <p v-if="languageNote" class="hint language-note" role="note">{{ languageNote }}</p>
-          <p v-if="macSource && needsDownload && canDownload" class="hint">{{ t('Download models from your connected Mac. They run on this device even when disconnected.') }}</p>
-          <p v-if="!failed && needsDownload && !canDownload" class="hint" role="status">
-            {{ macSource ? modelMissingOnMac(macName) : t('Update the Ciaobot iOS app to download models from your Mac.') }}
+          <p v-if="macSource && models.some(model => model.needsDownload && model.canDownload)" class="hint">{{ t('Download models from your connected Mac. They run on this device even when disconnected.') }}</p>
+          <p v-if="!failed && missing" class="hint" role="status">
+            <template v-if="models.length > 1">{{ missing.name }}: </template>{{ macSource ? modelMissingOnMac(macName) : t('Update the Ciaobot iOS app to download models from your Mac.') }}
           </p>
-          <p v-if="mobile" class="hint">FluidVoice · CC BY 4.0</p>
+          <p v-if="mobile" class="hint"><template v-if="nano">{{ fluid.name }}: </template>FluidVoice · CC BY 4.0</p>
+          <p v-if="nano" class="hint">{{ nano.name }}: {{ android ? 'Cohere · Apache 2.0' : 'Built by Cohere, quantized by FluidVoice · Apache 2.0' }}</p>
         </div>
-        <ModelRemoveButton v-if="!failed && (state === 'installed' || (state === 'error' && canRemove))" data-dictation-op="remove" :aria-label="t('Remove Fluid Speech Pro')" :disabled="!!busy" @click="run('remove')" />
+      </div>
+      <div v-for="model in removable" :key="model.id" class="dictation-info">
+        <span v-if="engine" class="routine-name">{{ model.name }}<template v-if="model.state === 'installed'"> · {{ t('Installed') }}</template></span>
+        <ModelRemoveButton :data-dictation-op="model.ops.remove" :aria-label="t('Remove {model}').replace('{model}', model.name)" :disabled="!!busy" @click="run(model.ops.remove)" />
       </div>
       <div class="model-actions">
         <span v-if="failed" class="action-result --error" role="alert">{{ t('Could not update the dictation model. Check its status and try again.') }}</span>
-        <span v-else-if="state === 'error'" class="action-result --error" role="alert">{{ canDownload ? t('Fluid Speech Pro is unavailable. Retry the download.') : t('Unavailable') }}</span>
+        <span v-else-if="subject?.state === 'error'" class="action-result --error" role="alert">{{ subject.canDownload ? t('{model} is unavailable. Retry the download.').replace('{model}', subject.name) : t('Unavailable') }}</span>
         <span v-else-if="!engine || changing" role="status" :class="{ 'sr-only': engine && downloading }">
-          <template v-if="state === 'checking'">{{ t('Checking…') }}</template>
-          <template v-else-if="state === 'removing'">{{ t('Removing…') }}</template>
+          <template v-if="fluid.state === 'checking'">{{ t('Checking…') }}</template>
+          <template v-else-if="models.some(model => model.state === 'removing')">{{ t('Removing…') }}</template>
           <template v-else-if="downloading">{{ t('Downloading…') }} {{ percent }}</template>
-          <template v-else>{{ state === 'installed' ? t('Installed') : t('Not installed') }}</template>
+          <template v-else>{{ fluid.state === 'installed' ? t('Installed') : t('Not installed') }}</template>
         </span>
         <button v-if="failed" class="btn-secondary btn-small" :disabled="!!busy" @click="refresh">{{ t('Check again') }}</button>
-        <button v-else-if="needsDownload && macSource && !canDownload" class="set-link set-link--quiet" :disabled="!!busy" @click="refresh">{{ t('Recheck') }}</button>
-        <button v-if="showDownloadAction" class="btn-secondary btn-small" :class="{ unavailable: !canDownload }" data-dictation-op="download" :disabled="!!busy || !canDownload" @click="run('download')">
-          {{ state === 'error' ? t('Retry') : t('Download') }}
+        <button v-else-if="missing && macSource" class="set-link set-link--quiet" :disabled="!!busy" @click="refresh">{{ t('Recheck') }}</button>
+        <button v-if="showDownloadAction && subject" class="btn-secondary btn-small" :class="{ unavailable: !subject.canDownload }" :data-dictation-op="subject.ops.download" :disabled="!!busy || !subject.canDownload" @click="run(subject.ops.download)">
+          {{ subject.state === 'error' ? t('Retry') : t('Download') }}
         </button>
-        <button v-else-if="!failed && state === 'downloading' && canCancel" class="btn-secondary btn-small" data-dictation-op="cancel" :disabled="!!busy" @click="run('cancel')">{{ t('Cancel') }}</button>
+        <button v-else-if="subject && downloading && subject.canCancel" class="btn-secondary btn-small" :data-dictation-op="subject.ops.cancel" :disabled="!!busy" @click="run(subject.ops.cancel)">{{ t('Cancel') }}</button>
       </div>
-      <progress v-if="downloading" :class="{ 'sr-only': engine }" :value="progress" max="1" aria-label="Fluid Speech Pro" />
+      <progress v-if="subject && downloading" :class="{ 'sr-only': engine }" :value="subject.progress" max="1" :aria-label="subject.name" />
     </div>
   </section>
 </template>
@@ -79,7 +82,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { onClickOutside, useEventListener } from '@vueuse/core'
 import { formatLocale, locale, t } from '../../i18n'
-import { modelMissingOnMac, type DictationHandler, type DictationOp, type DictationStatus } from '../../lib/voiceModels'
+import { modelMissingOnMac, type DictationHandler, type DictationModelStatus, type DictationOp, type DictationStatus } from '../../lib/voiceModels'
 import { isIosClient, isPhone, nativeServerLabel } from '../../lib/pwaPlatform'
 import { appleOnlyDictation } from '../../lib/voiceLanguages'
 import SkeletonLoader from '../SkeletonLoader.vue'
@@ -88,40 +91,63 @@ import ModelRemoveButton from './ModelRemoveButton.vue'
 
 const props = defineProps<{ handler: DictationHandler; android?: boolean }>()
 const system = props.android ? 'android' : 'apple'
-const state = ref<DictationStatus['state']>('checking')
 const engine = ref<DictationStatus['engine']>()
-const changing = computed(() => ['checking', 'downloading', 'removing'].includes(state.value))
-const progress = ref(0)
-const canRemove = ref(false)
-const canCancel = ref(false)
+const fluidStatus = ref<DictationModelStatus>({ state: 'checking', progress: 0 })
+// Absent in apps from before Cohere Nano, which then offer Fluid Speech Pro only.
+const nanoStatus = ref<DictationModelStatus>()
 const macSource = ref(false)
 const macName = ref('')
-const available = ref(false)
 const mobile = computed(() => props.android || isIosClient() || macSource.value)
-const localFluid = computed(() => mobile.value && state.value === 'installed' && (!engine.value || engine.value === 'fluid'))
-// Shown while Fluid Speech Pro is the choice but cannot take the interface language.
-const languageNote = computed(() => {
-  if (props.android || state.value !== 'installed' || engine.value === 'apple' || !appleOnlyDictation[locale.value]) return ''
-  const language = new Intl.DisplayNames(formatLocale.value, { type: 'language' }).of(locale.value) ?? locale.value
-  return t('{model} doesn’t support {language}. Apple is used for it instead.').replace('{model}', 'Fluid Speech Pro').replace('{language}', () => language)
-})
-const needsDownload = computed(() => state.value === 'absent' || state.value === 'error')
-// Older iOS handlers fetch directly from the vendor. Keep their removal path only.
-const canDownload = computed(() => props.android || !mobile.value || (macSource.value && available.value))
+const catalog = {
+  fluid: { name: 'Fluid Speech Pro', languages: '25 languages', size: props.android ? '801 MB' : '652 MB',
+    ops: { download: 'download', cancel: 'cancel', remove: 'remove' } },
+  nano: { name: 'Cohere Nano', languages: '14 languages', size: props.android ? '479 MB' : '532 MB',
+    ops: { download: 'download-nano', cancel: 'cancel-nano', remove: 'remove-nano' } },
+} as const
+
+function view(id: keyof typeof catalog, status: DictationModelStatus) {
+  const about = catalog[id]
+  const needsDownload = status.state === 'absent' || status.state === 'error'
+  const detail = status.state === 'installed' ? (mobile.value ? t('Installed') : t('On this Mac')) : about.size
+  return {
+    ...about, id, state: status.state, needsDownload,
+    progress: Number.isFinite(status.progress) ? Math.max(0, Math.min(1, status.progress)) : 0,
+    canRemove: status.state === 'installed' || (status.state === 'error' && status.canRemove === true),
+    canCancel: status.canCancel !== false,
+    // Older iOS handlers fetch directly from the vendor. Keep their removal path only.
+    canDownload: props.android || !mobile.value || (macSource.value && status.available === true),
+    op: (needsDownload ? about.ops.download : id) as DictationOp,
+    label: `${about.name} · ${t(about.languages)} · ${detail}`,
+  }
+}
+const fluid = computed(() => view('fluid', fluidStatus.value))
+const nano = computed(() => nanoStatus.value && view('nano', nanoStatus.value))
+const models = computed(() => nano.value ? [fluid.value, nano.value] : [fluid.value])
+const selected = computed(() => models.value.find(model => model.id === engine.value))
 const failed = ref(false)
-const showDownloadAction = computed(() => !failed.value && (engine.value
-  ? state.value === 'error' && canDownload.value
-  : needsDownload.value && (canDownload.value || macSource.value)))
-const fluidOp = computed(() => needsDownload.value ? 'download' : 'fluid')
-const downloading = computed(() => !failed.value && state.value === 'downloading')
-const percent = computed(() => progress.value.toLocaleString(formatLocale.value, { style: 'percent' }))
-const busy = ref(false)
-const fluidName = 'Fluid Speech Pro'
-const systemLabel = computed(() => `${props.android ? 'Android' : t('Apple Dictation')} · ${t('Built in')}`)
-const fluidLabel = computed(() => {
-  const detail = state.value === 'installed' ? (mobile.value ? t('Installed') : t('On this Mac')) : props.android ? '801 MB' : '652 MB'
-  return `${fluidName} · ${t('25 languages')} · ${detail}`
+const changing = computed(() => fluid.value.state === 'checking' || models.value.some(model => ['downloading', 'removing'].includes(model.state)))
+/** The model the progress, error and download controls are about. */
+const subject = computed(() => models.value.find(model => model.state === 'downloading') ??
+  models.value.find(model => model.state === 'error') ?? (engine.value ? undefined : fluid.value))
+const removable = computed(() => failed.value ? [] : models.value.filter(model => model.canRemove))
+const missing = computed(() => models.value.find(model => model.needsDownload && !model.canDownload))
+const local = computed(() => mobile.value ? selected.value ?? (!engine.value && fluid.value.state === 'installed' ? fluid.value : undefined) : undefined)
+// Shown while a downloaded model is the choice but cannot take the interface language.
+const languageNote = computed(() => {
+  const model = selected.value ?? (engine.value ? undefined : fluid.value)
+  if (props.android || model?.state !== 'installed' || !appleOnlyDictation[locale.value]) return ''
+  const language = new Intl.DisplayNames(formatLocale.value, { type: 'language' }).of(locale.value) ?? locale.value
+  return t('{model} doesn’t support {language}. Apple is used for it instead.').replace('{model}', model.name).replace('{language}', () => language)
 })
+const showDownloadAction = computed(() => {
+  const model = subject.value
+  return !failed.value && !!model && (engine.value ? model.state === 'error' && model.canDownload
+    : model.needsDownload && (model.canDownload || macSource.value))
+})
+const downloading = computed(() => !failed.value && subject.value?.state === 'downloading')
+const percent = computed(() => (subject.value?.progress ?? 0).toLocaleString(formatLocale.value, { style: 'percent' }))
+const busy = ref(false)
+const systemLabel = computed(() => `${props.android ? 'Android' : t('Apple Dictation')} · ${t('Built in')}`)
 const locked = computed(() => busy.value || failed.value || changing.value)
 const open = ref(false)
 const picker = ref<HTMLElement>()
@@ -159,8 +185,10 @@ function refresh() {
 }
 
 async function run(op: DictationOp, retries = 2) {
-  if (busy.value || (op === 'download' && !canDownload.value)) return
-  if ((op === system || op === 'fluid') && (!engine.value || engine.value === op || state.value !== 'installed')) return
+  if (busy.value || models.value.some(model => op === model.ops.download && !model.canDownload)) return
+  const target = models.value.find(model => model.id === op)
+  if ((op === system || target) && (!engine.value || engine.value === op ||
+    !(target ? [target] : models.value).some(model => model.state === 'installed'))) return
   clearTimeout(poll)
   // A user action takes precedence over an outstanding progress read.
   const ticket = ++sequence
@@ -168,16 +196,14 @@ async function run(op: DictationOp, retries = 2) {
   try {
     const reply = await props.handler.postMessage({ op })
     if (ticket !== sequence) return
-    state.value = reply.state
-    engine.value = reply.engine
-    if (!reply.engine || changing.value) open.value = false
-    progress.value = Number.isFinite(reply.progress) ? Math.max(0, Math.min(1, reply.progress)) : 0
-    canRemove.value = reply.canRemove === true
-    canCancel.value = reply.canCancel !== false
-    macSource.value = reply.macSource === true
-    available.value = reply.available === true
+    const { engine: chosen, macSource: fromMac, nano: second, ...first } = reply
+    engine.value = chosen
+    macSource.value = fromMac === true
+    fluidStatus.value = first
+    nanoStatus.value = second
+    if (!chosen || changing.value) open.value = false
     failed.value = false
-    if (changing.value) {
+    if (changing.value || second?.state === 'checking') {
       poll = setTimeout(refresh, 1000)
     }
   } catch {
