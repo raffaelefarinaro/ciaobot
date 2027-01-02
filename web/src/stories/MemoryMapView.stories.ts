@@ -296,6 +296,11 @@ export const Queue: Story = {
     await waitFor(() => expect(proposal).toHaveAttribute('aria-expanded', 'true'))
     expect(canvasElement.querySelectorAll('.rq-row[aria-expanded="true"]')).toHaveLength(1)
     expect(canvasElement.querySelector('.pd-change-count')?.textContent).toBe('+2 −1')
+    // Beside the list: one open window, its bars in view.
+    const rail = canvas.getByRole('complementary', { name: 'Always loaded' })
+    expect(rail.getBoundingClientRect().left).toBeGreaterThan(canvasElement.querySelector('.mq-list')!.getBoundingClientRect().right)
+    await waitFor(() => expect(rail.querySelector('.guide-region-bar')).toBeVisible())
+    expect(rail.querySelector('.dock-toggle')).toBeNull()
     await assertSettled(canvas)
   },
 }
@@ -341,6 +346,11 @@ export const UnsurePhone: Story = {
     await userEvent.click(approve)
     await waitFor(() => expect(canvasElement.querySelector('[data-unsure-row][aria-expanded="true"]')?.textContent).toContain('Does the November 27 summary'))
     expect(canvas.getByLabelText('Add context (optional)')).toBeTruthy()
+    // Stacked below the list, Always loaded folds into its title bar.
+    const toggle = canvas.getByRole('button', { name: 'Always loaded' })
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    await userEvent.click(toggle)
+    await waitFor(() => expect(canvasElement.querySelector('.guide-region-bar')).toBeVisible())
     await assertSettled(canvas)
   },
 }

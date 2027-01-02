@@ -164,6 +164,26 @@ describe('MemoryGuideBudget', () => {
     expect(root.text()).toContain('Trim these with a chat. Ciaobot asks before changing anything.')
   })
 
+  it('folds into its title bar when stacked, and opens again when it returns to the rail', async () => {
+    stubWorkspaceFile({ 'work/AGENTS.md': guideFile('A note') })
+    const wrapper = mount(MemoryGuideBudget, { props: { collapsible: true }, attachTo: document.body })
+    await flushPromises()
+
+    const toggle = wrapper.get('.dock-toggle')
+    expect(toggle.attributes('aria-expanded')).toBe('false')
+    expect(wrapper.get('.dock-body').attributes('hidden')).toBeDefined()
+    expect(wrapper.get('.docked-window-head-end').text()).toMatch(/tokens$/)
+    await toggle.trigger('click')
+    expect(toggle.attributes('aria-expanded')).toBe('true')
+    expect(wrapper.get('.dock-body').attributes('hidden')).toBeUndefined()
+
+    await toggle.trigger('click')
+    await wrapper.setProps({ collapsible: false })
+    expect(wrapper.find('.dock-toggle').exists()).toBe(false)
+    expect(wrapper.find('.docked-window--closed').exists()).toBe(false)
+    expect(wrapper.find('.guide-region').exists()).toBe(true)
+  })
+
   it('puts Optimize forward only when a region is at 85% or more', async () => {
     stubWorkspaceFile({ 'work/AGENTS.md': guideFile('short') })
     const quiet = await mountBudget()
@@ -216,8 +236,8 @@ describe('MemoryGuideBudget', () => {
     const profileChars = profileEntry.length + 1
     const wholeTokens = tokensFor(content.length)
     const regionTokens = tokensFor(memoryChars + profileChars)
-    const wholePhrase = `≈ ${wholeTokens.toLocaleString()} `
-    const regionPhrase = `≈ ${regionTokens.toLocaleString()} `
+    const wholePhrase = `: ${wholeTokens.toLocaleString()} `
+    const regionPhrase = `: ${regionTokens.toLocaleString()} `
     expect(wholeTokens).not.toBe(regionTokens)
     expect(wholePhrase).not.toContain(regionPhrase)
 
@@ -234,11 +254,11 @@ describe('MemoryGuideBudget', () => {
     expect(profileCount.startsWith(`${profileChars.toLocaleString()} /`)).toBe(true)
     expect(memoryCount.startsWith(`${content.length.toLocaleString()} /`)).toBe(false)
 
-    const note = wrapper.get('.guide-budget-tokens')
-    expect(note.text()).toContain(wholePhrase)
-    expect(note.text()).not.toContain(regionPhrase)
-    expect(note.attributes('title')).toContain('entry text inside the markers')
-    expect(note.attributes('title')).toContain('whole file')
+    // Stated once, in the title bar; the exact count is its tooltip.
+    const total = wrapper.get('.docked-window-head-end span')
+    expect(total.attributes('title')).toContain(wholePhrase)
+    expect(total.attributes('title')).not.toContain(regionPhrase)
+    expect(wrapper.get('.guide-card-title').text()).toBe('work/AGENTS.md')
   })
 
   it('counts an impossible calendar date as malformed, not valid', async () => {

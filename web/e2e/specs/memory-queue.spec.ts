@@ -52,7 +52,18 @@ for (const width of [1440, 390]) {
       await expect(rows).toHaveCount(3)
       await expect(rows.filter({ hasText: finding.title })).toHaveAttribute('aria-expanded', 'true')
       await expect(page.getByText(evidence)).toHaveCount(0)
-      await expect(page.locator('.mm-queue-switch, .mm-review-rail, .rq-list-pane, [data-review-card]')).toHaveCount(0)
+      await expect(page.locator('.mm-queue-switch, .rq-list-pane, [data-review-card]')).toHaveCount(0)
+      const budget = page.getByRole('complementary', { name: 'Always loaded' })
+      const list = (await page.locator('.mq-list').boundingBox())!
+      const rail = (await budget.boundingBox())!
+      const toggle = budget.getByRole('button', { name: 'Always loaded' })
+      if (width === 390) {
+        expect(rail.y).toBeGreaterThanOrEqual(list.y + list.height)
+        await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+      } else {
+        expect(rail.x).toBeGreaterThan(list.x + list.width)
+        await expect(toggle).toHaveCount(0)
+      }
       await page.screenshot({ path: info.outputPath('mixed-queue.png'), animations: 'disabled' })
       for (const title of [skill.title, statement, finding.title]) {
         const row = rows.filter({ hasText: title })
@@ -86,9 +97,10 @@ for (const width of [1440, 390]) {
           await route.fulfill({ json: view })
         })
         try {
-          const lazy = section === 'queue' ? '.mq-grid .queue-copy' : '.page-grid--single .card .sk-btn'
+          const lazy = section === 'queue' ? '.queue .queue-copy' : '.page-grid--single .card .sk-btn'
           await boot(page, `/memory/${section}`, `.route-skeleton[data-page="memory"] ${lazy}`)
-          await expect(page.locator('.route-skeleton .graph, .route-skeleton .page-rail')).toHaveCount(0)
+          await expect(page.locator('.route-skeleton .graph')).toHaveCount(0)
+          await expect(page.locator('.route-skeleton .page-rail')).toHaveCount(section === 'queue' ? 1 : 0)
           expect((await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
           releaseCode()
           await expect(page.locator('.route-skeleton')).toHaveCount(0)

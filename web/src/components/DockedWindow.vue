@@ -50,12 +50,14 @@ const props = defineProps<{
   /** The heading's id, when a caller or test needs a stable one. */
   id?: string
   collapsible?: boolean
+  /** Start closed while `collapsible`; a window that stops folding shows its body. */
+  startClosed?: boolean
   /** Keep the same controls and body mounted when moving into a compact row. */
   inline?: boolean
 }>()
 
 const headingId = props.id || `docked-${useId()}`
-const folded = ref(false)
+const folded = ref(props.startClosed)
 const closed = computed(() => props.collapsible && !props.inline && folded.value)
 </script>
 

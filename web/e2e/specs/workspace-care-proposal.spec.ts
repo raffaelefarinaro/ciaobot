@@ -90,7 +90,13 @@ async function answer(page: Page, status = 'draft', capped = false) {
       return
     }
     const url = new URL(request.url())
-    expect(url.searchParams.get('path')).toBe(VIEWER_PATH)
+    const path = url.searchParams.get('path')
+    // Queue's Always loaded window reads the workspace guide beside the list.
+    if (/^[^/]+\/(AGENTS|CLAUDE)\.md$/.test(path ?? '')) {
+      await route.fulfill({ status: 404, body: '' })
+      return
+    }
+    expect(path).toBe(VIEWER_PATH)
     await route.fulfill({ status: 200, contentType: 'text/markdown', body: PROPOSAL.replace('status: draft', `status: ${current}`) })
   })
   return saves

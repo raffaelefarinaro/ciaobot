@@ -8,6 +8,7 @@ from ciao.claude_trim import (
     ALWAYS_DENIED_SKILLS,
     ALWAYS_DENIED_TOOLS,
     CONNECTORS_TRIM_KEY,
+    KEPT_CLAUDE_TOOLS,
     TRIM_OPTIONS,
     catalog_payload,
     claude_settings_layer,
@@ -48,6 +49,7 @@ def test_default_denies_put_always_denied_loop_family_first() -> None:
         "CronDelete",
         "CronList",
         "ScheduleWakeup",
+        "Monitor",
         "Skill(loop)",
         "RemoteTrigger",
         "Skill(schedule)",
@@ -56,6 +58,8 @@ def test_default_denies_put_always_denied_loop_family_first() -> None:
         "PushNotification",
         "DesignSync",
         "Skill(design-sync)",
+        "EnterWorktree",
+        "ExitWorktree",
         "NotebookEdit",
         "PublishPlugin",
         "ShareOnboardingGuide",
@@ -170,7 +174,7 @@ def test_scheduling_catalog_is_only_the_claude_routine_surfaces() -> None:
 
 
 def test_loop_family_is_always_denied_and_not_in_the_catalog() -> None:
-    assert ALWAYS_DENIED_TOOLS == _LOOP_FAMILY_TOOLS
+    assert ALWAYS_DENIED_TOOLS == (*_LOOP_FAMILY_TOOLS, "Monitor")
     assert ALWAYS_DENIED_SKILLS == ("loop",)
     keys = {o.key for o in TRIM_OPTIONS}
     assert not (_LOOP_FAMILY_KEYS & keys)
@@ -194,6 +198,20 @@ def test_loop_family_denies_survive_any_stored_map(overrides: dict[str, bool]) -
     assert "Skill(loop)" in denies
     layer = claude_settings_layer(overrides)
     assert layer["skillOverrides"]["loop"] == "off"
+
+
+def test_monitor_is_denied_with_no_switch() -> None:
+    # Its watch dies with the agent session; a Ciaobot loop survives an engine restart.
+    assert "Monitor" in trim_tool_denies({"tool:ReportFindings": False})
+    assert "Monitor" not in KEPT_CLAUDE_TOOLS
+    assert "tool:Monitor" not in {o.key for o in TRIM_OPTIONS}
+
+
+def test_worktree_tools_are_trimmed_by_default_and_can_be_shown() -> None:
+    names = {"EnterWorktree", "ExitWorktree"}
+    assert names <= set(trim_tool_denies({}))
+    assert not names & set(trim_tool_denies({f"tool:{name}": False for name in names}))
+    assert not names & KEPT_CLAUDE_TOOLS
 
 
 def test_retired_loop_keys_are_ignored_by_the_strict_validator() -> None:

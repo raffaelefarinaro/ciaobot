@@ -1,5 +1,5 @@
 <template>
-  <div class="memory-map">
+  <div ref="paneEl" class="memory-map">
     <!-- The sections are listed in the sidebar (like Settings' tabs), so the
          header only names where you are: no mode switch, no tab row. -->
     <PaneHeader :page-tag="route.params.section === 'review' ? t('Memory · Legacy review') : `${t('Memory')} · ${t(SECTION_LABELS[mm.section])}`" @open-sidebar="emit('open-sidebar')">
@@ -18,11 +18,23 @@
       </div>
     </div>
 
-    <div v-else-if="mm.section === 'queue' || mm.section === 'activity'" class="mm-review-wrap" :key="mm.section">
-      <div class="page-grid page-grid--single mm-review-grid" :class="{ 'mq-grid': mm.section === 'queue' }">
+    <!-- Queue: the waiting list, with what every chat loads beside it. Where the
+         rail stacks, the window folds so it stays one row under the list. -->
+    <div v-else-if="mm.section === 'queue'" key="queue" class="mm-review-wrap">
+      <div class="page-grid mm-review-grid">
         <div class="page-main">
-          <MemoryQueue v-if="mm.section === 'queue'" />
-          <CapturedActivity v-else />
+          <MemoryQueue />
+        </div>
+        <aside class="page-rail mm-review-rail mq-budget" :aria-label="t('Always loaded')">
+          <MemoryGuideBudget :collapsible="railStacks" />
+        </aside>
+      </div>
+    </div>
+
+    <div v-else-if="mm.section === 'activity'" key="activity" class="mm-review-wrap">
+      <div class="page-grid page-grid--single mm-review-grid">
+        <div class="page-main">
+          <CapturedActivity />
         </div>
       </div>
     </div>
@@ -394,13 +406,14 @@
 <script setup lang="ts">
 import { formatLocale, t } from '../i18n'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, toRaw, watch } from 'vue'
-import { useMediaQuery } from '@vueuse/core'
+import { useElementSize, useMediaQuery } from '@vueuse/core'
 import ListSearch from './ListSearch.vue'
 import PaneHeader from './PaneHeader.vue'
 import SkeletonLoader from './SkeletonLoader.vue'
 import MemoryMapShape from './MemoryMapShape.vue'
 import MemoryTopicExplorer from './MemoryTopicExplorer.vue'
 import MemoryQueue from './MemoryQueue.vue'
+import MemoryGuideBudget from './MemoryGuideBudget.vue'
 import MemoryCategoriesPanel from './MemoryCategoriesPanel.vue'
 import MemoryCarePanel from './MemoryCarePanel.vue'
 import CapturedActivity from './CapturedActivity.vue'
@@ -550,6 +563,10 @@ function clearMapFilters() {
   mm.resetCategories()
 }
 const phone = useMediaQuery('(max-width: 767px)')
+// The pane width at which .page-grid stacks its rail (app.css, chat-pane).
+const paneEl = ref<HTMLElement>()
+const { width: paneWidth } = useElementSize(paneEl)
+const railStacks = computed(() => paneWidth.value > 0 && paneWidth.value <= 940)
 // Open a search result in Topics, once its graph is here. The map's own
 // filters give way when they would hide it.
 const topicExplorer = ref<InstanceType<typeof MemoryTopicExplorer>>()
