@@ -39,10 +39,10 @@ function label() {
       </div>
     </div>
     <div v-else-if="page === 'memory' && route.params.section === 'activity'" class="page-grid page-grid--single" aria-hidden="true">
-      <div class="bar"><span class="sk-line sk-line--title" /><span class="sk-btn" /></div>
-      <div v-for="n in 3" :key="n" class="card">
-        <span class="sk-line" /><span class="sk-line sk-line--sub" />
-        <div class="bar"><span class="sk-btn" /><span class="sk-btn" /></div>
+      <div class="card">
+        <div class="bar"><span class="sk-line sk-line--title" /><span class="sk-btn" /></div>
+        <span class="sk-line sk-line--sub" />
+        <template v-for="n in 4" :key="n"><span class="sk-line sk-line--title" /><span class="sk-line sk-line--sub" /></template>
       </div>
     </div>
     <div v-else-if="page === 'memory' && route.params.section === 'changes'" class="page-grid changes" aria-hidden="true">

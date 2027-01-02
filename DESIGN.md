@@ -122,7 +122,14 @@ Use one **Waiting for you** count and a labelled row for every decision. Expand
 one row inline at any width. Only that row owns review shortcuts. Keep checked
 history and **Always loaded** below the list. Preserve undo across row changes.
 **Captured activity** is a separate Memory destination for source excerpts and
-review history. Excerpts alone never raise the Queue count. Preserve old links,
+review history. It opens by saying that Ciaobot checks the excerpts and the
+person need not read them, or that checks are paused with Workspace care. Put
+excerpts that cannot be checked automatically first, with the reason, and only
+there use the filled button. Title each row with its chat, task or project and
+never show an evidence ID. Separate messages with hairlines and show the reply
+each one answered above it in secondary text, labelled **Ciaobot** and **You**.
+Preview three messages and offer the full text only when something is hidden.
+Keep **Review history** last and closed. Excerpts alone never raise the Queue count. Preserve old links,
 including the query and fragment, and keep exact 1.10 proposals read-only.
 
 Memory → Changes shows **Learning & improvement** below **This week** in the

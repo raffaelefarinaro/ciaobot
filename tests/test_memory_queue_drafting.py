@@ -90,6 +90,7 @@ async def test_signed_out_provider_does_not_block_a_working_one(setup, monkeypat
     assert runs[0].status == "ok"
     assert runs[0].extra == {
         "workspace": "personal", "checked": 2, "with_suggestions": 0, "unavailable_providers": ["claude"],
+        "unreachable": [signed_out[4], signed_out[3]],
     }
 
 
@@ -134,3 +135,19 @@ async def test_every_call_is_isolated_from_the_users_setup(setup) -> None:
     assert Path(env["XDG_CONFIG_HOME"]).name.startswith("ciaobot-memory-")
     assert not Path(env["XDG_CONFIG_HOME"]).exists()
     assert env["OPENCODE_DISABLE_PROJECT_CONFIG"] == "1" and env["OPENCODE_CONFIG"] == ""
+
+
+@pytest.mark.asyncio
+async def test_pass_reads_each_chat_through_the_given_reader(setup) -> None:
+    config, workspace, capture, _store, _replies, _calls, _runs = setup
+    capture("one")
+    asked: list[str] = []
+    await drafting.draft_waiting(config, workspace, lambda chat_id: asked.append(chat_id))
+    assert asked == ["one"]
+
+
+def test_last_check_finds_this_workspace_among_others(monkeypatch: pytest.MonkeyPatch) -> None:
+    rows = [{"extra": {"workspace": name, "checked": n}} for n, name in enumerate(("work", "personal", "personal"))]
+    monkeypatch.setattr(job_runs, "load_runs", lambda _limit: {"memory_drafting": {"recent": rows}})
+    assert drafting.last_check("personal") == rows[1]
+    assert drafting.last_check("other") is None
