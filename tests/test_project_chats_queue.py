@@ -181,7 +181,7 @@ async def _opening_chat(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, incomin
     spec, calls = write_scenario(
         tmp_path, provider_id="opencode",
         initialize={"mcpCapabilities": {"http": True}, "promptCapabilities": {"image": True}, "loadSession": True},
-        load_error="missing" if missing_resume else "", load_error_data={"uri": "missing"},
+        load_error="missing" if missing_resume else "", load_error_data={"sessionId": "missing"},
         spec_quiet_period_s=60, sessions=["new-session"],
         prompts=[{"steps": [{"crash": True}] if incoming == "accepted_error" else []}],
     )

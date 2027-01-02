@@ -279,11 +279,14 @@ def _iso_time(value: object) -> datetime | None:
 
 
 def _missing_session(exc: RequestError, session_id: str) -> bool:
-    """Only an explicitly identified missing session can trigger replacement."""
+    """Only an explicitly identified missing session can trigger replacement.
+
+    claude-agent-acp and codex-acp name it in ``data.sessionId``.
+    """
     return (
         exc.code == -32002
         and isinstance(exc.data, Mapping)
-        and exc.data.get("uri") == session_id
+        and exc.data.get("sessionId") == session_id
     )
 
 
