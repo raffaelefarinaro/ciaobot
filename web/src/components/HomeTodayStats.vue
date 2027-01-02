@@ -99,13 +99,17 @@ const rows = computed(() => {
 }
 .home-today-link:hover { color: var(--accent); }
 .home-today-list {
+  display: grid;
+  /* Rows share these columns, so a long token count moves every average together. */
+  grid-template-columns: minmax(0, 1fr) auto 15px auto;
+  column-gap: 1px;
   margin: 0;
 }
 .home-today-list .rail-kv {
   display: grid;
-  /* A long token average must not squeeze every other label. */
-  grid-template-columns: minmax(0, 1fr) auto 15px minmax(2.9em, auto);
-  column-gap: 1px;
+  grid-template-columns: subgrid;
+  grid-column: 1 / -1;
+  column-gap: inherit;
   padding-block: var(--space-2);
 }
 .home-today-list .rail-kv:last-child { border-bottom: 0; }
@@ -119,7 +123,7 @@ const rows = computed(() => {
   font-variant-numeric: tabular-nums;
   margin: 0;
 }
-.home-today-list strong, .home-today-count { grid-column: 3; min-width: 34px; font-size: var(--text-base); }
+.home-today-list strong, .home-today-count { grid-column: 3; min-width: 34px; margin-inline-start: var(--space-2); font-size: var(--text-base); }
 .home-today-count { width: 3ch; }
 .above { transform: rotate(-45deg); }
 .below { transform: rotate(45deg); }
