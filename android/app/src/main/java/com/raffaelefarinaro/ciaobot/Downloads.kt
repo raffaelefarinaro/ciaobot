@@ -46,7 +46,7 @@ internal fun Downloads(view: WebView, origin: String, enabled: Boolean) {
                         val request = Request.Builder().url(item.url).header("Cookie", item.cookie).build()
                         downloadClient.newCall(request).execute().use { response ->
                             check(response.code == 200 && Servers.cookie(origin) == item.cookie)
-                            val input = requireNotNull(response.body).byteStream()
+                            val input = response.body.byteStream()
                             requireNotNull(context.contentResolver.openOutputStream(uri)).use { output ->
                                 val buffer = ByteArray(65536)
                                 while (true) {

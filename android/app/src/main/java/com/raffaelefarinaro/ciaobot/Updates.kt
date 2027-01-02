@@ -227,7 +227,7 @@ class UpdateWorker(context: Context, params: WorkerParameters) : Worker(context,
                         if (isStopped || !session.current()) throw IOException()
                         if (response.code == 401 || response.code == 403) throw SignedOut()
                         if (!response.isSuccessful) throw Refused(response.code)
-                        val source = response.body?.source() ?: throw IOException()
+                        val source = response.body.source()
                         if (source.request(MAX_RESPONSE + 1)) throw IOException()
                         val data = source.readUtf8()
                         if (isStopped || origin !in Servers.origins(app) || Servers.cookie(origin) != cookie) throw IOException()

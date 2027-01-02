@@ -273,7 +273,7 @@ internal fun Browser(activity: ComponentActivity, origin: String, destination: S
             text = { Text(uri.toString(), maxLines = 5, overflow = TextOverflow.Ellipsis) },
             confirmButton = { TextButton({
                 external = null
-                runCatching { activity.startActivity(Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE)) }
+                val _ = runCatching { activity.startActivity(Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE)) }
             }) { Text(tr("Open")) } }, dismissButton = { TextButton({ external = null }) { Text(tr("Cancel")) } })
     }
 }

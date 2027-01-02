@@ -57,7 +57,7 @@ internal class ShareDelivery(
                 413 -> throw ShareProblem(tr("The upload is too large for this server."))
             }
             if (!it.isSuccessful) throw ShareProblem(tr("The server refused the request ({code}).", "code" to it.code))
-            it.body?.string() ?: throw IOException()
+            it.body.string()
         }
     }
 
