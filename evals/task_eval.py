@@ -2552,7 +2552,7 @@ def run_task(
             status=status,
             error=error,
             checks=[asdict(r) for r in results],
-            usage_metrics=None if missing_metrics else usage.get("usage_metrics"),
+            usage_metrics=None if missing_metrics or not settled else usage.get("usage_metrics"),
             answer=answer[-ANSWER_TAIL_CHARS:],
             tokens=({key: None for key in _tokens({})} if "tokens" in missing_metrics else _tokens(usage["tokens"])),
             tool_calls=_as_int(usage["tool_calls"]),
@@ -2648,7 +2648,7 @@ def _median(values: Sequence[float | None]) -> float | None:
 
 
 def _efficiency(scored: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    measured = [r.get("usage_metrics") or {} for r in scored]
+    measured = [{} if r.get("timed_out") else (r.get("usage_metrics") or {}) for r in scored]
     totals = [m["total"] for m in measured if m.get("total") is not None]
     cached = [m for m in measured if m.get("context") and m.get("read") is not None]
     facts = [check for r in scored if r.get("category") == "recall"

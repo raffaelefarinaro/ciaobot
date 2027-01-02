@@ -1186,6 +1186,27 @@ def test_summarize_and_compare() -> None:
     assert "E2-recall-guest-count" in te.render_comparison(comparison)
 
 
+def test_timeout_after_completed_turn_cannot_report_partial_usage(tmp_path: Path, stable_provenance: None):
+    class Timeout(FakeSession):
+        def send_prompt(self, chat_id: str, prompt: str) -> None:
+            self.settled = False
+
+        def usage(self):
+            return {**super().usage(), "usage_metrics": {"total": 180, "context": 160, "read": 50}}
+
+    check = {"kind": "answer_contains", "any": ["insurance"]}
+    task = _insurance_task(checks=[check], entry={"kind": "prompt", "follow_ups": [
+        {"prompt": "What next?", "checks": [check]},
+    ]})
+    session = Timeout(tmp_path)
+    row = te.run_task(task, provider="claude", model="haiku", label="test", repeat=1,
+                      session_factory=lambda _: session)
+    assert row["timed_out"] and row["usage_metrics"] is None
+    summary = te.summarize([row])[0]
+    assert summary["pass_rate"] == 0
+    assert summary["cache_runs"] == summary["token_runs"] == 0
+
+
 def test_efficiency_reconciles_cache_and_counts_partial_recall() -> None:
     def measured(status, total, inputs, reads, hits):
         sample = te._usage_sample({"input_tokens": inputs, "output_tokens": "10",

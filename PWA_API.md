@@ -1882,6 +1882,9 @@ Other `queue_send_now` failures return `queue_send_error {message, entry_ids?}` 
 | `tools_ms` | Time covered by matching tool start/result pairs. Concurrent intervals count once. Unfinished calls are excluded. |
 
 Intervals overlap. Use `total_ms` for elapsed time instead of summing the fields.
+WebSocket `TEXT_MESSAGE_CONTENT` frames replayed on attachment carry
+`ciao.buffered: true` so a new tab skips the first-frame estimate for old text.
+This delivery flag stays out of the stored event log.
 
 **Unattended turns (automation ticks)**
 

@@ -79,7 +79,7 @@ async def _forward_stream(websocket: WebSocket, stream: ChatStream) -> bool:
     Returns True if the client is still connected, False on disconnect.
     """
     try:
-        async for payload in stream.conversation_events():
+        async for payload in stream.conversation_events(mark_buffered_text=True):
             if payload.get("name") == "ciao.child_round":
                 continue  # Dispatch uses the round identity; the UI uses the existing child cards.
             try:

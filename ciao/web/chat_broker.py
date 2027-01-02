@@ -1487,11 +1487,15 @@ class ChatStream:
             if (fact := _dispatch_fact(event)) is not None:
                 yield fact
 
-    async def conversation_events(self) -> AsyncIterator[dict]:
+    async def conversation_events(self, *, mark_buffered_text: bool = False) -> AsyncIterator[dict]:
         """Replay and follow the same canonical AG-UI events."""
         queue: asyncio.Queue[dict | None] = asyncio.Queue()
         # Replay the buffer before accepting live events.
         for ev in self._events:
+            # Per-subscriber only: a newly opened tab cannot infer that the
+            # first text it receives has already been delivered elsewhere.
+            if mark_buffered_text and ev["type"] == "TEXT_MESSAGE_CONTENT":
+                ev = {**ev, "ciao": {**(ev.get("ciao") or {}), "buffered": True}}
             queue.put_nowait(ev)
         if self._done:
             queue.put_nowait(None)

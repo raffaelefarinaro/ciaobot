@@ -90,6 +90,9 @@ async def test_canonical_log_precedes_fanout_and_replay_is_stable(monkeypatch):
     assert [f["type"] for f in written] == ["RUN_STARTED", "TEXT_MESSAGE_START", "TEXT_MESSAGE_CONTENT"]
     stream.publish({"type": "error", "message": "failed"})
     stream.finish()
+    replay = [f async for f in stream.conversation_events(mark_buffered_text=True)]
+    assert replay[2]["ciao"]["buffered"] is True
+    assert "buffered" not in written[2].get("ciao", {})
     assert [f async for f in stream.conversation_events()] == written
     assert [f async for f in stream.conversation_events()] == written
     assert [f["type"] for f in written[-2:]] == ["TEXT_MESSAGE_END", "RUN_ERROR"]

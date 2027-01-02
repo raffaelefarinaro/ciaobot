@@ -35,6 +35,7 @@ export function runInput(threadId: string, { text, ...ciao }: {
 }
 
 type Details = RunResult & {
+  buffered?: boolean
   activity_revision?: string
   activity_count?: number
   phase?: ChatMessage['phase']
@@ -883,7 +884,7 @@ export function conversationReducer({
         if (details.parent_tool_use_id) break
         if (awaitingText && frame.delta.trim()) {
           awaitingText = false
-          paint = effects?.firstText?.(chatId)
+          paint = frame.ciao?.buffered ? undefined : effects?.firstText?.(chatId)
         }
         if (messageId !== frame.messageId) messageStart = streamingText.value[chatId]?.length ?? 0
         messageId = frame.messageId

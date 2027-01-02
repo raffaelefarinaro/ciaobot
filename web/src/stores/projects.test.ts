@@ -1837,6 +1837,18 @@ describe('per-chat WS auto-reconnect', () => {
     expect(store.currentTimeline.some(e => e.kind === 'tool' && e.content.includes('Read'))).toBe(false)
   })
 
+  test('a second tab joining after first text cannot measure replay or a later live delta', () => {
+    const store = useProjectStore()
+    store.activeChatId = 'second'
+    store.connectWs('second')
+    const send = (event: object) => fakeSockets[0].onmessage?.({ data: JSON.stringify(event) })
+    send({ type: 'RUN_STARTED', threadId: 'second', runId: 'r' })
+    send({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm', delta: 'past', ciao: { buffered: true } })
+    send({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm', delta: 'now' })
+    expect(store.streamingPaint.second).toBeUndefined()
+    expect(store.currentStreamingText).toBe('pastnow')
+  })
+
   test('only the first visible parent delta starts a sample and only its run inherits it', () => {
     const store = useProjectStore()
     const id = 'timings'
