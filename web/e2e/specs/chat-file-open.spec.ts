@@ -343,7 +343,10 @@ test('Home loads chat and file code only when the user needs it', async ({ page 
   // Node 22.23.4: 325,647 on f8b46b9b2, 326,493 with Retry (+846).
   // Workspace activity preferences (Node 24.22.1): 326,533 on 08403e770
   // and 328,070 here (+1,537). Setup, limits and provider marks load on demand.
-  checkBundleBudget('Home', compressedHomeBytes, 322_007)
+  // Home's phone chips measure which names fit before the first paint, so the
+  // code loads with the composer. Node 24.22.1: 327,833 on 171c43403 and
+  // 328,480 here. Add only those 647 bytes.
+  checkBundleBudget('Home', compressedHomeBytes, 322_654)
   await page.screenshot({ path: testInfo.outputPath('home.png'), fullPage: true })
 
   await page.getByRole('button', { name: /^Notifications,/ }).first().click()

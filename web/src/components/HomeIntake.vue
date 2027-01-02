@@ -98,7 +98,7 @@
         @paste="composer.handlePaste"
       ></textarea>
 
-      <div class="composer-bar" role="group" :aria-label="t('Message composer')">
+      <div ref="barEl" class="composer-bar" role="group" :aria-label="t('Message composer')">
         <button
           type="button"
           class="composer-chip home-intake-project"
@@ -113,7 +113,7 @@
           </svg>
           <span class="composer-chip-label">{{ defaultProjectLabel }}</span>
           <CodeMark :repo="defaultProject?.repo" />
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <svg class="composer-chip-arrow" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="m7 9 5 5 5-5" />
           </svg>
         </button>
@@ -123,6 +123,7 @@
         <ComposerModelPicker
           :disabled="starting"
           v-model:open="showModelPicker"
+          logo-while-loading
           :provider="providerForModelSection(modelView.activeSection)"
           :provider-label="modelView.providerLabel"
           :model-label="modelView.modelLabel"
@@ -265,6 +266,7 @@ import { writeChatDraft } from '../lib/chatDrafts'
 import { dragHasFiles, type NativeDropGrant } from '../lib/nativeDrop'
 import { reconcileImageRefs, composerInsertion, draftImages, reserveImageRefs, resizeComposerInput, retainedHomeDrafts, useComposerFileInputs, useComposerUploads, type ImageReservations } from '../composables/useComposerInputs'
 import { useKeyboardSettings } from '../composables/useKeyboardSettings'
+import { useHomeChipFit } from '../composables/useHomeChipFit'
 import { useSlashCommands } from '../composables/useSlashCommands'
 import { readSharedContent, removeSharedContent, sharedPrompt, type SharedContent } from '../lib/sharedContent'
 import ComposerAttachButton from './ComposerAttachButton.vue'
@@ -397,6 +399,8 @@ const modelLabel = computed(() => (
     : t('Loading model…')
 ))
 const modelSections = computed<ModelSection[]>(() => modelView.value.sections)
+const barEl = ref<HTMLElement>()
+useHomeChipFit(barEl, defaultProjectLabel, computed(() => modelView.value.modelLabel), computed(() => modelView.value.providerLabel))
 
 watch(showModelPicker, open => {
   if (!open) return
@@ -999,32 +1003,26 @@ defineExpose({
 .home-intake-project:disabled { cursor: default; opacity: 0.6; }
 .composer-model { display: flex; flex: 0 2 auto; }
 
-/* On a phone the row has no room to spare: the glyph is decorative and the
-   chip's accessible name carries the repository, so the name and the model
-   label keep their width instead. */
+/* On a phone the project's name gets the row's spare width and the model's is
+   whole or replaced by its logo; `useHomeChipFit` measures which step fits. The
+   repository glyph is decorative and stays in the chip's accessible name. */
 @media (max-width: 520px) {
-  .home-intake-project .code-mark {
-    display: none;
+  .home-intake-project .code-mark { display: none; }
+  .home-intake-form .composer-bar :deep(.composer-chip-label) { max-width: none; }
+  .composer-bar[data-chip-measure] .home-intake-project,
+  .composer-bar[data-chip-measure] :deep(.composer-model) { flex: none; max-width: none; }
+  .composer-bar[data-chip-fit~="logo"] :deep(.composer-chip-arrow),
+  .composer-bar[data-chip-fit~="logo"] :deep(.composer-model .composer-chip-label),
+  .composer-bar[data-chip-fit~="logo"] :deep(.composer-model .composer-chip-provider) { display: none; }
+  .composer-bar[data-chip-fit~="logo"] :deep(.composer-provider-mark) { display: block; }
+  .composer-bar[data-chip-fit~="logo"] :deep(.composer-model) { flex: none; }
+  .composer-bar[data-chip-fit~="logo"] :deep(.composer-model .composer-chip) {
+    justify-content: center;
+    width: var(--touch);
+    padding: 0;
   }
-}
-/* With Dictate and Start voice mode in a 320px phone's bar, the chips drop
-   their decorative folder and provider mark, and share the rest of the row evenly
-   (neither wider than its content; the spacer takes any rest), so each label
-   still shows a few characters. The project chip's basis already holds its
-   padding; the model's wrapper starts from a comparable one. */
-@container chat-composer (max-width: 290px) {
-  .home-intake--voice .home-intake-chip-icon,
-  .home-intake--voice :deep(.composer-provider-mark) {
-    display: none;
-  }
-  .home-intake--voice .home-intake-project,
-  .home-intake--voice :deep(.composer-model) {
-    flex: 100 1 0;
-    max-width: max-content;
-  }
-  .home-intake--voice :deep(.composer-model) {
-    flex-basis: var(--space-2);
-  }
+  .composer-bar[data-chip-fit~="logo"] .home-intake-project { padding-inline: 10px; }
+  .composer-bar[data-chip-fit~="name"] .home-intake-chip-icon { display: none; }
 }
 
 .home-intake-spinner {
