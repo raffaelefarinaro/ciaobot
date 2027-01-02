@@ -2639,7 +2639,9 @@ async function confirmDeleteChat(chatId: string) {
     min-height: 36px;
     padding-block: 2px;
   }
+}
 
+@media (pointer: fine) and (hover: hover) {
   /* Idle project names may use the slots reserved for hover actions. Keep the
      buttons in the tab order at zero width; focusing or hovering restores the
      full target before it is activated. Clip the collapsed button's icon and
@@ -2869,7 +2871,10 @@ async function confirmDeleteChat(chatId: string) {
 .project-actions-btn:focus-visible,
 .project-actions-btn[data-state='open'] { opacity: 1; }
 .project-actions-btn:hover { color: var(--fg); background: var(--bg3); }
-@media (hover: none) { .project-actions-btn { opacity: 0.6; } }
+@media (hover: none) {
+  .project-actions-btn { opacity: 0.6; }
+  .add-chat-btn { opacity: 1; }
+}
 
 /* A chat row is a SidebarRow (which owns the row's look) indented under its
    project's guide line; the loading skeleton takes the same box. */

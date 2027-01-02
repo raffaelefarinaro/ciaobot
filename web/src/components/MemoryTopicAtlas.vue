@@ -320,8 +320,8 @@ small { display: block; font-weight: 400; color: var(--fg2); font-size: var(--te
   border-radius: var(--radius-pill);
   padding: 5px 10px;
 }
-.brain:is(:hover, :focus-visible, :active),
-button:is(:hover, :focus-visible, :active) > span {
+.brain:hover, .brain:is(:focus-visible, :active),
+button:hover > span, button:is(:focus-visible, :active) > span {
   background: var(--bg3);
   color: var(--ink-link, var(--accent));
 }
