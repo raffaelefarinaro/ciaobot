@@ -4632,7 +4632,6 @@ export default {
   "Installed reverse proxy is not active: {names}.": "Yüklü ters proxy etkin değil: {names}.",
   "{names} is active; routing to Ciaobot is not verified.": "Etkin: {names}. Ciaobot’a yönlendirme doğrulanmadı.",
   "No verified local reverse proxy route was detected.": "Doğrulanmış yerel ters proxy rotası bulunamadı.",
-  "Reverse proxy checks apply to Linux services.": "Ters proxy denetimleri Linux hizmetleri için geçerlidir.",
   "Reverse proxy status could not be read.": "Ters proxy durumu okunamadı.",
   "Memory backup status is unavailable.": "Bellek yedekleme durumu kullanılamıyor.",
   "Memory backup is configured and ready.": "Bellek yedeklemesi yapılandırıldı ve hazır.",

@@ -410,7 +410,29 @@ def test_reverse_proxy_warning_tailscale_ok_and_unknown(monkeypatch):
     result = sh.reverse_proxy_check("linux", 8443)
     assert result["status"] == "ok"
     assert "Tailscale Serve" in result["detail"]
-    assert sh.reverse_proxy_check("macos", 8443)["status"] == "unknown"
+
+
+@pytest.mark.parametrize(
+    ("in_app", "expected"),
+    [(True, ["backup", "providers"]), (False, ["service", "backup", "providers"])],
+)
+def test_macos_snapshot_omits_checks_that_do_not_apply(tmp_path, monkeypatch, in_app, expected):
+    _patch_probes(
+        monkeypatch,
+        platform_name=lambda: "macos",
+        service_check=sh.service_check,
+        reverse_proxy_check=sh.reverse_proxy_check,
+    )
+    monkeypatch.setattr(sh, "running_from_app_bundle", lambda: in_app)
+    monkeypatch.setattr(
+        sh,
+        "_run_command",
+        lambda argv, *, timeout=3.0: SimpleNamespace(returncode=0, stdout="\tstate = not running\n"),
+    )
+    payload = asyncio.run(sh.snapshot(_state(tmp_path)))
+    assert [check["id"] for check in payload["checks"]] == expected
+    # A LaunchAgent install still warns when its service is down.
+    assert payload["alerts"] == ([] if in_app else ["service_unhealthy"])
 
 
 async def test_concurrent_snapshots_share_one_probe_and_do_not_cache_completed(tmp_path, monkeypatch):
