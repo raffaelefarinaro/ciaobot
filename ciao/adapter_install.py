@@ -77,6 +77,9 @@ ADAPTERS: dict[str, AdapterPin] = {
 # The codex CLI version codex-acp 2.18.0 is built against. The Settings terminal installs it only
 # when no codex resolves; Ciaobot never installs a CLI itself.
 CODEX_CLI_INSTALL = "npm install -g @openai/codex@0.180.0"
+# The oldest Claude Code the pinned claude-agent-acp can open a session with: its package.json's
+# ``minimumClaudeCodeVersion``. Recheck it with each pin bump.
+CLAUDE_CLI_MIN_VERSION = "2.1.327"
 # Provider id to the adapter its chats run through.
 PROVIDER_ADAPTERS: dict[str, str] = {"claude": CLAUDE_ADAPTER, "codex": CODEX_ADAPTER}
 

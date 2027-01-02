@@ -750,6 +750,14 @@ CLAUDE_INSTALL_DOCS_URL = (
 )
 
 
+def _claude_cli_unsupported(version: str) -> bool:
+    """Whether the pinned adapter refuses this CLI. An unreadable version is not evidence of that."""
+    from ciao.adapter_install import CLAUDE_CLI_MIN_VERSION
+
+    found = re.match(r"(\d+)\.(\d+)\.(\d+)", version)
+    return found is not None and tuple(map(int, found.groups())) < tuple(map(int, CLAUDE_CLI_MIN_VERSION.split(".")))
+
+
 def claude_install_command() -> str:
     """The documented one-line installer."""
     return "curl -fsSL https://claude.ai/install.sh | bash"
@@ -944,7 +952,7 @@ def _claude_status(
     *,
     workspace_root: Path | None = None,
 ) -> dict[str, Any]:
-    from ciao.provider_versions import release_check
+    from ciao.provider_versions import release_check, update_command
 
     from ciao import adapter_install
 
@@ -995,6 +1003,23 @@ def _claude_status(
             app_path=app_path,
             path_command=claude_path_hint(""),
             terminal_action="claude-install",
+        )
+    if _claude_cli_unsupported(version):
+        # Every session/new would fail with a bare internal error, signed in or not.
+        return _provider(
+            name="claude",
+            ok=False,
+            auth="unsupported_version",
+            command=update_command("claude", adapter_install.CLAUDE_CLI_MIN_VERSION, binary),
+            detail=(
+                f"Claude Code {adapter_install.CLAUDE_CLI_MIN_VERSION} or newer is required. "
+                f"Installed: {version}. Update it, then check again."
+            ),
+            version=version,
+            skills=claude_skills,
+            cli_path=binary,
+            release_check=check,
+            path_command=claude_path_hint(binary),
         )
     auth_status = claude_auth_status(binary, env=env)
     if auth_status["logged_in"]:

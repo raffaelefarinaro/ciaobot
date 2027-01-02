@@ -34,7 +34,7 @@ def claude_probe(monkeypatch):
     """The registry's Claude probe, called the way startup calls it: env only."""
     monkeypatch.setattr("ciao.provider_versions.release_check", lambda *a, **k: {"state": "current"})
     monkeypatch.setattr("ciao.setup_status.discover_claude_system_skills", lambda: [])
-    monkeypatch.setattr("ciao.setup_status._cli_version", lambda binary: "2.1.326 (Claude Code)")
+    monkeypatch.setattr("ciao.setup_status._cli_version", lambda binary: "2.1.358 (Claude Code)")
     descriptor = next(d for d in provider_registry.descriptors() if d.id == "claude")
     return partial(descriptor.status_probe, {})
 

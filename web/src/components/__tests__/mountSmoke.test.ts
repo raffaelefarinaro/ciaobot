@@ -1145,6 +1145,30 @@ describe('component mount smoke', () => {
     }
   })
 
+  it('says a Claude CLI that is too old needs an update, with the command', async () => {
+    const testApi = api as typeof api & { setResponse: (path: string, value: unknown) => void, getResponse: (path: string) => unknown }
+    const original = testApi.getResponse('/api/settings/providers') as { connections: Record<string, Record<string, unknown>> }
+    testApi.setResponse('/api/settings/providers', { connections: { ...original.connections, claude: {
+      ...original.connections.claude, ok: false, auth: 'unsupported_version', state: 'failed', account: '',
+      version: '2.1.326', detail: 'Claude Code 2.1.327 or newer is required.', command: 'claude update',
+    } } })
+    const router = makeRouter()
+    await router.push('/settings/providers')
+    await router.isReady()
+    const mod = await import('../SettingsView.vue')
+    const wrapper = mount(mod.default as never, { global: { plugins: [router], stubs: { Teleport: true } } })
+    try {
+      await flushPromises()
+      const row = wrapper.findAll('.provider-connections .credential-row')[0]!
+      expect(row.get('.provider-connection-detail').text()).toContain('Claude Code 2.1.327 or newer is required.')
+      expect(row.get('.provider-connection-detail code').text()).toBe('claude update')
+      expect(row.find('.provider-disclosure').exists()).toBe(false)
+    } finally {
+      wrapper.unmount()
+      testApi.setResponse('/api/settings/providers', original)
+    }
+  })
+
   it.each([
     ['oauth', 'person@example.com', true],
     ['oauth', 'Claude OAuth', true],
