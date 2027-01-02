@@ -82,9 +82,10 @@ export const Current: Story = {
       automations: { loaded: true },
     }),
   }),
-  play: async ({ canvas }) => {
+  play: async ({ canvas, canvasElement }) => {
     await assertFenceQuiet(canvas)
-    await waitFor(() => expect(canvas.getByRole('button', { name: /Workspace care/ })).toBeTruthy())
+    // A clean care run is not news, so it takes no row.
+    expect(canvasElement.querySelector('.home-review-item--care')).toBeNull()
     expect(canvas.queryByRole('button', { name: /memory/i })).toBeNull()
   },
 }
@@ -157,7 +158,6 @@ function careStory(report: CareReport, detail: RegExp, glyph: string, title = 'W
   }
 }
 
-export const CareComplete: Story = careStory(careReports.complete, /Done .* · 5 of 5 steps · 4 notes reviewed/, 'done')
 export const CareNeedsYou: Story = careStory(careReports.needsYou, /4 things need you/, 'blocked', 'Care needs you')
 export const CareBlocked: Story = careStory(careReports.blocked, /4 of 6 steps · 2 blocked/, 'blocked', 'Care did not finish')
 export const CareInterrupted: Story = careStory(careReports.interrupted, /Interrupted · 2 of 6 steps/, 'blocked', 'Care was cut off')
@@ -172,7 +172,7 @@ const ReviewRail = defineComponent({
 })
 
 export const CareWithCapturesOnly: Story = {
-  parameters: { fixture: { routes: [noEngineErrors, ...statsRoutes('default'), ...glanceRoutes('captured'), careRoute(careReports.complete)] } },
+  parameters: { fixture: { routes: [noEngineErrors, ...statsRoutes('default'), ...glanceRoutes('captured'), careRoute(careReports.never)] } },
   render: () => renderSeeded(ReviewRail, {
     label: 'Synthetic review summary with 25+ captures and no decisions',
     seed: seedReview({ automations: { loaded: true } }),

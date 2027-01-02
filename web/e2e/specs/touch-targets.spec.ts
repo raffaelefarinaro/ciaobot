@@ -32,7 +32,7 @@ const MAIN_SURFACES: Array<[string, string]> = [
   ['/memory/map', '.mm-toolbar'],
   ['/memory/categories', '.cat-h'],
   ['/memory/queue', '.mq-list .rq-list-empty'],
-  ['/memory/activity', '.managed-queue[aria-busy="false"]'],
+  ['/memory/activity', '.captured[aria-busy="false"]'],
   ['/memory/changes', '.mch-empty'],
   ['/project/alpha-general', '.project-view .chat-list .chat-row'],
   ['/schedules/alpha-daily-brief', '.text-link'],

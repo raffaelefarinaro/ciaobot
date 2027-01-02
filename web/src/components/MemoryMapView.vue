@@ -22,7 +22,7 @@
       <div class="page-grid page-grid--single mm-review-grid" :class="{ 'mq-grid': mm.section === 'queue' }">
         <div class="page-main">
           <MemoryQueue v-if="mm.section === 'queue'" />
-          <ManagedMemoryQueue v-else />
+          <CapturedActivity v-else />
         </div>
       </div>
     </div>
@@ -403,7 +403,7 @@ import MemoryTopicExplorer from './MemoryTopicExplorer.vue'
 import MemoryQueue from './MemoryQueue.vue'
 import MemoryCategoriesPanel from './MemoryCategoriesPanel.vue'
 import MemoryCarePanel from './MemoryCarePanel.vue'
-import ManagedMemoryQueue from './ManagedMemoryQueue.vue'
+import CapturedActivity from './CapturedActivity.vue'
 import LegacyProposalReview from './LegacyProposalReview.vue'
 import MemoryChangesPanel from './MemoryChangesPanel.vue'
 import MemoryChangesRail from './MemoryChangesRail.vue'

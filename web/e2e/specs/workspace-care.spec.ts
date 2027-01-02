@@ -68,16 +68,21 @@ test.describe('Workspace care', () => {
     await page.keyboard.press('Enter')
     await expect(page).toHaveURL(/\/memory\/care$/)
     await expect(page.getByRole('heading', { name: 'Done with 4 things for you' })).toBeVisible()
-    await expect(page.getByRole('navigation', { name: 'Memory sections' }).getByText('Workspace care', { exact: true })).toHaveCount(0)
+    await expect(page.getByRole('navigation', { name: 'Memory sections' }).getByRole('link', { name: 'Workspace care', exact: true })).toHaveAttribute('aria-current', 'page')
     await expect(page.locator('.page-tag')).toContainText('Workspace care')
     await page.screenshot({ path: 'test-results/workspace-care-report-desktop.png' })
   })
 
-  test('a clean run raises no Needs you element at all', async ({ page }) => {
+  test('a clean run takes no space on Home and stays in the Memory sidebar', async ({ page }) => {
+    const report = page.waitForResponse(/\/api\/care-report(\?.*)?$/)
     await answerCare(page, careReports.complete)
     await boot(page)
+    await report
     await expect(page.locator('section.needs-you')).toHaveCount(0)
-    await expect(page.locator('.home-review-item--care')).toContainText('Workspace care')
+    await expect(page.locator('.home-review-item--care')).toHaveCount(0)
+    await boot(page, '/memory/care', '.page-tag')
+    await expect(page.getByRole('navigation', { name: 'Memory sections' }).getByRole('link', { name: 'Workspace care', exact: true })).toBeAttached()
+    await expect(page.getByRole('heading', { name: 'Done', exact: true })).toBeVisible()
   })
 
   test('Home clears a stale Unsure reminder when the queue is empty', async ({ page }) => {
@@ -88,11 +93,11 @@ test.describe('Workspace care', () => {
     await page.route(/\/api\/memory\/unsure(\?.*)?$/, route => route.fulfill({
       json: unsureFixtureList('alpha', []),
     }))
+    const unsure = page.waitForResponse(/\/api\/memory\/unsure(\?.*)?$/)
     await boot(page)
-    const line = page.locator('.home-review-item--care')
-    await expect(line).toContainText('Workspace care')
-    await expect(line).not.toContainText('needs you')
-    await line.click()
+    await unsure
+    await expect(page.locator('.home-review-item--care')).toHaveCount(0)
+    await boot(page, '/memory/care', '.page-tag')
     await expect(page.getByRole('heading', { name: 'Done', exact: true })).toBeVisible()
     await expect(page.getByRole('heading', { name: 'What needs you' })).toHaveCount(0)
   })

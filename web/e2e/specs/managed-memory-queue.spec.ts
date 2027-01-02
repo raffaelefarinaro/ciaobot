@@ -1,6 +1,14 @@
 import { expect, test } from '@playwright/test'
 import { boot, isolate } from '../support/app'
 
+const capture = (id: string, kind: string, evidence: string, extra: object = {}) => ({
+  id, kind, evidence, title: null, project: null, chat_id: null, captured_at: '2027-01-02T10:00:00+00:00', messages: null,
+  check: 'automatic', check_reason: null, provider: 'claude', ...extra,
+})
+const activityPage = (workspace: string | null, captures: object[], extra: object = {}) => ({
+  workspace, next_after: null, manual: 0, waiting: captures.length, history: 0, care_paused: false, last_check: null, captures, ...extra,
+})
+
 test('Captured activity keeps visible evidence during refresh and recovers from a failed read', async ({ page }, info) => {
   await isolate(page, `managed-refresh-${info.testId}`)
   let release!: () => void
@@ -13,12 +21,10 @@ test('Captured activity keeps visible evidence during refresh and recovers from 
       await hold
       return route.fulfill({ status: 503, json: { error: 'Activity unavailable' } })
     }
-    return route.fulfill({ json: {
-      workspace: query.get('workspace'), next_after: null, proposals: [], questions: [],
-      captures: phase === 'retry' ? [] : [{ id: 'd'.repeat(64), kind: 'task_completion', evidence: 'Release checklist' }],
-    } })
+    return route.fulfill({ json: activityPage(query.get('workspace'), phase === 'retry' ? []
+      : [capture('d'.repeat(64), 'task_completion', 'Checked.', { title: 'Release checklist' })]) })
   })
-  await boot(page, '/memory/activity', '.managed-queue-capture')
+  await boot(page, '/memory/activity', '.captured-row')
   const activity = page.getByRole('region', { name: 'Captured activity' })
   const refresh = activity.getByRole('button', { name: 'Refresh' })
   phase = 'refresh'
@@ -34,7 +40,7 @@ test('Captured activity keeps visible evidence during refresh and recovers from 
   await expect(activity.locator('summary')).toContainText('Release checklist')
   phase = 'retry'
   await refresh.click()
-  await expect(activity.getByText('No managed proposals or captured activity to review.')).toBeVisible()
+  await expect(activity.getByText('Nothing is waiting.', { exact: false })).toBeVisible()
   await expect(activity.getByRole('alert')).toHaveCount(0)
 })
 
@@ -60,14 +66,11 @@ test('opens the captured evidence as an editable draft in a normal chat', async 
   await page.route('**/api/memory/managed-queue?*', async route => {
     const workspace = new URL(route.request().url()).searchParams.get('workspace')
     if (route.request().method() === 'POST') mutations.push(route.request().postDataJSON())
-    await route.fulfill({ json: {
-      workspace, proposals: [], next_after: null, note_creation_on_host: false,
-      captures: [{ id: 'c'.repeat(64), kind: 'project_closure', evidence: 'Check each release checksum.' }],
-    } })
+    await route.fulfill({ json: activityPage(workspace, [capture('c'.repeat(64), 'project_closure', 'Check each release checksum.')]) })
   })
-  await boot(page, '/memory/queue?section=managed&source=bookmark#top', '.managed-queue-capture')
+  await boot(page, '/memory/queue?section=managed&source=bookmark#top', '.captured-row')
   await expect(page).toHaveURL(/\/memory\/activity\?source=bookmark#top$/)
-  await page.locator('.managed-queue-capture summary').click()
+  await page.locator('.captured-row summary').click()
   await page.getByRole('button', { name: 'Draft in chat' }).click()
   await expect(page.locator('textarea.chat-input')).toHaveValue(/attached Queue evidence/)
   await expect(page.locator('textarea.chat-input')).not.toHaveValue(/Check each release checksum/)
@@ -87,13 +90,12 @@ test('opens a linked excerpt only in Captured activity and treats it as plain te
       changes.push(route.request().postDataJSON())
       return route.fulfill({ json: { id, excerpt } })
     }
-    return route.fulfill({ json: {
-      workspace, next_after: null, note_creation_on_host: true, proposals: [],
-      captures: [{ id, kind: 'external_care', evidence: 'Workspace Care sampled a linked note.' }],
-    } })
+    return route.fulfill({ json: activityPage(workspace, [
+      capture(id, 'external_care', 'Workspace Care sampled a linked note.', { check: 'manual', check_reason: 'linked', provider: null }),
+    ], { manual: 1, waiting: 0 }) })
   })
-  await boot(page, '/memory/activity', '.managed-queue-capture')
-  const row = page.locator('.managed-queue-capture')
+  await boot(page, '/memory/activity', '.captured-row')
+  const row = page.locator('.captured-row')
   await row.locator('summary').click()
   await expect(row.getByText(excerpt, { exact: true })).toHaveCount(0)
   await expect(row.getByRole('button', { name: 'Draft in chat' })).toHaveCount(0)
@@ -128,9 +130,14 @@ test('requires explicit confirmation to create a note from an approved proposal'
       status = change.action === 'stage' ? 'pending' : change.action === 'approve' ? 'approved_unapplied' : 'reviewed'
       return route.fulfill({ json: { id: `${id}:0`, status, revision: changes.length } })
     }
+    if (new URL(route.request().url()).searchParams.has('activity')) {
+      return route.fulfill({ json: activityPage(
+        workspace, status === 'captured' ? [capture(id, 'task_completion', evidence, { title: 'Ship the release' })] : [],
+        { history: status === 'captured' ? 0 : 1 },
+      ) })
+    }
     return route.fulfill({ json: {
       workspace, next_after: null, note_creation_on_host: true,
-      captures: status === 'captured' ? [{ id, kind: 'task_completion', evidence }] : [],
       proposals: status === 'captured' ? [] : [{
         id: `${id}:0`, group_id: 'task-group', kind: 'task_completion', statement: evidence, status,
         revision: status === 'approved_unapplied' ? 2 : changes.length,
@@ -141,19 +148,20 @@ test('requires explicit confirmation to create a note from an approved proposal'
     } })
   })
 
-  await boot(page, '/memory/activity', '.managed-queue-capture')
+  await boot(page, '/memory/activity', '.captured-row')
   const queue = page.getByRole('region', { name: 'Captured activity' })
-  await expect(queue.locator('summary')).toContainText(evidence)
-  await expect(queue.locator('summary')).toHaveAccessibleName('Completed task Evidence aaaaaaaa')
+  await expect(queue.locator('summary')).toContainText('Ship the release')
+  await expect(queue.locator('summary')).toContainText('Completed task')
   await queue.locator('summary').press('Enter')
-  await expect(queue.locator('.managed-queue-preview')).toBeHidden()
-  await expect(queue.locator('.managed-queue-text')).toHaveText(evidence)
+  await expect(queue.locator('.captured-text')).toHaveText(evidence)
   await queue.getByRole('button', { name: 'Draft proposal' }).click()
   const statement = queue.getByRole('textbox', { name: 'Proposal statement' })
   await expect(statement).toHaveValue('')
   await expect(queue.getByRole('button', { name: 'Save proposal' })).toBeDisabled()
   await statement.fill(evidence)
   await queue.getByRole('button', { name: 'Save proposal' }).click()
+  await expect(queue.getByText('Proposal saved for review.')).toBeVisible()
+  await queue.getByText('Review history').click()
   await expect(queue.getByText('Needs review', { exact: false })).toBeVisible()
   await queue.getByRole('button', { name: 'Approve' }).click()
   await expect(queue.getByText('Approved · not applied', { exact: false })).toBeVisible()
@@ -165,11 +173,11 @@ test('requires explicit confirmation to create a note from an approved proposal'
   await queue.getByRole('textbox', { name: 'Note title' }).fill(title)
   await queue.getByRole('button', { name: 'Confirm and create note' }).click()
   await expect(queue.getByRole('alert')).toContainText('Publication could not be confirmed.')
-  await queue.getByRole('button', { name: 'Refresh' }).click()
+  await queue.getByRole('button', { name: 'Refresh' }).first().click()
   await queue.getByRole('button', { name: 'Check publication' }).click()
   await expect(queue.getByText('Note created', { exact: false })).toBeVisible()
   await expect(queue.getByText(`${notePath} · Undo unavailable`)).toBeVisible()
-  await queue.getByRole('button', { name: 'Refresh' }).click()
+  await queue.getByRole('button', { name: 'Refresh' }).first().click()
   await expect(queue.getByText(`${notePath} · Undo unavailable`)).toBeVisible()
   expect(changes).toEqual([
     { action: 'stage', capture_id: id, statement: evidence },

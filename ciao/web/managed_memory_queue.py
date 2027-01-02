@@ -5,8 +5,10 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 from functools import partial
+from datetime import UTC, datetime
+from pathlib import Path
 from threading import Event
-from typing import Annotated, Literal
+from typing import TYPE_CHECKING, Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.requests import Request
@@ -14,14 +16,22 @@ from starlette.responses import JSONResponse
 
 from ciao.config import CiaoConfig, WorkspaceConfig
 from ciao.memory_queue_apply import NoteApplicationConflict, create_managed_note
-from ciao.memory_queue_capture import SourceRef, visible_proposal
+from ciao.memory_queue_capture import Capture, SourceRef, visible_proposal
+from ciao.memory_queue_conversation import pair_replies
+from ciao.memory_queue_drafting import automatic_providers, last_check
 from ciao.memory_queue_external_care import read_external_care
 from ciao.memory_queue_intake import registered_queue, registered_queue_or_none
 from ciao.memory_queue_question import QuestionAnswer, QuestionConflict, QuestionId, QuestionRevision, QueueQuestion
 from ciao.memory_queue_review import NOTE_TITLE_CHARS, STATEMENT_CHARS, ReviewConflict
+from ciao.schedules import CARE_SCHEDULE_BASE_ID, system_schedule_id
+from ciao.task_board import TaskBoardError, TaskBoardStore
 from ciao.unsure_list import UnsureError, is_line_id
 from ciao.web.routes_api import host_browser_request
+from ciao.web.transcript_service import read_archived_transcript
 from ciao.workspaces import WorkspaceRegistryBusy, WorkspaceRegistryConflict
+
+if TYPE_CHECKING:
+    from ciao.web.project_chats import ProjectChatManager
 
 _HEADERS = {"Cache-Control": "no-store"}
 _READ_RETRY_SECONDS = (0.02, 0.05, 0.1, 0.2, 0.4, 0.8)
@@ -90,10 +100,85 @@ def _question(row: QueueQuestion, current_bindings: set[str]) -> dict:
     return payload
 
 
+def _source_names(
+    manager: ProjectChatManager, config: CiaoConfig, workspace: str, source: SourceRef,
+) -> tuple[str | None, str | None]:
+    """The source's current title and project, resolved now rather than stored."""
+    def project_title(project_id: str) -> str | None:
+        project = manager.get_project(project_id)
+        return project.name if project is not None and project.workspace == workspace else None
+
+    if source.kind == "chat_archive" and source.chat_id is not None:
+        chat = manager.get_chat(source.chat_id)
+        project = project_title(chat.project_id) if chat is not None else None
+        return (chat.title, project) if chat is not None and project is not None else (None, None)
+    if source.kind == "project_closure":
+        return project_title(source.source_id), None
+    if source.kind == "task_completion":
+        try:
+            record = TaskBoardStore(
+                workspace=workspace, runtime_dir=Path(config.state_path).parent, clock=lambda: datetime.now(UTC),
+                vault_root=config.workspace_vault_root(workspace),
+            ).get(source.source_id).record
+        except (TaskBoardError, OSError, ValueError):
+            return None, None
+        return record.title, project_title(record.project_id) if record.project_id else None
+    return None, None  # A linked note's location stays private until it is read.
+
+
+def _excerpt(
+    manager: ProjectChatManager | None, config: CiaoConfig, workspace: str, row: Capture, providers: frozenset[str], unreachable: set[str],
+) -> dict:
+    source, route = row.source, row.route
+    capture_id = source.capture_id
+    title, project = _source_names(manager, config, workspace, source) if manager is not None else (None, None)
+    messages = None
+    if manager is not None and source.kind == "chat_archive" and source.chat_id is not None and title is not None:
+        transcript = read_archived_transcript(manager, workspace, source.chat_id)
+        messages = pair_replies(row.evidence, transcript) if transcript else None
+    reason = None
+    if route is None:
+        reason = "linked"
+    elif route.provider not in providers:
+        reason = "disabled" if route.provider in config.disabled_providers else "unsupported"
+    return {
+        "id": capture_id, "kind": source.kind, "evidence": row.evidence, "title": title, "project": project,
+        "chat_id": source.chat_id if messages else None,
+        "captured_at": row.evidence_observed_at.isoformat() if row.evidence_observed_at else None,
+        "messages": [{"reply": item.reply, "text": item.text} for item in messages] if messages else None,
+        "check": "manual" if reason else "retrying" if capture_id in unreachable else "automatic",
+        "check_reason": reason, "provider": route.provider if route is not None else None,
+    }
+
+
+def _activity_request(
+    config: CiaoConfig, workspace: WorkspaceConfig, manager: ProjectChatManager | None, after: str,
+) -> dict:
+    providers = automatic_providers(config)
+    with registered_queue(config, workspace) as store:
+        rows, next_after, totals = store.activity_page(providers, after)
+    # Titles, transcripts and the run log are read after both locks are released.
+    schedules = getattr(manager, "schedule_store", None)
+    care = schedules.get(system_schedule_id(CARE_SCHEDULE_BASE_ID, workspace.name)) if schedules is not None else None
+    run = last_check(workspace.name)
+    extra = run["extra"] if run is not None else {}
+    unreachable = set(extra.get("unreachable") or ())
+    return {
+        "workspace": workspace.name, "next_after": next_after,
+        "manual": totals.manual, "waiting": totals.waiting, "history": totals.history,
+        "care_paused": care is not None and not care.enabled,
+        "last_check": {
+            "at": run.get("ended_at"), "checked": extra.get("checked", 0),
+            "with_suggestions": extra.get("with_suggestions", 0),
+        } if run is not None and run.get("status") == "ok" else None,
+        "captures": [_excerpt(manager, config, workspace.name, row, providers, unreachable) for row in rows],
+    }
+
+
 def _queue_request(
     config: CiaoConfig, workspace: WorkspaceConfig, after: str, questions_after: str | None,
     question_id: str | None, question_item_id: str | None, change: _Change | None,
-    allowed: Callable[[], bool], on_host: bool, summary: bool,
+    allowed: Callable[[], bool], on_host: bool, summary: bool, actionable: bool, history: bool,
 ) -> dict | JSONResponse:
     if question_item_id is not None:
         if question_id is not None or not is_line_id(question_item_id):
@@ -159,7 +244,10 @@ def _queue_request(
                         "next_questions_after": next_questions_after,
                         "questions": [_question(row, bindings) for row in questions],
                     }
-                rows, next_after = store.review_page(after) if questions_after is None else ([], None)
+                rows, next_after = (
+                    store.review_page(after, actionable=actionable, history=history)
+                    if questions_after is None else ([], None)
+                )
             else:
                 rows, next_after = [], None
                 questions, next_questions_after = [store.read_question(question_id)], None
@@ -205,6 +293,8 @@ async def managed_memory_queue(request: Request) -> JSONResponse:
     manager = getattr(request.app.state, "project_chat_manager", None)
     on_host = host_browser_request(request)
 
+    payload: dict | JSONResponse
+
     def allowed() -> bool:
         return (
             not cancelled.is_set()
@@ -238,10 +328,16 @@ async def managed_memory_queue(request: Request) -> JSONResponse:
         delays = iter(_READ_RETRY_SECONDS)
         while True:
             try:
+                if request.method == "GET" and request.query_params.get("activity") == "1":
+                    payload = await asyncio.to_thread(
+                        _activity_request, config, workspace, manager, request.query_params.get("after", ""),
+                    )
+                    break
                 payload = await asyncio.to_thread(
                     _queue_request, config, workspace, request.query_params.get("after", ""),
                     request.query_params.get("questions_after"), question_id, question_item_id, change, allowed, on_host,
-                    request.query_params.get("summary") == "1",
+                    request.query_params.get("summary") == "1", request.query_params.get("actionable") == "1",
+                    request.query_params.get("history") == "1",
                 )
                 break
             except WorkspaceRegistryBusy:
