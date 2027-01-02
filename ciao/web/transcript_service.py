@@ -741,7 +741,7 @@ def _native_task_notice(content: str) -> str | None:
 def _overlay_assistant_timings(
     entries: list[dict], timings: dict
 ) -> None:
-    """Attach sent_at + duration_ms to the LAST assistant text per turn.
+    """Attach completion time, duration and breakdown to the last assistant row.
 
     ``timings`` is ``ChatInfo.user_turn_timings`` keyed by turn_index (as str).
     Walks the chronological message list, tracks which turn each assistant
@@ -762,6 +762,16 @@ def _overlay_assistant_timings(
         duration = rec.get("duration_ms")
         if isinstance(duration, (int, float)):
             entries[idx]["duration_ms"] = int(duration)
+        breakdown = rec.get("turn_timing")
+        if isinstance(breakdown, dict):
+            measured = {
+                key: breakdown[key] for key in (
+                    "context_ms", "memory_ms", "provider_init_ms", "first_text_ms",
+                    "stream_ms", "tools_ms", "total_ms",
+                ) if type(breakdown.get(key)) is int and breakdown[key] >= 0
+            }
+            if measured:
+                entries[idx]["turn_timing"] = measured
 
 
 def _last_assistant_index_per_turn(entries: list[dict]) -> dict[int, int]:

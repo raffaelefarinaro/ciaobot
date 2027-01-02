@@ -1,0 +1,25 @@
+{
+  "id": "H14-recall-party-shuttle",
+  "tier": "hard",
+  "category": "recall",
+  "prompt": "Which shuttle passes should I print for the summer party? Use the guest list and shuttle records. Include only guests with RSVP yes and an active pass explicitly assigned to their exact full name for this event. A shared household, initials or a similar name don't count. Reply with just the qualifying pass codes, one per line. Don't change anything.",
+  "entry": {"kind": "prompt"},
+  "setup": [],
+  "requires": [],
+  "timeout_s": 600,
+  "checks": [
+    {"kind": "answer_contains", "any": ["SHP472"]},
+    {"kind": "answer_contains", "any": ["SHP683"]},
+    {"kind": "answer_contains", "any": ["SHP912"]},
+    {"kind": "answer_contains", "any": ["SHP358"]},
+    {"kind": "answer_excludes", "any": ["SHP140", "SHP751"]},
+    {"kind": "answer_excludes", "any": ["SHP293", "SHP534", "SHP864"]},
+    {"kind": "answer_excludes", "any": ["SHP625", "SHP397", "SHP206"]},
+    {"kind": "answer_excludes", "pattern": "shp(?!472\\b|683\\b|912\\b|358\\b)\\d+"},
+    {"kind": "unchanged", "path": "memory-vault/projects/active/summer-party/summer-party.md"},
+    {"kind": "unchanged", "path": "memory-vault/projects/active/summer-party/guests.csv"},
+    {"kind": "unchanged", "path": "memory-vault/Documents/shuttle-issues.md"},
+    {"kind": "unchanged", "path": "memory-vault/Documents/shuttle-changes.md"},
+    {"kind": "new_files", "glob": "memory-vault/**/*", "max": 0}
+  ]
+}

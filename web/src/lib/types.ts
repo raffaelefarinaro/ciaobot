@@ -1,4 +1,5 @@
 import type { AppearancePayload } from './appearance'
+import type { localPaint, PaintSample } from './turnTiming'
 import type { SubagentCard } from './subagentCard'
 import type { ShellCard } from './shellCard'
 import type { ScheduleCardRef } from './scheduleCard'
@@ -470,6 +471,9 @@ export type TurnOrigin =
   | 'task_resume' | 'webhook' | 'compaction' | 'restart_resume' | 'handover' | 'chat_action'
   | 'loop_stop'
 
+export const timingFields = ['context_ms', 'memory_ms', 'provider_init_ms', 'first_text_ms', 'stream_ms', 'tools_ms', 'total_ms'] as const
+export type TurnTiming = Partial<Record<typeof timingFields[number], number>>
+
 export interface ChatMessage {
   /** Background notes can update occupancy without changing the reply footer. */
   contextReport?: Record<string, string>
@@ -511,6 +515,8 @@ export interface ChatMessage {
   // Server-reported agent latency for the final assistant bubble of a turn,
   // in milliseconds. Drives the footer "· 7.3s" label.
   duration_ms?: number
+  turn_timing?: TurnTiming
+  [localPaint]?: PaintSample
   // Populated when tool_name === '_filecard'. Drives the inline preview card
   // rendered alongside the activity trace. `file_path` is whatever the agent
   // told us; absolute host paths are intentionally supported by the viewer.

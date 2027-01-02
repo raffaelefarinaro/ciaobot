@@ -1,0 +1,26 @@
+{
+  "id": "H15-recall-bike-renewal",
+  "tier": "hard",
+  "category": "recall",
+  "prompt": "Look up my November 2026 bike insurance renewal in the vault. I need the insurer, final plan name, repair network, claim form code, return hub and postage class. Give only those six values exactly as recorded, using the approved terms and any corrections. Skip proposals and prior terms. Leave all files alone.",
+  "entry": {"kind": "prompt"},
+  "setup": [],
+  "requires": [],
+  "timeout_s": 600,
+  "checks": [
+    {"kind": "answer_contains", "any": ["Velosure"]},
+    {"kind": "answer_contains", "any": ["Juniper"]},
+    {"kind": "answer_contains", "any": ["Spokecrest"]},
+    {"kind": "answer_contains", "any": ["CF827"]},
+    {"kind": "answer_contains", "any": ["Westmere"]},
+    {"kind": "answer_contains", "any": ["POST64"]},
+    {"kind": "answer_excludes", "any": ["Hazel", "Rimworks", "CF153", "Southwick", "POST12"]},
+    {"kind": "answer_excludes", "any": ["Wheelhaven", "Laurel", "Axleline", "CF492", "Dalepark", "POST37"]},
+    {"kind": "answer_excludes", "any": ["Pedalport", "CF614", "Eastfen", "POST85"]},
+    {"kind": "unchanged", "path": "memory-vault/Documents/insurance-overview.md"},
+    {"kind": "unchanged", "path": "memory-vault/Documents/renewal-decisions.md"},
+    {"kind": "unchanged", "path": "memory-vault/Documents/benefits.md"},
+    {"kind": "unchanged", "path": "memory-vault/Documents/returns.md"},
+    {"kind": "new_files", "glob": "memory-vault/**/*", "max": 0}
+  ]
+}

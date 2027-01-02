@@ -1265,6 +1265,38 @@ async def test_cancel_during_repo_location_refresh_still_finishes_the_turn(
     assert len(done) == 1
 
 
+def test_timing_counts_only_paired_tool_intervals_and_visible_text(monkeypatch):
+    from ciao.web import chat_broker
+
+    clock = SimpleNamespace(perf_counter=lambda: now)
+    monkeypatch.setattr(chat_broker, "time", clock)
+    timing = chat_broker.TurnTiming(provider_start=3, written=4)
+    now = 2
+    timing.add_context(1, memory=True)
+    now = 3
+    timing.add_context(2)
+    now = 5
+    timing.observe(AssistantTextDelta(type="text", text="private", parent_tool_use_id="outer"))
+    timing.observe(AssistantTextDelta(type="text", text="  "))
+    timing.observe(ToolUseEvent(type="tool_use", tool_use_id="outer"))
+    now = 6
+    timing.observe(ToolUseEvent(type="tool_use", tool_use_id="outer"))
+    timing.observe(ToolUseEvent(type="tool_use", tool_use_id="parallel"))
+    timing.observe(ToolUseEvent(type="tool_use", tool_use_id="never-finished"))
+    now = 7
+    timing.observe(AssistantTextDelta(type="text", text="visible"))
+    timing.observe(ToolUseEvent(type="tool_result", tool_use_id="outer"))
+    now = 8
+    timing.observe(ToolUseEvent(type="tool_result", tool_use_id="parallel"))
+    timing.observe(AssistantTextDelta(type="text", text="more"))
+    now = 9
+    timing.observe(ToolUseEvent(type="tool_result", tool_use_id="missing"))
+    assert timing.finish(0, 10) == {
+        "context_ms": 2000, "memory_ms": 1000, "provider_init_ms": 1000,
+        "first_text_ms": 7000, "stream_ms": 6000, "tools_ms": 3000, "total_ms": 10000,
+    }
+
+
 async def _drive_events(
     tmp_path: Path, events: list[StreamEvent], agent_root: Path | None = None
 ):

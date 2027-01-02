@@ -1,6 +1,7 @@
 import { PROTOCOL_VERSION, contentToText, type EventType as E, type AGUIEvent, type Message, type RunAgentInput, type TokenUsage } from '@ag-ui/core'
-import type { ChatMessage, ChatControl } from './types'
-import { isSettledHistoryRow, normalizeMessages, squashWhitespace, toChatMessage, toolIcon, type ServerRow } from './chatHistory'
+import type { ChatMessage, ChatControl, TurnTiming } from './types'
+import { localPaint, type PaintSample } from './turnTiming'
+import { isSettledHistoryRow, normalizeMessages, squashWhitespace, toChatMessage, toolIcon, turnTiming, type ServerRow } from './chatHistory'
 import { isPlausibleFilePath } from './filePaths'
 import { activityLines, findFinalAnswerIndex } from './chatActivity'
 import {
@@ -34,6 +35,7 @@ export function runInput(threadId: string, { text, ...ciao }: {
 }
 
 type Details = RunResult & {
+  buffered?: boolean
   activity_revision?: string
   activity_count?: number
   phase?: ChatMessage['phase']
@@ -71,7 +73,7 @@ type Details = RunResult & {
   artifact?: { id: string; title: string; action: 'created' | 'edited' };
 }
 type Call = Details & { toolCallId: string; toolCallName: string; input: string }
-export type RunResult = Partial<{ text: string; is_error: boolean; effective_model: string; usage: Record<string, string>; quota?: Record<string, unknown>; session_id: string; stopped?: boolean; fallback_final?: boolean; background_progress?: boolean; warning?: string; sent_at?: string; completed_at?: string; duration_ms?: number }>
+export type RunResult = Partial<{ text: string; is_error: boolean; effective_model: string; usage: Record<string, string>; quota?: Record<string, unknown>; session_id: string; stopped?: boolean; fallback_final?: boolean; background_progress?: boolean; warning?: string; sent_at?: string; completed_at?: string; duration_ms?: number; turn_timing?: TurnTiming }>
 type SnapshotMessage = Extract<Message, { role: 'assistant' | 'user' | 'system' }> & { ciao?: Partial<ServerRow> }
 export type ChatEvent = (Exclude<AGUIEvent, { type: E.CUSTOM | E.MESSAGES_SNAPSHOT }>
   | ({ type: E.CUSTOM; timestamp?: number } & ChatControl)
@@ -143,6 +145,7 @@ export function conversationReducer({
   deniedToolUseIds, liveSubagentActivity, state = new ConversationState(),
 }: Conversation, effects?: {
   start(id: string): void
+  firstText?(id: string): PaintSample | undefined
   question(id: string, call: Call): boolean
   control(id: string, control: ChatControl): void
   error(id: string, error: Details & { message: string }): void
@@ -502,6 +505,8 @@ export function conversationReducer({
         usage: event.usage,
         quota: event.quota,
         duration_ms: event.duration_ms,
+        turn_timing: turnTiming(event.turn_timing),
+        ...(paint && { [localPaint]: paint }),
         phase: 'final_answer',
       })
     }
@@ -784,7 +789,11 @@ export function conversationReducer({
   let messageId: string | undefined
   let messageStart = 0
   let currentRun: string | undefined
+  let awaitingText = false
+  let paint: PaintSample | undefined
   function reset(chatId: string) {
+    awaitingText = false
+    paint = undefined
     replayBoundary = undefined
     messageId = undefined
     messageStart = 0
@@ -812,7 +821,12 @@ export function conversationReducer({
     const identified = Boolean(currentRun || state.active || state.completed.size)
     if (terminal && currentRun === runId) currentRun = undefined
     if (runId && state.completed.has(runId) && !rejection) return
+    const replay = frame.type === 'RUN_STARTED' && state.active === frame.runId
     if (frame.type === 'RUN_STARTED') state.active = frame.runId
+    if (terminal) {
+      if (!runId || state.active !== runId) paint = undefined
+      awaitingText = false
+    }
     if (terminal && runId) {
       state.completed.add(runId)
       if (state.active === runId) state.active = undefined
@@ -840,6 +854,7 @@ export function conversationReducer({
         }))
         break
       case 'RUN_STARTED':
+        awaitingText = !!effects && !!frame.runId && !replay && !resync
         activityRevision = frame.ciao?.activity_revision
         effects?.start(chatId)
         break
@@ -867,6 +882,10 @@ export function conversationReducer({
         // A subagent's words stay out of the parent's reply, as the history
         // renderer keeps them out: a reload must not show what the live view did not.
         if (details.parent_tool_use_id) break
+        if (awaitingText && frame.delta.trim()) {
+          awaitingText = false
+          paint = frame.ciao?.buffered ? undefined : effects?.firstText?.(chatId)
+        }
         if (messageId !== frame.messageId) messageStart = streamingText.value[chatId]?.length ?? 0
         messageId = frame.messageId
         // Visible text starts: any pending thinking block has ended, lock it

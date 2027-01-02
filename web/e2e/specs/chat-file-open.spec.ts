@@ -248,7 +248,11 @@ test('a direct chat stays below the cost of also loading Home', async ({ page },
   // Touch hover guards apply to the shared shell and chat styles. Node 24.22.1
   // measured 472,007 on 55f5ffe7d and 472,502 on 9eb333b3a (CI: 472,522).
   // Account for the 495-byte delta, keeping the existing overage visible.
-  checkBundleBudget('direct chat', chatBytes, 463_495)
+  // Response timing (Node 24.22.1): 472,044 on dc8fdffaf and 473,052
+  // with the live frame measurement and duration disclosure (+1,008).
+  // Load the detailed rows only when the reader opens the duration.
+  expect([...assets].some(path => path.includes('TurnTimingDetail-'))).toBe(false)
+  checkBundleBudget('direct chat', chatBytes, 464_595)
 })
 
 test('Home loads chat and file code only when the user needs it', async ({ page }, testInfo) => {

@@ -1863,11 +1863,28 @@ Other `queue_send_now` failures return `queue_send_error {message, entry_ids?}` 
 
 **Message timings**
 
-Each user turn carries timing metadata, computed in `ciao/web/project_chats.py` (provider-agnostic) and persisted under `ChatInfo.user_turn_timings` as `{ "<turn_index>": {sent_at, completed_at, duration_ms} }`.
+`ChatInfo.user_turn_timings` stores timing metadata by turn index. The existing `sent_at`, `completed_at` and `duration_ms` fields remain available independently of the optional `turn_timing` breakdown.
 
 - `GET /api/chats/{chat_id}/messages`: user entries include `sent_at`; the last assistant entry per turn includes `sent_at` (= `completed_at`) and `duration_ms`. Overlay is applied to provider history. Pre-feature chats with no recorded timings get no extra fields. With an `offset` and/or `limit` query param the endpoint returns a `{items, total, offset, limit, hasMore, nextOffset}` envelope instead of a flat array; `offset=0` is the newest tail. Envelope rows carry `i` (absolute index) and long `_thinking` rows are truncated head+tail with `lazy: true`; the full row is fetchable from `GET /api/chats/{chat_id}/messages/part?i=<index>`. Without params the legacy flat array is returned unchanged.
 - WS `/ws/chat/{chat_id}` `user_echo` event: adds optional `sent_at`.
-- WS `/ws/chat/{chat_id}` `result` event: adds optional `sent_at`, `completed_at`, `duration_ms`.
+- WS `/ws/chat/{chat_id}` `result` event: adds optional `sent_at`, `completed_at`, `duration_ms` and `turn_timing`. The last assistant entry in message history can carry the same `turn_timing` object.
+
+`turn_timing` contains elapsed milliseconds only. Fields are optional; a missing measurement is unknown. On the AG-UI wire, look under `RUN_FINISHED.result` or `RUN_ERROR.ciao`. The browser's rendering estimate stays on that client.
+
+| Field | What the engine measures |
+| --- | --- |
+| `total_ms` | Turn start to result or forced stop, equal to `duration_ms`. |
+| `context_ms` | Preparing the request, including any measured memory work. |
+| `memory_ms` | Transcript recall and Queue draft evidence reads during preparation, when applicable. |
+| `provider_init_ms` | Provider lookup plus the interval from starting execution to the prompt write callback. |
+| `first_text_ms` | Turn start to the first nonblank parent assistant text delta, including progress text. |
+| `stream_ms` | Prompt write to result or stop, including reasoning, tool calls and waits. |
+| `tools_ms` | Time covered by matching tool start/result pairs. Concurrent intervals count once. Unfinished calls are excluded. |
+
+Intervals overlap. Use `total_ms` for elapsed time instead of summing the fields.
+WebSocket `TEXT_MESSAGE_CONTENT` frames replayed on attachment carry
+`ciao.buffered: true` so a new tab skips the first-frame estimate for old text.
+This delivery flag stays out of the stored event log.
 
 **Unattended turns (automation ticks)**
 

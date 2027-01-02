@@ -594,6 +594,14 @@ Update every row's result and verdict. Fewer than 10 uses is `too early`, never
 `working`. If a machine could not be read, say so. Transcripts, reports and
 vault notes stay on that machine: commit counts and general causes only.
 
+## 9. Chat and engine performance
+
+Run [the performance comparison](references/performance.md) on every release
+cut and candidate refresh. Compare against the previous release and retain
+the last reviewed candidate on refresh. Report the measured change, scope,
+missing observations and decision in the release PR. Recheck installed turn
+timings after rollout when enough comparable samples exist.
+
 ## Reporting
 
 Every check ends the same way: what you looked at, what changed, and what you

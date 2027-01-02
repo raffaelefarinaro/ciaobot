@@ -194,6 +194,10 @@ async def test_stop_force_closes_a_hung_turn_and_parks_queue(
     assert results[0].get("stopped") is True
     assert results[0].get("is_error") is False
     assert results[0].get("text") == "partial answer"
+    timing = results[0]["turn_timing"]
+    assert timing == chat.user_turn_timings["0"]["turn_timing"]
+    assert timing["first_text_ms"] <= timing["total_ms"] == results[0]["duration_ms"]
+    assert "provider_init_ms" not in timing and "stream_ms" not in timing
     # Claude escalation dropped the wedged client.
     assert disconnects == [1]
     # The queued follow-up was parked on the chat, not run.
@@ -866,6 +870,33 @@ async def test_clean_claude_stop_persists_partial_to_archive(
 
     consumer.cancel()
     release.set()
+
+
+async def test_prompt_write_timing_survives_replay(tmp_path: Path):
+    from ciao.web.transcript_service import _overlay_assistant_timings
+
+    async def script(request):
+        request.on_prompt_written()
+        yield AssistantTextDelta(type="text", text="answer")
+        yield ResultEvent(type="result", result="answer", session_id="sess-native")
+
+    pcm, chat, stream, consumer, captured = await _start_real_path_stream(
+        tmp_path, provider="opencode", user_text="question", release=asyncio.Event(),
+        script=script, project_name="timing",
+    )
+    await asyncio.wait_for(consumer, 5)
+    result = next(e for e in captured if e["type"] == "result")
+    timing = result["turn_timing"]
+    assert timing.keys() == {"context_ms", "provider_init_ms", "stream_ms", "first_text_ms", "total_ms"}
+    assert timing["first_text_ms"] <= timing["total_ms"] == result["duration_ms"]
+    assert timing["context_ms"] + timing["provider_init_ms"] + timing["stream_ms"] <= timing["total_ms"]
+    records = _make_manager(tmp_path).get_chat(chat.chat_id).user_turn_timings
+    assert records["0"]["turn_timing"] == timing
+    rows = [{"role": "user", "turn_index": 0}, {"role": "assistant"}, {"role": "assistant"}]
+    records["0"]["turn_timing"]["unexpected"] = "ignored"
+    _overlay_assistant_timings(rows, records)
+    assert rows[-1]["turn_timing"] == timing
+    assert all("turn_timing" not in row for row in rows[:-1])
 
 
 async def test_move_after_first_prompt_write_keeps_session_for_continue(tmp_path: Path):
