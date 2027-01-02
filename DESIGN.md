@@ -408,6 +408,8 @@ Reuse production spacing and radius roles. Squared tags label attributes; pills 
 
 ## Components
 
+- Touch navigation returns to a neutral row after a tap. PostCSS limits `:hover` to hover-capable devices. Keep keyboard focus, press feedback and real selections in separate selectors, outside any `:is()` containing `:hover`.
+
 - Queued messages use the same inline references and live chat titles as sent messages. Keep draft text literal and restore the original tokens on Edit.
 - A sent chat mention uses one underlined title link. Put the sidebar’s activity and unread marks inside that link, with the chat header’s archive box alone for archived targets. Idle, read chats need no mark. Include the state in the accessible name and tooltip. Honor reduced motion. Keep task, file, project, agent, command and skill references inline with their type icon, a quiet accent tint and a visible focus outline. The task lane is text. Inspecting a command, agent or skill never starts it.
 

@@ -71,6 +71,8 @@ test.describe('unified rows, desktop', () => {
     expect(await active.evaluate(weight)).toBe(await idle.evaluate(weight))
     expect(await active.evaluate(el => getComputedStyle(el).backgroundColor))
       .not.toBe(await idle.evaluate(el => getComputedStyle(el).backgroundColor))
+    await idle.hover()
+    await expect(idle).toHaveCSS('background-color', await active.evaluate(el => getComputedStyle(el).backgroundColor))
     const rhythm = (el: Element) => ({
       radius: getComputedStyle(el).borderRadius,
       height: el.getBoundingClientRect().height,
