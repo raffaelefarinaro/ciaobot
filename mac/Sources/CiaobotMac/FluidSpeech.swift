@@ -151,10 +151,11 @@ enum FluidSpeech {
 
     static func prepare(_ audio: [Float]) -> [Float] {
         var samples = audio
-        // Ignore silence without diluting a short utterance across a long pause.
+        // Skip only near-digital silence: the models give no text for room noise,
+        // but do understand speech far quieter than a normal voice.
         var audible = 0
         for i in stride(from: 0, to: samples.count, by: 320) {
-            if vDSP.rootMeanSquare(samples[i..<min(i + 320, samples.count)]) > 0.001 {
+            if vDSP.rootMeanSquare(samples[i..<min(i + 320, samples.count)]) > 0.0003 {
                 audible += 1
                 if audible == 5 { break }
             }

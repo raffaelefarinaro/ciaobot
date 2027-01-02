@@ -113,6 +113,9 @@ On 64-bit Android 12+, Settings → Voice → Dictation offers two models:
   recognizer handles languages the model lacks. A phrase it hears nothing in is
   tried once more without the surrounding silence, which can hide a short word.
 
+Long recordings are split at pauses, and silent parts are skipped. A pause is
+sound below a tenth of the loudest moment so far, so soft voices are kept.
+
 Each model is installed, selected and removed on its own; one installs at a
 time. The app confirms device-wide changes and
 downloads the pinned files directly over HTTPS. It verifies size and SHA-256

@@ -9,6 +9,10 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlin.math.abs
 
+/** The peak under which a read counts as quiet. It follows the loudest read so far, because microphone
+ *  levels differ and a fixed limit drops a soft voice or cuts it mid-word. */
+internal fun quietBelow(loudest: Int) = (loudest / 10).coerceIn(20, 500)
+
 /** Keep recording while the preceding phrase decodes. No audio is written to disk. */
 internal class SpeechModelCapture(val model: SpeechModel, private val language: String, private val take: VoiceTake) {
     @Volatile private var finishing = false
@@ -49,6 +53,7 @@ internal class SpeechModelCapture(val model: SpeechModel, private val language: 
                         val buffer = FloatArray(16000 * 20)
                         var size = 0
                         var quiet = 0
+                        var loudest = 0
                         while (isActive && !finishing) {
                             val n = mic.read(frame, 0, minOf(frame.size, buffer.size - size))
                             if (n <= 0 && finishing) break
@@ -59,7 +64,8 @@ internal class SpeechModelCapture(val model: SpeechModel, private val language: 
                                 buffer[size++] = frame[i] / 32768f
                             }
                             level(peak)
-                            quiet = if (peak < 500) quiet + n else 0
+                            loudest = maxOf(loudest, peak)
+                            quiet = if (peak < quietBelow(loudest)) quiet + n else 0
                             if (size == buffer.size || (size >= 64000 && quiet >= 6400)) {
                                 if (quiet < size && !chunks.trySend(buffer.copyOf(size)).isSuccess) {
                                     overloaded = true

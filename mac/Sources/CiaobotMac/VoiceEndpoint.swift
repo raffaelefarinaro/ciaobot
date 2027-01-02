@@ -119,25 +119,26 @@ final class VoiceEndpoint: @unchecked Sendable {
     }
 
     struct Gate {
-        private var voiced = 0
+        private var previous: Float = 0
         private var quiet = 0
         private var armed = false
         private var ready = false
 
         // Silero emits one probability per 4096 samples (256 ms). Ambiguous
-        // frames break silence immediately but cannot establish speech.
+        // frames break silence immediately, but only two in a row with a clear
+        // one among them establish speech: a short word rarely fills both.
         mutating func observe(speech: Float, completion: () throws -> Float) throws -> Event? {
             guard (0...1).contains(speech) else { throw Failure.model }
             if speech >= 0.35 {
                 quiet = 0
-                voiced = speech >= 0.6 ? voiced + 1 : 0
-                if voiced >= 2 { armed = true }
+                if previous >= 0.35, max(previous, speech) >= 0.8 { armed = true }
+                previous = speech
                 if ready {
                     ready = false
                     return .continued
                 }
             } else {
-                voiced = 0
+                previous = 0
                 if ready {
                     // A wall clock cannot tell whether the tap has actually
                     // processed renewed speech. Require five fresh quiet
@@ -149,9 +150,12 @@ final class VoiceEndpoint: @unchecked Sendable {
                 guard armed else { return nil }
                 quiet += VadManager.chunkSize
                 if quiet >= VadManager.sampleRate {
-                    armed = false // Score once per pause, even on a low-confidence result.
+                    // The score moves from frame to frame, so one low result is
+                    // not final. Stop after eight quiet frames (2 s), or a long
+                    // pause inside a sentence would end up being sent.
                     let probability = try completion()
                     guard (0...1).contains(probability) else { throw Failure.model }
+                    armed = probability < 0.8 && quiet < 8 * VadManager.chunkSize
                     if probability >= 0.8 {
                         ready = true
                         quiet = 0

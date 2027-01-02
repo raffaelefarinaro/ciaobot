@@ -36,6 +36,12 @@ class VoiceTest {
         assertNull(SpeechModel.withoutSilence(FloatArray(0)))
     }
 
+    @Test fun quietFollowsTheVoiceLevel() {
+        assertEquals(20, quietBelow(0))
+        assertEquals(40, quietBelow(400))
+        assertEquals(500, quietBelow(32768))
+    }
+
     @Test fun bundledNanoGraphsMatchTheirPins() {
         val bundled = SpeechModels.nano.files.filter { it.bundled }
         assertEquals(listOf("encoder.onnx", "decoder.onnx"), bundled.map { it.name })
