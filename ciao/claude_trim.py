@@ -18,7 +18,9 @@ The loop family is different. Claude's own cron tools and interval wakeups
 (``CronCreate``, ``CronDelete``, ``CronList``, ``ScheduleWakeup``) and the
 bundled ``loop`` skill fire prompts on the harness's clock, outside Ciaobot's
 schedules and wake turns. They are denied in every Claude chat, with no
-Settings switch, so they are not catalog options: ``ALWAYS_DENIED_TOOLS`` and
+Settings switch. So is ``Monitor``: its watch ends with the agent session, for
+example on an engine restart, while a Ciaobot loop carries on. None of these are
+catalog options: ``ALWAYS_DENIED_TOOLS`` and
 ``ALWAYS_DENIED_SKILLS`` apply ahead of the workspace's choices. A stored map
 that still names a removed key loads without it.
 
@@ -44,7 +46,7 @@ from typing import Any, Literal
 TrimKind = Literal["tool", "skill", "setting"]
 
 # Always denied in every Claude chat; no catalog entry, no Settings switch.
-ALWAYS_DENIED_TOOLS: tuple[str, ...] = ("CronCreate", "CronDelete", "CronList", "ScheduleWakeup")
+ALWAYS_DENIED_TOOLS: tuple[str, ...] = ("CronCreate", "CronDelete", "CronList", "ScheduleWakeup", "Monitor")
 ALWAYS_DENIED_SKILLS: tuple[str, ...] = ("loop",)
 # Keys removed from the catalog. A stored or stale-client map may still name them: they are
 # ignored (never stored, never a 400), like the other retired keys in the engine.
@@ -144,6 +146,18 @@ TRIM_OPTIONS: tuple[TrimOption, ...] = (
         "/design-sync skill",
         "Design-system sync; its DesignSync tool is trimmed with it.",
         "design",
+    ),
+    _tool(
+        "EnterWorktree",
+        "Enter worktree",
+        "Moves the chat into a separate git worktree, out of the folder Ciaobot gave it.",
+        "features",
+    ),
+    _tool(
+        "ExitWorktree",
+        "Exit worktree",
+        "Leaves a worktree opened with Enter worktree; show or hide the two together.",
+        "features",
     ),
     _tool(
         "NotebookEdit",
@@ -325,7 +339,7 @@ _BY_KEY: dict[str, TrimOption] = {option.key: option for option in TRIM_OPTIONS}
 # CLI `disable*` settings reviewed for #3530 (CLI 2.1.332) and deliberately left unset, so
 # the CLI default (feature on) applies. None has a user benefit that justifies a Settings toggle:
 #   disableAgentView                 terminal agent-list view; never shows in a headless chat.
-#   disableAutoBackground            Ciaobot relies on background tasks and the Monitor tool.
+#   disableAutoBackground            Ciaobot relies on background shells for builds and tests.
 #   disableAutoMode                  Ciaobot's permission modes include the CLI's auto mode.
 #   disableDirectMcpSkills           would hide skills that MCP servers publish; users want them.
 #   disableRemoteControl             remote-control pairing is a terminal feature, absent headless.
@@ -336,7 +350,7 @@ _BY_KEY: dict[str, TrimOption] = {option.key: option for option in TRIM_OPTIONS}
 
 # Built-in CLI tools Ciaobot keeps and does not offer as toggles. The first group
 # is core file, shell and agent tools the PWA relies on; AskUserQuestion renders
-# as a PWA question card, and Monitor and TaskStop cover background work.
+# as a PWA question card, and TaskStop ends background work.
 KEPT_CLAUDE_TOOLS: frozenset[str] = frozenset(
     {
         "Task",
@@ -354,13 +368,10 @@ KEPT_CLAUDE_TOOLS: frozenset[str] = frozenset(
         "WebSearch",
         "Skill",
         "ToolSearch",
-        "Monitor",
         "TaskStop",
         "TaskOutput",
         "SendMessage",
         "ListAgents",
-        "EnterWorktree",
-        "ExitWorktree",
         "AskUserQuestion",
         "BashOutput",
         "KillShell",
