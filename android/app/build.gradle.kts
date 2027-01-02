@@ -1,11 +1,11 @@
 // AGP compiles Kotlin itself. This sets the compiler version it uses.
 buildscript {
-    dependencies { classpath("org.jetbrains.kotlin:kotlin-gradle-plugin:2.2.21") }
+    dependencies { classpath("org.jetbrains.kotlin:kotlin-gradle-plugin:2.5.0") }
 }
 
 plugins {
     id("com.android.application") version "9.5.3"
-    id("org.jetbrains.kotlin.plugin.compose") version "2.2.21"
+    id("org.jetbrains.kotlin.plugin.compose") version "2.5.0"
 }
 
 val toby = layout.buildDirectory.dir("generated/toby")
