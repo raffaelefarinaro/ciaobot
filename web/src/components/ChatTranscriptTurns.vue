@@ -5,6 +5,7 @@
 </template>
 
 <script setup lang="ts" generic="T extends { key: string }">
+import './chatActionMotion.css'
 // The settled turns of a chat transcript, as their own render boundary.
 //
 // ChatPanel re-renders on every streamed chunk and on the live turn's 1 s

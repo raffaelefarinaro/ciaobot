@@ -18,6 +18,8 @@ If Android’s offline speech pack is missing on Android 13 or newer, tap **Down
 
 In the native Mac or iPhone app, open **Settings → Voice**.
 
+To dictate in a message or a supported text field, place the cursor where the words should go or select text to replace. Choose **Dictate**. The waveform points to that spot. While Ciaobot finishes transcribing, the bars change color. With reduced motion they stay still. **Stop dictation** leaves the words editable. In a form, use its usual save or submit button when you’re ready.
+
 - **Dictation** turns speech into a draft. Apple is the default. For offline dictation, choose **Fluid Speech Pro** (25 languages, about 652 MB) or **Cohere Nano** (14 languages, about 532 MB). In tests on one person's English and Italian recordings, Nano made fewer mistakes and answered slightly slower. Its first use after installation can take over a minute to prepare. Neither supports Turkish. Voice mode uses the same choice. Audio stays on the device. Apple handles unsupported languages.
 - **Voice models** controls spoken output. Choose Apple or a **Phonon** model for the language. For additional Phonon downloads on Mac, follow the Hugging Face setup shown there. Enter a read token only at the Terminal prompt, review the model terms with the same account, then choose **Recheck** and **Download and use**.
 - **Voice settings** holds **Spoken replies**, **Listen after replies** (when the app supports it), **Language** and **Speech rate**. Phonon shortens excess silence at the ends of spoken passages. The microphone stays closed during playback.

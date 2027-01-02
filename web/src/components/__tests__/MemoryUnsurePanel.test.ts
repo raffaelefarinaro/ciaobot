@@ -321,6 +321,35 @@ describe('MemoryUnsurePanel', () => {
     expect(wrapper.find('.rq-undo').exists()).toBe(false)
   })
 
+  it('closes the gap only after acknowledgement and unfolds the restored row on Undo', async () => {
+    const [a, b] = [item('a'), item('b')]
+    answer(listOf([a, b]))
+    const wrapper = await mountPanel()
+    let acknowledge!: () => void
+    apiPost.mockReturnValueOnce(new Promise(resolve => { acknowledge = () => resolve(listOf([b])) }))
+    const animate = vi.fn(() => ({ cancel: vi.fn() }))
+    const prototype = Object.getPrototypeOf(wrapper.get('article').element)
+    const previous = Object.getOwnPropertyDescriptor(prototype, 'animate')
+    Object.defineProperty(prototype, 'animate', { configurable: true, value: animate })
+    try {
+      vi.spyOn(wrapper.get('article').element, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 320, 124))
+      press('d')
+      await flushPromises()
+      expect(animate).not.toHaveBeenCalled()
+      acknowledge()
+      await flushPromises()
+      expect(animate).toHaveBeenCalledWith([{ marginTop: '124px' }, {}], expect.anything())
+      apiPost.mockResolvedValueOnce(listOf([a, b]))
+      await button(wrapper, 'Undo').trigger('click')
+      await flushPromises()
+      expect(animate.mock.contexts.at(-1)).toBe(wrapper.get('article').element)
+      expect(animate).toHaveBeenCalledTimes(2)
+    } finally {
+      if (previous) Object.defineProperty(prototype, 'animate', previous)
+      else Reflect.deleteProperty(prototype, 'animate')
+    }
+  })
+
   it('D dismisses the open item and Undo puts the exact line back before its neighbour', async () => {
     const [a, b, c] = [item('a'), item('b'), item('c')]
     answer(listOf([a, b, c]))

@@ -2,10 +2,10 @@
   <span ref="host" class="field-mic" :class="{ recording: voice.inlineRecording }">
     <ChatVoiceButtons dictation-only :available="!voice.micBusy" :dictating="voice.inline"
       :paused="voice.dictationPaused" @resume="voice.resumeDictation"
-      :cancel-only="voice.preparing || (voice.inline && !!finishing)" @dictate="toggle" @cancel="voice.saveDictation" />
+      :cancel-only="voice.preparing || voice.finishing || (voice.inline && !!finishing)" @dictate="toggle" @cancel="voice.saveDictation" />
   </span>
   <div v-if="voice.preparing" class="dictation-preparing" role="status">{{ t('Preparing dictation…') }}</div>
-  <DictationWave v-else-if="voice.inlineRecording" :levels="voice.levels.mic" />
+  <DictationWave v-else-if="voice.inlineSignal" :levels="voice.levels.mic" :since="voice.recordingSince" :processing="voice.finishing" />
 </template>
 
 <script setup lang="ts">
@@ -172,8 +172,6 @@ defineExpose({
 .dictation-field > .field-mic:hover { color: var(--fg); background: var(--bg3); }
 .dictation-field > .field-mic.recording { color: var(--error-text); }
 .dictation-field:has(> :is(input, textarea):is(:disabled, [readonly])) > .field-mic { display: none; }
-.dictation-field > svg.waves { top: -2px; transform: scaleY(-1); opacity: 1; }
-.dictation-field:has(> input) > .waves { top: 1px; height: 8px; transform: none; }
 .dictation-field:has(> textarea[rows="1"]) > .field-mic { top: 0; }
 </style>
 

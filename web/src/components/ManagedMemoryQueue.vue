@@ -1,5 +1,5 @@
 <template>
-  <section :class="unified ? 'managed-unified' : 'managed-queue'" :aria-label="unified ? t('Proposals') : t('Review history')" :aria-busy="busy">
+  <section ref="panel" :class="unified ? 'managed-unified' : 'managed-queue'" :aria-label="unified ? t('Proposals') : t('Review history')" :aria-busy="busy">
     <p v-if="error" role="alert" class="managed-queue-error">
       {{ error }}
       <button type="button" class="rq-link" :disabled="busy" @click="refresh()">{{ t('Refresh') }}</button>
@@ -89,9 +89,10 @@
 </template>
 
 <script setup lang="ts">
+import { reviewGap } from './workflowMotion'
 import { t } from '../i18n'
 import DictationField from './DictationField.vue'
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { api } from '../lib/api'
 import { useProjectStore } from '../stores/projects'
 import { useHomeQueueStore } from '../stores/homeQueue'
@@ -131,6 +132,7 @@ const emit = defineEmits<{
 const store = useProjectStore()
 const home = useHomeQueueStore()
 const page = ref<Page | null>(null)
+const panel = ref<HTMLElement | null>(null)
 const proposalGroups = computed(() => {
   const groups = new Map<string, Proposal[]>()
   for (const proposal of page.value?.proposals ?? []) {
@@ -263,7 +265,10 @@ async function submit(change: Change, success: string) {
     home.invalidate(workspace)
     if (current !== generation) return
     if (props.unified && 'proposal_id' in change) {
+      const index = page.value.proposals.findIndex(row => row.id === change.proposal_id)
+      const closeGap = reviewGap(panel.value, '.managed-queue-list > article', index)
       page.value.proposals = page.value.proposals.filter(row => row.id !== change.proposal_id)
+      void nextTick(closeGap)
     } else page.value = null
     noteId.value = ''
     notice.value = success

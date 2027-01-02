@@ -421,9 +421,15 @@ it('opens a note at a named heading: scrolls to it once, marks it, and tints it 
     const store = openViewer()
     store.setDockTarget('chat-1')
     await settle()
+    const body = wrapper!.get('.fv-body').element
+    Object.defineProperties(body, { scrollHeight: { value: 900 }, clientHeight: { value: 300 } })
+    body.scrollTop = 300
     await wrapper!.get('button[aria-label="Pin to sidebar"]').trigger('click')
     await flushPromises()
     expect(projects.pinFile).toHaveBeenCalledWith('chat-1', 'notes/today.md')
+    expect(store.dockPosition).toEqual({ path: 'notes/today.md', fraction: 0.5 })
+    store.setDockTarget('chat-2')
+    expect(store.dockPosition).toBeUndefined()
     expect(store.isOpen).toBe(false)
   })
 

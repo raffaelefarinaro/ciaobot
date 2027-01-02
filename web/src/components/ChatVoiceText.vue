@@ -1,8 +1,8 @@
 <template>
   <div class="voice-text" :class="{ 'voice-text--embedded': embedded }"
     :data-manual-voice-ready="mac && !muted && (mac.idle || phase === 'thinking' || phase === 'speaking') ? '' : undefined">
-    <div class="chat-input voice-input" :title="hint || status">
-      <span class="status" role="status" :class="[phase, { 'sr-only': waveform || mac?.sendPending }]">{{ status }}</span>
+    <div class="chat-input voice-input" :title="mac?.finishing ? undefined : hint || status">
+      <span class="status" role="status" v-status-change="status" :class="[phase, { 'sr-only': waveform || mac?.sendPending }]">{{ status }}</span>
       <button v-if="mac?.sendPending" type="button" class="keep-listening" aria-keyshortcuts="Escape"
         @pointerdown.prevent="mac.keepListening?.()" @click="mac.keepListening?.()">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true">
@@ -13,10 +13,11 @@
       </button>
       <template v-else>
         <div v-if="waveform" class="signal">
-          <span v-if="mac?.holding" class="hold-hint">{{ hint }}</span>
+          <DictationWave v-if="mac && (mac.holding || mac.finishing)" embedded :levels="levels.mic" :processing="mac.finishing" />
           <svg v-else ref="wave" class="waves" height="32" aria-hidden="true">
             <path :class="output ? 'output' : 'mic'" :d="trace" />
           </svg>
+          <span v-if="mac?.holding && hint" class="hold-hint">{{ hint }}</span>
           <span v-if="recordingSince !== undefined" :key="recordingSince" ref="pill" class="time" aria-hidden="true"></span>
         </div>
         <span v-if="visibleCaption" ref="captionEl" class="caption" aria-live="polite">{{ visibleCaption }}</span>
@@ -30,8 +31,10 @@
 import { t } from '../i18n'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { attachRecordingPill } from '../lib/recordingPill'
+import DictationWave from './DictationWave.vue'
 import type { MacVoiceControls } from '../composables/useChatVoice'
 import { isIosClient } from '../lib/pwaPlatform'
+import { vStatusChange } from './workflowMotion'
 
 const props = defineProps<{
   mac?: MacVoiceControls
@@ -58,7 +61,7 @@ const preparing = computed(() => props.phase === 'speaking' && /^Preparing (Phon
 const progressAudio = computed(() => props.phase === 'thinking' && props.levels.output.some(level => level > 0))
 const micPaused = computed(() => props.muted && (props.phase === 'listening' || props.phase === 'paused'))
 const showMic = computed(() => (props.phase === 'listening' && !props.muted) || (props.phase === 'speaking' && !preparing.value))
-const waveform = computed(() => !props.mac?.preparing && !props.mac?.finishing && (dictating.value || showMic.value || progressAudio.value))
+const waveform = computed(() => !props.mac?.preparing && (dictating.value || showMic.value || progressAudio.value))
 const output = computed(() => props.phase === 'speaking' || progressAudio.value)
 const wave = ref<SVGSVGElement>()
 const width = ref(144)
@@ -91,7 +94,7 @@ const visibleCaption = computed(() => {
   return preparing.value ? t(caption) : caption
 })
 const status = computed(() => micPaused.value ? t('Microphone muted') : ({
-  listening: props.mac?.preparing ? t('Preparing dictation…') : props.mac?.finishing ? t('Transcribing…')
+  listening: props.mac?.preparing ? t('Preparing dictation…') : props.mac?.finishing ? t('Transcribing audio')
     : props.mac?.sendPending ? t('Sending soon…') : t('Listening…'),
   dictating: t('Dictating…'),
   thinking: t('Thinking'),
@@ -153,7 +156,7 @@ watch([captionEl, visibleCaption], ([el]) => {
   min-width: 0;
   padding-inline: 8px 2px;
 }
-.waves {
+svg.waves {
   flex: 1;
   min-width: 0;
   height: 32px;
@@ -201,12 +204,13 @@ watch([captionEl, visibleCaption], ([el]) => {
 }
 .keep-listening svg { color: var(--accent); flex: none; }
 .keep-listening kbd { font: inherit; font-weight: 400; color: var(--fg2); }
-.hold-hint { flex: 1; font-size: var(--text-sm); overflow-wrap: anywhere; }
+.hold-hint { flex: 1 0 40%; font-size: var(--text-sm); overflow-wrap: anywhere; }
 .keep-listening:hover { background: color-mix(in srgb, var(--accent) 15%, var(--bg2)); }
 .keep-listening:active { background: var(--bg3); }
 .keep-listening:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 @media (prefers-reduced-motion: no-preference) {
-  .waves { animation: reveal-wave 230ms cubic-bezier(.16,1,.3,1); }
+  svg.waves path { transition: color 140ms var(--ease); }
+  svg.waves { animation: reveal-wave 230ms cubic-bezier(.16,1,.3,1); }
   @keyframes reveal-wave { from { clip-path: inset(0 42%); } to { clip-path: inset(0); } }
   .keep-listening::before {
     content: '';

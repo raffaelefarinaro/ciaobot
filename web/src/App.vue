@@ -8,10 +8,12 @@
         @skip="skipped = true"
       />
     </Transition>
-    <RestartNotice
-      v-if="projectStore.serverRestarting && !quickRoute && !setupRestarting"
-      :message="projectStore.serverRestartMessage"
-    />
+    <Transition name="restart" @before-leave="el => el.setAttribute('inert', '')">
+      <RestartNotice
+        v-if="projectStore.serverRestarting && !quickRoute && !setupRestarting"
+        :message="projectStore.serverRestartMessage"
+      />
+    </Transition>
     <EngineOfflineView
       v-if="showEngineOffline && !quickRoute && !setupRestarting"
       :state="engineState === 'updating' ? 'updating' : 'unreachable'"

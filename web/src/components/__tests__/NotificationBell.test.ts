@@ -99,6 +99,21 @@ describe('NotificationBell', () => {
     expect(document.body.querySelector('.notif-bell-count')?.textContent).toBe('99+')
   })
 
+  it('emphasizes only a changed numeral, leaving the bell and equal refreshes still', async () => {
+    await mountBell({ chats: 1 })
+    const badge = document.body.querySelector('.notif-bell-count')!
+    const animate = vi.fn()
+    Object.defineProperty(badge, 'animate', { value: animate })
+    const projects = useProjectStore()
+    projects.chats = [chat('c0'), chat('c1')] as never
+    await flushPromises()
+    expect(badge.textContent).toBe('2')
+    expect(animate).toHaveBeenCalledTimes(1)
+    projects.chats = [...projects.chats]
+    await flushPromises()
+    expect(animate).toHaveBeenCalledTimes(1)
+  })
+
   it('accessible_name_carries_full_count_and_partial_note', async () => {
     await mountBell({ chats: 2, health: stale })
     expect(bellButton().getAttribute('aria-label')).toBe(

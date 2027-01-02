@@ -24,10 +24,23 @@ it('times a manual turn from recording until Send, and restarts for the next one
 
   await wrapper.setProps({ mac: { ...mac, finishing: true, recordingSince: undefined } })
   expect(pill().exists()).toBe(false)
+  expect(wrapper.get('.dictation-wave.processing').findAll('path')).toHaveLength(25)
+  expect(wrapper.get('[role="status"]').classes()).toContain('sr-only')
+  expect(wrapper.get('[role="status"]').text()).toBe('Transcribing audio')
   expect(vi.getTimerCount()).toBe(0)
 
   await wrapper.setProps({ mac: { ...mac, recordingSince: performance.now() } })
   expect(pill().attributes('data-elapsed')).toBe('0:00')
   wrapper.unmount()
   expect(vi.getTimerCount()).toBe(0)
+})
+
+it('keeps the held signal through release while the recognizer finishes', async () => {
+  const wrapper = mount(ChatVoiceText, { props: { ...base, mac: { ...mac, holding: true } } })
+  const wave = wrapper.get('.dictation-wave').element
+  expect(wrapper.get('.hold-hint').text()).toBe('Release to send')
+  await wrapper.setProps({ mac: { ...mac, finishing: true } })
+  expect(wrapper.get('.dictation-wave.processing').element).toBe(wave)
+  expect(wrapper.find('.hold-hint').exists()).toBe(false)
+  wrapper.unmount()
 })

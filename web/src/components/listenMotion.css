@@ -1,0 +1,18 @@
+@media (prefers-reduced-motion: no-preference) {
+  .listen-mini-player, .listen-controls {
+    transition: opacity 190ms var(--ease), clip-path 190ms var(--ease);
+    clip-path: inset(0);
+  }
+  .listen-toggle svg { transition: opacity 150ms var(--ease), transform 150ms var(--ease); }
+  .listen-status svg { transition: color 140ms var(--ease); }
+  .listen-controls.reading-leave-active {
+    transition: opacity 140ms ease-in, clip-path 140ms ease-in;
+    pointer-events: none;
+  }
+  .listen-controls.reading-leave-to { opacity: 0; clip-path: inset(100% 0 0); }
+  @starting-style {
+    .listen-mini-player { opacity: .4; clip-path: inset(0 0 100%); }
+    .listen-controls { opacity: .4; clip-path: inset(100% 0 0); }
+    .listen-toggle svg { opacity: .4; transform: scale(.8); }
+  }
+}

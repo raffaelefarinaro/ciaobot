@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { vUnfold } from './workflowMotion'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useIntervalFn } from '@vueuse/core'
 import { useRoute, useRouter } from 'vue-router'
@@ -316,7 +317,7 @@ async function restore(row: ArtifactRevision) {
                 <button class="quiet disclosure" :aria-expanded="panel === 'files'" @click="panel = panel === 'files' ? 'manage' : 'files'">
                   <AppIcon name="folder" />{{ t('Files') }}<AppIcon class="pushed" name="chevron" />
                 </button>
-                <section v-if="panel === 'files'" class="drawer">
+                <section v-if="panel === 'files'" v-unfold class="drawer">
                   <p>{{ item.folder }}</p>
                   <button v-for="file in item.files" :key="file" class="quiet file" @click="files.open(`${item.folder}/${file}`)">
                     <AppIcon name="file" />{{ file }}
@@ -325,7 +326,7 @@ async function restore(row: ArtifactRevision) {
                 <button class="quiet disclosure" :aria-expanded="panel === 'activity'" @click="panel = panel === 'activity' ? 'manage' : 'activity'">
                   <AppIcon name="activity" />{{ t('Activity') }}<AppIcon class="pushed" name="chevron" />
                 </button>
-                <section v-if="panel === 'activity'" class="drawer">
+                <section v-if="panel === 'activity'" v-unfold class="drawer">
                   <p v-if="item.summary">{{ item.summary }}</p>
                   <RouterLink v-if="item.origin_chat_id" class="quiet" :to="`/chat/${item.origin_chat_id}`">{{ t('Source chat') }}</RouterLink>
                   <h3>{{ t('Revision history') }}</h3>

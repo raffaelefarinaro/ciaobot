@@ -227,7 +227,7 @@ describe('CommentComposePopover', () => {
     expect(composeEl()!.querySelector('.live-ink > span')?.textContent).toBe('Explain this')
     expect(composeEl()!.querySelector('.speech-caret')).toBeTruthy()
     expect(composeEl()!.querySelector('[title="Cancel dictation"]')).toBeTruthy()
-    const wave = () => composeEl()!.querySelector('.waves .mic')?.getAttribute('d')
+    const wave = () => composeEl()!.querySelector('.waves .mic:nth-child(13)')?.getAttribute('d')
     const quiet = wave()
     window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id, type: 'level', mic: 1 } }))
     await nextTick()

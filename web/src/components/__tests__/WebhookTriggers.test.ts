@@ -1005,6 +1005,34 @@ describe('the receiver recipe', () => {
 })
 
 describe('the receipt history', () => {
+  it('animates a newer receipt once and leaves status updates in place', async () => {
+    serving([receipt({ created_at: '2026-03-01T12:00:00Z' })])
+    const wrapper = mountSection()
+    await flushPromises()
+    await openHistory(wrapper)
+    const store = useWebhookStore()
+    const animate = vi.fn()
+    const list = historyPanel(wrapper).get('.wh-receipts').element
+    const previous = Object.getOwnPropertyDescriptor(HTMLLIElement.prototype, 'animate')
+    Object.defineProperty(HTMLLIElement.prototype, 'animate', { configurable: true, value: animate })
+    try {
+      store.receipts.unshift(receipt({ receipt_id: 'new', created_at: '2026-03-01T12:01:00Z', status: 'accepted' }))
+      await flushPromises()
+      const first = list.firstElementChild
+      expect(animate.mock.contexts[0]).toBe(first)
+      store.receipts[0]!.status = 'launched'
+      await flushPromises()
+      expect(list.firstElementChild).toBe(first)
+      store.receipts.shift()
+      await flushPromises()
+      expect(animate).toHaveBeenCalledOnce()
+    } finally {
+      if (previous) Object.defineProperty(HTMLLIElement.prototype, 'animate', previous)
+      else Reflect.deleteProperty(HTMLLIElement.prototype, 'animate')
+      wrapper.unmount()
+    }
+  })
+
   it('reads one trigger on demand, scoped to the workspace, and names its rows', async () => {
     serving([
       receipt(),

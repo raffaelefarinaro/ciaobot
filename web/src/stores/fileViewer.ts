@@ -92,12 +92,14 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
   // wide pane on a chat route), '' everywhere else. Owned by the layout so the
   // viewer never pins to a chat that is not shown.
   const dockTarget = ref('')
+  const dockPosition = ref<{ path: string; fraction: number }>()
   // Bumped when a dock targets the folder already pinned: the tile resets its browser to it.
   const folderRedock = ref({ path: '', seq: 0 })
   // Generation of the latest open: a dock whose path resolution lands after a
   // newer open must not pin over the file the user opened since.
   let dockSeq = 0
   function setDockTarget(key: string): void {
+    if (key !== dockTarget.value) dockPosition.value = undefined
     dockTarget.value = key
   }
 
@@ -667,6 +669,7 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
     sharedPinChatId,
     returnFolder,
     dockTarget,
+    dockPosition,
     folderRedock,
     editing,
     isDirty,

@@ -2,6 +2,8 @@
 import { t } from '../i18n'
 import { computed, defineAsyncComponent, h, nextTick, onBeforeUnmount, ref } from 'vue'
 import { useNotificationInboxStore } from '../stores/notificationInbox'
+import { useProjectStore } from '../stores/projects'
+import { vAttention } from '../lib/disclosureMotion'
 import { chunkError } from './chunkError'
 
 const NotificationInboxList = defineAsyncComponent({
@@ -20,6 +22,7 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{ navigate: [] }>()
 
 const inbox = useNotificationInboxStore()
+const projects = useProjectStore()
 
 const isOpen = ref(false)
 const buttonEl = ref<HTMLButtonElement | null>(null)
@@ -146,7 +149,7 @@ defineExpose({ open, close })
   >
     <!-- The count and ring hang off the icon, not the button: on coarse pointers
          the button grows to 44px and a button-anchored badge floated off the bell. -->
-    <span class="notif-bell-icon">
+    <span class="notif-bell-icon" v-attention="[projects.activeWorkspace, inbox.badgeText]">
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
            stroke-width="2" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true">
         <path d="M6 17V10a6 6 0 0 1 12 0v7" />

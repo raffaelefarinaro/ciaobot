@@ -1805,7 +1805,7 @@ export default {
   "Tap Send when you finish": "Bitirince Gönder’e dokunun",
   "Tap the microphone to speak": "Konuşmak için mikrofona dokunun",
   "Speak": "Konuş",
-  "Transcribing…": "Yazıya dökülüyor…",
+  "Transcribing audio": "Ses yazıya dökülüyor",
   "Listen to message": "Mesajı dinle",
   "Listening…": "Dinliyor…",
   "Lists resources MCP servers expose; untrim it if your MCP servers serve resources.": "MCP sunucularının kaynaklarını listeler. Sunucularınız kaynak sunuyorsa açın.",

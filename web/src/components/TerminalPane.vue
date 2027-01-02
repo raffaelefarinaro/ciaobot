@@ -64,6 +64,8 @@ import type { TerminalFolderChoice, TerminalLocation } from '../stores/terminal'
 import type { TerminalRenderer } from '../lib/terminalRenderer'
 import { terminalKeyBytes, type TerminalKey } from '../lib/terminalKeys'
 import TerminalKeyRow from './TerminalKeyRow.vue'
+import AppIcon from './AppIcon.vue'
+import { prefersReducedMotion } from '../lib/motion'
 
 const store = useTerminalStore()
 const keyboard = useKeyboardSettings()
@@ -532,7 +534,63 @@ watch(() => store.focusOpen, (focus) => {
   if (focus && store.visible && !store.chatSwitch) captureOpenFocus()
 }, { flush: 'sync' })
 
+const folded = ref(false)
+const paneEl = ref<HTMLElement>()
+const headEl = ref<HTMLElement>()
+let folding: Animation | undefined
+const drawerClosing = ref(false)
+let drawerSlide: Animation | undefined
+watch(() => store.visible, async open => {
+  drawerSlide?.cancel()
+  drawerSlide = undefined
+  drawerClosing.value = false
+  const pane = paneEl.value
+  if (!pane?.animate || store.chatSwitch || isTile.value || prefersReducedMotion()) return
+  if (!open) drawerClosing.value = true
+  await nextTick()
+  if (store.visible !== open || paneEl.value !== pane) {
+    drawerClosing.value = false
+    return
+  }
+  const slide = pane.animate([
+    { transform: 'translateY(100%)' }, { transform: 'none' },
+  ], { duration: open ? 220 : 167, direction: open ? 'normal' : 'reverse', easing: 'ease-out' })
+  drawerSlide = slide
+  try { await slide.finished } catch { return }
+  if (drawerSlide === slide) {
+    drawerClosing.value = false
+    drawerSlide = undefined
+  }
+})
+async function toggleFold() {
+  const pane = paneEl.value
+  const head = headEl.value
+  if (!pane || !head || folding) return
+  const closing = !folded.value
+  if (!closing) {
+    folded.value = false
+    await nextTick()
+  }
+  // Clip the frame, never resize the PTY row by row during a fold.
+  const frame = pane.closest<HTMLElement>('.chat-split-side') ?? pane
+  if (frame.animate && !prefersReducedMotion()) {
+    const bottom = frame.getBoundingClientRect().bottom - head.getBoundingClientRect().bottom
+    const animation = frame.animate([
+      { clipPath: 'inset(0)' },
+      { clipPath: `inset(0 0 ${Math.max(0, bottom)}px)` },
+    ], { duration: closing ? 145 : 190, direction: closing ? 'normal' : 'reverse', easing: 'ease-out' })
+    folding = animation
+    try { await animation.finished } catch { return }
+    if (folding !== animation) return
+    folding = undefined
+  }
+  folded.value = closing
+}
 watch(() => store.visible, (open) => {
+  folding?.cancel()
+  folding = undefined
+  // The drawer stays painted during departure. Only reopen into a full shell.
+  if (open) folded.value = false
   // The layout owns the slot and needs to know whether the terminal is on
   // screen: a hidden terminal gives the slot back.
   emit('open', open)
@@ -572,6 +630,8 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  folding?.cancel()
+  drawerSlide?.cancel()
   if (props.focusHandoff && store.visible && rendererSession && terminalHasFocus()) {
     props.focusHandoff.save(rendererSession, store.focusGeneration)
   }
@@ -582,9 +642,12 @@ onBeforeUnmount(() => {
 
 <template>
   <section
+    ref="paneEl"
+    :inert="drawerClosing"
     class="terminal-pane"
     :class="{
-      'terminal-pane--open': store.visible,
+      'terminal-pane--folded': folded,
+      'terminal-pane--open': store.visible || drawerClosing,
       'terminal-pane--drawer': !isTile,
       'terminal-pane--tile': isTile,
     }"
@@ -592,7 +655,7 @@ onBeforeUnmount(() => {
     @keydown.capture="onPaneKeydownCapture"
     @keydown="onPaneKeydown"
   >
-    <header class="tp-head">
+    <header ref="headEl" class="tp-head">
       <div class="tp-titles">
         <h2 class="tp-title">{{ t('Terminal') }}</h2>
         <p class="tp-status">
@@ -600,7 +663,11 @@ onBeforeUnmount(() => {
           <span class="tp-status-item">{{ platformLabel }}</span>
         </p>
       </div>
-      <button ref="helpButton" type="button" class="btn-icon tp-help" :title="t('Terminal help')" :aria-label="t('Terminal help')"
+      <button type="button" class="btn-icon tp-fold" :aria-expanded="!folded"
+        :aria-label="folded ? t('Expand') : t('Collapse')" :disabled="!folded && !!overlay" @click="toggleFold">
+        <AppIcon name="chevron" :size="16" />
+      </button>
+      <button ref="helpButton" type="button" class="btn-icon tp-help" :title="t('Terminal help')" :aria-label="t('Terminal help')" v-show="!folded"
         :aria-expanded="help" :disabled="!!endingId || choosing" @click="help ? dismiss() : help = true">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
           <circle cx="12" cy="12" r="9.5"/><path d="M9 9a3 3 0 1 1 5 2.2Q12 12 12 14M12 17h.01"/>
@@ -763,6 +830,13 @@ onBeforeUnmount(() => {
   height: 100%;
   min-height: 0;
   background: transparent;
+}
+.tp-fold[aria-expanded="true"] svg { transform: rotate(90deg); }
+.terminal-pane--folded > :not(.tp-head) { display: none; }
+.terminal-pane.terminal-pane--open.terminal-pane--folded {
+  bottom: auto;
+  height: auto;
+  padding-bottom: 0;
 }
 .tp-head {
   display: flex;

@@ -13,6 +13,8 @@
 
 ## Using the terminal
 
+- **Collapse** folds the terminal into its header while the session stays open. Use **Expand** to see it again.
+
 - **Where will my command run?** Check the host in the header. **Help** shows the full starting folder path, the warning about the engine account's unsandboxed access and keyboard shortcuts. Type `pwd` to check the current folder after changing directories.
 - **How do I type on a phone?** Tap the prompt. The row below it includes Tab, Ctrl+C, Up, Down and Enter. Tap **More** for Esc, Left, Right and Ctrl+D. On a physical keyboard, Shift+Tab returns to the panel controls.
 - **How do I paste?** **Paste** opens an editable field. If the browser allows clipboard access, the text appears there automatically. Otherwise paste into the field yourself. Pasting directly on the terminal also opens the field. Review it before choosing **Insert**. **Line breaks can run commands immediately, even a single newline at the end.** Cancel sends nothing.

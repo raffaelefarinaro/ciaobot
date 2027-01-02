@@ -2038,9 +2038,6 @@ onBeforeUnmount(() => {
 @keyframes mm-tile-in {
   from { opacity: 0; transform: translateX(12px) scale(0.985); }
 }
-@media (prefers-reduced-motion: reduce) {
-  .mm-tile { animation: none; }
-}
 /* The gap between drawing and tile is the resize handle, with a grip that
    shows on hover, as between a chat and its pinned file. */
 .mm-tile-gutter {
@@ -2083,6 +2080,9 @@ onBeforeUnmount(() => {
 }
 @keyframes mm-tile-sheet-in {
   from { opacity: 0; transform: translateY(18px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mm-tile { animation: none; }
 }
 
 /* What the tile adds around the note: a stale callout above it, the note's

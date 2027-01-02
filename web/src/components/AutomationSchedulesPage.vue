@@ -84,12 +84,17 @@
       </section>
     </div>
 
-    <aside class="page-rail">
+    <aside
+      :key="`${projects.activeWorkspace}:${artifactId}`"
+      v-latest-run="projects.bootstrapped ? recentRuns[0]?.lastRunAt ?? '' : undefined"
+      class="page-rail"
+    >
       <DockedWindow id="ov-recent-title" :title="t('Recent runs')">
         <div v-if="recentRuns.length" class="docked-list docked-list--end">
           <RouterLink
             v-for="r in recentRuns"
             :key="r.id"
+            data-latest-run
             :to="`/chat/${r.chatId}`"
             class="docked-row"
           >
@@ -104,6 +109,7 @@
 </template>
 
 <script setup lang="ts">
+import { vLatestRun } from './workflowMotion'
 import { t } from '../i18n'
 import { computed } from 'vue'
 import { RouterLink } from 'vue-router'

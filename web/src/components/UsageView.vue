@@ -28,6 +28,8 @@ const route = useRoute()
 const router = useRouter()
 const range = computed(() => STATS_RANGES.find(r => String(r) === route.query.range) ?? 30)
 const stats = ref<UsageStats | null>(null)
+const displayedRange = ref<StatsRange>(range.value)
+const totals = computed(() => displayedRange.value === range.value ? stats.value : null)
 const loading = ref(false)
 const error = ref<string | null>(null)
 const answered = ref(false)
@@ -40,7 +42,10 @@ async function load() {
   error.value = null
   try {
     const next = await fetchUsageStats(projects.activeWorkspace, range.value)
-    if (id === requestId) stats.value = next
+    if (id === requestId) {
+      displayedRange.value = range.value
+      stats.value = next
+    }
   } catch (e) {
     if (id === requestId) {
       stats.value = null
@@ -57,7 +62,12 @@ function selectRange(r: StatsRange) {
 }
 
 onMounted(() => { void load() })
-watch([() => projects.activeWorkspace, range], () => { stats.value = null; void load() })
+watch([() => projects.activeWorkspace, range], ([workspace], [previous]) => {
+  // Keep keyed bars with their original captions until the next range arrives.
+  // Never carry a reading across workspace boundaries.
+  if (workspace !== previous) stats.value = null
+  void load()
+})
 
 // Until the first answer the page draws its shape instead of a grid of dashes.
 // After that a new range or workspace keeps the grid and shows dashes until its
@@ -76,11 +86,11 @@ const KPIS: Array<{ key: keyof UsageCounts; label: string; compact?: boolean }> 
 ]
 
 const kpis = computed(() => KPIS.map(k => {
-  const current = stats.value?.totals[k.key] ?? null
-  const previous = stats.value?.previous[k.key] ?? null
+  const current = totals.value?.totals[k.key] ?? null
+  const previous = totals.value?.previous[k.key] ?? null
   const delta = formatDelta(current, previous)
   const average = range.value === 'today' && k.key !== 'automation_runs'
-    ? stats.value?.today[`avg_${k.key}_30d`] : null
+    ? totals.value?.today[`avg_${k.key}_30d`] : null
   return {
     key: k.key,
     label: t(k.label),
@@ -162,7 +172,7 @@ const kpis = computed(() => KPIS.map(k => {
             </div>
           </dl>
         </section>
-        <UsageBreakdown :stats="stats" :range-days="range" />
+        <UsageBreakdown :stats="stats" :range-days="stats ? displayedRange : range" />
         </template>
       </div>
     </div>

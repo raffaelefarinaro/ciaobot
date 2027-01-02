@@ -29,7 +29,7 @@
     </p>
 
     <p v-if="reportError" class="action-result action-result--error" role="alert">{{ reportError }}</p>
-    <p v-else-if="reportStatus" class="action-result" role="status">{{ reportStatus }}</p>
+    <p v-else-if="reportStatus" class="action-result setting-feedback" role="status">{{ reportStatus }}</p>
 
     <!-- First load. The placeholder has the same metrics, checks and event rows
          the loaded card draws, so the layout does not jump when data lands. -->
@@ -172,11 +172,11 @@
             <span>{{ alerts.web_push ? t('Active browser push subscriptions.') : t('No active browser push subscriptions.') }}</span>
           </template>
           <span v-if="iosApp">{{ t('The Ciaobot app delivers health alerts when notifications are on in') }}
-            <a class="server-inline-link" href="/settings#settings-notifications">{{ t('Settings → Notifications') }}</a>.</span>
+            <a class="server-inline-link" href="/settings#settings-notifications" @click="emit('notifications', $event)">{{ t('Settings → Notifications') }}</a>.</span>
           <span v-else-if="desktop">{{ t('Ciaobot for Mac delivers health alerts when notifications are on in') }}
-            <a class="server-inline-link" href="/settings#settings-notifications">{{ t('Settings → Notifications') }}</a>.</span>
+            <a class="server-inline-link" href="/settings#settings-notifications" @click="emit('notifications', $event)">{{ t('Settings → Notifications') }}</a>.</span>
           <span v-else>{{ t('Device notifications are opt-in in') }}
-            <a class="server-inline-link" href="/settings#settings-notifications">{{ t('Settings → Notifications') }}</a>.</span>
+            <a class="server-inline-link" href="/settings#settings-notifications" @click="emit('notifications', $event)">{{ t('Settings → Notifications') }}</a>.</span>
         </p>
         <p v-if="alertsError" class="action-result action-result--error" role="alert">
           {{ alertsError }}
@@ -323,6 +323,7 @@ function parseAlertsResponse(value: unknown): ServerAlerts {
   }
 }
 
+const emit = defineEmits<{ notifications: [event: MouseEvent] }>()
 const props = withDefaults(defineProps<{
   /** False pauses polling while the parent hides the card. */
   active?: boolean

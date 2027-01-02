@@ -821,14 +821,17 @@ describe('Artifact library', () => {
 
   it('restores only a confirmed previous revision', async () => {
     const wrapper = await detail()
+    const preview = wrapper.get('iframe').element
     vi.mocked(api.get).mockResolvedValue({ history: [{ ...item, revision: 'older' }] })
     vi.mocked(api.post).mockResolvedValue({ ...item, revision: 'new' })
     await click(wrapper, 'Manage')
     await click(wrapper, 'Activity')
     await click(wrapper, 'Restore revision')
     expect(api.post).not.toHaveBeenCalled()
+    expect(wrapper.get('iframe').element).toBe(preview)
     await confirm(true)
     expect(api.post).toHaveBeenCalledWith('/api/artifacts/weekly/restore?workspace=personal', { revision: 'older', expected_revision: item.revision })
+    expect(wrapper.get('iframe').element).toBe(preview)
     expect(wrapper.find('.revision').exists()).toBe(false)
   })
 

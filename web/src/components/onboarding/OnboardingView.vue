@@ -37,6 +37,7 @@ const context = ref<OnboardingStageContext>({
   provisioned: false,
 })
 const step = ref<OnboardingStep>('location')
+const direction = ref<'forward' | 'back' | null>(null)
 const locationStage = ref<InstanceType<typeof OnboardingLocationStage> | null>(null)
 // Every successful journey read remounts Location, so a reload clears a draft
 // or an unconfirmed rename even when the workspace name did not change.
@@ -165,6 +166,7 @@ async function advance(): Promise<void> {
   }
   const next = order[order.indexOf(step.value) + 1]!
   if (await store.setStep(target.value, next)) {
+    direction.value = 'forward'
     step.value = next
     context.value.revision = store.receipt?.revision ?? 0
   }
@@ -179,12 +181,16 @@ function validReturn(): string {
 function back(): void {
   const order = journeySteps(context.value.journey)
   const index = order.indexOf(step.value)
-  if (index > 0) step.value = order[index - 1]!
+  if (index > 0) {
+    direction.value = 'back'
+    step.value = order[index - 1]!
+  }
 }
 
 function leave(): void { void router.replace(validReturn()) }
 
 async function reload(): Promise<void> {
+  direction.value = null
   targetError.value = ''
   await load()
   const progress = store.progress(target.value)
@@ -209,6 +215,7 @@ async function reload(): Promise<void> {
     v-else-if="contextReady"
     :context="context"
     :step="step"
+    :direction="direction"
     :busy="busy"
     :error="state.error || accessState.error"
     :conflict="store.conflict"

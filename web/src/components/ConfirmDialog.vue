@@ -4,7 +4,8 @@
     modal
     @update:open="onOpenChange"
   >
-    <DialogOverlay as-child>
+    <Transition name="question" @before-leave="el => el.setAttribute('inert', '')">
+    <DialogOverlay v-if="request" force-mount as-child>
       <div class="confirm-backdrop" @click.self="cancel">
         <DialogContent
           class="confirm-card"
@@ -59,6 +60,7 @@
         </DialogContent>
       </div>
     </DialogOverlay>
+    </Transition>
   </DialogRoot>
 </template>
 

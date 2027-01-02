@@ -1,5 +1,12 @@
 <template>
-  <div class="toast-stack" :class="{ 'toast-stack--under-modal': modalOpen }" v-if="visibleToasts.length">
+  <TransitionGroup
+    :key="store.activeWorkspace"
+    tag="div"
+    name="toast"
+    class="toast-stack"
+    :class="{ 'toast-stack--under-modal': modalOpen }"
+    @before-leave="freezeToast"
+  >
     <div
       v-for="toast in visibleToasts"
       :key="toast.id"
@@ -47,7 +54,7 @@
         :aria-label="t('Dismiss')"
       >&times;</button>
     </div>
-  </div>
+  </TransitionGroup>
 </template>
 
 <script setup lang="ts">
@@ -64,6 +71,15 @@ import { nativeHaptic } from '../lib/pwaPlatform'
 const store = useProjectStore()
 const router = useRouter()
 const modalOpen = useModalOpen()
+// Take the outgoing row out of flex flow at its current size, so Vue can
+// measure the remaining rows' destinations without wrapping the last toast.
+function freezeToast(el: Element) {
+  if (!(el instanceof HTMLElement)) return
+  el.inert = true
+  el.style.width = `${el.offsetWidth}px`
+  el.style.top = `${el.offsetTop}px`
+  el.style.right = '0'
+}
 const visibleToasts = computed(() => store.toasts.filter((toast) => {
   if (toast.undo && toast.undo.workspace !== store.activeWorkspace) return false
   if (toast.restoreDraft?.workspace && toast.restoreDraft.workspace !== store.activeWorkspace) return false
@@ -219,10 +235,20 @@ async function onFix(toast: InAppToast) {
   cursor: pointer;
   position: relative;
   pointer-events: auto;
-  animation: toast-in 180ms var(--ease);
   /* Horizontal swipe-to-dismiss; keep vertical scroll gestures to the page. */
   touch-action: pan-y;
-  transition: transform 200ms var(--ease), opacity 200ms var(--ease);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .toast { transition: transform 200ms var(--ease), opacity 200ms var(--ease); }
+  .toast-enter-active { animation: toast-in 180ms var(--ease); }
+  .toast-leave-active {
+    position: absolute;
+    pointer-events: none;
+    transition: none;
+    animation: toast-out 135ms ease-in forwards;
+  }
+  .toast-move { transition: transform 180ms var(--ease); }
 }
 
 /* While the finger is down the transform tracks the pointer directly. */
@@ -327,8 +353,10 @@ async function onFix(toast: InAppToast) {
 .toast-close:hover { color: var(--fg); background: var(--bg2); }
 
 @keyframes toast-in {
-  from { opacity: 0; transform: translateY(-8px); }
-  to { opacity: 1; transform: translateY(0); }
+  from { opacity: 0; translate: 0 -8px; }
+}
+@keyframes toast-out {
+  to { opacity: 0; translate: 0 -6px; }
 }
 
 @media (max-width: 600px) {

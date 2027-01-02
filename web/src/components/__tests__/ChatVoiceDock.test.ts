@@ -11,6 +11,22 @@ const mac = { turns: true, holding: false, preparing: false, finishing: false, i
 const textBase = { phase: 'listening' as const, caption: '', muted: false, levels: { mic: [] as number[], output: [] as number[] } }
 const controlBase = { phase: 'listening' as const, caption: '', muted: false, mac }
 
+it('keeps status mounted and animates the phase once across caption and level updates', async () => {
+  const text = mount(ChatVoiceText, { props: { ...textBase, mac } })
+  const status = text.get<HTMLElement>('[role="status"]').element
+  const animate = vi.fn(() => ({ cancel: vi.fn() } as unknown as Animation))
+  status.animate = animate
+  await text.setProps({ phase: 'thinking' })
+  await text.setProps({ caption: 'A little more text', levels: { mic: [.4], output: [] } })
+  expect(text.get('[role="status"]').element).toBe(status)
+  expect(animate).toHaveBeenCalledTimes(1)
+  vi.stubGlobal('matchMedia', () => ({ matches: true }))
+  await text.setProps({ phase: 'paused' })
+  expect(animate).toHaveBeenCalledTimes(1)
+  expect(status.textContent).toBe('Paused')
+  text.unmount()
+})
+
 it('draws only the agent voice while it speaks and only the microphone while listening', async () => {
   const text = mount(ChatVoiceText, { props: { ...textBase, mac, phase: 'speaking' } })
   const trace = (name: string) => text.get(`.waves .${name}`).attributes('d')

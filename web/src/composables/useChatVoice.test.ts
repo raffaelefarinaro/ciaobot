@@ -1831,6 +1831,31 @@ test.each([
   }
 })
 
+test('iOS Stop before the Fluid recording event keeps the background final without restarting capture', async () => {
+  const p = batchPane('ios')
+  p.voice.start(true)
+  const id = last().id
+  p.voice.submit()
+  expect(last()).toEqual({ op: 'finish', id })
+  event('recording', 'fluid', id)
+  expect(p.voice.finishing).toBe(true)
+  expect(p.voice.inlineRecording).toBe(false)
+  expect(p.voice.recordingSince).toBeUndefined()
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+  try {
+    document.dispatchEvent(new Event('visibilitychange'))
+    await nextTick()
+    expect(last()).toEqual({ op: 'finish', id })
+    event('final', 'later', id)
+    event('final', 'duplicate', id)
+    expect(draft.mock.calls).toEqual([['later']])
+    expect(send).not.toHaveBeenCalled()
+  } finally {
+    hidden.mockRestore()
+    p.close()
+  }
+})
+
 test('deactivating a hidden iOS pane cancels its pending Fluid final', async () => {
   const p = batchPane('ios')
   p.voice.start(true)

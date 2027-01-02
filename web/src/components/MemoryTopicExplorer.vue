@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { arrive } from './workflowMotion'
 import { computed, nextTick, ref, watch } from 'vue'
 import { PopoverRoot, PopoverTrigger, PopoverPortal, PopoverContent } from 'reka-ui'
 import { formatLocale, t } from '../i18n'
@@ -84,12 +85,17 @@ function resetList() {
   if (body.value) body.value.scrollTop = 0
 }
 function navigate(next: View, remember = true, keepPicker = false) {
+  const levelChanged = next.topic !== view.value.topic || next.note !== view.value.note
+    || next.connections !== view.value.connections
   if (remember) history.value = [...history.value.slice(-49), view.value]
   view.value = next
   resetList()
   if (!keepPicker) {
     picker.value = false
-    nextTick(() => body.value?.focus({ preventScroll: true }))
+    nextTick(() => {
+      body.value?.focus({ preventScroll: true })
+      if (levelChanged) arrive(body.value, { transform: `translateX(${remember ? 20 : -20}px)`, opacity: 0 }, 185)
+    })
   }
 }
 function back() {

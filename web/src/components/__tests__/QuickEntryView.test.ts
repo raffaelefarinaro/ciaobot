@@ -149,6 +149,24 @@ describe('QuickEntryView', () => {
     expect(offline.get('[role="alert"]').text()).toMatch(/isn't reachable/)
   })
 
+  it('keeps retry in place while checking and focuses one composer on recovery', async () => {
+    fetchMock.mockRejectedValueOnce(new TypeError('offline'))
+    const view = await mountView()
+    let answer!: (response: Response) => void
+    fetchMock.mockReturnValueOnce(new Promise<Response>(resolve => { answer = resolve }))
+    const retry = view.get('.quick-entry-alert button')
+    await retry.trigger('click')
+    await retry.trigger('click')
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(retry.attributes('aria-busy')).toBe('true')
+    expect(intake.mounts).toBe(0)
+    answer(response(200))
+    await flushPromises()
+    expect(intake.mounts).toBe(1)
+    expect(intake.focus).toHaveBeenCalledTimes(1)
+    expect(hellos()).toEqual(['checking', 'unreachable', 'ready'])
+  })
+
   it('posts hello in every state', async () => {
     fetchMock.mockResolvedValueOnce(response(401))
     let view = await mountView()

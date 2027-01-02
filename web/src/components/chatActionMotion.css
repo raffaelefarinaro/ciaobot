@@ -1,0 +1,15 @@
+/* The copy check is the only polyline in a transcript action. Both icons
+   occupy the same 14px slot; keep the button and its focus ring stationary. */
+@media (prefers-reduced-motion: no-preference) {
+  .chat-panel .message-action-btn > svg:has(polyline),
+  .chat-panel .code-copy-btn[data-copy-state="copied"] svg {
+    animation: chat-check 150ms var(--ease);
+  }
+  .chat-panel .message-action-btn[data-voice-key] svg {
+    transition: color 140ms var(--ease), transform 150ms var(--ease);
+  }
+  .chat-panel .message-action-btn.voice-playing svg { transform: scale(.9); }
+}
+@keyframes chat-check {
+  from { transform: scale(.7); opacity: .35; }
+}

@@ -34,6 +34,7 @@
     </button>
     <!-- The turn as a step timeline: one row per thought, note, tool batch or
          file, each with its kind's glyph on a shared left rule. -->
+    <Transition v-bind="disclosure">
     <div v-if="open" class="trace-body" @click="emit('body-click', $event)">
       <div v-if="failed" role="alert">
         {{ t('Error') }}
@@ -124,13 +125,16 @@
           <span class="outputs-count">&middot; {{ outputs.length === 1 ? t('1 file') : t('{n} files').replace('{n}', String(outputs.length)) }}</span>
           <span class="sr-only">, {{ outputsOpen ? t('expanded') : t('collapsed') }}</span>
         </button>
+        <Transition v-bind="disclosure">
         <ul v-if="outputsOpen" :id="outputsId" class="outputs-list">
           <li v-for="file in outputs" :key="file.file_path" class="outputs-row">
             <ChatOutputRow :output="file" @open-file="emit('open-file', $event)" />
           </li>
         </ul>
+        </Transition>
       </div>
     </div>
+    </Transition>
     <!-- A schedule the turn saved stays visible with the trace closed: it is a
          live object with its own switch, not a step to read back. -->
     <div v-if="scheduleSteps.length" class="trace-schedules">
@@ -141,6 +145,7 @@
 
 <script setup lang="ts">
 import { t } from '../i18n'
+import { disclosure } from '../lib/disclosureMotion'
 /**
  * One completed turn's collapsed `Activity` row.
  *

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { t } from '../i18n'
+import { vStatusChange } from './workflowMotion'
 
 defineProps<{ title: string; paused: boolean }>()
 defineEmits<{ toggle: []; stop: []; show: [] }>()
@@ -14,11 +15,11 @@ defineEmits<{ toggle: []; stop: []; show: [] }>()
       </svg>
       <span class="listen-info">
         <span class="listen-title">{{ title }}</span>
-        <span role="status">{{ paused ? t('Paused') : t('Reading') }}</span>
+        <span role="status" v-status-change="paused">{{ paused ? t('Paused') : t('Reading') }}</span>
       </span>
     </button>
     <button type="button" class="listen-toggle" :aria-label="paused ? t('Play') : t('Pause')" @click="$emit('toggle')">
-      <svg viewBox="0 0 20 20" width="18" height="18" fill="currentColor" aria-hidden="true">
+      <svg :key="Number(paused)" viewBox="0 0 20 20" width="18" height="18" fill="currentColor" aria-hidden="true">
         <path :d="paused ? 'M4 2L18 10L4 18Z' : 'M4 2H8V18H4ZM12 2H16V18H12Z'"/>
       </svg>
     </button>
@@ -31,6 +32,7 @@ defineEmits<{ toggle: []; stop: []; show: [] }>()
 </template>
 
 <style scoped>
+@import './listenMotion.css';
 .listen-mini-player {
   flex: none;
   display: flex;

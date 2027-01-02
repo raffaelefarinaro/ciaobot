@@ -21,13 +21,11 @@
         <div><span class="sk-pill"></span><span class="sk-btn"></span></div>
       </div>
     </SkeletonLoader>
-    <p v-else-if="state === 'loadFailed'" role="alert" class="quick-entry-alert">
-      {{ t('Could not load your projects.') }}
-      <button type="button" class="btn-small" @click="start">{{ t('Try again') }}</button>
-    </p>
-    <p v-else-if="state === 'unreachable'" role="alert" class="quick-entry-alert">
-      {{ t('Ciaobot isn\'t reachable right now.') }}
-      <button type="button" class="btn-small" @click="start">{{ t('Try again') }}</button>
+    <p v-else-if="state === 'loadFailed' || state === 'unreachable'" role="alert" class="quick-entry-alert">
+      {{ state === 'loadFailed' ? t('Could not load your projects.') : t('Ciaobot isn\'t reachable right now.') }}
+      <button type="button" class="btn-small" :aria-busy="retrying || undefined" :aria-disabled="retrying || undefined" @click="retry">
+        {{ retrying ? t('Checking…') : t('Try again') }}
+      </button>
     </p>
   </main>
 </template>
@@ -81,6 +79,17 @@ let signInPending = false
 let probeTimer: ReturnType<typeof setTimeout> | undefined
 let bootTimer: ReturnType<typeof setTimeout> | undefined
 let observer: ResizeObserver | null = null
+const retrying = ref(false)
+
+async function retry() {
+  if (retrying.value) return
+  retrying.value = true
+  try {
+    await start()
+  } finally {
+    retrying.value = false
+  }
+}
 
 function setState(next: QuickPageState): void {
   state.value = next
@@ -280,5 +289,9 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: var(--space-2);
   margin: 0;
+}
+.quick-entry-alert button[aria-busy="true"] { color: var(--fg2); border-color: var(--accent); }
+@media (prefers-reduced-motion: no-preference) {
+  .quick-entry-alert button { transition: color 120ms var(--ease), border-color 120ms var(--ease); }
 }
 </style>

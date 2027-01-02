@@ -69,10 +69,11 @@ afterEach(() => {
   delete (globalThis as Record<string, unknown>).__CIAOBOT_DESKTOP__
 })
 
-async function mountLoginView() {
+async function mountLoginView(attachTo?: HTMLElement) {
   const router = makeRouter()
   const mod = await import('../LoginView.vue')
   const wrapper = mount(mod.default as never, {
+    attachTo,
     global: {
       plugins: [router],
     },
@@ -227,13 +228,15 @@ describe('LoginView setup wizard tests', () => {
 
   it('says a wrong password plainly instead of the server\'s "invalid token"', async () => {
     mockApiGet.mockResolvedValue({ configured: true, bootstrap: false, mode: 'configured', providers: {} })
-    const wrapper = await mountLoginView()
+    const wrapper = await mountLoginView(document.body)
     mockApiPost.mockRejectedValueOnce(Object.assign(new Error('invalid token'), { status: 401 }))
     await wrapper.get('#login-token').setValue('nope')
     await wrapper.get('form.login-form').trigger('submit')
     await flushPromises()
     expect(wrapper.get('#login-error').text()).toBe('That password did not work. Check it and try again.')
     expect(wrapper.get('#login-token').attributes('aria-invalid')).toBe('true')
+    expect(document.activeElement).toBe(wrapper.get('#login-token').element)
+    expect((document.activeElement as HTMLInputElement).value).toBe('nope')
 
     mockApiPost.mockRejectedValueOnce(Object.assign(new Error('rate limited'), { status: 429 }))
     await wrapper.get('form.login-form').trigger('submit')

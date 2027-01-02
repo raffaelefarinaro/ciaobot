@@ -12,14 +12,6 @@
   color: var(--on-accent);
   direction: ltr;
 }
-.recording-pill i {
-  width: 2px;
-  background: currentColor;
-  border-radius: 2px;
-}
-@media (prefers-reduced-motion: no-preference) {
-  .recording-pill i { transition: height 90ms ease-out; }
-}
 .recording-pill::after {
   content: attr(data-elapsed);
   margin-left: 3px;

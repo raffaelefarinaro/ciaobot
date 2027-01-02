@@ -53,7 +53,9 @@ defineExpose({ finish: () => mic.value?.finish() ?? Promise.resolve(true) })
   /* Even a scoped padding shorthand on a title must leave the mic clear. */
   padding-inline-end: calc(var(--field-mic-width) + 9px + var(--field-extra-inset)) !important;
 }
-.dictation-field:has(> textarea) { margin-block-start: 12px; }
+/* Reserve the compact wave slot up front. Stop must replace the microphone
+   under the finger, even when the form is vertically centered. */
+.dictation-field:has(> textarea) { margin-block-start: 24px; }
 @media (pointer: coarse) {
   .dictation-field { --field-mic-size: var(--touch); }
   .dictation-field:has(> .field-mic) > :is(input, textarea) { min-height: var(--touch); }

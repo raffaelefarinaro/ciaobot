@@ -484,6 +484,20 @@ describe('Settings pages', () => {
       Element.prototype.scrollIntoView = vi.fn()
     })
 
+    it('reveals just the notification row when following the health alert link', async () => {
+      const { wrapper, router } = await mountSettings('/settings/advanced')
+      try {
+        await wrapper.get('a[href="/settings#settings-notifications"]').trigger('click')
+        await flushPromises()
+        expect(router.currentRoute.value.fullPath).toBe('/settings#settings-notifications')
+        expect(wrapper.findAll('.settings-found')).toHaveLength(1)
+        expect(wrapper.get('.notif-rows').classes()).toContain('settings-found')
+        expect(searchTarget.value).toBeNull()
+      } finally {
+        wrapper.unmount()
+      }
+    })
+
     it('#chat-providers scrolls after mount without moving focus on a direct visit', async () => {
       const { wrapper } = await mountSettings('/settings/providers#chat-providers')
       try {

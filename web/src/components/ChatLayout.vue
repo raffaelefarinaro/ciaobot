@@ -178,18 +178,23 @@
            share. It takes whatever the chat pane and gutter leave, so the
            tile's inset margin never pushes the pair past 100%. -->
       <div
-        v-if="sideTileExists"
+        v-if="sideTileExists || tileLeaving"
+        ref="sideTile"
+        :inert="tileLeaving"
         class="chat-split-side"
         :class="{
           'chat-split-side--terminal': terminalDocked,
           'chat-split-side--chat': besideInTile,
           'chat-split-side--focused': besideInTile && focusedPane === 'beside',
-          'chat-split-side--closed': !sideSlotOccupied,
+          'chat-split-side--closed': !sideSlotOccupied && !tileLeaving,
+          'chat-split-side--leaving': tileLeaving,
+          'chat-split-side--entering': tileEntering,
           'chat-split-side--arriving': tileArriving && fileInTile,
         }"
         @pointerdown.capture="focusPane('beside')"
         @focusin="focusPane('beside')"
       >
+        <Transition :css="false" @leave="leaveTileContent">
         <ChatPanel
           v-if="besideInTile && besideChat"
           ref="besidePanelRef"
@@ -201,8 +206,11 @@
           @select-chat="selectInBesidePane"
           @open-sidebar="sidebarCollapsed = false"
         />
+        </Transition>
         <!-- Preserve the pin and any unsaved edits while the shell borrows the tile. -->
-        <PinnedFilePanel v-if="fileInTile" v-show="!terminalDocked" ref="pinnedFilePanelRef" :key="activePinKey" :file-path="panelPath" :close-disabled="pinWritePending" @close="unpinCurrent" />
+        <Transition :css="false" @leave="leaveTileContent">
+        <PinnedFilePanel v-if="fileInTile" :style="{ display: terminalDocked ? 'none' : undefined }" ref="pinnedFilePanelRef" :key="activePinKey" :file-path="panelPath" :close-disabled="pinWritePending" @close="unpinCurrent" />
+        </Transition>
         <TerminalPane @quick-actions="onQuickKeydown" v-if="terminalMounted && terminalInTile" in-tile :chat-id="activePinKey" :focus-handoff="terminalFocusHandoff" @open="terminalOpen = $event" />
       </div>
       <!-- The drawer is for narrow panes and phones. -->
@@ -441,12 +449,16 @@ const isDraggingSidebar = ref(false)
 const isDraggingSplit = ref(false)
 
 const sidebarStyle = computed(() => {
+  if (isMobile.value) return {}
+  // Each intermediate width would resize the docked PTY over the socket.
+  const transition = isDraggingSidebar.value || terminalDocked.value ? 'none' : undefined
   // The collapsed rail owns its width in ProjectSidebar's CSS.
-  if (isMobile.value || sidebarCollapsed.value) return {}
+  if (sidebarCollapsed.value) return { transition }
   return {
+    '--expanded-sidebar-width': `${sidebarWidth.value - 1}px`,
     width: `${sidebarWidth.value}px`,
     minWidth: `${sidebarWidth.value}px`,
-    transition: isDraggingSidebar.value ? 'none' : undefined
+    transition,
   }
 })
 
@@ -917,6 +929,42 @@ const sideSlotOccupied = computed(() => fileInTile.value || besideInTile.value
 /** The slot's tile exists whenever it has an occupant to keep, or the
  *  terminal is mounted: the pane stays in it across a hide. */
 const sideTileExists = computed(() => fileInTile.value || besideInTile.value || terminalMounted.value)
+const sideTile = ref<HTMLElement>()
+const tileLeaving = ref(false)
+const tileEntering = ref(false)
+let departure: Animation | undefined
+// Release layout immediately, keeping only the inert outgoing pixels. Vue
+// unmounts the chat/file now, including listeners and socket ownership.
+function leaveTileContent(_el: Element, done: () => void) {
+  if (departure) void departure.finished.then(done, done)
+  else done()
+}
+watch([sideSlotOccupied, activePinKey], ([open, key], [wasOpen, previousKey]) => {
+  departure?.cancel()
+  departure = undefined
+  tileLeaving.value = false
+  // A restored route and a chat switch own their own arrival. Don't replay
+  // the ordinary entrance when the delayed file-follow class clears.
+  tileEntering.value = open && !wasOpen && key === previousKey && !!key
+    && store.bootstrapped && !isDraggingSplit.value && !prefersReducedMotion()
+  const tile = sideTile.value
+  if (open || !wasOpen || !key || previousKey !== key || isMobile.value || isDraggingSplit.value
+    || (besideWanted.value && !splitFits.value)
+    || !tile?.animate || !tile.offsetWidth || prefersReducedMotion()) return
+  tile.style.setProperty('--leaving-width', `${tile.offsetWidth}px`)
+  tileLeaving.value = true
+  const animation = tile.animate([
+    { transform: 'none', opacity: 1 },
+    { transform: 'translateX(100%)', opacity: 0 },
+  ], { duration: 182, easing: 'ease-in' })
+  departure = animation
+  void animation.finished.then(() => {
+    if (departure !== animation) return
+    departure = undefined
+    tileLeaving.value = false
+  }, () => {})
+})
+onBeforeUnmount(() => departure?.cancel())
 /** The chat column's width: the shared ratio while the slot is on screen. */
 const chatColumnStyle = computed(() => {
   if (!sideSlotOccupied.value) return {}
@@ -1192,6 +1240,7 @@ watch([activePinKey, fileInTile], ([key, inTile]) => {
   // later in this chat opens without the arrival.
   tileArrivalFor = ''
   if (!inTile) return
+  tileEntering.value = false
   tileArriving.value = true
   tileTimer = setTimeout(() => { tileArriving.value = false; tileTimer = null }, TILE_ARRIVAL_MS)
 }, { flush: 'post' })
@@ -2171,8 +2220,8 @@ onBeforeUnmount(() => {
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   box-shadow: 0 12px 32px -14px rgb(0 0 0 / 45%);
-  animation: chat-tile-in 180ms var(--ease);
 }
+.chat-split-side--entering { animation: chat-tile-in 180ms var(--ease); }
 /* After a chat switch the file waits out the chat's slide, then slides in from the right. */
 .chat-split-side--arriving { animation: chat-tile-follow 300ms var(--ease) 220ms both; }
 @keyframes chat-tile-follow {
@@ -2184,6 +2233,7 @@ onBeforeUnmount(() => {
 .chat-split-side--terminal {
   min-width: 320px;
 }
+.chat-split-side--terminal:has(.terminal-pane--folded) { align-self: flex-start; }
 /* A chat in the tile is a full chat pane: the same 360px floor as the main chat, and the
    container names the chat's own queries answer to. */
 .chat-split-side--chat {
@@ -2194,6 +2244,20 @@ onBeforeUnmount(() => {
 /* Hiding the slot keeps the shell mounted. */
 .chat-split-side--closed {
   display: none;
+}
+.chat-split-side--leaving {
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: var(--leaving-width);
+  container-type: inline-size;
+  container-name: chat-pane chat-split;
+  pointer-events: none;
+  animation: none;
+}
+.chat-split-side--leaving :deep(.terminal-pane--tile:only-child) {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
 }
 :global(:root.theme-light) .chat-split-side {
   box-shadow: 0 10px 28px -14px rgb(26 26 46 / 28%);

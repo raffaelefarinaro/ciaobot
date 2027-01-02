@@ -187,9 +187,10 @@ onBeforeUnmount(() => {
       <span v-if="label || !providerLabel" class="composer-chip-label">{{ label || t('Loading model…') }}</span>
       <svg class="composer-chip-arrow" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 9 5 5 5-5" /></svg>
     </button>
+    <Transition name="picker" @before-leave="el => el.setAttribute('inert', '')">
+    <div v-if="open && selectorComponent" class="picker-layer">
     <component
       :is="selectorComponent"
-      v-if="open && selectorComponent"
       triggerless
       mobile-sheet
       :model-value="modelValue"
@@ -209,6 +210,8 @@ onBeforeUnmount(() => {
       <template v-if="$slots.header" #header><slot name="header" /></template>
       <template v-if="$slots.footer" #footer><slot name="footer" /></template>
     </component>
+    </div>
+    </Transition>
   </div>
 </template>
 
@@ -217,5 +220,6 @@ onBeforeUnmount(() => {
   position: relative;
   min-width: 0;
 }
+.picker-layer { position: absolute; inset: 0; pointer-events: none; }
 .composer-provider-mark--pending { display: none; }
 </style>

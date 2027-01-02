@@ -564,6 +564,28 @@ describe('TaskBoardView', () => {
     wrapper.unmount()
   })
 
+  it.each([false, true])('moves the remounted card once after a keyboard move (reduced: %s)', async reduced => {
+    layOutBoard()
+    const animate = vi.fn()
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: reduced && query.includes('reduced-motion') }))
+    Object.defineProperty(HTMLElement.prototype, 'animate', { configurable: true, value: animate })
+    try {
+      const wrapper = await mountBoard()
+      expect(animate).not.toHaveBeenCalled()
+      apiPatch.mockResolvedValue({ workspace: 'personal', task: { ...task({ status: 'in_progress' }), revision: NEXT_REVISION, body: '' } })
+      await card(wrapper, 'Ship the board').get('.task-open').trigger('keydown', { key: 'ArrowRight', shiftKey: true })
+      await flushPromises()
+      expect(animate).toHaveBeenCalledTimes(reduced ? 0 : 1)
+      if (!reduced) {
+        expect(animate.mock.contexts[0]).toBe(card(wrapper, 'Ship the board').element)
+        expect(animate).toHaveBeenCalledWith([expect.objectContaining({ transform: expect.stringContaining(`translate(-${LANE_STEP}px`) }), {}], expect.anything())
+      }
+      wrapper.unmount()
+    } finally {
+      Reflect.deleteProperty(HTMLElement.prototype, 'animate')
+    }
+  })
+
   it('moves a focused card one column over with Shift+Arrow, and not with Option+Arrow', async () => {
     const wrapper = await mountBoard()
     apiPatch.mockResolvedValue({ workspace: 'personal', task: { ...task({ status: 'in_progress' }), revision: NEXT_REVISION, body: '' } })

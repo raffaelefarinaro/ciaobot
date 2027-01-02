@@ -3,7 +3,7 @@
     :has-draft="hasDraft"
     :dictating="voice.inline"
     :paused="voice.dictationPaused" @resume="voice.resumeDictation"
-    :cancel-only="voice.preparing"
+    :cancel-only="voice.preparing || voice.finishing"
     :available="!blocked && !voice.micBusy"
     :can-start-voice="voice.voiceModeAvailable"
     @dictate="voice.inline ? voice.submit() : startDictation()"
@@ -83,6 +83,9 @@ defineExpose({
   text: dictation.inputText,
   inline: computed(() => voice.inline),
   inlineRecording: computed(() => voice.inlineRecording),
+  inlineSignal: computed(() => voice.inlineSignal),
+  recordingSince: computed(() => voice.recordingSince),
+  finishing: computed(() => voice.finishing),
   preparing: computed(() => voice.preparing),
   levels: computed(() => voice.levels.mic),
   open: computed(() => voice.open),

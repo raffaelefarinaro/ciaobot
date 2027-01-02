@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { t } from '../i18n'
+import { vStatusChange } from './workflowMotion'
 
 defineProps<{ paused: boolean; canPause: boolean }>()
 defineEmits<{ toggle: []; stop: [] }>()
@@ -11,10 +12,10 @@ defineEmits<{ toggle: []; stop: [] }>()
       <svg viewBox="0 0 24 24" width="23" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
         <path d="M2 10v4m5-9v14M12 2v20M17 7v10m5-8v6"/>
       </svg>
-      <span>{{ paused ? t('Paused') : t('Reading') }}</span>
+      <span v-status-change="paused">{{ paused ? t('Paused') : t('Reading') }}</span>
     </span>
     <button v-if="canPause" type="button" class="listen-toggle" @click="$emit('toggle')">
-      <svg viewBox="0 0 20 20" width="16" height="16" fill="currentColor" aria-hidden="true">
+      <svg :key="Number(paused)" viewBox="0 0 20 20" width="16" height="16" fill="currentColor" aria-hidden="true">
         <path :d="paused ? 'M4 2L18 10L4 18Z' : 'M4 2H8V18H4ZM12 2H16V18H12Z'"/>
       </svg>
       {{ paused ? t('Play') : t('Pause') }}
@@ -29,6 +30,7 @@ defineEmits<{ toggle: []; stop: [] }>()
 </template>
 
 <style scoped>
+@import './listenMotion.css';
 .listen-controls {
   display: flex;
   align-items: center;

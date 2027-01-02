@@ -154,7 +154,7 @@
                inside the title, where an ellipsized span would swallow it exactly
                at the widths where the state is hardest to read. -->
           <span class="wh-row-side">
-            <span class="badge wh-state" :class="trigger.enabled ? 'badge--success' : 'badge--muted'">
+            <span v-status-change="trigger.enabled" class="badge wh-state" :class="trigger.enabled ? 'badge--success' : 'badge--muted'">
               {{ trigger.enabled ? t('Enabled') : t('Disabled') }}
             </span>
             <span class="wh-row-actions">
@@ -227,7 +227,13 @@
              empty history would claim the trigger received nothing), a failed
              refresh keeps the rows it has, and a genuinely empty history says so
              with the reason a sender would want to hear. -->
-        <div v-if="historyId === trigger.trigger_id" :id="historyPanelId(trigger)" class="wh-history">
+        <div
+          v-if="historyId === trigger.trigger_id"
+          :id="historyPanelId(trigger)"
+          v-unfold
+          v-latest-run="historyLoaded ? historyRows[0]?.created_at ?? '' : undefined"
+          class="wh-history"
+        >
           <p v-if="historyPending && !historyLoaded" class="wh-hint wh-history-status" role="status">
             {{ t('Loading received events…') }}
           </p>
@@ -260,7 +266,7 @@
             <template v-else>
               <p class="wh-hint wh-history-status">{{ historyCaption }}</p>
               <ul class="wh-receipts">
-                <li v-for="r in historyRows" :key="r.receipt_id" class="wh-receipt">
+                <li v-for="r in historyRows" :key="r.receipt_id" class="wh-receipt" data-latest-run>
                   <span class="badge wh-outcome" :class="outcomeClass(r)">
                     {{ outcomeLabel(r.status) }}
                   </span>
@@ -389,6 +395,7 @@
 </template>
 
 <script setup lang="ts">
+import { arrive, vLatestRun, vStatusChange, vUnfold } from './workflowMotion'
 import { t } from '../i18n'
 import SkeletonLoader from './SkeletonLoader.vue'
 import {
@@ -847,6 +854,7 @@ async function copyRecipe() {
 async function flashCopy(key: string, text: string): Promise<void> {
   const copied = await writeClipboard(text)
   copyState.value = { key, ok: copied }
+  if (key === `recipe:${recipeId.value}`) arrive(recipeCopyBtn.value, { opacity: 0.35 }, 140)
   if (copyTimer !== undefined) window.clearTimeout(copyTimer)
   copyTimer = window.setTimeout(() => {
     if (copyState.value?.key === key) copyState.value = null

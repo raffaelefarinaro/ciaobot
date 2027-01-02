@@ -447,7 +447,7 @@ describe('ChatPanel voice composer', () => {
     wrapper.unmount()
   })
 
-  it.each([['mac', ''], ['ios', ''], ['mac', 'fluid'], ['ios', 'fluid']] as const)('keeps the selection marker until Stop on %s (engine: %s)', async (platform, engine) => {
+  it.each([['mac', ''], ['ios', ''], ['mac', 'fluid'], ['ios', 'fluid']] as const)('keeps the selection marker until final on %s (engine: %s)', async (platform, engine) => {
     if (platform === 'mac') vi.stubGlobal('__CIAOBOT_DESKTOP__', true)
     else vi.stubGlobal('ciaobotNative', { platform: 'ios' })
     vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} unobserve() {} })
@@ -478,7 +478,12 @@ describe('ChatPanel voice composer', () => {
     input.element.scrollTop = 24
     await input.trigger('scroll')
     expect(wrapper.get('.live-ink').element.scrollTop).toBe(24)
+    const wave = wrapper.get('.dictation-wave').element
     await wrapper.get('[aria-label="Stop dictation"]').trigger('click')
+    expect(wrapper.get('.dictation-wave.processing').element).toBe(wave)
+    expect(wrapper.find('.recording-pill').exists()).toBe(false)
+    expect(wrapper.find('[title="Cancel dictation"]').exists()).toBe(true)
+    expect(beforeCaret()).toBe('call ')
     for (const text of ['Janet', 'Duplicate']) {
       window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id, type: 'final', text } }))
       await flushPromises()

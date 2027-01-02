@@ -79,7 +79,8 @@
         />
       </div>
       <div v-if="voiceControls?.preparing" class="dictation-preparing" role="status">{{ t('Preparing dictation…') }}</div>
-      <DictationWave v-else-if="voiceControls?.inlineRecording" :levels="voiceControls.levels" />
+      <DictationWave v-else-if="voiceControls?.inlineSignal" :levels="voiceControls.levels"
+        :since="voiceControls.recordingSince" :processing="voiceControls.finishing" />
       <label class="sr-only" for="home-intake-prompt">{{ t('Ask Ciao to do something') }}</label>
       <textarea
         id="home-intake-prompt"

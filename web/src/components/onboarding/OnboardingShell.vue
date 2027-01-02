@@ -4,11 +4,13 @@ import { computed, nextTick, ref, watch } from 'vue'
 import InterfaceLanguageSelect from '../InterfaceLanguageSelect.vue'
 import OnboardingButton from './OnboardingButton.vue'
 import OnboardingStepFooter from './OnboardingStepFooter.vue'
+import { prefersReducedMotion } from '../../lib/motion'
 import { ONBOARDING_STEPS, journeySteps, type OnboardingStageContext, type OnboardingStep } from '../../lib/onboarding'
 
 const props = defineProps<{
   context: OnboardingStageContext
   step: OnboardingStep
+  direction?: 'forward' | 'back' | null
   busy: boolean
   error: string | null
   conflict: boolean
@@ -22,6 +24,9 @@ const steps = computed(() => {
   return ONBOARDING_STEPS.filter(item => ids.includes(item.id))
 })
 watch(() => props.step, async () => { await nextTick(); heading.value?.focus() })
+function retireStage(el: Element) {
+  el.setAttribute('inert', '')
+}
 </script>
 
 <template>
@@ -46,8 +51,10 @@ watch(() => props.step, async () => { await nextTick(); heading.value?.focus() }
         </ol>
       </nav>
 
-      <section class="onboarding-content">
-        <div class="onboarding-stage"><slot name="stage" /></div>
+      <section class="onboarding-content" :data-direction="direction">
+        <Transition name="setup-step" :css="!!direction && !prefersReducedMotion()" @before-leave="retireStage">
+          <div :key="step" class="onboarding-stage"><slot name="stage" /></div>
+        </Transition>
         <aside v-if="$slots.summary" class="onboarding-summary" :aria-label="t('Setup summary')"><slot name="summary" /></aside>
       </section>
 
@@ -83,7 +90,17 @@ h1:focus { outline: none; }
 .onboarding-steps li[aria-current="step"] { color: var(--fg); }
 .step-number { display: grid; place-items: center; flex: 0 0 28px; height: 28px; border: 1px solid var(--border); border-radius: 50%; font: 600 12px var(--font-mono); }
 [aria-current="step"] .step-number { color: var(--on-accent); background: var(--accent); border-color: var(--accent); }
-.onboarding-content { display: grid; gap: var(--space-4, 16px); }
+.onboarding-content { position: relative; display: grid; gap: var(--space-4, 16px); }
+.onboarding-stage { grid-area: 1 / 1; }
+.setup-step-leave-active { position: absolute; inset: 0 0 auto; pointer-events: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .onboarding-content { --step-offset: 12px; }
+  .onboarding-content[data-direction="back"] { --step-offset: -12px; }
+  .setup-step-enter-active { transition: opacity 160ms var(--ease), transform 160ms var(--ease); }
+  .setup-step-leave-active { transition: opacity 100ms var(--ease), transform 100ms var(--ease); }
+  .setup-step-enter-from { opacity: 0; transform: translateX(var(--step-offset)); }
+  .setup-step-leave-to { opacity: 0; transform: translateX(calc(-1 * var(--step-offset))); }
+}
 .onboarding-stage, .onboarding-summary { min-width: 0; padding: var(--space-5, 24px); border: 1px solid var(--border); border-radius: var(--radius, 10px); background: var(--bg2); }
 .onboarding-alert { display: grid; justify-items: start; gap: var(--space-3, 12px); margin-top: var(--space-4, 16px); padding: var(--space-4, 16px); border: 1px solid var(--warning); border-radius: var(--radius, 10px); }
 .onboarding-alert p { margin: 0; }

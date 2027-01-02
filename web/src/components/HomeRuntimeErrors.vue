@@ -1,4 +1,5 @@
 <template>
+  <Transition v-bind="disclosure">
   <div v-if="summary?.count" class="runtime-errors">
     <p class="docked-row-title">
       {{ summary.count === 1 ? t('1 engine error') : t('{n} engine errors').replace('{n}', String(summary.count)) }}
@@ -14,6 +15,7 @@
     </div>
     <p v-if="error" class="docked-row-detail" role="alert">{{ error }}</p>
   </div>
+  </Transition>
 </template>
 
 <script setup lang="ts">
@@ -21,6 +23,7 @@ import { t } from '@/i18n'
 import { onBeforeUnmount, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { api } from '../lib/api'
+import { disclosure } from '../lib/disclosureMotion'
 import { useProjectStore } from '../stores/projects'
 
 type RuntimeIssues = { workspace: string; count: number; draft?: string }

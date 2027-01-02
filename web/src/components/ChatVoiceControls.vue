@@ -1,5 +1,5 @@
 <template>
-  <div class="controls" :class="{ 'controls--embedded': embedded }">
+  <div class="controls" :class="{ 'controls--embedded': embedded }" :data-phase="phase">
     <!-- Before the microphone, so that one never moves under the finger. -->
     <button v-if="phase === 'speaking'" class="btn-icon" type="button"
       :aria-label="t('Interrupt')" :title="t('Skip narration')" @click="emit('interrupt')">
@@ -119,4 +119,10 @@ const submitLabel = computed(() => {
 }
 .controls .voice-send svg:not(.app-icon) { width: 24px; height: 24px; stroke-width: 2.5; }
 .controls button:disabled { opacity: .5; cursor: default; }
+@media (prefers-reduced-motion: no-preference) {
+  .controls:not([data-phase="dictating"], [data-phase="error"]) button svg {
+    transition: opacity 150ms var(--ease), transform 150ms var(--ease);
+    @starting-style { opacity: .4; transform: scale(.8); }
+  }
+}
 </style>

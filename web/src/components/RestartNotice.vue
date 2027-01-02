@@ -6,7 +6,7 @@
   <div
     ref="cardEl"
     class="restart-card"
-    :class="{ 'restart-card--moved': !!pos, 'restart-card--dragging': dragging }"
+    :class="{ 'restart-card--moved': initiallyMoved, 'restart-card--dragging': dragging, 'restart-card--placed': placed }"
     :style="cardStyle"
     role="status"
     aria-live="polite"
@@ -63,6 +63,8 @@ const KEY_STEP = 16
 
 const cardEl = ref<HTMLElement | null>(null)
 const pos = ref<{ x: number; y: number } | null>(loadPos())
+const initiallyMoved = !!pos.value
+const placed = ref(false)
 const dragging = ref(false)
 // Grab offset inside the card, plus the size measured at drag start so a
 // mid-drag re-render can't change what we clamp against.
@@ -136,6 +138,7 @@ function onPointerDown(e: PointerEvent) {
   if (e.pointerType === 'mouse' && e.button !== 0) return
   const rect = measureFromDom()
   if (!rect) return
+  placed.value = true
   grabX = e.clientX - rect.left
   grabY = e.clientY - rect.top
   dragging.value = true
@@ -166,20 +169,30 @@ function onKeydown(e: KeyboardEvent) {
   e.preventDefault()
   const rect = measureFromDom()
   if (!rect) return
+  placed.value = true
   moveTo(rect.left + dx, rect.top + dy)
   if (pos.value) safeSetItem(POS_KEY, JSON.stringify(pos.value))
 }
 
-onMounted(() => {
+const motion = typeof window !== 'undefined' ? window.matchMedia?.('(prefers-reduced-motion: reduce)') : undefined
+function syncSpinner() {
+  if (timer) clearInterval(timer)
+  timer = null
+  if (motion?.matches) return
   timer = setInterval(() => {
     frame.value = (frame.value + 1) % FRAMES.length
     spinnerFrame.value = FRAMES[frame.value]
   }, 90)
+}
+onMounted(() => {
+  motion?.addEventListener?.('change', syncSpinner)
+  syncSpinner()
   clampToViewport()
   window.addEventListener('resize', clampToViewport)
 })
 
 onUnmounted(() => {
+  motion?.removeEventListener?.('change', syncSpinner)
   if (timer) clearInterval(timer)
   window.removeEventListener('resize', clampToViewport)
 })
@@ -222,6 +235,7 @@ onUnmounted(() => {
 .restart-card--moved {
   animation-name: restart-fade-in;
 }
+.restart-card--placed { animation: none; }
 
 .restart-head {
   display: flex;
@@ -290,6 +304,6 @@ onUnmounted(() => {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .restart-card { animation: none; }
+  .restart-card, .restart-card .caret { animation: none; }
 }
 </style>

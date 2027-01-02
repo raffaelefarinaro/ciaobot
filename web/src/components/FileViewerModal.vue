@@ -914,7 +914,14 @@ async function togglePin(): Promise<void> {
   } else {
     const generation = store.loadToken
     const pinned = await projectsStore.pinFile(key, path)
-    if (pinned && store.loadToken === generation && cleanPath(store.path) === path) void store.close()
+    if (pinned && store.loadToken === generation && cleanPath(store.path) === path) {
+      const body = bodyEl.value
+      if (body && store.dockTarget === key && store.kind === 'text') {
+        // The narrower dock wraps lines differently. Preserve relative progress.
+        store.dockPosition = { path, fraction: body.scrollTop / Math.max(1, body.scrollHeight - body.clientHeight) }
+      }
+      void store.close()
+    }
   }
 }
 

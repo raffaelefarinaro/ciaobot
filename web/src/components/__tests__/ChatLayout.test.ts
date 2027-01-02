@@ -4463,7 +4463,7 @@ describe('ChatLayout chat route without a catalog entry', () => {
     const SidebarStub = defineComponent({
       name: 'ProjectSidebar',
       props: { canOpenBeside: Boolean, focusedBesideChatId: String },
-      emits: ['open-beside', 'select-beside'],
+      emits: ['open-beside', 'select-beside', 'toggle'],
       setup(props, { emit }) {
         return () => h('div', [
           h('button', {
@@ -4550,6 +4550,7 @@ describe('ChatLayout chat route without a catalog entry', () => {
         global: {
           plugins: [router],
           stubs: {
+            transition: false,
             ChatPanel: SplitChatPanelStub, ProjectSidebar: SidebarStub, ProjectView: EmptyStub,
             SchedulePanel: EmptyStub, SettingsView: EmptyStub, FileViewerModal: EmptyStub,
             PinnedFilePanel: PinnedFilePanelStub, PaneHeader: EmptyStub, HomeRecentChats: EmptyStub,
@@ -4598,6 +4599,45 @@ describe('ChatLayout chat route without a catalog entry', () => {
       } finally {
         wrapper.unmount()
       }
+    })
+
+    it('skips both sidebar width transitions only while the terminal is docked', async () => {
+      const wrapper = await mountSplit(1200, { terminal: true })
+      try {
+        const sidebar = wrapper.getComponent(SidebarStub)
+        const style = (sidebar.element as HTMLElement).style
+        expect(style.transition).toBe('none')
+        sidebar.vm.$emit('toggle')
+        await flushPromises()
+        expect(style.width).toBe('')
+        expect(style.transition).toBe('none')
+        sidebar.vm.$emit('toggle')
+        await flushPromises()
+        expect(style.width).not.toBe('')
+        expect(style.transition).toBe('none')
+        await wrapper.get('.tp-close').trigger('click')
+        await flushPromises()
+        expect(style.transition).toBe('')
+      } finally { wrapper.unmount() }
+    })
+
+    it('releases the split on close and retires the inert tile after its exit', async () => {
+      const wrapper = await mountSplit(1200, { beside: 'chat-2' })
+      const tile = wrapper.get('.chat-split-side').element as HTMLElement
+      let finish!: () => void
+      const finished = new Promise<void>(resolve => { finish = resolve })
+      Object.defineProperty(tile, 'offsetWidth', { value: 444 })
+      Object.defineProperty(tile, 'animate', { value: vi.fn(() => ({ finished, cancel: finish })) })
+      await wrapper.get('[data-testid="close-chat-2"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.find('.chat-split-resizer').exists()).toBe(false)
+      expect(tile.classList.contains('chat-split-side--leaving')).toBe(true)
+      expect(tile.querySelector('[data-chat-id="chat-2"]')).not.toBeNull()
+      expect(tile.style.getPropertyValue('--leaving-width')).toBe('444px')
+      finish()
+      await flushPromises()
+      expect(wrapper.find('.chat-split-side--leaving').exists()).toBe(false)
+      wrapper.unmount()
     })
 
     it('refusing to stop dictation keeps the side pane open, focused and on its original chat', async () => {

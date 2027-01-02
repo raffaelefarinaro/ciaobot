@@ -1072,6 +1072,47 @@ describe('TerminalPane', () => {
     wrapper.unmount()
   })
 
+  it('folds into the header without replacing the surface or closing the shell', async () => {
+    serve([sessionInfo('s1')])
+    const store = useTerminalStore()
+    const wrapper = await mountPane()
+    await store.open({ chatId: 'c1' })
+    await flushPromises()
+    const surface = wrapper.get('.tp-surface').element
+    await wrapper.get('.tp-fold').trigger('click')
+    expect(wrapper.get('.tp-fold').attributes('aria-expanded')).toBe('false')
+    expect(wrapper.classes()).toContain('terminal-pane--folded')
+    await wrapper.get('.tp-fold').trigger('click')
+    expect(wrapper.get('.tp-fold').attributes('aria-expanded')).toBe('true')
+    expect(wrapper.get('.tp-surface').element).toBe(surface)
+    expect(sockets[0].closed).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('keeps a folded drawer folded throughout close and expands only on reopen', async () => {
+    serve([sessionInfo('s1')])
+    const store = useTerminalStore()
+    const wrapper = await mountPane()
+    await store.open({ chatId: 'c1' })
+    await flushPromises()
+    await wrapper.get('.tp-fold').trigger('click')
+    let finish!: () => void
+    const finished = new Promise<void>(resolve => { finish = resolve })
+    Object.defineProperty(wrapper.element, 'animate', { value: () => ({ finished, cancel: finish }) })
+    await wrapper.get('.tp-close').trigger('click')
+    await flushPromises()
+    expect(wrapper.classes()).toContain('terminal-pane--open')
+    expect(wrapper.classes()).toContain('terminal-pane--folded')
+    finish()
+    await flushPromises()
+    expect(wrapper.classes()).not.toContain('terminal-pane--open')
+    expect(wrapper.classes()).toContain('terminal-pane--folded')
+    await store.open({ chatId: 'c1' })
+    await flushPromises()
+    expect(wrapper.classes()).not.toContain('terminal-pane--folded')
+    wrapper.unmount()
+  })
+
   it('keeps the session on Cancel and ends it only after confirmation', async () => {
     serve([sessionInfo('s1')])
     const store = useTerminalStore()

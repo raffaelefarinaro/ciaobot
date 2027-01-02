@@ -14,12 +14,14 @@ test('Pause changes to Play without replacing the focused control', async () => 
   const wrapper = mount(ListenControls, { props: { paused: false, canPause: true }, attachTo: document.body })
   try {
     const toggle = wrapper.get<HTMLButtonElement>('.listen-toggle')
+    const pauseIcon = toggle.get('svg').element
     toggle.element.focus()
     expect(toggle.text()).toBe('Pause')
     await toggle.trigger('click')
     expect(wrapper.emitted('toggle')).toHaveLength(1)
     await wrapper.setProps({ paused: true })
     expect(toggle.text()).toBe('Play')
+    expect(toggle.get('svg').element).not.toBe(pauseIcon)
     expect(document.activeElement).toBe(toggle.element)
     expect(wrapper.get('[role="status"]').text()).toBe('Paused')
   } finally {

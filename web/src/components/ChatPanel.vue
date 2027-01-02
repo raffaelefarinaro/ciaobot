@@ -1194,8 +1194,10 @@
         <!-- Sits where the composer was, in the composer's shape, so the
              footer keeps its place and the way forward reads as the next step. -->
         <div class="archived-notice">
-          <ListenControls v-if="voice.inlinePlayback" :paused="voice.readingPaused" :can-pause="voice.canPauseReading"
-            @toggle="voice.toggleReading" @stop="voice.interrupt" />
+          <Transition name="reading" @before-leave="el => el.setAttribute('inert', '')">
+            <ListenControls v-if="voice.inlinePlayback" :paused="voice.readingPaused" :can-pause="voice.canPauseReading"
+              @toggle="voice.toggleReading" @stop="voice.interrupt" />
+          </Transition>
           <p class="archived-notice-text">{{ t('This chat is archived.') }}</p>
           <div class="archived-notice-actions">
             <!-- The memory pass this chat spawned, if one did. The pass lives in
@@ -1225,10 +1227,12 @@
           :role="voiceDockOpen ? 'group' : undefined"
           :aria-label="voiceDockOpen ? (voice.phase === 'dictating' ? t('Dictation') : t('Voice mode')) : undefined"
         >
-          <ListenControls v-if="voice.inlinePlayback" :paused="voice.readingPaused" :can-pause="voice.canPauseReading"
-            @toggle="voice.toggleReading" @stop="voice.interrupt" />
+          <Transition name="reading" @before-leave="el => el.setAttribute('inert', '')">
+            <ListenControls v-if="voice.inlinePlayback" :paused="voice.readingPaused" :can-pause="voice.canPauseReading"
+              @toggle="voice.toggleReading" @stop="voice.interrupt" />
+          </Transition>
           <div v-if="voice.inline && voice.preparing" class="dictation-preparing" role="status">{{ t('Preparing dictation…') }}</div>
-          <DictationWave v-else-if="voice.inlineRecording" :levels="voice.levels.mic" />
+          <DictationWave v-else-if="voice.inlineSignal" :levels="voice.levels.mic" :since="voice.recordingSince" :processing="voice.finishing" />
           <ImageReferenceReview v-if="reviewImages" :disabled="uploadsInFlight" @confirm="reviewImages = false" />
           <!-- Staged attachments. Images, chat comments and file comments share one
                lifecycle (staged here, sent with the next message, cleared on send),
@@ -1334,7 +1338,7 @@
                 :attach-in-place="dropHostKind === 'native'"
                 :voice-available="showVoiceButtons"
                 :dictating="voice.inline"
-                :preparing="voice.preparing"
+                :preparing="voice.preparing || (voice.inline && voice.finishing)"
                 :can-start-voice="showStartVoiceMenu"
                 :voice-busy="voiceState.loading || voice.micBusy"
                 :running-agents="runningWork.agents.length"
@@ -1484,7 +1488,7 @@
                 :has-draft="hasMessageText || view.isStreaming"
                 :secondary="hasComposerContent"
                 :dictating="voice.inline"
-                :cancel-only="voice.preparing"
+                :cancel-only="voice.preparing || voice.finishing"
                 :available="!voiceState.loading && !voice.micBusy"
                 :can-start-voice="voice.voiceModeAvailable"
                 @dictate="voice.inline ? voice.submit() : startDictation()"
@@ -1760,6 +1764,7 @@ import { vLiveInk } from '../lib/liveInk'
 import { markChatRailArrival, takeChatRailArrival, useChatRail } from '../composables/useChatRail'
 import { chatDetailsClosed, rememberChatDetails } from '../lib/chatDetailsPref'
 import { useChatView } from '../composables/useChatView'
+import { useChatMotion } from '../composables/useChatMotion'
 import { useFileMentions, type FileMentionContext } from '../composables/useFileMentions'
 import BrowserTerminalButton from './BrowserTerminalButton.vue'
 import { chunkError } from './chunkError'
@@ -5237,7 +5242,7 @@ function openComposerModelPicker() {
 }
 
 function handleComposerDictate() {
-  if (voice.preparing) {
+  if (voice.preparing || (voice.inline && voice.finishing)) {
     voice.requestEnd()
     return
   }
@@ -5668,6 +5673,14 @@ const replyChoices = computed(() => {
     description: 'description' in item ? item.description : '',
   }))
 })
+useChatMotion(panelEl, view, () => ({
+  inactive: props.inactive,
+  question: questionCardVisible.value,
+  stalled: !!store.chatStalled(props.chatId),
+  revision: replyChoices.value[0]?.revision,
+  uploads: uploads.value,
+  liveOpen: liveTraceOpen.value,
+}))
 type ReplyChoice = typeof replyChoices.value[number]
 function useReply(choice: ReplyChoice, edit: boolean) {
   // A poll may have replaced the choices before Vue has patched the buttons.

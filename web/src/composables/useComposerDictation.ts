@@ -4,6 +4,7 @@ import { showVoiceSource } from '../lib/voiceSource'
 import { writeChatDraft } from '../lib/chatDrafts'
 import { useProjectStore } from '../stores/projects'
 import type { LiveDictation } from '../lib/liveDictation'
+import { finishLiveInk } from '../lib/liveInk'
 import { useChatVoice, type VoiceState } from './useChatVoice'
 import type { useWindowVoice } from './useWindowVoice'
 
@@ -202,6 +203,9 @@ export function useComposerDictation(
         return
       }
       const previous = corrections
+      if (voice.inlineFinal && action !== 'recover' && input.value && options.state.active && !document.hidden) {
+        finishLiveInk(input.value, text, voice.selectionEnd)
+      }
       written = text
       draft.value = text
       corrections = action === 'recover' ? [] : [...previous, ...(heard ?? [])]
@@ -284,9 +288,8 @@ export function useComposerDictation(
     /** Valid after connect(). */
     get voice() { return voice },
     inputText,
-    liveInk: computed(() => voice.inlineRecording && voice.recordingSince !== undefined && composition.value === undefined
-      ? { typedRanges: voice.typedRanges, speechCaret: voice.speechCaret,
-          since: voice.recordingSince, levels: voice.levels.mic }
+    liveInk: computed(() => voice.inlineSignal && composition.value === undefined
+      ? { typedRanges: voice.typedRanges, speechCaret: voice.speechCaret }
       : undefined),
     dictating,
     startDictation,
