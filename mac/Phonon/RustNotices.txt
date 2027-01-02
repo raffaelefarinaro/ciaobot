@@ -1,5 +1,5 @@
 Phonon Rust dependencies
-Cargo.lock SHA-256: 1deff81749d85ef671d71f5cccc96f3411758d3c6de83f93775856566af6c5f0
+Cargo.lock SHA-256: 578bc8a3a901b38430229ac0efdb625ef6c2dc845982f177f493cf15ed83cb1d
 
 dasp_frame, dasp_sample and xn are used under the Apache-2.0 option.
 pulp-wasm-simd-flag uses the MIT licence from the same pulp revision.
@@ -87,7 +87,7 @@ tracing-core v0.1.37 | MIT | 72, 73
 unicode-normalization-alignments v0.1.12 | MIT/Apache-2.0 | 74, 1, 75
 unicode-segmentation v1.14.0 | MIT OR Apache-2.0 | 74, 1, 75
 unicode_categories v0.1.1 | MIT OR Apache-2.0 | 19, 76
-xn v0.2.16 | MIT/Apache-2.0 | 1, 77
+xn v0.2.17 | MIT/Apache-2.0 | 1, 77
 xn-gemm v0.20.2 | MIT | 56
 xn-gemm-c32 v0.20.2 | MIT | 56
 xn-gemm-c64 v0.20.2 | MIT | 56

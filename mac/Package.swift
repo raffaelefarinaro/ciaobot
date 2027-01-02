@@ -18,7 +18,7 @@ let package = Package(
         // Keep swift-collections at 1.2.1 in Package.resolved. Later OutputSpan
         // builds link Xcode's unbundled libswiftCompatibilitySpan on macOS 14.
         .package(url: "https://github.com/altic-dev/FluidAudio.git",
-                 revision: "74810d00fe2c92ad675a339d2a9ee61b5a2b03a7"),
+                 revision: "296b04be9cb0f05c62bcb0ad12efe54d98c7bf1f"),
     ],
     targets: [
         // The face and app-icon artwork ship with the client. It is

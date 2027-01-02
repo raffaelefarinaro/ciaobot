@@ -604,7 +604,7 @@ dependencies = [
 [[package]]
 name = "ptts"
 version = "0.10.2"
-source = "git+https://github.com/gradium-ai/xn-ptts.git?rev=17250de1522f56e047f6ea9517011ab74c2481f8#17250de1522f56e047f6ea9517011ab74c2481f8"
+source = "git+https://github.com/gradium-ai/xn-ptts.git?rev=06b3876922ee09682e92540ec21bbbce242d0ede#06b3876922ee09682e92540ec21bbbce242d0ede"
 dependencies = [
  "ebur128",
  "rand",
@@ -1168,9 +1168,9 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
 name = "xn"
-version = "0.2.16"
+version = "0.2.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "25332be49bbb515c77ceedc1958c921aae733b2d4a4a8893c6387cf68518fe61"
+checksum = "2a348457feb249eac6abf820aae46628f71ab1af1ec071c679df10902486aede"
 dependencies = [
  "byteorder",
  "half",

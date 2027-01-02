@@ -7,7 +7,7 @@ case "${1:-}" in
 esac
 cd -P "$(dirname "$0")/../.."
 model=https://huggingface.co/gradium/phonon-31m-en/resolve/0a1604157a6c659480e779361a61f809451d0d49
-voice=https://huggingface.co/gradium/phonon-voices/resolve/da6c9ec0d47be8df5c87c730a3aa97187f3229c3/voices/dME3IWyZBvmh1n1q.safetensors
+voice=https://huggingface.co/gradium/phonon-voices/resolve/6eb682034a8b7ddf8b0cc14664975b93f1bcb403/voices/dME3IWyZBvmh1n1q.safetensors
 case "$(uname -s)" in
     Darwin) cache="$HOME/Library/Caches" ;;
     *) cache="${XDG_CACHE_HOME:-$HOME/.cache}" ;;
@@ -64,4 +64,4 @@ asset tokenizer.json 691a00068fa7b989f2f3e5ae5daa2d1a5bb319f2d5360deafcfb19a8bb6
 asset model.q8.gguf a7d9aad2cd6dc66473f24a08bc6d2939030ef4d751ef82349361fbef3272dbae
 asset voices/Toby.safetensors 09ab315c7f4b72b4d71e66cb756184cedfb1f14d222d096e115bf95bfe7b29dc
 asset LICENSE c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4 ThirdPartyLicenses/LICENSE-phonon
-asset LICENSE-voices 79d95136ba8e76fd0ec048ba313e4182413ffe040aa896c5e6ea741263059273 ThirdPartyLicenses/LICENSE-voices
+asset LICENSE-voices a4e8ecb3a9d84eae985692a663f4b65339823d79f9a6dc9cacd52b6bbe039505 ThirdPartyLicenses/LICENSE-voices
