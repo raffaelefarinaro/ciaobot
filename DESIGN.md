@@ -333,7 +333,9 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
 - Swipe right to toggle read status, Home pin or schedule pause. Swipe left
   to archive a chat or artifact, or delete a removable automation. Leave edge
   navigation and vertical scrolling alone. Provide the same actions without
-  a gesture. Read changes update the row silently. For other actions,
+  a gesture. In the mobile apps, Home gives a selection tick when a read,
+  unread or archive swipe reaches the release threshold. Read changes
+  update the row without a toast. For other actions,
   use the existing toast for five seconds of **Undo**, with a filled 44px
   action beside the text on one row. On phones it sits below the header. Time spent in the background counts. Ordinary
   archive and automation deletion hide the row immediately and defer the
@@ -407,6 +409,7 @@ Reuse production spacing and radius roles. Squared tags label attributes; pills 
 ## Components
 
 - When timing data is available, underline the closing reply’s duration with dots. Open a compact list below the actions on tap or keyboard activation. Server intervals can overlap. Label the estimated delay from receiving to rendering the first text separately and show it only on the device that observed it live.
+- Touch navigation returns to a neutral row after a tap. PostCSS limits `:hover` to hover-capable devices. Keep keyboard focus, press feedback and real selections in separate selectors, outside any `:is()` containing `:hover`.
 
 - Queued messages use the same inline references and live chat titles as sent messages. Keep draft text literal and restore the original tokens on Edit.
 - A sent chat mention uses one underlined title link. Put the sidebar’s activity and unread marks inside that link, with the chat header’s archive box alone for archived targets. Idle, read chats need no mark. Include the state in the accessible name and tooltip. Honor reduced motion. Keep task, file, project, agent, command and skill references inline with their type icon, a quiet accent tint and a visible focus outline. The task lane is text. Inspecting a command, agent or skill never starts it.

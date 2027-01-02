@@ -14,41 +14,40 @@ license = "MIT"
 license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 dependencies = [
   # ACP client for every runtime agent (#3137).
-  "agent-client-protocol==1.0.0",
-  "ag-ui-protocol==1.0.0",
+  "agent-client-protocol==1.1.0",
+  "ag-ui-protocol==1.0.1",
   # Runtime security pins for transitive dependencies (#953, #1081). `mcp`
   # accepts PyJWT[crypto]>=2.10.1, `pywebpush`->`requests` accepts
-  # urllib3>=1.26,<3, and `mcp`->`aiohttp` (3.14.3) accepts
-  # multidict>=4.5,<7.0, but a wheel install resolves published Requires-Dist
-  # rather than uv.lock, so the patched floor has to be declared here too.
+  # urllib3>=1.26,<3, and `pywebpush`->`aiohttp` accepts multidict>=4.5,<8.0,
+  # but a wheel install resolves published Requires-Dist rather than uv.lock,
+  # so the patched floor has to be declared here too.
   # aiohttp 3.14.3 carries GHSA-2g87-pp6c-29x5 / CVE-2026-111064 (high,
   # excessive memory/CPU and no initial request/header timeout) plus
   # CVE-2026-111063 (low), fixed in 3.14.4; mcp 1.29.0 carries
-  # CVE-2026-59951 (availability), fixed in 1.30.0. Both are reached at
-  # runtime through the MCP server SDK.
-  "PyJWT[crypto]==2.15.1",
-  "urllib3==2.8.0",
+  # CVE-2026-59951 (availability), fixed in 1.30.0.
+  "PyJWT[crypto]==2.16.0",
+  "urllib3==2.8.1",
   "multidict==6.9.1",
   "aiohttp==3.14.5",
   # certifi before 2026.10.19 still trusts the distrusted emSign roots;
   # `httpx` and `requests` accept any certifi, so the floor is the current
   # release.
-  "certifi>=2026.10.23",
+  "certifi>=2026.11.20",
   # Agent-facing control plane shared by Claude Code and Codex.
   "mcp>=1.30.0,<2.0",
-  "starlette==1.10.0",
-  "uvicorn[standard]==0.54.0",
+  "starlette==1.11.2",
+  "uvicorn[standard]==0.58.0",
   "itsdangerous==2.2.0",
-  "python-dotenv==1.2.4",
-  "pyyaml==6.0.3",
+  "python-dotenv==1.2.5",
+  "pyyaml==6.0.5",
   "pywebpush==2.5.0",
   "cryptography==50.0.2",
   # `websockets` is already pulled in transitively by uvicorn[standard].
-  "httpx==0.28.1",
+  "httpx==0.29.0",
   # Plain-text reply excerpts need CommonMark parsing at runtime; the exact
   # release is already resolved in uv.lock (via pip-audit -> rich), so this
   # only promotes it to a direct requirement for wheel installs.
-  "markdown-it-py==4.3.0",
+  "markdown-it-py==4.4.0",
   # The installer pins uv's standalone Python, which ships no zoneinfo
   # database; hosts without system tzdata (minimal containers) otherwise fail
   # ZoneInfo("UTC") on every scheduler tick (#3670).
@@ -59,12 +58,12 @@ dependencies = [
 test = [
   "build==1.6.1",
   "wheel>=0.48.0",
-  "packaging==26.2",
+  "packaging==26.4",
   "pytest==9.2.0",
-  "pytest-asyncio==1.4.1.post1",
-  "pytest-cov>=5.0.0",
-  "pytest-xdist>=3.8.0",
-  "mypy>=1.10.0",
+  "pytest-asyncio==1.5.0",
+  "pytest-cov>=7.1.0",
+  "pytest-xdist>=3.9.0",
+  "mypy>=2.5.0",
   "pip-audit>=2.10.1",
 ]
 
@@ -112,7 +111,7 @@ namespaces = false
 [tool.uv]
 # One uv writes uv.lock, here, in CI (setup-uv `version:`) and in
 # `prepare-release`. A different uv rewrites the lock header (#3188).
-required-version = "==0.13.8"
+required-version = "==0.14.0"
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

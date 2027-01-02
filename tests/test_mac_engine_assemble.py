@@ -158,10 +158,10 @@ def env(tmp_path, monkeypatch):
     _write(prefix / "lib/python3.12/LICENSE.txt", licence)
     _write(prefix / "lib/python3.12/encodings/__pycache__/utf_8.cpython-312.pyc", b"\0pyc")
     _write(prefix / "lib/python3.12/ensurepip/__init__.py", b"# ensurepip\n")
-    _write(prefix / "lib/python3.12/ensurepip/_bundled/pip-26.3-py3-none-any.whl", b"pipwheel")
+    _write(prefix / "lib/python3.12/ensurepip/_bundled/pip-26.3.1-py3-none-any.whl", b"pipwheel")
     _write(prefix / "lib/python3.12/pipes.py", b"# shell pipes\n")
     _write(site / "pip/__init__.py", b"# pip\n")
-    _dist(site, "pip", "26.3", scripts=("pip", "pip3", "pip3.12"), prefix=prefix)
+    _dist(site, "pip", "26.3.1", scripts=("pip", "pip3", "pip3.12"), prefix=prefix)
     _dist(site, "foo", "1.0", requires=["http-ece", "certifi"])
     _write(site / "foo/__init__.py", b"# foo\n")
     http_licence = b"http-ece MIT\n"
@@ -229,7 +229,7 @@ def env(tmp_path, monkeypatch):
 
     def refresh_install():
         receipt = {"schema": 1, "inputs": hashes, "selected": rows, "derived": [{"name": "http-ece"}],
-                   "removed_scripts": ["foo-cli"], "pip_version": "26.3", "openssl_version": "OpenSSL 3.0.99 1 Jan 2099",
+                   "removed_scripts": ["foo-cli"], "pip_version": "26.3.1", "openssl_version": "OpenSSL 3.0.99 1 Jan 2099",
                    "inventory": ei.inventory(prefix)}
         (install / "install-receipt.json").write_text(json.dumps(receipt))
         (install / "requirements.txt").write_text(ei.requirements_text(rows))
@@ -458,9 +458,9 @@ def test_pip_is_removed_last_and_recorded(env):
     expected = sorted([
         "bin/pip", "bin/pip3", "bin/pip3.12",
         f"{SITE}/pip/__init__.py",
-        f"{SITE}/pip-26.3.dist-info/METADATA", f"{SITE}/pip-26.3.dist-info/RECORD",
+        f"{SITE}/pip-26.3.1.dist-info/METADATA", f"{SITE}/pip-26.3.1.dist-info/RECORD",
         "lib/python3.12/ensurepip/__init__.py",
-        "lib/python3.12/ensurepip/_bundled/pip-26.3-py3-none-any.whl",
+        "lib/python3.12/ensurepip/_bundled/pip-26.3.1-py3-none-any.whl",
     ])
     assert paths == expected
     dirs = _provenance(env)["runtime_modifications"]["removed_directories"]
@@ -470,7 +470,7 @@ def test_pip_is_removed_last_and_recorded(env):
 
 
 def test_pip_scripts_must_be_named_by_pips_record(env):
-    record = env.site / "pip-26.3.dist-info/RECORD"
+    record = env.site / "pip-26.3.1.dist-info/RECORD"
     record.write_text("".join(line for line in record.read_text().splitlines(keepends=True)
                               if "bin/pip3," not in line))
     env.refresh_install()
@@ -640,7 +640,7 @@ def test_provenance_is_deterministic_and_path_free(env, tmp_path):
                                                                                     "certifi-only")
     assert data["tls"]["certifi_version"] == "2026.1.1"
     assert data["bytecode"] == {"policy": "none"}
-    assert data["build_tools"] == {"pip": "26.3", "setuptools": "84.2.1"}
+    assert data["build_tools"] == {"pip": "26.3.1", "setuptools": "84.2.1"}
     receipt = json.loads((env.out / "dest/assembly-receipt.json").read_text())
     assert receipt["provenance_sha256"] == _sha(one.read_bytes())
     assert {"schema", "kind", "provenance_sha256", "launcher", "macho", "totals", "largest", "inventory",

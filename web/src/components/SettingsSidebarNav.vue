@@ -38,8 +38,12 @@ const route = useRoute()
 const current = computed(() => settingsSection(route.path, route.hash).id)
 const groups = computed(() => visibleSettingsGroups(props.label))
 const list = ref<HTMLElement>()
-/** Back on the phone index, focus returns to the section that was open. */
+let pointerSection: string | undefined
+/** WebKit can draw a keyboard ring on programmatic focus after a swipe. */
 function restoreFocus(section: string) {
+  const fromPointer = pointerSection === section
+  pointerSection = undefined
+  if (fromPointer) return
   list.value?.querySelector<HTMLElement>(`[data-section="${section}"]`)?.focus()
 }
 defineExpose({ restoreFocus })
@@ -48,6 +52,7 @@ defineExpose({ restoreFocus })
 async function activate(event: MouseEvent, navigate: (event: MouseEvent) => Promise<unknown>, id: string) {
   if (event.defaultPrevented || event.button || event.metaKey || event.altKey || event.ctrlKey || event.shiftKey) return
   const link = event.currentTarget
+  if (props.mobile) pointerSection = event.detail ? id : undefined
   await navigate(event)
   await nextTick()
   // Workspace health focuses its own report.

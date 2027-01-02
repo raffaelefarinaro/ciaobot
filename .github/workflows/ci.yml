@@ -213,7 +213,7 @@ jobs:
     # `[tool.uv] required-version`).
     - uses: astral-sh/setup-uv@v10.4.2
       with:
-        version: "0.13.8"
+        version: "0.14.0"
     - name: Build engine wheel
       run: uv build --wheel --out-dir dist
     - name: Install the wheel with scripts/install.sh in a clean container
@@ -310,13 +310,13 @@ jobs:
     # rather than assuming it. `--ipc=host` is what the image's own docs require for
     # Chromium's shared memory.
     #
-    # The image also supplies the Node version (26.13.0 for this tag, which
+    # The image also supplies the Node version (26.15.1 for this tag, which
     # `web/package.json`'s engines admits), so the job pins no `setup-node`: the
     # image tag pins the interpreter and the browsers together, and both were
     # validated in it. Never add `npx playwright install` here — the image has no
     # global Playwright, so npx would fetch a different version's browsers.
     container:
-      image: mcr.microsoft.com/playwright:v1.64.1-noble
+      image: mcr.microsoft.com/playwright:v1.66.1-noble
       options: --ipc=host
     timeout-minutes: 20
     steps:
@@ -331,7 +331,7 @@ jobs:
     - name: Check the image's browsers match the pinned Playwright
       working-directory: web
       env:
-        IMAGE_PLAYWRIGHT_VERSION: '1.64.1'
+        IMAGE_PLAYWRIGHT_VERSION: '1.66.1'
       run: |
         pinned="$(node -p "require('@playwright/test/package.json').version")"
         if [ "$pinned" != "$IMAGE_PLAYWRIGHT_VERSION" ]; then
@@ -626,7 +626,7 @@ jobs:
     - name: Set up uv
       uses: astral-sh/setup-uv@v10.4.2
       with:
-        version: "0.13.8"
+        version: "0.14.0"
 
     # The release ships the engine wheel and nothing else (#653), so the
     # macOS-only coverage is the engine too: build the wheel this branch would

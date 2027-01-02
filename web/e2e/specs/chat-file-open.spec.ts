@@ -245,11 +245,14 @@ test('a direct chat stays below the cost of also loading Home', async ({ page },
   // Sending deferred writes when the page closes (Node 22.23.4): 471,917 on
   // 2f70d1cc5, 16 bytes under the limit, and 472,117 here on a newer develop.
   // It must load with the shell, so the budget moves to 463,000.
+  // Touch hover guards apply to the shared shell and chat styles. Node 24.22.1
+  // measured 472,007 on 55f5ffe7d and 472,502 on 9eb333b3a (CI: 472,522).
+  // Account for the 495-byte delta, keeping the existing overage visible.
   // Response timing (Node 24.22.1): 472,044 on dc8fdffaf and 473,052
   // with the live frame measurement and duration disclosure (+1,008).
   // Load the detailed rows only when the reader opens the duration.
   expect([...assets].some(path => path.includes('TurnTimingDetail-'))).toBe(false)
-  checkBundleBudget('direct chat', chatBytes, 464_100)
+  checkBundleBudget('direct chat', chatBytes, 464_595)
 })
 
 test('Home loads chat and file code only when the user needs it', async ({ page }, testInfo) => {

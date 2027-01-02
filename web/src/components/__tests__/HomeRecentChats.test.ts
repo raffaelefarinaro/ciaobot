@@ -7,6 +7,7 @@ import { nextTick } from 'vue'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { api } from '../../lib/api'
+import { resetNativeHapticForTest } from '../../lib/pwaPlatform'
 import { useProjectStore } from '../../stores/projects'
 import { useTaskStore } from '../../stores/tasks'
 import { useTaskSignalsStore } from '../../stores/taskSignals'
@@ -109,6 +110,37 @@ describe('HomeRecentChats lanes and tiers', () => {
     const row = wrapper.get('[data-chat-id="quiet"]')
     return { wrapper, store, chat, row, read, resume, resend }
   }
+
+  it.each([
+    ['Archive', -1, false],
+    ['Mark read', 1, true],
+    ['Mark unread', 1, false],
+  ] as const)('ticks when a Home swipe first reveals a ready %s action', async (label, direction, unread) => {
+    const haptic = vi.fn()
+    vi.stubGlobal('ciaobotNative', { platform: 'ios', haptic })
+    const wrapper = await mountHome()
+    try {
+      if (unread) useProjectStore().unread.quiet = 1
+      await nextTick()
+      const row = wrapper.get('[data-chat-id="quiet"]')
+      const item = row.get('.home-chat-item')
+      const touches = (distance: number) => [{ clientX: 180 + direction * distance, clientY: 60 }]
+      resetNativeHapticForTest()
+      await item.trigger('touchstart', { touches: touches(0) })
+      await item.trigger('touchmove', { touches: touches(50) })
+      expect(haptic).not.toHaveBeenCalled()
+      await item.trigger('touchmove', { touches: touches(90) })
+      expect(row.get('.swipe-hint').text()).toBe(label)
+      expect(haptic.mock.calls).toEqual([['selection']])
+      resetNativeHapticForTest()
+      await item.trigger('touchmove', { touches: touches(110) })
+      expect(haptic).toHaveBeenCalledOnce()
+    } finally {
+      wrapper.unmount()
+      vi.unstubAllGlobals()
+      resetNativeHapticForTest()
+    }
+  })
 
   it('swipes right to recover once from Needs you and preserves Archive', async () => {
     const { wrapper, row, read, resume, resend, chat } = await failedRow({ recovery_eligible: true })
