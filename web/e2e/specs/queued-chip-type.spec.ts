@@ -174,6 +174,9 @@ for (const mode of ['automatic', 'manual', 'reduce'] as const) {
     await expect(second).toHaveCount(0)
     await expect(page.locator('.messages .message.user').last()).toContainText(text)
     await expect(page.locator('[data-queue-id="one"]')).toBeVisible()
+    // The lift starts on the frame after the echo. A slow runner can reach the
+    // checks below before that frame, when no lift looks the same as a finished one.
+    if (mode !== 'reduce') await expect.poll(() => lifts.evaluate(origins => origins.length)).toBe(1)
     await send('ciao.queue_state', { queue: [] })
     await expect(page.locator('.queued-chip')).toHaveCount(0)
     await expect(page.locator(COMPOSER)).toHaveValue('Keep my draft')
