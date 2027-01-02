@@ -415,7 +415,9 @@ final class AppModel: ObservableObject {
             working[serverID] = next
             workingGeneration[serverID, default: 0] += 1
         }
-        WidgetSnapshot.updateWorking(next, serverID: serverID)
+        if let session = SessionVault.session(serverID: serverID) {
+            WidgetSnapshot.updateWorking(next, serverID: serverID, directory: WidgetCache.directory(serverID, session: session))
+        }
         WidgetReloads.request(WidgetSnapshot.kind)
     }
 
@@ -487,7 +489,8 @@ final class AppModel: ObservableObject {
     func refreshFeed(_ id: UUID) async -> ChatFeed? {
         guard let server = servers.first(where: { $0.id == id }),
               let session = SessionVault.session(serverID: id) else { return nil }
-        let previous = WidgetSnapshot.load(serverID: id)
+        let directory = WidgetCache.directory(id, session: session)
+        let previous = WidgetSnapshot.load(serverID: id, directory: directory)
         let generation = workingGeneration[id] ?? 0
         do {
             let feed = try await CiaoClient(server: server).chatFeed()
@@ -498,7 +501,7 @@ final class AppModel: ObservableObject {
                 serverID: id,
                 expectedWorkingRevision: previous?.workingRevision,
                 preservingWorking: streamChanged ? (working[id] ?? []) : nil,
-                now: Date()
+                now: Date(), directory: directory
             )
             working[id] = snapshot.working
             feeds[id] = feed

@@ -36,7 +36,8 @@ struct ChatsProvider: AppIntentTimelineProvider {
     }
 
     private func fetch(server: Server, session: SessionVault.Session) async -> ChatsEntry {
-        let cached = WidgetSnapshot.load(serverID: server.id)
+        let directory = WidgetCache.directory(server.id, session: session)
+        let cached = WidgetSnapshot.load(serverID: server.id, directory: directory)
         let client = CiaoClient(server: server)
         let signedOut = ChatsEntry(date: .now, state: .signedOut(server))
         do {
@@ -46,7 +47,7 @@ struct ChatsProvider: AppIntentTimelineProvider {
                 feed,
                 serverID: server.id,
                 expectedWorkingRevision: cached?.workingRevision,
-                now: Date()
+                now: Date(), directory: directory
             )
             return ChatsEntry(date: .now, state: .feed(server, ChatTiers.tiered(feed.chats, working: snapshot.working),
                                                        attention: feed.attentionCount, updatedAt: snapshot.updatedAt, live: true))
@@ -54,7 +55,11 @@ struct ChatsProvider: AppIntentTimelineProvider {
             return ChatsEntry(date: .now, state: .signedOut(server))
         } catch {
             guard SessionVault.session(serverID: server.id) == session else { return signedOut }
-            guard let cached = WidgetSnapshot.load(serverID: server.id) else { return ChatsEntry(date: .now, state: .unavailable(server)) }
+            guard WidgetCache.canReuse(after: error) else {
+                WidgetSnapshot.remove(serverID: server.id, directory: directory)
+                return ChatsEntry(date: .now, state: .unavailable(server))
+            }
+            guard let cached = WidgetSnapshot.load(serverID: server.id, directory: directory) else { return ChatsEntry(date: .now, state: .unavailable(server)) }
             // A cached row cannot establish live activity, especially on Lock
             // Screen widgets that have no room to show the age of the data.
             return ChatsEntry(date: .now, state: .feed(server, ChatTiers.tiered(cached.feed.chats, working: []),

@@ -57,8 +57,9 @@ enum SessionVault {
     }
 
     private static func clearWidgetData(serverID: UUID) {
+        if let root = WidgetCache.root(serverID) { try? FileManager.default.removeItem(at: root) }
+        // Remove legacy server-only chat data on sign-out or replacement.
         WidgetSnapshot.remove(serverID: serverID)
-        TaskWidgetSnapshot.remove(serverID: serverID)
     }
 
     static func cookieHeader(serverID: UUID) -> String? {

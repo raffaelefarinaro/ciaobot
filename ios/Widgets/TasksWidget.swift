@@ -58,16 +58,23 @@ private struct TaskProvider: AppIntentTimelineProvider {
     }
     private func fetch(_ configuration: TasksIntent, server: Server, session: SessionVault.Session) async -> TaskEntry {
         let signedOut = TaskEntry(server: server, glance: nil, message: tr("Sign in to see tasks"))
+        let directory = WidgetCache.directory(server.id, session: session)
         do {
             let glance = try await CiaoClient(server: server).taskGlance(workspace: configuration.workspace)
             guard SessionVault.session(serverID: server.id) == session else { return signedOut }
             let now = Date()
-            TaskWidgetSnapshot(glance: glance, updatedAt: now).store(serverID: server.id, workspace: configuration.workspace)
+            TaskWidgetSnapshot(glance: glance, updatedAt: now).store(serverID: server.id, workspace: configuration.workspace, directory: directory)
             return TaskEntry(date: now, server: server, glance: glance, message: "", updatedAt: now, live: true)
         } catch CiaoClientError.signedOut { return signedOut }
         catch {
             guard SessionVault.session(serverID: server.id) == session else { return signedOut }
-            let cached = TaskWidgetSnapshot.load(serverID: server.id, workspace: configuration.workspace)
+            if !WidgetCache.canReuse(after: error) {
+                // The automatic slot may also point to the denied workspace.
+                TaskWidgetSnapshot.remove(serverID: server.id, directory: directory)
+                return TaskEntry(server: server, glance: nil, message: tr("Task board unavailable"),
+                                 configuredWorkspace: configuration.workspace)
+            }
+            let cached = TaskWidgetSnapshot.load(serverID: server.id, workspace: configuration.workspace, directory: directory)
             return TaskEntry(server: server, glance: cached?.glance, message: cached == nil ? tr("Task board unavailable") : "",
                              updatedAt: cached?.updatedAt, configuredWorkspace: configuration.workspace)
         }

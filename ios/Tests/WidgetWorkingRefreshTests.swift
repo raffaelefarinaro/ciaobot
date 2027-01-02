@@ -6,16 +6,33 @@ final class WidgetWorkingRefreshTests: XCTestCase {
         guard AppGroup.containerURL != nil else { throw XCTSkip("Requires shared widget storage") }
         let id = UUID()
         defer { SessionVault.remove(serverID: id) }
-        SessionVault.save(.init(value: "first", expires: nil), serverID: id)
+        let first = SessionVault.Session(value: "first", expires: nil)
+        SessionVault.save(first, serverID: id)
+        let directory = WidgetCache.directory(id, session: first)
         let task = TaskWidgetSnapshot(glance: .example, updatedAt: .now)
-        task.store(serverID: id, workspace: nil)
-        WidgetSnapshot.store(.init(feed: feed([("a", true)]), working: ["a"], updatedAt: .now), serverID: id)
+        task.store(serverID: id, workspace: nil, directory: directory)
+        WidgetSnapshot.store(.init(feed: feed([("a", true)]), working: ["a"], updatedAt: .now), serverID: id, directory: directory)
         SessionVault.save(.init(value: "first", expires: nil), serverID: id)
-        XCTAssertNotNil(TaskWidgetSnapshot.load(serverID: id, workspace: nil))
-        XCTAssertNotNil(WidgetSnapshot.load(serverID: id))
+        XCTAssertNotNil(TaskWidgetSnapshot.load(serverID: id, workspace: nil, directory: directory))
+        XCTAssertNotNil(WidgetSnapshot.load(serverID: id, directory: directory))
         SessionVault.save(.init(value: "replacement", expires: nil), serverID: id)
-        XCTAssertNil(TaskWidgetSnapshot.load(serverID: id, workspace: nil))
-        XCTAssertNil(WidgetSnapshot.load(serverID: id))
+        XCTAssertNil(TaskWidgetSnapshot.load(serverID: id, workspace: nil, directory: directory))
+        XCTAssertNil(WidgetSnapshot.load(serverID: id, directory: directory))
+        // A late extension write must remain isolated from the new login.
+        task.store(serverID: id, workspace: nil, directory: directory)
+        let replacement = WidgetCache.directory(id, session: .init(value: "replacement", expires: nil))
+        XCTAssertNil(TaskWidgetSnapshot.load(serverID: id, workspace: nil, directory: replacement))
+    }
+
+    func testCacheOnlySurvivesTransientFailures() {
+        XCTAssertTrue(WidgetCache.canReuse(after: CiaoClientError.unreachable("offline")))
+        for code in [408, 429, 500, 503] {
+            XCTAssertTrue(WidgetCache.canReuse(after: CiaoClientError.server(code, "")))
+        }
+        for code in [400, 401, 403, 404, 410] {
+            XCTAssertFalse(WidgetCache.canReuse(after: CiaoClientError.server(code, "")))
+        }
+        XCTAssertFalse(WidgetCache.canReuse(after: CiaoClientError.invalidResponse))
     }
 
     func testTaskCacheSeparatesAutomaticAndExplicitChoicesAndClearsOnlyOneServer() throws {

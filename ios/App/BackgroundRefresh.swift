@@ -31,15 +31,16 @@ enum BackgroundRefresh {
         var current = Set<String>()
         for server in ServerStore.shared.servers {
             let client = CiaoClient(server: server)
-            let previous = WidgetSnapshot.load(serverID: server.id)
-            if let session = SessionVault.session(serverID: server.id),
-               let feed = try? await client.chatFeed(),
+            guard let session = SessionVault.session(serverID: server.id) else { continue }
+            let directory = WidgetCache.directory(server.id, session: session)
+            let previous = WidgetSnapshot.load(serverID: server.id, directory: directory)
+            if let feed = try? await client.chatFeed(),
                SessionVault.session(serverID: server.id) == session {
                 WidgetSnapshot.applyFeedRefresh(
                     feed,
                     serverID: server.id,
                     expectedWorkingRevision: previous?.workingRevision,
-                    now: Date()
+                    now: Date(), directory: directory
                 )
                 for chat in feed.chats where chat.needsInput || chat.unread {
                     let key = "\(server.id.uuidString)/\(chat.chatID)/\(chat.lastActivityAt)"

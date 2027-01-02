@@ -1,6 +1,29 @@
 import CryptoKit
 import Foundation
 
+/// Pin the destination before starting a request. A delayed response from
+/// another sign-in can only write its own directory, even across processes.
+enum WidgetCache {
+    static func root(_ server: UUID, in container: URL? = AppGroup.containerURL) -> URL? {
+        container?.appendingPathComponent("widgets-\(server.uuidString)", isDirectory: true)
+    }
+
+    static func directory(_ server: UUID, session: SessionVault.Session, in container: URL? = AppGroup.containerURL) -> URL? {
+        let key = SHA256.hash(data: Data(session.value.utf8)).map { String(format: "%02x", $0) }.joined()
+        guard let url = root(server, in: container)?.appendingPathComponent(key, isDirectory: true) else { return nil }
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    static func canReuse(after error: Error) -> Bool {
+        switch error {
+        case CiaoClientError.unreachable: return true
+        case CiaoClientError.server(let code, _): return code == 408 || code == 429 || (500...599).contains(code)
+        default: return false
+        }
+    }
+}
+
 /// A button, a scheduled reload and a foreground event may all request the
 /// same timeline. Share only an in-flight read for the same sign-in and scope.
 actor MobileWidgetReads<Entry> {
@@ -50,7 +73,7 @@ struct TaskWidgetSnapshot: Codable, Equatable {
         return folder(server, directory)?.appendingPathComponent("\(key).json")
     }
 
-    func store(serverID: UUID, workspace: String?, directory: URL? = AppGroup.containerURL) {
+    func store(serverID: UUID, workspace: String?, directory: URL?) {
         guard workspace == nil || workspace == glance.workspace,
               let url = Self.file(serverID, workspace, directory),
               let data = try? JSONEncoder().encode(self) else { return }
@@ -58,7 +81,7 @@ struct TaskWidgetSnapshot: Codable, Equatable {
         try? data.write(to: url, options: .atomic)
     }
 
-    static func load(serverID: UUID, workspace: String?, directory: URL? = AppGroup.containerURL) -> Self? {
+    static func load(serverID: UUID, workspace: String?, directory: URL?) -> Self? {
         guard let url = file(serverID, workspace, directory),
               let data = try? Data(contentsOf: url),
               let snapshot = try? JSONDecoder().decode(Self.self, from: data),
@@ -66,7 +89,7 @@ struct TaskWidgetSnapshot: Codable, Equatable {
         return snapshot
     }
 
-    static func remove(serverID: UUID, directory: URL? = AppGroup.containerURL) {
+    static func remove(serverID: UUID, directory: URL?) {
         if let url = folder(serverID, directory) { try? FileManager.default.removeItem(at: url) }
     }
 }
