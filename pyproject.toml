@@ -18,14 +18,13 @@ dependencies = [
   "ag-ui-protocol==1.0.1",
   # Runtime security pins for transitive dependencies (#953, #1081). `mcp`
   # accepts PyJWT[crypto]>=2.10.1, `pywebpush`->`requests` accepts
-  # urllib3>=1.26,<3, and `mcp`->`aiohttp` (3.14.3) accepts
-  # multidict>=4.5,<7.0, but a wheel install resolves published Requires-Dist
-  # rather than uv.lock, so the patched floor has to be declared here too.
+  # urllib3>=1.26,<3, and `pywebpush`->`aiohttp` accepts multidict>=4.5,<8.0,
+  # but a wheel install resolves published Requires-Dist rather than uv.lock,
+  # so the patched floor has to be declared here too.
   # aiohttp 3.14.3 carries GHSA-2g87-pp6c-29x5 / CVE-2026-111064 (high,
   # excessive memory/CPU and no initial request/header timeout) plus
   # CVE-2026-111063 (low), fixed in 3.14.4; mcp 1.29.0 carries
-  # CVE-2026-59951 (availability), fixed in 1.30.0. Both are reached at
-  # runtime through the MCP server SDK.
+  # CVE-2026-59951 (availability), fixed in 1.30.0.
   "PyJWT[crypto]==2.16.0",
   "urllib3==2.8.1",
   "multidict==6.9.1",
@@ -62,9 +61,9 @@ test = [
   "packaging==26.4",
   "pytest==9.2.0",
   "pytest-asyncio==1.5.0",
-  "pytest-cov>=5.0.0",
+  "pytest-cov>=7.1.0",
   "pytest-xdist>=3.9.0",
-  "mypy>=1.10.0",
+  "mypy>=2.5.0",
   "pip-audit>=2.10.1",
 ]
 
