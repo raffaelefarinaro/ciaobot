@@ -157,7 +157,9 @@
             :class="{ 'home-boot': !store.bootstrapped }"
             :aria-busy="!store.bootstrapped || undefined"
           >
-            <PaneHeader :page-tag="t('Home')" compact-desktop home-server-switcher @open-sidebar="sidebarCollapsed = false" />
+            <PaneHeader :page-tag="t('Home')" compact-desktop home-server-switcher @open-sidebar="sidebarCollapsed = false">
+              <template v-if="isMobile" #actions><ListSearch scope="all" :disabled="!store.bootstrapped" /></template>
+            </PaneHeader>
             <HomeBootSkeleton v-if="!store.bootstrapped" />
             <HomeSurface v-else ref="homeRef" @choose-new-chat="chooseNewChat" />
           </div>
@@ -324,6 +326,7 @@ const FileViewerModal = defineAsyncComponent(loadFileViewerModal)
 // are the chat chunk's named entry points.
 const ItemPeekHost = defineAsyncComponent(() => import('./ItemPeekHost.vue'))
 import PaneHeader from './PaneHeader.vue'
+import ListSearch from './ListSearch.vue'
 import { formatDocumentTitle, settingsTabTitle } from '../lib/appTitle'
 import { pendingConfirm } from '../lib/confirm'
 import { pendingPrompt } from '../lib/prompt'

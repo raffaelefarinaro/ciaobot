@@ -3,7 +3,7 @@
     <SwipeRow :key="mode ? `${chat.failure_id}:${mode}` : 'read'"
       :label="chat.title" :right-label="rightLabel" :left-label="working ? '' : t('Archive')"
       :right-icon="rightIcon" left-icon="archive" :disabled="chat.local === false"
-      long-press-menu @right="act(primary)" @left="act(archive)">
+      long-press-menu @ready="onSwipeReady" @right="act(primary)" @left="act(archive)">
       <slot :replay-warning="replayWarning" />
       <template #desktop>
         <div class="home-chat-actions">
@@ -39,6 +39,7 @@
  */
 import { computed, ref } from 'vue'
 import { t } from '../i18n'
+import { nativeHaptic } from '../lib/pwaPlatform'
 import type { ChatInfo } from '../lib/types'
 import { useArchiveChat } from '../composables/useArchiveChat'
 import { useHomeRetry } from '../composables/useHomeRetry'
@@ -56,6 +57,11 @@ const { mode, busy, retry } = useHomeRetry(props)
 const replayWarning = computed(() => mode.value === 'replay' ? t('The session ended. Retrying the original request may repeat work.') : '')
 const rightLabel = computed(() => busy.value ? t('Retrying…') : mode.value ? t('Retry') : unread.value ? t('Mark read') : t('Mark unread'))
 const rightIcon = computed(() => mode.value || busy.value ? 'refresh' : unread.value ? 'check' : 'unread')
+
+function onSwipeReady(direction: 'left' | 'right') {
+  if (direction === 'right' && (mode.value || busy.value)) return
+  nativeHaptic('selection')
+}
 
 function act(run: () => Promise<unknown>, event?: MouseEvent) {
   const keyboard = event ? event.detail === 0 : document.activeElement?.matches('[role="menuitem"]:focus-visible')

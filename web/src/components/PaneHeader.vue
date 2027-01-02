@@ -241,7 +241,7 @@ const hasCenter = computed(() => !!props.pageTag || showServerChip)
     grid-template-rows: auto;
   }
 }
-/* Home has no trailing actions. Keep the picker centred even when the iPad
+/* Home has trailing actions only on phones. Keep the picker centred even when the iPad
    sidebar is open or a phone has both menu and Back on the left. */
 .pane-header--compact-desktop.pane-header--native .header-center {
   grid-column: 2;
@@ -309,6 +309,14 @@ const hasCenter = computed(() => !!props.pageTag || showServerChip)
 .header-trail :deep(.header-bell) { display: none; }
 @media (max-width: 767px) {
   .header-trail :deep(.header-bell) { display: inline-flex; }
+  /* A page action beside the bell: the 30px icons sit far enough apart that
+     their 44px touch targets meet instead of overlapping. */
+  .pane-header--compact-page .header-trail { gap: calc(var(--touch) - 30px); }
+  /* The server picker gives way on the narrowest phones: the icons on either
+     side keep their width and its name ellipses. */
+  .pane-header--compact-desktop.pane-header--native {
+    grid-template-columns: minmax(min-content, 1fr) minmax(0, auto) minmax(min-content, 1fr);
+  }
   /* Phones, opted in by the view (ChatPanel): Back and the bell live in the
      view's ⋯ menu instead. Hidden, not removed, so the DOM and the bell's
      anchoring stay as they are. */

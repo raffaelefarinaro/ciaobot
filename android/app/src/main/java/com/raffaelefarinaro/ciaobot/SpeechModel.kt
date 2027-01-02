@@ -91,7 +91,7 @@ internal class SpeechModel(
                 if (file.bundled) context.assets.open("$id/${file.name}").use(::save)
                 else client.newCall(Request.Builder().url(url + file.name).build()).execute().use { response ->
                     check(response.isSuccessful)
-                    requireNotNull(response.body).byteStream().use(::save)
+                    response.body.byteStream().use(::save)
                 }
                 done += file.bytes
             }

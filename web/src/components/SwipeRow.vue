@@ -64,7 +64,7 @@ const props = defineProps<{
   /** Home's touch rows hide the ⋯ trigger and open its menu with a long press. */
   longPressMenu?: boolean
 }>()
-const emit = defineEmits<{ right: []; left: [] }>()
+const emit = defineEmits<{ right: []; left: []; ready: ['left' | 'right'] }>()
 const root = ref<HTMLElement | null>(null)
 const offset = ref(0)
 const hintIcon = computed(() => (offset.value > 0 ? props.rightIcon : props.leftIcon) as AppIconName | 'pause' | 'play' | undefined)
@@ -142,7 +142,10 @@ function move(event: TouchEvent) {
     if (Math.abs(dx) < Math.abs(dy) * 1.5) return reset()
     horizontal = true
   }
+  const previous = offset.value
   offset.value = (dx > 0 ? props.rightLabel : props.leftLabel) ? Math.max(-144, Math.min(144, dx)) : 0
+  if (offset.value >= threshold && previous < threshold) emit('ready', 'right')
+  if (offset.value <= -threshold && previous > -threshold) emit('ready', 'left')
 }
 
 function finish(event: TouchEvent) {
