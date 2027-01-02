@@ -333,7 +333,9 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
 - Swipe right to toggle read status, Home pin or schedule pause. Swipe left
   to archive a chat or artifact, or delete a removable automation. Leave edge
   navigation and vertical scrolling alone. Provide the same actions without
-  a gesture. Read changes update the row silently. For other actions,
+  a gesture. In the mobile apps, Home gives a selection tick when a read,
+  unread or archive swipe reaches the release threshold. Read changes
+  update the row without a toast. For other actions,
   use the existing toast for five seconds of **Undo**, with a filled 44px
   action beside the text on one row. On phones it sits below the header. Time spent in the background counts. Ordinary
   archive and automation deletion hide the row immediately and defer the
