@@ -6,7 +6,7 @@ test('phone list searches open in context and return focus to the trigger', asyn
   await page.setViewportSize({ width: 360, height: 800 })
   await page.route('**/api/artifacts?workspace=alpha', route => route.fulfill({ json: { artifacts: [] } }))
   for (const [path, label, scope] of [
-    ['/', '.home-list-search', 'All'],
+    ['/', '.pane-header .header-actions button[aria-label="Search"]:enabled', 'All'],
     ['/artifacts', '.filters button[aria-label="Search artifacts"]', 'Artifacts'],
     ['/schedules', 'button[aria-label="Search automations"]', 'Automations'],
   ]) {
@@ -27,6 +27,24 @@ test('phone list searches open in context and return focus to the trigger', asyn
   }
 })
 
+test('phone Home shows Search while it loads and enables it once ready', async ({ page }, info) => {
+  await isolate(page, `search-boot-${info.workerIndex}`)
+  await page.setViewportSize({ width: 390, height: 844 })
+  let release!: () => void
+  const held = new Promise<void>(resolve => { release = resolve })
+  await page.route(/\/api\/workspaces(\?.*)?$/, async route => { await held; await route.continue() })
+  await page.goto('/')
+  const search = page.locator('.pane-header .header-actions button[aria-label="Search"]')
+  await expect(page.locator('.home-boot-skeleton')).toBeVisible()
+  await expect(search).toBeDisabled()
+  const before = await search.boundingBox()
+  release()
+  await expect(search).toBeEnabled()
+  expect(await search.boundingBox()).toEqual(before)
+  await search.click()
+  await expect(page.locator('.chat-search').getByRole('combobox')).toBeFocused()
+})
+
 test('phone search keeps the field in place across results and actions', async ({ page }, info) => {
   await isolate(page, `search-stable-${info.workerIndex}`)
   await page.setViewportSize({ width: 360, height: 800 })
@@ -37,7 +55,7 @@ test('phone search keeps the field in place across results and actions', async (
     json: { artifacts: [{ id: 'weekly', title: 'Weekly sales', summary: 'Totals', schedules: [] }] },
   }))
   await boot(page)
-  await page.locator('.home-list-search').first().click()
+  await page.locator('.pane-header .header-actions button[aria-label="Search"]').click()
   const dialog = page.locator('.chat-search')
   const field = dialog.getByRole('combobox')
   await expect(field).toBeFocused()
@@ -240,7 +258,7 @@ test('sidebar search matches Home and the palette stays anchored while filtering
   await boot(page)
   const home = await page.locator('.nav-links a').first().boundingBox()
   const launcher = page.locator('.sidebar-search-item')
-  await expect(page.locator('.home-list-search')).toBeHidden()
+  await expect(page.locator('.pane-header .header-actions button[aria-label="Search"]')).toHaveCount(0)
   const box = await launcher.boundingBox()
   const hint = await page.locator('.sidebar-search kbd').boundingBox()
   expect(hint!.x).toBeGreaterThan(box!.x + box!.width / 2)

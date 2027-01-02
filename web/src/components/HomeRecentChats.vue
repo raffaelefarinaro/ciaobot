@@ -9,7 +9,6 @@
           <div class="home-lane-body">
             <div class="home-tier-label">
               <span class="sk-line sk-line--sub" style="width: 64px"></span>
-              <span class="home-list-search sk-line" style="width: 5em; height: 16px"></span>
             </div>
             <ListRow
               v-for="n in 3"
@@ -96,7 +95,6 @@
                   @click="showAll[entry.key] = !showAll[entry.key]">
                   {{ showAll[entry.key] ? t('Show less') : t('Show all ({n})').replace('{n}', String(entry.chats.length)) }}
                 </button>
-                <ListSearch v-if="entry.key === searchTier && isActiveLane(lane)" class="home-list-search" scope="all" labelled />
               </div>
               <HomeStalledChats v-if="entry.key === 'needsYou' && isActiveLane(lane) && entry.chats.some(chat => store.chatStalled(chat.chat_id))" :chats="entry.chats" />
               <div v-for="chat in hasTierLimit(lane, entry.key) && !showAll[entry.key]
@@ -257,7 +255,6 @@ import CodeMark from './CodeMark.vue'
 import ChatSignals from './ChatSignals.vue'
 import HomeChatActions from './HomeChatActions.vue'
 import ListRow from './ListRow.vue'
-import ListSearch from './ListSearch.vue'
 import SkeletonLoader from './SkeletonLoader.vue'
 import { roamFocus } from '../lib/listRoaming'
 import TaskGlyph from './TaskGlyph.vue'
@@ -383,11 +380,6 @@ const lanes = computed<HomeLane[]>(() => {
     result.push(makeLane('unknown', '', '—', DEFAULT_WORKSPACE_COLOR, unknown, null))
   }
   return result
-})
-
-const searchTier = computed(() => {
-  const lane = lanes.value.find(isActiveLane)
-  return lane && tierEntries(lane).find(entry => entry.chats.length)?.key
 })
 
 function makeLane(
@@ -729,21 +721,10 @@ defineExpose({ onArrow })
   container-type: inline-size;
 }
 
-.home-list-search {
-  margin-inline-start: auto;
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-}
-/* Reserve the Search/Show all height even on tiers without a button. */
+/* Reserve the Show all height even on tiers without a button. */
 .home-recent--loading .home-tier-label,
 .home-tier .home-tier-label {
   min-height: calc(var(--touch) + var(--space-1) + 1px);
-}
-.recent-toggle + .home-list-search { margin-inline-start: 0; }
-@container (max-width: 23rem) {
-  .recent-toggle + .home-list-search :deep(span) { display: none; }
-  .recent-toggle + .home-list-search { min-width: var(--touch); justify-content: center; }
 }
 .home-lanes {
   display: grid;
@@ -942,7 +923,7 @@ defineExpose({ onArrow })
   font-weight: 600;
   font-size: var(--text-base);
 }
-.recent-toggle, button.home-list-search {
+.recent-toggle {
   min-height: var(--touch);
   margin-inline-start: auto;
   border: 0;
@@ -952,10 +933,7 @@ defineExpose({ onArrow })
   font-size: var(--text-sm);
   cursor: pointer;
 }
-.recent-toggle:hover, button.home-list-search:hover { color: var(--accent); }
-@media (min-width: 768px) {
-  .home-tier-label .home-list-search { display: none; }
-}
+.recent-toggle:hover { color: var(--accent); }
 .home-tier-label span::first-letter { text-transform: uppercase; }
 
 /* The label also carries the top rule of the row list. */
