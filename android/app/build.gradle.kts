@@ -1,6 +1,10 @@
+// AGP compiles Kotlin itself. This sets the compiler version it uses.
+buildscript {
+    dependencies { classpath("org.jetbrains.kotlin:kotlin-gradle-plugin:2.2.21") }
+}
+
 plugins {
-    id("com.android.application") version "8.13.2"
-    id("org.jetbrains.kotlin.android") version "2.2.21"
+    id("com.android.application") version "9.5.3"
     id("org.jetbrains.kotlin.plugin.compose") version "2.2.21"
 }
 
@@ -42,11 +46,10 @@ android {
     compileSdk = 36
     sourceSets["main"].apply {
         // Native translations, shared with the Mac and iOS apps (`Language.kt`).
-        assets.srcDir("../../mac/Localization")
-        assets.srcDir(toby.map { it.dir("assets") })
-        assets.srcDir(toby.map { it.dir("notices") })
-        jniLibs.srcDir(toby.map { it.dir("jniLibs") })
-        jniLibs.srcDir(sherpa.map { it.dir("jni") })
+        // `preBuild` fills the generated folders.
+        assets.directories += listOf("../../mac/Localization",
+            toby.get().dir("assets").toString(), toby.get().dir("notices").toString())
+        jniLibs.directories += listOf(toby.get().dir("jniLibs").toString(), sherpa.get().dir("jni").toString())
     }
     defaultConfig {
         applicationId = namespace
@@ -63,6 +66,13 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+}
+
+// The unit tests also run against the release variant, which AGP leaves out by default.
+androidComponents {
+    beforeVariants(selector().withBuildType("release")) {
+        it.hostTests.getValue(com.android.build.api.variant.HostTestBuilder.UNIT_TEST_TYPE).enable = true
     }
 }
 
