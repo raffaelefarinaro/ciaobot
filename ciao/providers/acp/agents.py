@@ -16,6 +16,7 @@ import asyncio
 import json
 import logging
 import re
+import shlex
 from collections.abc import Mapping
 from fnmatch import fnmatchcase
 from pathlib import Path
@@ -307,15 +308,36 @@ def agy_auth_command(*, device_auth: bool = False) -> list[str]:
     return [binary, "acp", "--login"]
 
 
+_CODEX_SHELL = re.compile(r"(?:/(?:[^\s/]+/)*)?(?:bash|zsh|sh)\s+-l?c\s")
+
+
+def _codex_tool_update(update: dict[str, Any]) -> str | None:
+    """Show the command the model wrote, not the ``/bin/zsh -lc '...'`` line codex-acp 2.16+ sends.
+
+    For activity rows only. An approval card does not pass here: it shows the exact line that runs.
+    """
+    raw = update.get("rawInput")
+    command = raw.get("command") if isinstance(raw, Mapping) else None
+    if isinstance(raw, Mapping) and isinstance(command, str) and _CODEX_SHELL.match(command):
+        try:
+            argv = shlex.split(command)
+        except ValueError:
+            return None
+        if len(argv) == 3:
+            update["rawInput"] = {**raw, "command": argv[2]}
+    return None
+
+
 CODEX = AgentSpec(
     id="codex",
     binary="codex-acp",
     env={},  # CODEX_PATH is the user's own codex, added by CodexAcpProvider.spawn_env.
-    # No subagents opt-in yet: codex-acp 2.13.0 offers it, but no live Codex turn confirmed it (see
+    # No subagents opt-in yet: codex-acp offers it, but no live Codex turn confirmed it (see
     # "Background subagents per provider" in docs/ARCHITECTURE.md).
     client_meta={},
     # codex-acp reports its sign-in state as an unprefixed ``auth/status_update`` (see CodexAcpProvider.ext_update).
     extension_notifications=("auth/status_update",),
+    tool_update=_codex_tool_update,
     modes={
         "plan": (
             ModeChoice("mode", ("read-only",)),
