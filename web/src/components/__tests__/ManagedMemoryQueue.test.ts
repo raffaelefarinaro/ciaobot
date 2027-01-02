@@ -123,9 +123,24 @@ it('preserves loaded rows on a failed continuation and retries the cursor', asyn
   expect(wrapper.get('.rq-row').text()).toContain(managed.statement)
   await wrapper.get('.rq-btn').trigger('click')
   await flushPromises()
-  expect(api.get).toHaveBeenLastCalledWith('/api/memory/managed-queue?workspace=work&after=second')
+  expect(api.get).toHaveBeenLastCalledWith('/api/memory/managed-queue?workspace=work&after=second&actionable=1')
   expect(wrapper.emitted('summary')?.at(-1)).toEqual([{ count: 2, ready: true, partial: false }])
   expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+  wrapper.unmount()
+})
+
+it('keeps scanning past old receipts until it finds a proposal', async () => {
+  const pages = ['a', 'b', 'c', 'd', 'e']
+  vi.mocked(api.get).mockImplementation(async path => {
+    const after = new URLSearchParams(path.split('?')[1]).get('after')
+    const index = after ? pages.indexOf(after) + 1 : 0
+    return index < pages.length ? { ...queue, proposals: [], next_after: pages[index] } : queue
+  })
+  const wrapper = mountUnified()
+  await flushPromises()
+  expect(vi.mocked(api.get).mock.calls.every(([path]) => path.includes('actionable=1'))).toBe(true)
+  expect(wrapper.findAll('.rq-row')).toHaveLength(1)
+  expect(wrapper.emitted('summary')?.at(-1)).toEqual([{ count: 1, ready: true, partial: false }])
   wrapper.unmount()
 })
 

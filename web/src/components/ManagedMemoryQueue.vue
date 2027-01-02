@@ -261,13 +261,13 @@ async function refresh(after?: string | null) {
   linkedExcerpt.value = null
   error.value = ''
   try {
-    // A receipt page may contain only history. Scan a bounded batch and keep
-    // the same depth when refreshing after a decision on a later page.
+    // A page can scan old receipts without finding a proposal. Continue until
+    // one turns up, and keep the same depth when refreshing after a decision.
     const limit = props.unified ? Math.max(after ? 0 : loadedPages, PAGES_PER_LOAD) : 1
     const seen = new Set<string>()
-    for (let i = 0; i < limit; i++) {
+    for (let i = 0; i < limit || (props.unified && !page.value?.proposals.length); i++) {
       if (after) seen.add(after)
-      const path = queuePath(workspace, after)
+      const path = queuePath(workspace, after) + (props.unified ? '&actionable=1' : '')
       const next = await (after ? api.get<Page>(path) : home.firstPage<Page>(path))
       if (current !== generation) return
       if (next.workspace !== workspace || (next.next_after && seen.has(next.next_after))) {

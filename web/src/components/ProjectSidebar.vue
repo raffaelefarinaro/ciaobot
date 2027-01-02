@@ -1151,6 +1151,8 @@ const MEMORY_NAV: { label?: string; items: MemoryNavItem[] }[] = [
     { section: 'activity', label: 'Captured activity' },
     // What Ciaobot changed on its own: a record to read, not a queue, so no count.
     { section: 'changes', label: 'Changes' },
+    // The last daily run. Home links here only while a run needs a look.
+    { section: 'care', label: 'Workspace care' },
   ] },
   { label: 'Explore', items: [
     { section: 'map', label: 'Map' },

@@ -116,7 +116,7 @@ test('a proposal-only queue opens the first proposal and labels a capped result 
   await expect(page.getByText('Nothing else is waiting.')).toHaveCount(0)
 })
 
-test('receipt-only pages stay partial until the next batch reveals a waiting proposal', async ({ page }, info) => {
+test('a proposal behind several receipt-only pages is listed without asking for more', async ({ page }, info) => {
   await isolate(page, `queue-receipts-${info.testId}`)
   await page.route('**/api/memory/managed-queue?*', route => {
     const query = new URL(route.request().url()).searchParams
@@ -127,13 +127,11 @@ test('receipt-only pages stay partial until the next batch reveals a waiting pro
       next_after: String(index + 1),
     } })
   })
-  await boot(page, '/memory/queue', '.managed-unified button')
-  await expect(page.locator('[data-queue-count]')).toHaveText('—')
-  await expect(page.locator('.mq-list .rq-list-empty, .mq-list button.rq-row')).toHaveCount(0)
-  await page.getByRole('button', { name: 'Load more', exact: true }).click()
+  await boot(page, '/memory/queue', '.managed-unified button.rq-row')
   await expect(page.locator('[data-queue-count]')).toHaveText('1')
   await expect(page.locator('.mq-list button.rq-row')).toContainText(statement)
   await expect(page.getByText('Already reviewed')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Load more', exact: true })).toHaveCount(0)
 })
 
 test('a failed source can retry without hiding other rows or claiming the queue is empty', async ({ page }, info) => {

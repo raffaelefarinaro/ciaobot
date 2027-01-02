@@ -218,7 +218,6 @@ describe('HomeReviewSummary', () => {
     }
 
     it.each([
-      ['complete', 'done', 'Workspace care', /^Done .* · 5 of 5 steps · 4 notes reviewed$/],
       ['needsYou', 'blocked', 'Care needs you', /^4 things need you$/],
       ['blocked', 'blocked', 'Care did not finish', /^4 of 6 steps · 2 blocked$/],
       ['interrupted', 'blocked', /^Care was cut off/, /^Interrupted · 2 of 6 steps$/],
@@ -242,6 +241,16 @@ describe('HomeReviewSummary', () => {
       // Warning tone for needs you and cut off, error tone for did not finish, none otherwise.
       expect(line.classes().includes('home-review-item--care-attention')).toBe(['needsYou', 'interrupted'].includes(state))
       expect(line.classes().includes('home-review-item--care-error')).toBe(state === 'blocked')
+      wrapper.unmount()
+    })
+
+    it('takes no row after a clean run', async () => {
+      serveCare(careReports.complete)
+      useTaskStore().schedules = []
+      const wrapper = mountSummary()
+      await flushPromises()
+      expect(wrapper.find('.home-review-item--care').exists()).toBe(false)
+      expect(wrapper.find('.home-review-list').exists()).toBe(false)
       wrapper.unmount()
     })
 
@@ -272,16 +281,13 @@ describe('HomeReviewSummary', () => {
       get.mockResolvedValueOnce({ ...empty, workspace: 'personal' })
       expect(await useUnsureStore().refresh()).toBe(true)
       await nextTick()
-      expect(line.text()).toContain('Workspace care')
-      expect(line.text()).not.toContain('needs you')
-      expect(line.classes()).not.toContain('home-review-item--care-attention')
+      expect(wrapper.find('.home-review-item--care').exists()).toBe(false)
       wrapper.unmount()
     })
 
     it.each([
       ['needsYou', /^Care needs you\. 4 things need you\. Open the care report\.$/],
       ['blocked', /^Care did not finish\. 4 of 6 steps · 2 blocked\. Open the care report\.$/],
-      ['complete', /^Workspace care\. Done .* · 5 of 5 steps · 4 notes reviewed\. Open the care report\.$/],
     ] as const)('names the %s state once, in the visible words, on a keyboard-reachable row', async (state, label) => {
       serveCare(careReports[state])
       const wrapper = mountSummary({ attachTo: document.body })

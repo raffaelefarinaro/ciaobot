@@ -323,22 +323,23 @@ describe('ProjectSidebar memory section', () => {
     expect(nav.findAll('.sidebar-list-label').map(h => h.text())).toEqual(['Explore'])
     const items = nav.findAll('.memory-nav-item')
     expect(items.map(i => i.attributes('href'))).toEqual([
-      '/memory/queue', '/memory/activity', '/memory/changes', '/memory/map', '/memory/categories',
+      '/memory/queue', '/memory/activity', '/memory/changes', '/memory/care', '/memory/map', '/memory/categories',
       'https://www.raffaelefarinaro.com/ciaobot/memory.html',
     ])
     expect(items[0].text()).toContain('Queue')
     expect(items[1].text()).toContain('Captured activity')
     expect(items[2].text()).toContain('Changes')
     // Explore holds the map, then the list of what the map is drawing.
-    expect(items[3].text()).toContain('Map')
-    expect(items[4].text()).toContain('Categories')
-    // The queue is clear; Changes and Categories never carry counts.
-    for (const i of [0, 1, 2, 4]) expect(items[i].find('.memory-nav-count').exists()).toBe(false)
+    expect(items[3].text()).toContain('Workspace care')
+    expect(items[4].text()).toContain('Map')
+    expect(items[5].text()).toContain('Categories')
+    // The queue is clear; Changes, Workspace care and Categories never carry counts.
+    for (const i of [0, 1, 2, 3, 5]) expect(items[i].find('.memory-nav-count').exists()).toBe(false)
     expect(items[0].attributes('aria-label')).toBe('Queue')
     expect(items[1].attributes('aria-label')).toBe('Captured activity')
     expect(items[2].attributes('aria-label')).toBe('Changes')
     // How memory works is the last row: a quiet link to the site that opens outside the app.
-    const help = items[5]
+    const help = items[6]
     expect(help.element.tagName).toBe('A')
     expect(help.text()).toContain('How memory works')
     expect(help.attributes('target')).toBe('_blank')
