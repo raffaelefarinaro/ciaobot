@@ -570,7 +570,7 @@ export const CommentPopover: Story = {
 export const Narrow: Story = {
   // The dialog is a fixed overlay teleported to <body>, so a 390px wrapper cannot
   // constrain it: the narrow viewport is the story viewport instead.
-  parameters: { viewport: { defaultViewport: 'narrow' } },
+  globals: { viewport: { value: 'narrow' } },
   render: () => renderFileViewerState('text file in a 390px viewport', defaultSeed),
   play: async () => {
     await waitFor(() => expect(screen.getByRole('dialog')).toBeTruthy())

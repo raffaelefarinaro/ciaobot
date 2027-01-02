@@ -209,8 +209,8 @@ export const HostSignInFallback: Story = {
 
 export const Narrow: Story = {
   // The 390px viewport is the story viewport for a full-page mount.
+  globals: { viewport: { value: 'narrow' } },
   parameters: {
-    viewport: { defaultViewport: 'narrow' },
     fixture: { routes: [statusRoute(() => json(setupStatus()))] },
   },
   render: () => renderLoginState({ label: 'standard login in a 390px viewport' }),
