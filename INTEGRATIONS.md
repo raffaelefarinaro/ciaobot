@@ -48,9 +48,9 @@ runs the same command:
 claude auth login
 ```
 
-MCP servers reach the adapter as a `--mcp-config` argument, so a server's
-`env` and `headers` are visible in the process list to other users on the
-machine.
+The adapter passes MCP servers and settings to `claude` over stdin, so a
+server's `env` and `headers` do not show in the process list. This needs Claude
+Code 2.1.327 or newer.
 
 ### Codex
 
