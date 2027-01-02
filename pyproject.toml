@@ -27,7 +27,7 @@ dependencies = [
   # CVE-2026-59951 (availability), fixed in 1.30.0.
   "PyJWT[crypto]==2.16.0",
   "urllib3==2.8.1",
-  "multidict==6.9.1",
+  "multidict==7.3.0",
   "aiohttp==3.14.5",
   # certifi before 2026.10.19 still trusts the distrusted emSign roots;
   # `httpx` and `requests` accept any certifi, so the floor is the current
