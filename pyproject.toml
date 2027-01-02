@@ -41,7 +41,7 @@ dependencies = [
   "python-dotenv==1.2.5",
   "pyyaml==6.0.5",
   "pywebpush==2.5.0",
-  "cryptography==50.0.2",
+  "cryptography==51.0.1",
   # `websockets` is already pulled in transitively by uvicorn[standard].
   "httpx==0.29.0",
   # Plain-text reply excerpts need CommonMark parsing at runtime; the exact
