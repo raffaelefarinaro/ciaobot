@@ -16,10 +16,13 @@ async function checkChip(page: Page, chip: Locator) {
   // The catalog read on mount has landed when the model part is named.
   await expect(chip).toContainText('Synthetic Model')
   const modelPart = chip.locator('.composer-chip-label').first()
-  await expect(modelPart).toBeVisible()
   await expect(modelPart).toHaveText('Synthetic Model')
-  // A long name may ellipsise on a phone, but at least ~8 characters show.
-  expect((await modelPart.boundingBox())!.width).toBeGreaterThanOrEqual(48)
+  // On a phone, Home shows the whole name or the logo alone
+  // (home-composer-chips.spec.ts). Elsewhere a long name may ellipsise, but at
+  // least ~8 characters show.
+  const logoAlone = await chip.evaluate(el => !!el.closest('[data-chip-fit~="logo"]'))
+  if (logoAlone) await expect(modelPart).toBeHidden()
+  else expect((await modelPart.boundingBox())!.width).toBeGreaterThanOrEqual(48)
   await expect(chip.locator('.composer-provider-mark[data-provider="claude"] use')).toBeVisible()
   await expect(chip).toHaveText('Synthetic Model')
   const closed = await box(chip)

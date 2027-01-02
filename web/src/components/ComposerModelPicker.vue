@@ -35,6 +35,8 @@ interface Props {
   resetKey?: string | number
   /** Load the selector module at mount (chat) instead of on the first open (Home). */
   eager?: boolean
+  /** Also draw the logo before the model has a name, hidden until the host shows it. */
+  logoWhileLoading?: boolean
   open?: boolean
 }
 
@@ -65,6 +67,7 @@ const title = computed(() => {
   const parts = [props.providerLabel, props.modelLabel, props.thinkingLabel].filter(Boolean)
   return parts.length ? parts.join(' · ') : t('Loading model…')
 })
+const hasLogo = computed(() => ['claude', 'opencode', 'codex', 'agy'].includes(props.provider))
 const label = computed(() => [props.modelLabel, props.thinkingLabel].filter(Boolean).join(' · '))
 
 function loadSelector(): void {
@@ -175,14 +178,14 @@ onBeforeUnmount(() => {
       @click.stop="toggle"
     >
       <slot name="compact" />
-      <svg v-if="modelLabel && ['claude', 'opencode', 'codex', 'agy'].includes(provider)"
-        class="composer-provider-mark" :data-provider="provider" width="16" height="16"
+      <svg v-if="hasLogo && (modelLabel || logoWhileLoading)"
+        class="composer-provider-mark" :class="{ 'composer-provider-mark--pending': !modelLabel }" :data-provider="provider" width="16" height="16"
         viewBox="0 0 24 24" fill="currentColor" fill-rule="evenodd" aria-hidden="true">
         <use :href="`${marks}#${provider}`" />
       </svg>
-      <span v-else-if="providerLabel" class="composer-chip-provider">{{ providerLabel }}</span>
+      <span v-if="providerLabel && !(hasLogo && modelLabel)" class="composer-chip-provider">{{ providerLabel }}</span>
       <span v-if="label || !providerLabel" class="composer-chip-label">{{ label || t('Loading model…') }}</span>
-      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 9 5 5 5-5" /></svg>
+      <svg class="composer-chip-arrow" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 9 5 5 5-5" /></svg>
     </button>
     <component
       :is="selectorComponent"
@@ -214,4 +217,5 @@ onBeforeUnmount(() => {
   position: relative;
   min-width: 0;
 }
+.composer-provider-mark--pending { display: none; }
 </style>
