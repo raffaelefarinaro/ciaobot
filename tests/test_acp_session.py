@@ -342,7 +342,6 @@ async def test_prompt_normalizes_structured_quota_failure(tmp_path: Path) -> Non
 @pytest.mark.parametrize(
     ("provider_id", "data", "expected_quota", "expected_reset"),
     [
-        ("codex", {"codexErrorInfo": "usageLimitExceeded", "private": "do not leak"}, True, None),
         ("claude", {"errorKind": "rate_limit", "rateLimit": {"status": "allowed", "resetsAt": 2_000_000_000}}, True, None),
         ("claude", {"errorKind": "other", "rateLimit": {"status": "rejected", "resetsAt": 2_000_000_000}}, False, None),
         ("codex", {"codexErrorInfo": "other"}, False, None),
@@ -377,6 +376,31 @@ async def test_prompt_quota_contracts_and_invalid_resets(
         assert event.quota_reset_at == expected_reset
         assert event.result == "Provider quota limit reached."
         assert "private adapter detail" not in event.result
+        assert "private adapter detail" not in harness.session._journal.path.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("data", "expected_reset"),
+    [
+        (None, None),
+        ({"poolId": "plan", "private": "do not leak"}, None),
+        ({"meterId": "primary", "resetsAt": "2033-05-18T03:33:20.000Z"}, datetime(2033, 5, 18, 3, 33, 20, tzinfo=UTC)),
+        ({"resetsAt": "2033-05-18T03:33:20"}, None),
+        ({"resetsAt": 2_000_000_000}, None),
+        ({"resetsAt": "soon"}, None),
+    ],
+)
+@pytest.mark.asyncio
+async def test_codex_quota_exceeded_code_is_a_quota_limit(
+    tmp_path: Path, data: dict[str, Any] | None, expected_reset: datetime | None,
+) -> None:
+    error = {"code": -32003, "message": "private adapter detail", "data": data}
+    async with _started(tmp_path, provider_id="codex", prompts=[{"steps": [{"prompt_error": error}]}]) as harness:
+        event = (await _collect(harness))[-1]
+        assert isinstance(event, ResultEvent)
+        assert event.is_error and event.quota_limited
+        assert event.quota_reset_at == expected_reset
+        assert event.result == "Provider quota limit reached."
         assert "private adapter detail" not in harness.session._journal.path.read_text(encoding="utf-8")
 
 

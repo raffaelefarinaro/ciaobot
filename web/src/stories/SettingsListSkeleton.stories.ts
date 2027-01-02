@@ -63,12 +63,13 @@ export const Fields: Story = {
     expect(actions.classList.contains('action-row')).toBe(true)
     expect(actions.classList.contains('settings-actions')).toBe(true)
     const actionStyle = getComputedStyle(actions)
-    expect(actionStyle.justifyContent).toBe('flex-end')
     expect(actionStyle.gap).toBe('8px')
     expect(actionStyle.marginTop).toBe('8px')
     const button = actions.querySelector('.sk-btn') as HTMLElement
     expect(button.getBoundingClientRect().width).toBeGreaterThanOrEqual(150)
     expect(button.getBoundingClientRect().height).toBeGreaterThanOrEqual(34)
+    // Measured, because Chromium 161 reports a computed `flex-end` as `flow-end`.
+    expect(button.getBoundingClientRect().right).toBeCloseTo(actions.getBoundingClientRect().right, 0)
   },
 }
 

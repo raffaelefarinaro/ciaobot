@@ -15,6 +15,11 @@ from tests.acp_helpers import read_calls, write_scenario
 from tests.test_acp_session import _Client
 
 
+def _missing(session_id: str) -> RequestError:
+    """The reply of claude-agent-acp and codex-acp for a session their CLI no longer has."""
+    return RequestError(-32002, "Resource not found", {"sessionId": session_id})
+
+
 def test_attachment_identity_and_diagnostics() -> None:
     attachment = ManagedMcpAttachment(url="http://127.0.0.1:123/mcp", generation="generation-1", bearer="sentinel-secret")
     request = AgentRequest(prompt="", model="", mode="auto", managed_mcp=attachment)
@@ -33,7 +38,7 @@ async def test_attachment_on_establishment(tmp_path: Path, path: str) -> None:
                            load_session=AsyncMock(return_value=SimpleNamespace()),
                            resume_session=AsyncMock(return_value=SimpleNamespace()))
     if path.startswith("replace_"):
-        getattr(wire, path.removeprefix("replace_") + "_session").side_effect = RequestError.resource_not_found("old")
+        getattr(wire, path.removeprefix("replace_") + "_session").side_effect = _missing("old")
     caps = {"mcpCapabilities": {"http": True}}
     if path.endswith("load"):
         caps["loadSession"] = True
@@ -54,7 +59,8 @@ async def test_attachment_on_establishment(tmp_path: Path, path: str) -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("method", ["load", "resume"])
 @pytest.mark.parametrize("error", [RequestError.auth_required(), RequestError.invalid_params(),
-                                   RequestError.resource_not_found(), RequestError.resource_not_found("other")])
+                                   RequestError.resource_not_found(), RequestError.resource_not_found("old"), _missing("other"),
+                                   RequestError(-32602, "Invalid params: session not found: old", {"sessionId": "old"})])
 async def test_attachment_errors_never_replace_session(tmp_path: Path, method: str, error: RequestError) -> None:
     wire = SimpleNamespace(new_session=AsyncMock(), load_session=AsyncMock(), resume_session=AsyncMock())
     getattr(wire, method + "_session").side_effect = error

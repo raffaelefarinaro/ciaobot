@@ -19,11 +19,11 @@ from ciao.setup_status import claude_status_probe
 
 # The phase has no install button, so it points at Settings; the card keeps its button wording.
 _PHASE_ADAPTER_MESSAGE = (
-    "The ACP adapter claude-agent-acp 0.115.0 is not installed for Ciaobot yet. "
+    "The ACP adapter claude-agent-acp 0.120.1 is not installed for Ciaobot yet. "
     "Open Settings → Providers to install it."
 )
 _CARD_ADAPTER_MESSAGE = (
-    "The ACP adapter claude-agent-acp 0.115.0 is not installed for Ciaobot yet. "
+    "The ACP adapter claude-agent-acp 0.120.1 is not installed for Ciaobot yet. "
     "Install it with the button below, or run: "
     f"{adapter_install.install_command(adapter_install.CLAUDE_ADAPTER)}"
 )
@@ -34,7 +34,7 @@ def claude_probe(monkeypatch):
     """The registry's Claude probe, called the way startup calls it: env only."""
     monkeypatch.setattr("ciao.provider_versions.release_check", lambda *a, **k: {"state": "current"})
     monkeypatch.setattr("ciao.setup_status.discover_claude_system_skills", lambda: [])
-    monkeypatch.setattr("ciao.setup_status._cli_version", lambda binary: "2.1.326 (Claude Code)")
+    monkeypatch.setattr("ciao.setup_status._cli_version", lambda binary: "2.1.358 (Claude Code)")
     descriptor = next(d for d in provider_registry.descriptors() if d.id == "claude")
     return partial(descriptor.status_probe, {})
 

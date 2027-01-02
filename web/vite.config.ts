@@ -13,7 +13,7 @@ export default defineConfig(({ mode }) => {
   // and its own output tree, so the production build can never carry it and
   // the harness tree carries nothing of the app's.
   const e2e = mode === 'e2e'
-  const root = e2e ? resolve(__dirname, 'e2e/fixture/harness') : __dirname
+  const root = e2e ? resolve(import.meta.dirname, 'e2e/fixture/harness') : import.meta.dirname
   return {
     root,
     // The harness is served from the fixture's own prefix, so its assets are
@@ -42,29 +42,35 @@ export default defineConfig(({ mode }) => {
       }),
     ],
     resolve: {
-      alias: { '@': resolve(__dirname, 'src') },
+      alias: { '@': resolve(import.meta.dirname, 'src') },
     },
     build: {
       outDir: e2e
-        ? resolve(__dirname, 'e2e/fixture/harness-dist')
-        : resolve(__dirname, '../ciao/web/static'),
+        ? resolve(import.meta.dirname, 'e2e/fixture/harness-dist')
+        : resolve(import.meta.dirname, '../ciao/web/static'),
       emptyOutDir: true,
       // The app is ES2022 (tsconfig `target`, and it calls `Object.hasOwn`), so
-      // the bundle is too. Vite 6's default target is ES2020, which makes
-      // esbuild lower `x ||= y` in dependencies, and esbuild 0.25 miscompiles
-      // that lowering under minification when `x` is an uninitialised `let`:
-      // it drops the declaration and assigns an undeclared name. xterm 6's
-      // DECRQM handler is written that way, so every `CSI ? Ps $ p` query a
-      // TUI sends threw a ReferenceError mid-parse and wedged the screen.
-      // `src/lib/__tests__/terminalBundle.test.ts` replays that transform.
+      // the bundle is too, and dependencies are not lowered. A lowered xterm 6
+      // once shipped with a broken mode query that wedged the terminal screen.
+      // `src/lib/__tests__/terminalBundle.test.ts` runs that query on a real build.
       target: 'es2022',
-      rollupOptions: e2e ? { input: { harness: resolve(root, 'index.html') } } : {
+      rolldownOptions: e2e ? { input: { harness: resolve(root, 'index.html') } } : {
         output: {
-          // Direct chat imports these controls synchronously. Compress them
-          // together while keeping the chunk lazy on Home.
-          onlyExplicitManualChunks: true,
-          manualChunks(id) {
-            if (/\/components\/(Composer(AttachmentChip|ImageChip|DropOverlay|UploadProgress)\.vue|SlashCommandPicker\.vue|slashCommands\.css)/.test(id)) return 'composer-tools'
+          codeSplitting: {
+            // Capture only the named modules. By default a group also pulls in
+            // everything they import, which puts chat code on Home.
+            includeDependenciesRecursively: false,
+            groups: [
+              // Everything the first paint loads, compressed together. Without
+              // it each shared start-up module becomes a request of its own.
+              { name: 'shell', tags: ['$initial'] },
+              // Direct chat imports these controls synchronously. Compress them
+              // together while keeping the chunk lazy on Home.
+              {
+                name: 'composer-tools',
+                test: /\/components\/(Composer(AttachmentChip|ImageChip|DropOverlay|UploadProgress)\.vue|SlashCommandPicker\.vue|slashCommands\.css)/,
+              },
+            ],
           },
         },
       },
