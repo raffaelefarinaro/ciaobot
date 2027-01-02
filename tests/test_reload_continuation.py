@@ -299,7 +299,10 @@ async def test_held_message_supersedes_pending_reload_continuation(tmp_path, mon
     h = await _refused_reload(tmp_path, monkeypatch, live_drain=True)
     reply = _admit_message(h.pcm, h.chat.chat_id, {"text": "hello?"}, "s1")
     assert reply is not None and reply["type"] == "queued" and reply["waiting"] is True
-    await asyncio.sleep(0.5)  # the late turn goes quiet; the between-turns drain reads the checkpoint
+    async with asyncio.timeout(10):  # the late turn goes quiet; the between-turns drain reads the checkpoint
+        while not h.entered:
+            await asyncio.sleep(0.02)
+    await asyncio.sleep(0.1)  # a continuation that wrongly follows would show up here
     assert [p.rsplit("\n", 1)[-1] for p in h.entered] == ["hello?"]
     assert h.chat.pending_queue == [] and h.chat.chat_id not in h.pcm._reload_continuations
     assert f"Holding a follow-up for chat {h.chat.chat_id}" in caplog.text
