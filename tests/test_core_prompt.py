@@ -294,3 +294,9 @@ def test_core_says_chat_started_work_ends_with_the_session() -> None:
     core = mi.managed_mcp_core()
     assert "ends when its agent session closes" in core
     assert "OS service (launchd, systemd)" in core
+
+
+def test_core_waits_for_pull_requests_with_a_watching_loop() -> None:
+    core = mi.managed_mcp_core()
+    assert "with a background shell that polls or sleeps" in core
+    assert "`loop {action:'start', watch:'<pull request URL>'}`" in core
