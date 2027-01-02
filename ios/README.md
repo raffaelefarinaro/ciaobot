@@ -128,6 +128,8 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
   verified Fluid model locally. Installing or selecting Fluid also starts a load.
   The first load of Cohere Nano after installing it can take over a minute, while
   the system prepares it for the Neural Engine; until then recordings use Apple.
+  When Nano hears nothing in a recording, it is tried once more without the
+  surrounding silence, which can hide a single short word.
   This uses neither the microphone nor the network. After microphone permission,
   capture waits up to two seconds for the Fluid decoder, sharing
   any pending load. If it takes longer, that recording uses Apple on-device

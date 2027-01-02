@@ -78,7 +78,13 @@ internal class SpeechModelCapture(val model: SpeechModel, private val language: 
                 }
                 for (chunk in chunks) {
                     ensureActive()
-                    take.segment(SpeechModel.decode(recognizer, chunk))
+                    var text = SpeechModel.decode(recognizer, chunk)
+                    // Nano can miss one short word, such as "Sì", when a few seconds of silence follow it.
+                    if (text.isEmpty() && model === SpeechModels.nano) SpeechModel.withoutSilence(chunk)?.let {
+                        ensureActive()
+                        text = SpeechModel.decode(recognizer, it)
+                    }
+                    take.segment(text)
                 }
             }
         }

@@ -103,6 +103,17 @@ final class FluidSpeechTests: XCTestCase {
         XCTAssertEqual(padded.last, 0)
     }
 
+    func testSilenceAroundAShortWordIsRemovedForTheSecondTry() throws {
+        let noise = { (count: Int) in (0..<count).map { Float($0 % 2 == 0 ? 0.002 : -0.002) } }
+        let word = (0..<4_800).map { Float($0 % 2 == 0 ? 0.05 : -0.05) }
+        let speech = try XCTUnwrap(FluidSpeech.withoutSilence(noise(16_000) + word + noise(64_000)))
+        XCTAssertEqual(speech.count, 8_000 + 4_800 + 8_000)
+        XCTAssertEqual(Array(speech[8_000..<12_800]), word)
+        XCTAssertNil(FluidSpeech.withoutSilence(noise(6_400) + word + noise(9_600)), "Too little to gain")
+        XCTAssertNil(FluidSpeech.withoutSilence(noise(48_000)), "Nothing stands out from the noise")
+        XCTAssertNil(FluidSpeech.withoutSilence([]))
+    }
+
     func testInstalledFluidSpeechProWithSyntheticSpeech() async throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["TEST_FLUID_SPEECH"] == "1",
                           "Requires verified local Fluid Speech Pro assets and the Samantha system voice")

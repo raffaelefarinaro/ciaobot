@@ -2,6 +2,7 @@ package com.raffaelefarinaro.ciaobot
 
 import java.util.Locale
 import org.json.JSONObject
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -21,6 +22,18 @@ class VoiceTest {
         assertNull(nano.language("tr", auto = true))
         assertEquals("ja", nano.language("ja", auto = false))
         assertNull(nano.language("tr", auto = false))
+    }
+
+    @Test fun silenceAroundAShortWordIsRemovedForTheSecondTry() {
+        fun tone(count: Int, level: Float) = FloatArray(count) { if (it % 2 == 0) level else -level }
+        val word = tone(4800, 0.05f)
+        val speech = SpeechModel.withoutSilence(tone(16000, 0.002f) + word + tone(43200, 0.002f))!!
+        assertEquals(8000 + 4800 + 8000, speech.size)
+        assertArrayEquals(word, speech.copyOfRange(8000, 12800), 0f)
+        assertNull(SpeechModel.withoutSilence(tone(6400, 0.002f) + word + tone(9600, 0.002f)))
+        assertNull(SpeechModel.withoutSilence(tone(48000, 0.002f)))
+        assertNull(SpeechModel.withoutSilence(FloatArray(32000)))
+        assertNull(SpeechModel.withoutSilence(FloatArray(0)))
     }
 
     @Test fun bundledNanoGraphsMatchTheirPins() {

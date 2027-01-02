@@ -110,7 +110,8 @@ On 64-bit Android 12+, Settings → Voice → Dictation offers two models:
   int8, 801 MB, CC BY 4.0. It detects the language.
 - Cohere Nano: [Cohere Transcribe 2.0 Nano](https://huggingface.co/Sporer/sherpa-onnx-cohere-transcribe-2.0-nano-int4),
   4-bit, 479 MB, Apache-2.0. It needs a language: Auto uses the phone's. Android's
-  recognizer handles languages the model lacks.
+  recognizer handles languages the model lacks. A phrase it hears nothing in is
+  tried once more without the surrounding silence, which can hide a short word.
 
 Each model is installed, selected and removed on its own; one installs at a
 time. The app confirms device-wide changes and

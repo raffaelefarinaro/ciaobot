@@ -96,9 +96,28 @@ enum FluidSpeech {
     private static func nano(_ manager: CohereV2AsrManager, _ samples: [Float]) async throws -> String {
         // Word times join the windows of a longer recording. One window needs none, and is faster without.
         if let window = await manager.manifest?.windowSamples, samples.count <= window {
-            return try await manager.transcribeWindow(samples: samples, language: "auto", timed: false).text
+            let text = try await manager.transcribeWindow(samples: samples, language: "auto", timed: false).text
+            // Nano can miss one short word, such as "Sì", when seconds of room noise follow it.
+            guard text.isEmpty, let speech = withoutSilence(samples) else { return text }
+            try Task.checkCancellation()
+            return try await manager.transcribeWindow(samples: speech, language: "auto", timed: false).text
         }
         return try await manager.transcribe(audioSamples: samples, language: "auto").text
+    }
+
+    /// The sound and half a second around it, or nil when that would remove less than 0.2 s.
+    /// Measured against the loudest moment, because room noise alone can pass a fixed level.
+    static func withoutSilence(_ samples: [Float]) -> [Float]? {
+        let frame = 320, margin = 8_000
+        let levels = stride(from: 0, to: samples.count, by: frame).map {
+            vDSP.rootMeanSquare(samples[$0..<min($0 + frame, samples.count)])
+        }
+        guard let loudest = levels.max(), loudest > 0,
+              let first = levels.firstIndex(where: { $0 > loudest * 0.1 }),
+              let last = levels.lastIndex(where: { $0 > loudest * 0.1 }) else { return nil }
+        let start = max(0, first * frame - margin), end = min(samples.count, (last + 1) * frame + margin)
+        guard samples.count - (end - start) >= 3_200 else { return nil }
+        return prepare(Array(samples[start..<end]))
     }
 
     @MainActor static func invalidate() { cache.invalidate() }

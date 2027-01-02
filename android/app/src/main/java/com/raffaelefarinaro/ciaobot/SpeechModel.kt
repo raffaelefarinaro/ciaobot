@@ -6,6 +6,7 @@ import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
 import java.security.MessageDigest
+import kotlin.math.sqrt
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -121,6 +122,25 @@ internal class SpeechModel(
                 model.decode(stream)
                 model.getResult(stream).text.trim()
             } finally { stream.release() }
+        }
+
+        /** The sound and half a second around it, or null when that would remove less than 0.2 s.
+         *  Measured against the loudest moment, because room noise alone can pass a fixed level. */
+        fun withoutSilence(samples: FloatArray): FloatArray? {
+            val frame = 320
+            val margin = 8000
+            val levels = (samples.indices step frame).map { start ->
+                val end = minOf(start + frame, samples.size)
+                var sum = 0.0
+                for (i in start until end) sum += samples[i] * samples[i]
+                sqrt(sum / (end - start))
+            }
+            val loud = (levels.maxOrNull() ?: return null) * 0.1
+            val first = levels.indexOfFirst { it > loud }
+            if (first < 0) return null
+            val start = maxOf(0, first * frame - margin)
+            val end = minOf(samples.size, (levels.indexOfLast { it > loud } + 1) * frame + margin)
+            return if (samples.size - (end - start) < 3200) null else samples.copyOfRange(start, end)
         }
     }
 }
