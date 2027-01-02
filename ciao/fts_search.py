@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING
 import yaml
 
 from ciao import vault_index
+from ciao.jsonio import append_capped_jsonl
 from ciao.async_reads import keyed_lock
 from ciao.os_support.files import read_connected_note
 from ciao.os_support.private import descriptor_acl_grants_another_account, is_private_descriptor_strict, path_acl_grants_another_account
@@ -1282,7 +1283,6 @@ def record_search_hits(runtime_dir: Path, query: str, paths: list[str]) -> None:
     retrievals — marking stale notes as never retrieved.
     """
     try:
-        runtime_dir.mkdir(parents=True, exist_ok=True)
         path = runtime_dir / SEARCH_HITS_NAME
         record = {
             "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -1290,16 +1290,7 @@ def record_search_hits(runtime_dir: Path, query: str, paths: list[str]) -> None:
             "paths": paths[:50],
         }
         with keyed_lock(f"search-hits:{path}"):
-            with path.open("a", encoding="utf-8", newline="") as f:
-                f.write(json.dumps(record, ensure_ascii=False) + "\n")
-            if path.stat().st_size > _HITS_MAX_BYTES:
-                lines = path.read_text(encoding="utf-8").splitlines()[-_HITS_KEEP_LINES:]
-                # Atomic replace, not an in-place truncating write: a reader
-                # never observes a half-rewritten file, and a failed write
-                # leaves the previous log intact.
-                tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}")
-                tmp.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="")
-                os.replace(tmp, path)
+            append_capped_jsonl(path, record, max_bytes=_HITS_MAX_BYTES, keep_lines=_HITS_KEEP_LINES)
     except Exception:  # noqa: BLE001 — telemetry must never break search
         logger.debug("Could not record search hits", exc_info=True)
 

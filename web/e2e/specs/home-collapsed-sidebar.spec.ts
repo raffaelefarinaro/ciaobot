@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 import { boot, isolate, settled, TOUCH_FLOOR } from '../support/app'
 
 test('Home has a 48px collapsed rail and no visible desktop header', async ({ page }) => {
@@ -31,7 +31,8 @@ test('Home highlights the whole chat row on hover and keyboard focus', async ({ 
   await boot(page)
   const line = page.locator('.home-tier--quiet .chat-line').first()
   const row = line.locator('.home-chat-item')
-  await expect(line.locator('button:not(.home-chat-action)')).toHaveCount(1)
+  await expect(line.locator('button:not(.home-chat-action, .item-menu-trigger)')).toHaveCount(1)
+  await expect(line.locator('.item-menu-trigger')).toBeHidden()
   await line.scrollIntoViewIfNeeded()
   await settled(line)
   const positions = () => Promise.all([
@@ -70,8 +71,8 @@ test('Home highlights the whole chat row on hover and keyboard focus', async ({ 
   await expect(page.locator('.home-tier--quiet .home-chat-item').nth(1)).toBeFocused()
 })
 
-test('Home folds At a glance when the pane stacks and restores it when docked', async ({ page }, info) => {
-  await isolate(page, 'home-stacked-collapse')
+test('Home keeps At a glance open when the pane stacks and drops its heading when docked', async ({ page }, info) => {
+  await isolate(page, 'home-stacked-open')
   await page.setViewportSize({ width: 1100, height: 900 })
   await page.addInitScript(() => {
     localStorage.setItem('ciao-setup-card-dismissed', '1')
@@ -81,40 +82,41 @@ test('Home folds At a glance when the pane stacks and restores it when docked', 
   const rail = page.locator('.home-rail')
   const pins = page.locator('.home-pins')
   const glance = page.getByRole('region', { name: 'At a glance' })
-  const toggle = glance.getByRole('button', { name: 'At a glance', exact: true })
+  const heading = glance.getByRole('heading', { name: 'At a glance', exact: true })
   const usage = glance.getByRole('link', { name: 'Usage' })
   const draft = page.locator('.home-intake textarea').first()
 
   await expect(pins).toBeVisible()
-  await expect(toggle).toBeVisible()
-  await expect(toggle).toHaveAttribute('aria-expanded', 'false')
-  await expect(usage).toBeHidden()
+  await expect(heading).toBeVisible()
+  await expect(glance.getByRole('button', { name: 'At a glance' })).toHaveCount(0)
+  await expect(usage).toBeVisible()
   await expect(rail.getByRole('button', { name: 'Pinned', exact: true })).toHaveCount(0)
   // The stacked card sits below the main column.
   const main = (await page.locator('.home-main').boundingBox())!
   const railBox = (await rail.boundingBox())!
   expect(railBox.y).toBeGreaterThanOrEqual(main.y + main.height)
-  await rail.scrollIntoViewIfNeeded()
-  await page.screenshot({ path: info.outputPath('home-stacked-collapsed.png') })
 
   await draft.fill('Keep this draft')
-  await toggle.press('Enter')
-  await expect(toggle).toHaveAttribute('aria-expanded', 'true')
   await usage.scrollIntoViewIfNeeded()
   await expect(usage).toBeInViewport()
-  await page.screenshot({ path: info.outputPath('home-stacked-expanded.png') })
+  await page.screenshot({ path: info.outputPath('home-stacked.png') })
   await draft.focus()
 
   await page.setViewportSize({ width: 1440, height: 900 })
   await expect(pins).toBeVisible()
-  await expect(glance.getByRole('button', { name: 'At a glance', exact: true })).toHaveCount(0)
+  await expect(heading).toHaveCount(0)
   await expect(usage).toBeVisible()
+  const arrows = glance.locator('.home-today .comparison')
+  await expect(arrows).toHaveCount(5)
+  const columns = await arrows.evaluateAll(nodes => nodes.map(node => Math.round(node.getBoundingClientRect().x)))
+  expect(new Set(columns).size).toBe(1)
+  await glance.screenshot({ path: info.outputPath('home-review-desktop.png') })
   await expect(draft).toBeFocused()
   await expect(draft).toHaveValue('Keep this draft')
 
   await page.setViewportSize({ width: 1100, height: 900 })
-  await expect(toggle).toHaveAttribute('aria-expanded', 'false')
-  await expect(usage).toBeHidden()
+  await expect(heading).toBeVisible()
+  await expect(usage).toBeVisible()
   await expect(draft).toHaveValue('Keep this draft')
 })
 
@@ -222,24 +224,39 @@ test.describe('small touch drawer', () => {
   })
 })
 
-test('iOS Home centers the saved server name and keeps switching out of the sidebar', async ({ page }) => {
+for (const platform of ['ios', 'android']) {
+  test(`${platform} Home centers the saved server name and keeps switching out of the sidebar`, async ({ page }) => {
+    await checkHomeSwitcher(page, platform)
+  })
+}
+
+async function checkHomeSwitcher(page: Page, platform: string) {
   await page.setViewportSize({ width: 390, height: 844 })
-  await isolate(page, 'ios-sidebar-server')
+  await isolate(page, `${platform}-sidebar-server`)
   let switches = 0
   await page.exposeFunction('switchServerForTest', () => { switches++ })
-  await page.addInitScript(() => {
+  await page.addInitScript(platform => {
     Object.assign(window, {
+      ...(platform === 'android' && { __ciaobotServer: { label: 'Studio', status: 'connecting', serverCount: 2 } }),
       ciaobotNative: {
-        platform: 'ios', serverLabel: async () => 'Studio',
+        platform, serverLabel: async () => 'Studio',
         switchServer: () => Reflect.get(window, 'switchServerForTest')(),
       },
     })
-  })
+  }, platform)
   await boot(page)
-  const chip = page.locator('[data-ios-home-switcher] .header-center .server-chip')
+  const chip = page.locator('[data-ios-home-switcher][data-native-home-switcher] .header-center .server-chip')
   await expect(chip.locator('.server-name')).toHaveText('Studio')
   await expect(chip.locator('.server-tile')).toHaveCount(0)
   await expect(chip.locator('.server-chevron')).toBeVisible()
+  if (platform === 'android') {
+    await expect(chip.locator('.server-dot--connecting')).toBeVisible()
+    await page.evaluate(() => {
+      Object.assign(window, { __ciaobotServer: { label: 'Studio', status: 'live', serverCount: 2 } })
+      window.dispatchEvent(new Event('ciaobot-native-server'))
+    })
+    await expect(chip.locator('.server-dot--live')).toBeVisible()
+  }
   await expect.poll(() => chip.evaluate(el => {
     const box = el.getBoundingClientRect()
     return Math.abs(box.x + box.width / 2 - innerWidth / 2)
@@ -249,4 +266,4 @@ test('iOS Home centers the saved server name and keeps switching out of the side
   await page.getByRole('button', { name: 'Open sidebar', exact: true }).filter({ visible: true }).click()
   await expect(page.getByRole('button', { name: 'Collapse sidebar', exact: true })).toBeVisible()
   await expect(page.locator('[data-ios-server-slot]')).toBeHidden()
-})
+}

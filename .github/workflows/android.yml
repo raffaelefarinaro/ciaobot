@@ -1,0 +1,36 @@
+name: Android companion
+
+on:
+  pull_request:
+    branches: [develop, main]
+    paths:
+      - 'android/**'
+      - 'mac/Localization/**'
+      - 'mac/Phonon/**'
+      - 'mac/scripts/rust_notices.py'
+      - '.github/workflows/android.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Prepare offline speech decoder
+        run: |
+          rustup toolchain install 1.90.0 --profile minimal --target aarch64-linux-android,x86_64-linux-android
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'ndk;28.2.13676358'
+          python3 scripts/phonon-assets.test.py
+      - name: Build and test debug and release variants
+        run: |
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          ./gradlew --no-daemon testDebugUnitTest testReleaseUnitTest lintDebug assembleDebug assembleDebugAndroidTest bundleRelease

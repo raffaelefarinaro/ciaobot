@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ciaobot-v2.3.1'
+const CACHE_NAME = 'ciaobot-v2.4.0'
 const STATIC_ASSETS = ['/', '/index.html', '/manifest.json', '/icons/icon-192.png', '/icons/icon-512.png', '/brand/ciaobot-wordmark.png', '/brand/ciaobot-wordmark-light.png']
 const ICON = '/icons/icon-192.png'
 const BADGE = '/icons/icon-192.png'
@@ -317,6 +317,13 @@ self.addEventListener('push', (event) => {
   }
   const title = data.title || 'ciaobot'
   const chatId = data.chat_id || ''
+  if (data.kind === 'server_health') {
+    event.waitUntil(self.registration.showNotification(title, {
+      body: data.body || '', icon: ICON, badge: BADGE,
+      tag: 'ciaobot-server-health', data: { serverHealth: true },
+    }))
+    return
+  }
   if (data.kind === 'clear') {
     event.waitUntil(Promise.all([
       closeNotifications(chatId),
@@ -353,6 +360,10 @@ self.addEventListener('push', (event) => {
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close()
+  if (event.notification.data?.serverHealth === true) {
+    event.waitUntil(self.clients.openWindow('/settings/advanced'))
+    return
+  }
   const chatId = event.notification.data?.chat_id || ''
   if (event.action === 'dismiss') {
     event.waitUntil(clearNotificationUnread(chatId))
@@ -385,6 +396,7 @@ self.addEventListener('notificationclick', (event) => {
 })
 
 self.addEventListener('notificationclose', (event) => {
+  if (event.notification.data?.serverHealth === true) return
   const chatId = event.notification.data?.chat_id || ''
   event.waitUntil(clearNotificationUnread(chatId))
 })
@@ -433,7 +445,7 @@ self.addEventListener('fetch', (event) => {
   // Only the public app shell and assets belong in CacheStorage. Never store
   // arbitrary pages or cross-origin responses from a controlled client.
   if (url.origin !== self.location.origin) return
-  if (url.pathname.startsWith('/api') || url.pathname.startsWith('/ws')) return
+  if (url.pathname.startsWith('/api') || url.pathname.startsWith('/ws') || url.pathname === '/frontend-build.txt') return
 
   // Hashed / immutable UI assets (vite outputs /assets/* with content hash,
   // plus icons) — serve cache-first so they are not re-fetched every

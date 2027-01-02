@@ -19,6 +19,7 @@ from collections.abc import AsyncGenerator, Callable, Iterator, Mapping, Sequenc
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from acp.exceptions import RequestError
 from acp.schema import (
@@ -55,7 +56,7 @@ from ciao.models import (
 from ciao.os_support.processes import process_table
 from ciao.providers.acp import workflows
 from ciao.providers.acp.connection import SUBAGENT_SESSION_UPDATE, SUBAGENT_UPDATE_KINDS, AcpConnection, PromptWrite
-from ciao.providers.acp.normalize import TurnText, UpdateNormalizer, canonical, chunk_text, result_event
+from ciao.providers.acp.normalize import TurnText, UpdateNormalizer, bounded_text, canonical, chunk_text, result_event
 from ciao.providers.acp.permissions import PermissionBroker, mode_choices, pick_value
 from ciao.providers.acp.shell_liveness import CHECK_INTERVAL_S, ShellLiveness, TrackedShell
 from ciao.providers.acp.shell_output import claude_shell_end, read_tail
@@ -337,6 +338,8 @@ class AcpSession:
         self._last_update_at = 0.0
         self._open_calls: set[str] = set()
         self._replaying = False
+        # Kept only to rebuild a missing journal: a long session replays hundreds of MB.
+        self._keep_replay = True
         self._replay: list[dict[str, Any]] = []
         self._text = TurnText()
         self._late_text = TurnText()
@@ -407,6 +410,7 @@ class AcpSession:
             session_meta=meta,
             managed=managed_mcp is not None,
         )
+        session._keep_replay = resume is None or not journal_file(journal_dir, spec.id, resume).exists()
         # The client forwards updates here while load replays, before ``open`` returns.
         # Cleared on every exit: after open, routing belongs to the provider's client slot,
         # and a closed session must never keep receiving updates through this fallback.
@@ -434,9 +438,8 @@ class AcpSession:
         session.config_options = options
         session._seed_values()
         path = journal_file(journal_dir, spec.id, session_id)
-        existed = path.exists()
         session._journal = SessionJournal(path)
-        if replay and not existed:
+        if replay:
             session._rebuild(replay)
         return session, replaced
 
@@ -561,7 +564,8 @@ class AcpSession:
         if isinstance(session_id, str) and self.session_id and session_id != self.session_id:
             if self._replaying and self.spec.subagent_sessions:
                 # A load replays child sessions too; ``_rebuild`` keeps those this root announced.
-                self._replay.append(dict(update))
+                if self._keep_replay:
+                    self._replay.append(dict(update))
                 return
             # A subagents-RFD child session reports its own work.
             if self._normalizer.owns_child_session(session_id) and not self._replaying and not (
@@ -575,7 +579,8 @@ class AcpSession:
                 )
             return
         if self._replaying:
-            self._replay.append(dict(update))
+            if self._keep_replay:
+                self._replay.append(dict(update))
             return
         if self._background_stopped and not self._in_setup_rpc:
             return
@@ -595,6 +600,12 @@ class AcpSession:
                     self._workflows.pop(call_id)
                     self._workflow_progress(self._interrupt_workflow(call_id))
         events = self._normalizer.feed(body)
+        if self._managed:
+            # Direct calls echo the same save. Only the grant reports live
+            # cards; _rebuild still understands historical direct results.
+            for event in events:
+                if isinstance(event, ToolUseEvent):
+                    event.artifact = None
         if self._normalizer.compacted:
             self._normalizer.compacted = False
             events.append(ContextCompactedEvent(type="context_compacted"))
@@ -694,7 +705,7 @@ class AcpSession:
         if not isinstance(payload, Mapping):
             return
         if self._replaying:
-            if method == SUBAGENT_SESSION_UPDATE:
+            if method == SUBAGENT_SESSION_UPDATE and self._keep_replay:
                 self._replay.append(dict(payload))  # the replayed children's announcements and ends
             return
         # The child tracker owns this fence: a cancelled child can report
@@ -729,6 +740,16 @@ class AcpSession:
         finally:
             self._in_setup_rpc = False
 
+    def artifact_saved(self, key: str, title: str, action: str) -> None:
+        """One result per committed save, even when one execute wraps several calls."""
+        if not (self._prompt_active or self._late_open):
+            return
+        event = ToolUseEvent(
+            type="tool_result", tool_name="ciaobot_artifact", tool_use_id=f"artifact:{uuid4().hex}",
+            artifact={"id": key, "title": bounded_text(title, 200).strip(), "action": action},
+        )
+        self._note_update([event], kind="tool_call_update")
+
     def _note_update(self, events: list[StreamEvent], *, kind: str) -> None:
         for event in events:
             if isinstance(event, ToolUseEvent) and event.tool_use_id:
@@ -741,10 +762,10 @@ class AcpSession:
         self._report_shells()
         if self._prompt_active:
             self._note_turn_output(events)
-            for event in events:
-                self._queue.put_nowait(event)
-                self._text.feed(event)
-                self._journal_event(event)
+            for raw in events:
+                for event in self._text.feed(raw):
+                    self._queue.put_nowait(event)
+                    self._journal_event(event)
             return
         if self._managed and not self._late_open and not events and kind in _SETUP_QUIET_METADATA:
             # The adapter can send command discovery, usage, or configuration
@@ -981,10 +1002,10 @@ class AcpSession:
                 for event in events
             ):
                 self._late_own = True
-        for event in events:
-            self._late_queue.put_nowait(event)
-            self._late_text.feed(event)
-            self._journal_event(event)
+        for raw in events:
+            for event in self._late_text.feed(raw):
+                self._late_queue.put_nowait(event)
+                self._journal_event(event)
         self._arm_quiet()
         if not self._late_own:
             # Background progress alone settles as soon as the host has read it.
@@ -1105,6 +1126,9 @@ class AcpSession:
             except Exception:
                 logger.exception("Late-turn managed grant could not be closed")
         event: ResultEvent | None = None
+        for delta in self._late_text.finish():
+            self._late_queue.put_nowait(delta)
+            self._journal_event(delta)
         if self._late_substantive:
             if interrupted:
                 # The journal already contains the partial chunks. Do not promote
@@ -1163,8 +1187,8 @@ class AcpSession:
     def streamed_answer(self) -> str:
         """The top-level answer text that finished streaming in the current prompt turn.
 
-        ``TurnText.final_text`` is the segment after the last top-level tool call;
-        when no tool ran it is None and the whole reply is the answer. An empty
+        ``TurnText.final_text`` starts at the last top-level tool call or message
+        boundary. Without either, the whole reply is the answer. An empty
         string means only commentary or tool progress arrived, never a final answer.
         """
         final = self._text.final_text
@@ -1181,6 +1205,7 @@ class AcpSession:
         subagent's prompt and a block nobody typed (``replayed_prompt``) are not journaled.
         """
         normalizer = UpdateNormalizer(self.spec, self.session_id)
+        turn = TurnText()
         blocks: list[str] = []
         message: object = None
 
@@ -1210,6 +1235,9 @@ class AcpSession:
             if kind == "user_message_chunk":
                 if normalizer.parent_of(fields) is not None:
                     continue
+                for delta in turn.finish():
+                    self._journal_event(delta)
+                turn = TurnText()
                 # A message is the chunks that share a messageId (both real adapters stamp
                 # one); chunks without one are one message only while nothing came between.
                 message_id = fields.get("messageId")
@@ -1222,8 +1250,11 @@ class AcpSession:
                 continue
             flush()
             message = None
-            for event in normalizer.feed(body):
-                self._journal_event(event)
+            for raw in normalizer.feed(body):
+                for event in turn.feed(raw):
+                    self._journal_event(event)
+        for delta in turn.finish():
+            self._journal_event(delta)
         flush()
         # A replayed subagent with no end in the replay is not running in this process.
         for event in normalizer.stop_children():
@@ -1402,6 +1433,9 @@ class AcpSession:
                     if isinstance(exc, PromptDispatchRefused):
                         yield exc.event
                         return
+                    for delta in self._text.finish():
+                        self._journal_event(delta)
+                        yield delta
                     result = self._turn_result(task)
                     self._journal_event(result)
                     yield result
@@ -1435,8 +1469,21 @@ class AcpSession:
                 # task-notification result lands inside the person's turn.
                 self._late_substantive = False
             self._close_late()
+        self._carry_permission_requests()
         self._journal.user(display)
         self._text = TurnText()
+
+    def _carry_permission_requests(self) -> None:
+        """Hand this turn the approvals queued while it started: nothing else reads the late queue until it ends."""
+        kept: list[StreamEvent | _IdleCheckpoint | None] = []
+        while not self._late_queue.empty():
+            event = self._late_queue.get_nowait()
+            if isinstance(event, PermissionRequestEvent) and self._broker.has(event.request_id):
+                self._queue.put_nowait(event)
+            else:
+                kept.append(event)
+        for event in kept:
+            self._late_queue.put_nowait(event)
 
     async def _requeue(self, incoming: asyncio.Task[StreamEvent]) -> None:
         if not incoming.done():

@@ -97,6 +97,51 @@ test('comment action labels fit their buttons on a phone with the keyboard open'
   await expect(dialog).toBeHidden()
 })
 
+test('queueing a comment on a phone leaves the toolbar unselected', async ({ page }, info) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const dialog = await openComment(page, `touch-toolbar-${info.project.name}`)
+  await dialog.locator('textarea').fill('Fix this too')
+  await dialog.getByRole('button', { name: 'Add comment', exact: true }).tap()
+  await expect(dialog).toBeHidden()
+  const chat = 'alpha-chat-1'
+  await page.request.post('/__fixture__/chat-frame', { data: {
+    chat_id: chat, frames: [{ type: 'RUN_STARTED', threadId: chat, runId: 'running' }],
+  } })
+  await page.getByRole('button', { name: 'Queue message', exact: true }).tap()
+  const bar = page.locator('.chat-panel .composer-bar')
+  await expect(bar.locator('.is-stop')).toBeVisible()
+  // WebKit can try to move focus to the parent of the activated control.
+  await bar.evaluate(element => (element as HTMLElement).focus())
+  await expect(bar).not.toBeFocused()
+  await page.screenshot({ path: info.outputPath('touch-toolbar.png') })
+})
+
+test('a phone Markdown selection keeps Comment fully inside the file pane and opens the composer', async ({ page }, info) => {
+  await page.setViewportSize({ width: 350, height: 760 })
+  await isolate(page, `file-comment-${info.project.name}`)
+  await page.route('**/api/chats/beta-chat-1/file-path?*', route => route.fulfill({
+    json: { path: '/synthetic/beta/pinned-report.md' },
+  }))
+  await page.route('**/api/workspace-file?*', route => route.fulfill({
+    contentType: 'text/plain', body: '# Pinned report\n\nDictation and reading replies aloud both happen on device.',
+  }))
+  await boot(page, '/chat/beta-chat-1', COMPOSER)
+  await page.locator('.narrow-pin-btn').tap()
+  const pane = page.locator('.fv-modal .fv-main')
+  await expect(pane).toBeVisible()
+  await pane.locator('.fv-md p').evaluate(el => window.getSelection()!.selectAllChildren(el))
+  const button = pane.getByRole('button', { name: 'Comment', exact: true })
+  await expect(button).toBeInViewport({ ratio: 1 })
+  const area = (await pane.boundingBox())!
+  const pill = (await button.boundingBox())!
+  expect(pill.x).toBeGreaterThanOrEqual(area.x)
+  expect(pill.y).toBeGreaterThanOrEqual(area.y)
+  expect(pill.x + pill.width).toBeLessThanOrEqual(area.x + area.width)
+  expect(pill.y + pill.height).toBeLessThanOrEqual(area.y + area.height)
+  await button.tap()
+  await expect(page.getByRole('dialog', { name: 'Add comment', exact: true }).locator('textarea')).toBeVisible()
+})
+
 test('on touch the Comment button keeps clear of the system menu around the selection', async ({ page }, info) => {
   await page.setViewportSize({ width: 390, height: 844 })
   await isolate(page, `touch-dock-${info.project.name}`)

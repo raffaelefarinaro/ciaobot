@@ -56,6 +56,11 @@ release blocker: report it, do not fix it here.
 **Every section must load without hanging.** A section that never resolves is a
 finding; do not wait on it more than once.
 
+**Settings has no search box of its own.** Open **Search** in the sidebar from a
+Settings page: it must start in the **Settings** tab. Type a control name, open
+the result and check it lands on that control. Repeat from Automations and Chats:
+each starts in its own tab.
+
 ## Step 1b — Permission mode note
 
 Open `/settings/providers`. Under each available provider, the Permission mode

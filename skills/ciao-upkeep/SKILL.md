@@ -1,11 +1,11 @@
 ---
 name: ciao-upkeep
-description: Keep Ciaobot current between releases — check every dependency and pin we install and whether its upstream is still alive (Python, npm, GitHub Actions, the Node floor, Playwright), keep the stock skill catalog, ciao-capabilities and the marketing site in sync with the code, sweep doc rot (README, docs/CREDITS.md, docs/), scan OpenClaw and Hermes releases for features worth copying, and maintain the watchlist in docs/UPKEEP.md. Trigger on "keep ciao up to date", "check dependencies", "any updates", "check the site", "watchlist", "upkeep", "what did OpenClaw or Hermes ship", or after a feature ships that adds a user-facing capability.
+description: Keep Ciaobot current between releases — check every dependency and pin we install and whether its upstream is still alive, keep the stock skill catalog, ciao-capabilities and the marketing site in sync with the code, sweep doc rot (README, docs/CREDITS.md, docs/), look for newer or faster engines and models for voice and other native parts, scan OpenClaw and Hermes releases for features worth copying, check Storybook coverage and design consistency, translations on every surface and iOS/Android parity, measure whether new agent tools and care pay off in real use, and maintain the watchlist in docs/UPKEEP.md. Trigger on "keep ciao up to date", "check dependencies", "any updates", "check the site", "watchlist", "upkeep", "what did OpenClaw or Hermes ship", "is there a faster engine", "new model version", "storybook coverage", "is the design consistent", "missing translations", "Android and iOS parity", "are the new tools working", or after a feature ships that adds a user-facing capability.
 ---
 
 # Ciaobot upkeep
 
-> Contributor/project skill — lives in the repo's workspace `skills/` folder, **not** `ciao/stock/skills/`. It is for people working *on* Ciaobot and is deliberately not packaged or shipped to end-user installs. `ciao sync-skills` mirrors it into the runtime-discovered `.claude/skills/` catalog. Don't move it into `ciao/stock/`.
+> Contributor skill. The project picker reads it directly from the linked checkout. Keep it out of stock skills and workspace sync.
 
 Run these checks between releases and whenever `/ciao-release` prepares a
 candidate. For a refresh, use the release PR's reviewed SHA to identify
@@ -21,7 +21,34 @@ Two things to keep straight:
 
 Work on a branch off `develop`, preferably in a worktree (`AGENTS.md`).
 
-## 0. The watchlist first
+## 0. Adapt this skill, then read the watchlist
+
+The product changes every release, so this skill must change with it. Before
+any check, compare it with what landed since the last release tag:
+
+```bash
+git diff --stat "$(git describe --tags --abbrev=0 --match 'v[0-9]*' origin/main)"..origin/develop
+python3 scripts/upstream_pins.py --offline      # every engine, model and library pinned today
+```
+
+1. **New part** (engine, model, library, service, CLI): it must be discovered by
+   `upstream_pins.py`, `upstream-health.py` or `dependency_updates.py`, and have a
+   role in [references/components.md](references/components.md) if something
+   else could do its job better. CI fails on an unread pin or a missing role.
+2. **New feature or surface** (app, widget, language, page, store): find the
+   section that checks it. If none does, add the check, not only the finding.
+   Extend the tables in §7, the parity table and the release coverage columns.
+3. **Removed or renamed**: delete its checks, rows and examples here.
+4. **New agent behaviour** (tool, prompt rule, offer, care step, learning): add a
+   row to [references/agentic.md](references/agentic.md) saying when it pays off
+   and what shows it. If nothing records that, add the signal with the feature.
+5. **Missed last time**: for each bug or stale claim found since the last pass
+   that upkeep should have caught, add the check that would have caught it.
+
+Prefer a script that discovers over a list someone must remember. Keep this
+file short: replace text, do not append history. Ship these edits on the same
+`develop` PR as the upkeep results, and merge it before the release is cut. Say
+in the report what changed here, or "no change needed" and why.
 
 `docs/UPKEEP.md` is the working document: topics we keep an eye on over time,
 with the last-checked date and the decision. **It is edited during ordinary
@@ -58,7 +85,7 @@ The full inventory — what is pinned where, and what the checker misses:
 |---|---|---|
 | Python deps | `pyproject.toml` | yes — reported only |
 | Frontend deps | `web/package.json` | yes — reported only |
-| GitHub Actions | `.github/workflows/*.yml` | **no** |
+| GitHub Actions, Android libraries, Rust crates, Swift packages, models, native downloads | found by `scripts/upstream_pins.py` | yes — reported only |
 | Node floor | `.nvmrc` **and** `web/scripts/check-node.mjs` | **no** |
 | Playwright | `web/` | **no** |
 | ACP adapters (`claude-agent-acp`, `codex-acp`) | `ADAPTERS` in `ciao/adapter_install.py` **and** `ciao/stock/adapters/<name>/package*.json` | **no** |
@@ -67,10 +94,40 @@ The full inventory — what is pinned where, and what the checker misses:
 
 The unchecked ones need their own check:
 
+### Engines, models and native parts: newer, faster, better
+
+Being current is not enough: a different engine can be faster. Two checks, on
+**every** release cut and upkeep pass.
+
+**1. Newer versions of what we use.**
+
 ```bash
-# Actions
-grep -rhoE 'uses: [^ ]+@v[0-9]+' .github/workflows | sort -u
+python3 scripts/upstream_pins.py
 ```
+
+It finds pins in the code rather than reading a list, compares each with
+upstream, says whether a model's weights changed or only its docs, and lists
+recent advisories and new models by the same authors. Exit 1 means a failed
+lookup, an unread pin or a missing role. Fix those first. Read the commits
+behind every `NEW` engine line for speed, memory and bug fixes. Check every
+advisory against how we use the part; the version range alone does not decide.
+
+**2. Better alternatives for the same job.** For each row of
+[references/components.md](references/components.md), search for what appeared
+since its `Compared` date: Hugging Face by task, release notes, independent
+benchmarks and runtimes for Apple Silicon, iPhone and Android CPUs. Search the
+role ("on-device streaming text to speech"), not only the current name. A
+shortlisted candidate must:
+
+- run offline on the platforms in that row, in every app language it must serve;
+- have a licence that lets us ship it (weights and code are separate);
+- beat the current part on that row's **Measure**.
+
+Published speeds are claims. Before proposing a switch, run both parts on the
+same device with the same input, and record device, build, input and numbers. If
+the row has no baseline, measure the current part first. Report each candidate as
+`try` (worth a measured prototype), `watch` (say what is missing) or `no` (why).
+Never swap a part during a release. Update `Compared` only for a real search.
 
 ### Upstream health: is anyone still shipping it?
 
@@ -85,8 +142,8 @@ python3 scripts/upstream-health.py        # --all to list every upstream
 ```
 
 It reads the dependency list from the manifests (`pyproject.toml`,
-`web/package.json`, the `ADAPTERS` pins, `mac/Package.swift`, workflow `uses:`
-lines, plus the CLIs in `EXTRA_GITHUB`), so a new dependency is covered without
+`web/package.json`, the `ADAPTERS` pins and every GitHub project that
+`upstream_pins.py` discovers, plus the CLIs in `EXTRA_GITHUB`), so a new dependency is covered without
 editing it. A project whose latest release is older than 180 days, that the
 registry marks deprecated or inactive, or whose repo is archived, gets an
 activity check on its GitHub default branch:
@@ -209,11 +266,10 @@ driver (#3138 C2b), so this check is by hand.
 
 ## 2. Stock skills ↔ capabilities ↔ the marketing site
 
-Three places describe the same product to three different audiences, and
-nothing enforces that they agree. The sync tests cover `ciao/` modules
-(`test_architecture_doc.py`), `CIAO_*` env vars
-(`test_env_vars_documented.py`) and API routes (`test_pwa_api_docs.py`). They
-cover **none** of these three surfaces.
+Run `pytest tests/test_stock_frontmatter.py tests/test_stock_package.py tests/test_terminal_guidance.py` and, in `web/`,
+`npm test -- src/capabilities.test.ts`. They check the stock inventory,
+reference index, CLI and managed actions, selected triggers, Settings names and documented routes.
+Review the meaning and discoverability of the help separately.
 
 **Stock skills** — `ciao/stock/skills/`. A new bundled skill that nobody adds
 to the catalog is invisible to the two audiences that matter:
@@ -242,15 +298,66 @@ For each one, check it appears in:
       done
   ```
   And the reverse: a stock skill nobody links from the site.
+- `site/companions.html` against the tools named under **Companion tools** in
+  `ciao-capabilities/SKILL.md`, and `site/memory.html` against the step files in
+  `ciao/stock/schedules.json`. Nothing tests either pair.
 - Managed MCP discovery uses `OPERATIONS` in `ciao/mcp_server.py`.
   `tests/test_cli_docs_drift.py` checks the care prompt and step files
   against the operator parser. The control plane and its trust boundaries
   are documented in `docs/AGENT_CONTROL_PLANE.md`.
 
-**Capabilities** — for a user-facing feature, `ciao-capabilities` is the answer
-to "can you…?". After any feature that adds one: add the entry to the right
-`references/` file, add the trigger words to the `SKILL.md` description, and skim the changelog since the last tag for features that
-shipped without one.
+### Release coverage
+
+Use one table in the upkeep report or release PR. Record the release tag,
+reviewed head SHA and platform builds. Inspect `git log --first-parent --oneline <base>..<head>`
+and `git diff --stat <base>..<head>` from the last release. Include direct
+commits, renames, removals and changes to defaults. Cross-check the changelog
+even if it is empty. Add one row per user-facing change; explain an empty range.
+
+| Change / PR | Help and docs | PWA and Storybook | Mac | iOS | Android | Widgets, Share, Siri, tiles, permissions | Website and media | Changelog, GitHub and PR | App Store and Play | Language and layout review |
+|---|---|---|---|---|---|---|---|---|---|---|
+
+Use **Verified** with evidence, **N/A** with a reason, or **Deferred** with
+explicit maintainer approval, scope and follow-up. Blank, failed or unverified
+checks block the relevant release step. Split mixed results by surface or locale.
+Link shared test results or screenshots once and cite them by ID. Record
+unavailable devices and missing reviewers. Never infer approval from silence.
+
+1. **Help and docs.** Trace an example question through the capability trigger,
+   index and reference. Cite the implementation and matching instructions.
+   Check README, integration and platform guides for affected commands,
+   labels, defaults and limits. Search for former names after removals.
+2. **Apps.** Run `npm test -- src/i18n src/capabilities.test.ts` in `web/`
+   and `python -m pytest tests/test_native_strings.py` at the repo root.
+   Compare each app's supported locales with its catalogs and packaged resources.
+   Check English and every supported translation, including placeholders,
+   plurals, dynamic labels, accessibility text and unintended English fallbacks.
+   Include Mac, iOS and Android widgets, sharing, Siri phrases, Quick Settings
+   tiles and permission prompts. Follow §7 for Storybook, design and phone parity. Use the native release tests for each affected build, including
+   iOS app and extension bundle checks outside normal CI.
+3. **Website and media.** Follow §3 across all affected pages, including
+   installation, migration, memory, integrations and built-ins. Check navigation,
+   links, platform availability, screenshots, captions, alt text and demo playback.
+   Run `python -m pytest tests/test_site_i18n.py tests/test_documentation_navigation.py`.
+   List the page/locale pairs in `scripts/site_i18n.py`; identify English-only
+   pages separately. Check affected copy in every published language.
+4. **Notes.** Reconcile each change with `/ciao-release-notes`, the changelog,
+   GitHub release draft, PR body, Features and What's new. Explain intentional
+   omissions from highlights. Verify version, date, upgrade warnings, issue
+   links, demo anchors and actual platform availability. For iOS, review the
+   notes for every enabled App Store locale and verify the saved text per locale
+   before submission. Compare the published GitHub body and live site after deploy.
+5. **Language and layout.** Review the changed wording in context for meaning,
+   terminology and natural phrasing in each applicable language. Walk affected
+   screens at phone and desktop widths where supported, including small widgets
+   and large text. Check clipping, wrapping, overlap and reachable controls.
+   Record locale, device or viewport, reviewer and evidence. Catalog parity
+   alone cannot verify translation quality or layout.
+
+On refresh retain earlier rows, inspect the delta from the last reviewed SHA
+and repeat affected and incomplete checks. Reconcile the full range before
+merge. Keep outstanding checks visible until verified at their release stage.
+Route product fixes through `develop` and recheck the merged result.
 
 ## 3. The marketing site
 
@@ -369,10 +476,129 @@ something close. Rejected ideas go in "Considered and rejected" so they are not
 proposed again. Both projects are MIT. If the maintainer approves copying
 code, keep the notice and add the credit to `docs/CREDITS.md`.
 
+## 7. Design, translations and phone parity
+
+Three standing rules: few elements, always the same ones; every surface in
+every app language; the same features on iPhone and Android. CI enforces only
+parts of them, so check the rest here. Fix clear slips on a normal PR. File an
+issue for larger work, and show screenshots before merging a visual change.
+
+### Storybook and design consistency
+
+`npm run build-storybook` and `npm run test-storybook` prove that existing
+stories render. They do not notice a component without one, or a new button
+that looks almost like an old one. List both:
+
+```bash
+python3 skills/ciao-upkeep/references/ui-inventory.py
+```
+
+1. **Coverage.** Every component a person sees needs a story, or a parent story
+   that shows its states. Judge the `no story` and `parent only` lists: mounting
+   a parent does not show a child's empty, error, loading or disabled state.
+   Exempt route shells and live connections, and say why. Start with components
+   added or changed since the last release. Follow the coverage rules in
+   `web/README.md`.
+2. **Fewest elements.** The vocabulary is fixed in `docs/DESIGN_SYSTEM.md` §2 and
+   `DESIGN.md` Components. For each button class, dialog, menu, chip, badge, empty
+   state or row outside it, ask which existing element does the same job. Merge
+   into that one and delete the other. Add a variant only when the meaning
+   differs, declare it once, and give it a story. Some listed classes only
+   position an element or mark its state; those are fine.
+3. **Same look for the same meaning.** Open the Storybook pages side by side at
+   phone and desktop width, light and dark. The same action, state or fact must
+   use the same component, icon, label and place everywhere. Replace colour,
+   type and radius literals with tokens.
+4. **Native apps.** Compare Mac, iOS and Android screens, widgets and share
+   sheets with the PWA: same words, glyphs, workspace colours and order. Keep
+   platform controls (back, switches, sheets) native.
+
+The counts must not grow between passes. Record them in the "Design element
+inventory" row of `docs/UPKEEP.md`; a rise needs a reason or a fix.
+
+### Translations on every surface
+
+The app languages are `languages` in `web/src/i18n/index.ts`. Each surface needs
+all of them:
+
+| Surface | Source | Checked by |
+|---|---|---|
+| PWA | `web/src/i18n/catalogs/` | `npm test -- src/i18n` in `web/` |
+| Mac, iOS and Android apps, widgets, sharing | `mac/Localization/` | `tests/test_native_strings.py` |
+| Siri phrases, permission prompts | `ios/App/*.lproj`, `mac/Localization/` | `tests/test_native_strings.py` |
+| Android launcher, tiles, widget picker | `android/app/src/main/res/values-*` | `tests/test_native_strings.py` |
+| Text the engine writes (push, alerts, errors) | `ciao/` | **nothing** |
+| Website | `scripts/site_i18n.py` `PAGES` and `LANGUAGES` | `tests/test_site_i18n.py`, listed pages only |
+| App Store and Play listings, screenshots | `ios/AppStore/metadata/`, the store consoles | **nothing** |
+
+The tests see text passed to `t()` or `tr()`, plus PWA templates. They miss a
+literal in native code, text built in PWA scripts and everything the engine
+sends. Look for those (names such as Ciaobot and sample addresses are fine):
+
+```bash
+grep -rnE '\b(Text|Button|Label|Toggle|TextField|Section|navigationTitle|accessibilityLabel)\("[^"]*[A-Za-z]{3}' ios mac/Sources --include='*.swift' | grep -v Tests
+grep -rnE '(Text|contentDescription|setContentTitle|setContentText|setTitle|setMessage|makeText)[^"]{0,25}"[A-Za-z]{3}' android/app/src/main/java --include='*.kt' | grep -v 'tr('
+grep -rnE '"(title|body)": f?"[A-Z]' ciao --include='*.py'
+```
+
+Then walk one screen per app in the longest language (usually German) for
+clipping, and in one other language for leftover English. Report each surface
+and language that is missing; English-only needs a recorded decision.
+
+### iPhone and Android parity
+
+[references/mobile-parity.md](references/mobile-parity.md) compares the two
+apps. On each pass:
+
+1. Read the changes since the row's date: `git log --oneline --since=<date> -- ios android mac/Phonon`,
+   and PWA code behind `isIosClient()`, `ciaobotNative` or `messageHandlers`.
+2. Check each claim against the code of **both** apps and update the table. A
+   new feature in one app needs a row the same day.
+3. Each difference is either **platform** (the system does not allow it; say
+   why) or a **gap** with an issue. Never leave "not yet" without one.
+4. Compare wording, order and icons too, not only whether a feature exists.
+5. Check both at the same engine version on a device, or say it was not done.
+
+## 8. Agent behaviour: is it paying off?
+
+Tests and evals show that a tool can work. Only real use shows that agents call
+it correctly and that it helps. Run this on **every** release cut and pass, on
+each Mac the maintainer uses:
+
+```bash
+python3 scripts/agentic_health.py --host <other-mac>    # since the last release tag
+python3 scripts/agentic_health.py --since <time the build was installed>
+```
+
+It only reads, and prints counts without chat names or text. Use the second form
+to judge one change: a merged fix does nothing until that Mac runs it.
+
+1. **Each `IMPROVE`, `WORSE`, `STUCK` or `UNUSED` line** needs a cause, not a
+   guess. Read the refusal in the code, then a few of the calls in the local
+   transcripts. Usual causes: unclear instructions, an error that does not say
+   what to do, a rule that is too strict, or a feature nobody needs.
+2. **Offers and learning.** Compare what was offered with what the person did.
+   An ignored offer came too early; a chat archived by hand without one was
+   missed. Look for what those chats share before changing the rule.
+3. **Care and memory.** A successful run is not a useful one. Read the latest care
+   reports locally: were the findings right, acted on and not repeated? Evidence
+   that never becomes a proposal, or is always dismissed, is not paying off.
+4. **Check the last fix.** For each `improve` row in
+   [references/agentic.md](references/agentic.md), compare before and after. If it
+   did not help, try something else or remove the feature.
+5. **Improve.** Ship the fix on a `develop` PR with a test. When the instructions
+   change, add or extend a case in `evals/tasks/`, and compare before and after
+   per `docs/TASK_EVAL.md`.
+
+Update every row's result and verdict. Fewer than 10 uses is `too early`, never
+`working`. If a machine could not be read, say so. Transcripts, reports and
+vault notes stay on that machine: commit counts and general causes only.
+
 ## Reporting
 
 Every check ends the same way: what you looked at, what changed, and what you
-filed — with the issue number. Update `docs/UPKEEP.md`'s `Last checked` column
+filed — with the issue number. Include what § 0 changed in this skill and one
+line per role in `references/components.md` and per row in `references/agentic.md`. Update `docs/UPKEEP.md`'s `Last checked` column
 in the same commit as whatever else you changed, so the document never claims
 coverage it does not have.
 

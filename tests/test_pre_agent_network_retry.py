@@ -551,18 +551,23 @@ def test_continue_recovery_is_refused_for_a_request_that_never_reached_the_agent
     assert chat.retry_status != "pending"
 
 
+@pytest.mark.parametrize("policy", ["manual", "auto"])
 @pytest.mark.parametrize("superseded", [False, True])
 @pytest.mark.parametrize("unsent", [False, True])
 async def test_retrying_a_failed_schedule_settles_only_its_own_run(
-    tmp_path: Path, superseded: bool, unsent: bool,
+    tmp_path: Path, superseded: bool, unsent: bool, policy: str,
 ) -> None:
+    from unittest.mock import AsyncMock
+
     pcm = _make_manager(tmp_path)
+    pcm._schedule_run_needs_user = AsyncMock(return_value=False)
+    pcm.archive_chat = AsyncMock(return_value=None)
     store = ScheduleStore(tmp_path / ".runtime")
     pcm.schedule_store = store
     project = pcm.create_project("Holder", workspace="personal")
     entry = store.create(
         daily_time_utc="08:00", prompt="brief", model="opus",
-        chat_id=0, frequency="daily", web_project_id=project.project_id, workspace="personal",
+        chat_id=0, frequency="daily", web_project_id=project.project_id, workspace="personal", archive_policy=policy,
     )
     cid = pcm.prepare_schedule_chat(entry, entry.prompt, "opus", "auto", "claude")
     assert cid
@@ -609,10 +614,18 @@ async def test_retrying_a_failed_schedule_settles_only_its_own_run(
     stored = store.get(entry.schedule_id)
     assert stored.last_status == ("error" if superseded else "ok")
     assert stored.last_completed_on == ("" if superseded else "2026-12-14")
+    if policy == "auto" and not superseded:
+        pcm._schedule_run_needs_user.assert_awaited_once()
+        assert pcm._schedule_run_needs_user.await_args.args[1].final_text == "brief ready"
+        pcm.archive_chat.assert_awaited_once()
+    else:
+        pcm._schedule_run_needs_user.assert_not_awaited()
+        pcm.archive_chat.assert_not_awaited()
 
 
 @pytest.mark.parametrize("case", [
     "exact", "different", "newer", "failed", "fixed", "repeat", "archive", "archive-other", "archive-denied",
+    "silent", "empty",
 ])
 async def test_manual_resend_of_failed_schedule(tmp_path: Path, case: str) -> None:
     store = ScheduleStore(tmp_path / ".runtime")
@@ -651,7 +664,8 @@ async def test_manual_resend_of_failed_schedule(tmp_path: Path, case: str) -> No
             row = store.get(entry.schedule_id)
             row.last_dispatch_id = "2026-12-15#newer"
             store.replace(row)
-        yield ResultEvent(type="result", result="reply", is_error=case == "failed")
+        yield ResultEvent(type="result", result="" if case in {"silent", "empty"} else "reply",
+                          silent=case == "silent", is_error=case == "failed")
 
     pcm.stream_chat = replying
     prompt = "other" if case in {"different", "archive-other"} else entry.prompt
@@ -682,7 +696,7 @@ async def test_manual_resend_of_failed_schedule(tmp_path: Path, case: str) -> No
         pcm._save()
         _make_manager(tmp_path, schedule_store=store)
     stored = store.get(entry.schedule_id)
-    recovered = case in {"exact", "repeat", "archive"}
+    recovered = case in {"exact", "repeat", "archive", "silent"}
     assert stored.last_status == ("ok" if recovered else "error")
     assert stored.last_completed_on == ("2026-12-14" if recovered else "")
 
@@ -837,3 +851,64 @@ def test_resend_is_not_offered_on_a_queue_draft(tmp_path: Path) -> None:
     assert chat.to_dict()["resend_eligible"] is True
     chat.memory_draft = ("workspace", "draft-1")
     assert chat.to_dict()["resend_eligible"] is False
+
+
+@pytest.mark.parametrize("unsent", [False, True])
+async def test_a_handover_after_a_failure_lets_the_new_agent_run_the_request(
+    tmp_path: Path, unsent: bool,
+) -> None:
+    pcm = _make_manager(tmp_path)
+    project = pcm.create_project("retry", workspace="personal")
+    chat = pcm.create_chat(project.project_id, title="net", provider="claude", model="opus")
+    chat.session_id = "sess-old"
+    sent: list[tuple[str, str]] = []
+
+    async def fake_stream_chat(chat_id, prompt, images=None, **_kwargs):
+        sent.append((chat.provider, prompt))
+        failed = len(sent) == 1
+        yield ResultEvent(
+            type="result", result="Provider authentication failed." if failed else "Done.",
+            session_id=chat.session_id or "sess-new", is_error=failed, prompt_not_sent=failed and unsent,
+            effective_model=chat.model, usage={}, quota={},
+        )
+
+    pcm.stream_chat = fake_stream_chat  # type: ignore[assignment]
+    await asyncio.wait_for(_consume(pcm.start_stream(chat.chat_id, "task")), timeout=10)
+    failure_id = chat.failure_id
+    assert chat.to_dict()["recovery_eligible"] is not unsent
+
+    # The saved request survives a restart between the failure and the handover.
+    stored = _make_manager(tmp_path).get_chat(chat.chat_id)
+    assert stored is not None
+    assert (stored.failure_request, stored.failure_resend) == (chat.failure_request, chat.failure_resend)
+
+    pcm.handover_chat(chat.chat_id, provider="opencode", model="openai/gpt-5.6")
+    payload = chat.to_dict()
+    assert payload["failure_id"] == failure_id
+    assert (payload["resend_eligible"], payload["replay_eligible"]) == (unsent, not unsent)
+    assert payload["recovery_eligible"] is False
+    assert len(sent) == 1
+
+    # A request that may have run still needs the person's confirmation.
+    assert pcm.resend_failed_turn(chat.chat_id, failure_id, confirm_replay=unsent) is None
+    stream = pcm.resend_failed_turn(chat.chat_id, failure_id, confirm_replay=not unsent)
+    assert stream is not None
+    await asyncio.wait_for(_consume(stream), timeout=10)
+    assert sent == [("claude", "task"), ("opencode", "task")]
+    assert chat.last_response_status == "success"
+    assert not chat.failure_request and not chat.failure_resend
+
+
+async def test_a_handover_after_a_success_offers_nothing_to_run(tmp_path: Path) -> None:
+    pcm = _make_manager(tmp_path)
+    project = pcm.create_project("retry", workspace="personal")
+    chat = pcm.create_chat(project.project_id, title="net", provider="claude", model="opus")
+
+    async def fake_stream_chat(chat_id, prompt, images=None, **_kwargs):
+        yield ResultEvent(type="result", result="Done.", session_id="sess-old")
+
+    pcm.stream_chat = fake_stream_chat  # type: ignore[assignment]
+    await asyncio.wait_for(_consume(pcm.start_stream(chat.chat_id, "task")), timeout=10)
+    pcm.handover_chat(chat.chat_id, provider="opencode", model="openai/gpt-5.6")
+    payload = chat.to_dict()
+    assert not (payload["resend_eligible"] or payload["replay_eligible"] or payload["recovery_eligible"])

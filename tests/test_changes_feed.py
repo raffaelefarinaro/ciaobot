@@ -184,7 +184,16 @@ def test_entries_are_capped_to_the_newest(tmp_path: Path, monkeypatch) -> None:
     assert [e["target"] for e in entries] == ["People/N7.md", "People/N8.md", "People/N9.md"]
 
 
-def test_skill_suggestions_are_skill_edit_proposals_only(tmp_path: Path) -> None:
+def test_activity_names_command_and_preference_proposals(tmp_path: Path) -> None:
+    vault = _vault(tmp_path)
+    _proposal(vault, "shortcut", kind="command-edit")
+    _proposal(vault, "timing", kind="interaction-preference")
+    assert [(item["kind"], item["area"]) for item in read_skill_suggestions(vault)] == [
+        ("command-suggestion", "skills"), ("preference-suggestion", "memory"),
+    ]
+
+
+def test_skill_suggestions_exclude_unrelated_proposals(tmp_path: Path) -> None:
     vault = _vault(tmp_path)
     _proposal(vault, "tighten-weekly", created="2026-11-27")
     _proposal(vault, "retire-tom", kind="note-retire", target="People/Tom.md")

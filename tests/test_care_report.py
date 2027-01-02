@@ -657,6 +657,7 @@ def _entry(status: str = "ok", dispatched: str = "2026-11-26T06:00:00+00:00", en
         enabled=enabled,
         last_status=status,
         last_dispatched_at=dispatched,
+        last_run_chat_id="",
     )
 
 
@@ -767,7 +768,8 @@ def test_health_projection_fails_closed_without_mutating_report(tmp_path: Path, 
         record.write_text(json.dumps(payload))
     else:
         record.write_text("{" if case == "corrupt" else "x" * 4097)
-    assert care_report.read_care_report(vault, config=config, workspace_name="personal")["notes"] == ["Preserve this."]
+    body = care_report.read_care_report(vault, config=config, workspace_name="personal")
+    assert body["notes"] == ["Preserve this."] and body["shared_suggestions"] == []
     assert report.read_bytes() == original
 
 
@@ -840,12 +842,30 @@ def test_the_example_report_follows_the_needs_you_standard() -> None:
             assert jargon not in text, (jargon, text)
 
 
+@pytest.mark.parametrize(("owner", "archived", "expected"), [
+    ("personal", False, "run"), ("personal", True, "run"), ("work", True, ""), (None, False, ""),
+])
+def test_report_links_only_registered_runs_in_this_workspace(setup, owner, archived, expected):
+    entry = _entry()
+    entry.last_run_chat_id = "run"
+    setup.schedules.entries[entry.schedule_id] = entry
+    chat = SimpleNamespace(chat_id="run", project_id="general", archived=archived, schedule_id=entry.schedule_id)
+    setup.client.app.state.project_chat_manager = SimpleNamespace(
+        care_discussions=lambda _: {},
+        get_chat=({"run": chat} if owner else {}).get,
+        get_project={"general": SimpleNamespace(workspace=owner)}.get,
+    )
+    body = setup.client.get("/api/care-report?workspace=personal").json()
+    assert body["schedule"]["last_run_chat_id"] == expected
+
+
 def test_route_says_missing_for_a_workspace_care_never_ran_in(setup) -> None:
     setup.schedules.entries["system-memory-curation@personal"] = _entry(status="")
     body = setup.client.get("/api/care-report?workspace=personal").json()
     assert body["status"] == "missing"
     assert body["schedule"] == {
         "id": "system-memory-curation@personal", "enabled": True, "last_status": "", "last_run_at": "2026-11-26T06:00:00+00:00",
+        "last_run_chat_id": "",
     }
 
 

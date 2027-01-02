@@ -474,7 +474,7 @@ def inspect_page(page: ReviewPage, today: date) -> PageFindings:
         except (RecursionError, ValueError, TypeError, OverflowError):
             result.flag("limited")
             continue
-        if path.casefold() == "readme.md" and heading == "Shared brain" and "INDEX.md" in destinations:
+        if path.casefold() == "readme.md" and graph.is_starter_overview(note.text):
             # The overview alone does not count as a substantive team note.
             if page.from_start and not page.limited and len(page.notes) == 1:
                 result.flag("starter")
@@ -789,23 +789,6 @@ class ReviewRotation:
                     yield
 
             self._save(state, validate_sources)
-
-
-def review_context(text: str) -> str:
-    """Keep useful plain-language details without adding queue fields or known secrets."""
-    if len(text) > MAX_REVIEW_BYTES:
-        raise ValueError("Review context is too large.")
-    if any(_unsafe_text_char(c) and c not in "\t\r\n" for c in text):
-        raise ValueError("Review context must be plain text.")
-    if len(text.encode("utf-8")) > MAX_REVIEW_BYTES:
-        raise ValueError("Review context is too large.")
-    lines = text.splitlines()
-    safe = [line for line in lines if redact_text(line) == line]
-    clean = " ".join(" ".join(safe).split()).translate(str.maketrans(";[]", ",()"))
-    hidden = " Sensitive detail omitted." if len(safe) < len(lines) else ""
-    if not clean or len(clean) + len(hidden) > MAX_REVIEW_CHARS or redact_text(clean) != clean:
-        raise ValueError(f"Use 1–{MAX_REVIEW_CHARS} characters of shareable review context.")
-    return clean + hidden
 
 
 def rotation_key(workspace: str, link: SharedBrainLink) -> str:

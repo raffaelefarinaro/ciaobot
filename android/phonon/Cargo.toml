@@ -1,0 +1,13 @@
+[package]
+name = "ciao-toby"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "../../mac/Phonon/src/lib.rs"
+crate-type = ["staticlib"]
+
+[dependencies]
+ptts = { git = "https://github.com/gradium-ai/xn-ptts.git", rev = "17250de1522f56e047f6ea9517011ab74c2481f8", features = ["hf"] }
+xn = "=0.2.16"

@@ -116,6 +116,20 @@ describe('ChatRepoSection', () => {
     wrapper.unmount()
   })
 
+  it('opens the checkout diff directly from the dirty status without a second button', async () => {
+    vi.mocked(api.get).mockResolvedValue({ state: 'ready', staged: '', unstaged: '', untracked: ['demo.ts'], truncated: false })
+    const wrapper = mountSection({ ...repo, dirty: true }, {}, true)
+    expect(wrapper.findAll('.chat-repo-changes-button')).toHaveLength(1)
+    const trigger = wrapper.get('button.chat-repo-dirty')
+    expect(trigger.attributes('aria-haspopup')).toBe('dialog')
+    expect(api.get).not.toHaveBeenCalled()
+    await trigger.trigger('click')
+    await flushPromises()
+    expect(api.get).toHaveBeenCalledWith('/api/chats/c1/worktree-changes')
+    expect(document.querySelector('[role=dialog]')?.textContent).toContain('demo.ts')
+    wrapper.unmount()
+  })
+
   it('shows uncommitted changes as a dot plus words', () => {
     const wrapper = mountSection({ ...repo, dirty: true }, {})
     const dirty = wrapper.get('.chat-repo-dirty')

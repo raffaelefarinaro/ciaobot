@@ -173,10 +173,15 @@ describe('ChatPanel queued messages', () => {
   afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
   it('moves a queued message and its images into the empty composer', async () => {
+    const text = 'Ask @chat/chat-1234abcd <img src=x> **draft**'
     const { wrapper, store } = await mountPanel((s) => {
       s.streaming['chat-1'] = true
-      queue(s, [{ id: 'a', text: 'edit me', images: ['shot.png'] }])
+      queue(s, [{ id: 'a', text, images: ['shot.png'] }])
     })
+    expect(wrapper.get('.queued-text .chat-mention-slot').attributes('data-chat-id')).toBe('chat-1234abcd')
+    expect(wrapper.get('.queued-text').text()).toContain('<img src=x> **draft**')
+    expect(wrapper.find('.queued-text img').exists()).toBe(false)
+    expect(store.queuedMessages['chat-1'][0].text).toBe(text)
     openSocket(store)
     wrapper.getComponent(QueuedMessageMenu).vm.$emit('edit')
     await nextTick()
@@ -184,9 +189,9 @@ describe('ChatPanel queued messages', () => {
     expect(wrapper.find('.queued-chip').exists()).toBe(true)
     const request = JSON.parse(send.mock.calls[0][0])
     expect(request).toMatchObject({ type: 'queue_take', entry_id: 'a' })
-    socket.onmessage?.({ data: JSON.stringify({ type: 'CUSTOM', name: 'ciao.queue_take_result', value: { request_id: request.request_id, entry_id: 'a', ok: true, text: 'edit me', images: ['shot.png'] } }) })
+    socket.onmessage?.({ data: JSON.stringify({ type: 'CUSTOM', name: 'ciao.queue_take_result', value: { request_id: request.request_id, entry_id: 'a', ok: true, text, images: ['shot.png'] } }) })
     await flushPromises()
-    expect((wrapper.get('.chat-input').element as HTMLTextAreaElement).value).toBe('edit me')
+    expect((wrapper.get('.chat-input').element as HTMLTextAreaElement).value).toBe(text)
     expect(store.pendingImagesFor('chat-1')).toEqual(['shot.png'])
     expect(JSON.parse(send.mock.calls[1][0])).toEqual({ type: 'queue_take_ack', entry_id: 'a' })
     expect(wrapper.find('.queued-chip').exists()).toBe(false)
@@ -318,7 +323,7 @@ describe('ChatPanel queued messages', () => {
       ])
     })
     openSocket(store)
-    await wrapper.get('.dock-strip').trigger('click')
+    await wrapper.get('.queued-toggle').trigger('click')
     const labels = () => wrapper.findAll('.queued-chip .queued-state').map(l => l.text())
     expect(labels()).toEqual(['Sends after this reply', 'Waiting for you', 'Sends after this reply'])
     expect(wrapper.find('.queued-send-now').exists()).toBe(false)
@@ -338,17 +343,22 @@ describe('ChatPanel queued messages', () => {
     })
     const texts = () => wrapper.findAll('.queued-chip .queued-text').map(row => row.text())
     expect(texts()).toEqual(['one'])
-    expect(wrapper.findAll('.dock-pill').map(pill => pill.text())).toEqual(['3 more queued', '1 waiting for you'])
-    await wrapper.get('.dock-strip').trigger('click')
+    expect(wrapper.get('.queued-toggle').text()).toBe('4 queued · 1 waiting for you')
+    await wrapper.get('.queued-toggle').trigger('click')
     expect(texts()).toEqual(['one', 'two', 'three', 'four'])
 
-    // Two rows fit without folding, and the next pile-up starts folded.
-    queue(store, [{ id: 'three', text: 'three' }, { id: 'four', text: 'four' }])
+    // Draining to one row resets the disclosure.
+    queue(store, [{ id: 'three', text: 'three' }])
     await nextTick()
+    expect(texts()).toEqual(['three'])
+    expect(wrapper.find('.queued-toggle').exists()).toBe(false)
+    queue(store, ['three', 'four'].map(text => ({ id: text, text })))
+    await nextTick()
+    expect(texts()).toEqual(['three'])
+    expect(wrapper.get('.queued-toggle').text()).toBe('2 queued')
+    await wrapper.get('.queued-toggle').trigger('click')
     expect(texts()).toEqual(['three', 'four'])
-    expect(wrapper.find('.dock-strip').exists()).toBe(false)
-    queue(store, ['three', 'four', 'five'].map(text => ({ id: text, text })))
-    await nextTick()
+    await wrapper.get('.queued-toggle').trigger('click')
     expect(texts()).toEqual(['three'])
     wrapper.unmount()
   })
@@ -360,6 +370,7 @@ describe('ChatPanel queued messages', () => {
     })
     openSocket(store)
     await wrapper.get('.chat-input').setValue('unsent draft')
+    await wrapper.get('.queued-toggle').trigger('click')
     const menus = wrapper.findAllComponents(QueuedMessageMenu)
     expect(menus.map(menu => menu.props())).toEqual([
       { streaming: true, canMoveUp: false, canMoveDown: false },
@@ -384,7 +395,7 @@ describe('ChatPanel queued messages', () => {
       ])
     })
     openSocket(store)
-    await wrapper.get('.dock-strip').trigger('click')
+    await wrapper.get('.queued-toggle').trigger('click')
     const menus = wrapper.findAllComponents(QueuedMessageMenu)
     expect(menus.map(menu => [menu.props('canMoveUp'), menu.props('canMoveDown')])).toEqual([
       [false, true], [true, false], [false, true], [true, false],
@@ -406,6 +417,7 @@ describe('ChatPanel queued messages', () => {
     openSocket(store)
     socket.onmessage!({ data: JSON.stringify({ type: 'CUSTOM', name: 'ciao.queued', value: { ...held, settling: true } }) })
     await nextTick()
+    await wrapper.get('.queued-toggle').trigger('click')
     const rows = wrapper.findAll('.queued-chip')
     expect(rows[1].get('.queued-state').text()).toBe('Waiting for the agent to finish replying')
     expect(rows[1].find('.queued-send-now').exists()).toBe(false)
@@ -452,6 +464,7 @@ describe('ChatPanel queued messages', () => {
     await all.trigger('click')
     expect(JSON.parse(send.mock.calls[0][0])).toEqual({ type: 'queue_send_now', entry_ids: ['a', 'b'] })
     send.mockClear()
+    await wrapper.get('.queued-toggle').trigger('click')
     const one = wrapper.findAll('.queued-send-now')
     expect(one.map(b => b.text())).toEqual(['Send now', 'Send now'])
     await one[1].trigger('click')
@@ -478,6 +491,18 @@ describe('ChatPanel queued messages', () => {
     await sendNow.trigger('click')
     await nextTick()
     expect(document.activeElement).toBe(wrapper.get('.queued-chip').element)
+    wrapper.unmount()
+  })
+
+  it('returns focus to the composer when the queue drains below two', async () => {
+    const { wrapper, store } = await mountPanel(s => {
+      queue(s, [{ id: 'a', text: 'one' }, { id: 'b', text: 'two' }])
+    })
+    ;(wrapper.get('.queued-toggle').element as HTMLElement).focus()
+    queue(store, [{ id: 'b', text: 'two' }])
+    await nextTick()
+    await nextTick()
+    expect(document.activeElement).toBe(wrapper.get('.chat-input').element)
     wrapper.unmount()
   })
 

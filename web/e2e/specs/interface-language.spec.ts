@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { boot, horizontalOverflow, isolate, TOUCH_MIN } from '../support/app'
+import { boot, horizontalOverflow, isolate, searchSettings, TOUCH_MIN } from '../support/app'
 
 const picker = '#interface-language'
 test.use({ locale: 'it-CH' })
@@ -8,8 +8,7 @@ test('a translated setting can be found and focused from another page', async ({
   await isolate(page, 'interface-language-search')
   await boot(page, '/settings/devices', '#password')
   await expect(page.locator('html')).toHaveAttribute('lang', 'it')
-  await page.getByRole('searchbox').fill('lingua dell’interfaccia')
-  await page.getByRole('link', { name: /Lingua dell’interfaccia.*Preferenze.*Aspetto e lingua/ }).click()
+  await (await searchSettings(page, 'lingua dell’interfaccia', 'Impostazioni')).filter({ hasText: /Lingua dell’interfaccia.*Preferenze.*Aspetto e lingua/ }).click()
   await expect(page.locator(picker)).toBeFocused()
   await expect(page.locator(picker)).toHaveClass(/settings-found/)
 })

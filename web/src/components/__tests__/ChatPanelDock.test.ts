@@ -216,7 +216,7 @@ describe('ChatPanel automation origin', () => {
     expect(row.get('.cd-primary').text()).toBe('schedule-1')
     expect(row.get('.cd-detail').text()).toBe('Automation')
     expect(origin.findAll('button')).toHaveLength(0)
-    expect(rail.findAll('.cd-heading').map(h => h.text())).toEqual(['Origin', 'Open', 'Files'])
+    expect(rail.findAll('.cd-heading').map(h => h.text())).toEqual(['Origin', 'Open'])
     vi.unstubAllGlobals()
     wrapper.unmount()
   })
@@ -281,7 +281,7 @@ describe('ChatPanel automation origin', () => {
     wrapper.unmount()
   })
 
-  it('stacks Open and Files in that order under one heading style', async () => {
+  it('keeps Open before Context and omits Files when there are no outputs', async () => {
     const observers: Array<() => void> = []
     vi.stubGlobal('ResizeObserver', class {
       private cb: ResizeObserverCallback
@@ -300,7 +300,7 @@ describe('ChatPanel automation origin', () => {
     const headings = rail.findAll('.cd-heading').map(h => h.text())
     expect(headings).not.toContain('Running')
     expect(headings.indexOf('Open')).toBeGreaterThanOrEqual(0)
-    expect(headings.indexOf('Files')).toBeGreaterThan(headings.indexOf('Open'))
+    expect(headings).not.toContain('Files')
     expect(rail.find('.chat-rail-open .chat-rail-terminal').exists()).toBe(true)
     expect(rail.get('.chat-rail-open').element.compareDocumentPosition(rail.get('.chat-rail-agent-context').element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     vi.unstubAllGlobals()
@@ -351,6 +351,22 @@ describe('ChatPanel action dock', () => {
     await wrapper.get('.dock-strip').trigger('click')
     expect(wrapper.findAll('.permission-card')).toHaveLength(2)
     expect(wrapper.find('.question-card').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('uses only the shared disclosure when a question takes priority over the queue', async () => {
+    const { wrapper } = await mountPanel(store => {
+      store.activeQuestions = { 'chat-1': liveQuestion() } as unknown as typeof store.activeQuestions
+      store.queuedMessages['chat-1'] = ['one', 'two'].map(text => ({ id: text, text, waiting: true }))
+    })
+    const strip = wrapper.get('.dock-strip')
+    expect(strip.text()).toContain('2 queued')
+    expect(wrapper.findAll('.queued-chip')).toHaveLength(0)
+    await strip.trigger('click')
+    expect(wrapper.findAll('.queued-chip')).toHaveLength(2)
+    expect(wrapper.find('.queued-toggle').exists()).toBe(false)
+    await strip.trigger('click')
+    expect(wrapper.findAll('.queued-chip')).toHaveLength(0)
     wrapper.unmount()
   })
 

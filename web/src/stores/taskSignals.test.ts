@@ -204,6 +204,8 @@ describe('useTaskSignalsStore', () => {
     expect(store.isWaitingOnUser(review)).toBe(false)
     expect(store.isWaitingOnUser(waiting)).toBe(true)
     expect(store.isAwaitingReview(waiting)).toBe(false)
+    // A turn that ended without a report asked the user for nothing.
+    expect(store.isWaitingOnUser({ ...waiting, attempt_outcome: '', attempt_unreported: true })).toBe(false)
     // Released (approved or detached): no live attempt, nothing to act on.
     expect(store.isAwaitingReview({ ...review, live_attempt_id: '' })).toBe(false)
     expect(store.isWaitingOnUser({ ...waiting, live_attempt_id: '' })).toBe(false)

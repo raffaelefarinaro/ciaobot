@@ -1,4 +1,5 @@
-import type { MemoryGraphEdge } from '../stores/memoryMap'
+import { api } from './api'
+import { seededOffset, type MemoryGraphEdge, type MemoryGraphNode } from '../stores/memoryMap'
 import type { SimNode } from './graphLayout'
 
 export interface SharedMapBrain {
@@ -16,6 +17,21 @@ export interface SharedMapGraph {
   connections: MemoryGraphEdge[]
   citations: MemoryGraphEdge[]
   citations_truncated: boolean
+}
+
+export async function loadSharedBrains(workspace: string, signal?: AbortSignal): Promise<SharedMapGraph> {
+  const graph = await api.get<SharedMapGraph>(`/api/vault/shared-brain-graph?workspace=${encodeURIComponent(workspace)}`, signal)
+  if (graph.workspace !== workspace) throw new Error('Shared map workspace changed')
+  return graph
+}
+
+/** Shared scans carry titles and links only; the rest of a note stays unread. */
+export function sharedBrainNotes(brain: SharedMapBrain, workspace: string): MemoryGraphNode[] {
+  return brain.nodes.map(note => ({
+    ...note, tags: [], aliases: [], description: '', workspace,
+    updated: '', mtime: 0, stale: false, ageDays: null,
+    x: seededOffset(note.id, 'x'), y: seededOffset(note.id, 'y'), vx: 0, vy: 0,
+  }))
 }
 
 /** Pack independent force layouts into rows. Coordinates remain relative to

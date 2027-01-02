@@ -403,6 +403,8 @@ async def test_late_workflow_batch_closes_without_replacing_answer(admission_cas
         for key, queue in ((chat.chat_id, delivered), ("other", unrelated))
     ]
     await _ticks(2)
+    for queue in (delivered, unrelated):
+        assert queue.get_nowait()["name"] == "ciao.permission_state"  # Every socket opens with it.
     watch = manager._broker.watch_dispatch(chat.chat_id)
 
     async def script(release):

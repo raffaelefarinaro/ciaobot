@@ -5,6 +5,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { flushPromises, mount } from '@vue/test-utils'
 import { useProjectStore } from '../../stores/projects'
 import InAppToast from '../InAppToast.vue'
+import { offerUndo, UNDO_WINDOW_MS } from '../../lib/listUndo'
 
 const routerPush = vi.hoisted(() => vi.fn())
 vi.mock('vue-router', () => ({
@@ -24,6 +25,23 @@ beforeEach(() => {
 })
 
 describe('workspace scope', () => {
+  it('keeps the Undo control and its title in the workspace that issued it', async () => {
+    const { wrapper, store } = mountToast()
+    store.activeWorkspace = 'personal'
+    const undo = vi.fn()
+    offerUndo({ title: 'Archived', body: 'Private item', key: 'item', undo })
+    const toast = store.toasts[0]
+    store.activeWorkspace = 'work'
+    await wrapper.vm.$nextTick()
+    expect(wrapper.text()).not.toContain('Private item')
+    toast.onAction?.()
+    expect(undo).not.toHaveBeenCalled()
+    store.activeWorkspace = 'personal'
+    await wrapper.vm.$nextTick()
+    await wrapper.get('.toast-action').trigger('click')
+    expect(undo).toHaveBeenCalledOnce()
+    wrapper.unmount()
+  })
   it('shows chat popups only in their workspace and keeps global notices visible', async () => {
     const { wrapper, store } = mountToast()
     store.activeWorkspace = 'personal'
@@ -51,6 +69,77 @@ describe('workspace scope', () => {
 })
 
 describe('info toast action', () => {
+  it('supersedes only the same toggle and reports an unsuccessful Undo once', async () => {
+    const { wrapper, store } = mountToast()
+    const commit = vi.fn()
+    const undo = vi.fn().mockRejectedValue(new Error('Revision changed'))
+    offerUndo({ key: 'read:a', title: 'Read', body: 'A', undo, commit })
+    offerUndo({ key: 'read:b', title: 'Read', body: 'B', undo })
+    offerUndo({ key: 'read:a', title: 'Unread', body: 'A', undo })
+    await wrapper.vm.$nextTick()
+    expect(commit).toHaveBeenCalledOnce()
+    expect(store.toasts.map(item => item.body)).toEqual(['B', 'A'])
+    await wrapper.findAll('.toast-action')[1].trigger('click')
+    await flushPromises()
+    expect(undo).toHaveBeenCalledOnce()
+    expect(wrapper.get('.toast-error').text()).toContain('Revision changed')
+    expect(store.toasts[0].body).toBe('B')
+    wrapper.unmount()
+  })
+  it('settles each operation once across Undo, explicit dismissal and timeout', async () => {
+    vi.useFakeTimers()
+    const { wrapper, store } = mountToast()
+    try {
+      const undo = vi.fn()
+      const commit = vi.fn()
+      for (const key of ['a', 'b', 'c']) offerUndo({ key, title: key, body: '', undo, commit })
+      await vi.advanceTimersByTimeAsync(UNDO_WINDOW_MS - 1)
+      expect(store.toasts).toHaveLength(3)
+      await wrapper.get('.toast-action').trigger('click')
+      expect(undo).toHaveBeenCalledOnce()
+      expect(commit).not.toHaveBeenCalled()
+      await wrapper.get('.toast-close').trigger('click')
+      expect(commit).toHaveBeenCalledOnce()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(commit).toHaveBeenCalledTimes(2)
+      expect(store.toasts).toHaveLength(0)
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
+  })
+  it('pagehide settles deferred writes and keeps Undo for changes already saved', () => {
+    const { wrapper, store } = mountToast()
+    const commit = vi.fn()
+    offerUndo({ key: 'a', title: 'Archived', body: 'A', undo: vi.fn(), commit })
+    offerUndo({ key: 'b', title: 'Pinned', body: 'B', undo: vi.fn() })
+    window.dispatchEvent(new Event('pagehide'))
+    expect(commit).toHaveBeenCalledOnce()
+    expect(store.toasts.map(item => item.body)).toEqual(['B'])
+    wrapper.unmount()
+  })
+  it('settles an overdue toast when the page returns from the background', async () => {
+    vi.useFakeTimers()
+    const { wrapper, store } = mountToast()
+    try {
+      const commit = vi.fn()
+      offerUndo({ key: 'a', title: 'Archived', body: 'A', undo: vi.fn(), commit })
+      store.pushErrorToast('Failed', 'boom', { noFix: true })
+      // The wall clock moves while iOS holds the page's timers.
+      vi.setSystemTime(Date.now() + UNDO_WINDOW_MS - 1)
+      document.dispatchEvent(new Event('visibilitychange'))
+      expect(commit).not.toHaveBeenCalled()
+      vi.setSystemTime(Date.now() + 1)
+      document.dispatchEvent(new Event('visibilitychange'))
+      expect(commit).toHaveBeenCalledOnce()
+      expect(store.toasts.map(item => item.title)).toEqual(['Failed'])
+      await vi.advanceTimersByTimeAsync(UNDO_WINDOW_MS)
+      expect(commit).toHaveBeenCalledOnce()
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
+  })
   it('runs and dismisses an info toast action', async () => {
     const { wrapper, store } = mountToast()
     const spy = vi.fn()

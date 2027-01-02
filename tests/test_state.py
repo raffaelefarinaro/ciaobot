@@ -18,7 +18,7 @@ def test_state_store_updates_model_and_sessions(tmp_path: Path) -> None:
     reloaded = StateStore(tmp_path / "state.json", tmp_path, tmp_path / ".runtime")
     ctx_state = reloaded.get_context(CTX)
     assert ctx_state.active_model == "opus"
-    assert reloaded.get_mode(CTX) == "auto"
+    assert reloaded.get_context(CTX).mode == "auto"
     assert ctx_state.session.session_id == "sess-1"
 
 

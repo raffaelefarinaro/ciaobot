@@ -73,7 +73,7 @@ describe('QueuedMessageContent', () => {
     const viewer = useFileViewerStore()
     const spy = vi.spyOn(viewer, 'openImageUrl').mockResolvedValue()
     await wrapper.get('.image-preview .comment-chip-body').trigger('click')
-    expect(spy).toHaveBeenCalledWith('/api/images/shot.png', 'shot.png', 'chat-1')
+    expect(spy).toHaveBeenCalledWith('/api/images/shot.png', 'shot.png', 'chat-1', wrapper.get('.image-preview').element)
   })
 
   it('shows three lines whole and offers the disclosure only above that', async () => {

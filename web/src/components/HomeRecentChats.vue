@@ -7,7 +7,10 @@
       <SkeletonLoader :label="t('Loading chats')" variant="custom">
         <section class="home-lane">
           <div class="home-lane-body">
-            <div class="home-tier-label"><span class="sk-line sk-line--sub" style="width: 64px"></span></div>
+            <div class="home-tier-label">
+              <span class="sk-line sk-line--sub" style="width: 64px"></span>
+              <span class="home-list-search sk-line" style="width: 5em; height: 16px"></span>
+            </div>
             <ListRow
               v-for="n in 3"
               :key="n"
@@ -32,7 +35,8 @@
       <section
         v-for="lane in lanes"
         :key="lane.key"
-        :ref="(element) => setLaneRef(lane.key, element as HTMLElement | null)"
+        @vue:mounted="mountedLanes.add(lane.key)"
+        @vue:unmounted="mountedLanes.delete(lane.key)"
         class="home-lane"
         :data-lane-key="lane.key"
       >
@@ -74,26 +78,31 @@
 
           <template v-for="entry in tierEntries(lane)" :key="entry.key">
             <slot v-if="entry.key === 'working' && isActiveLane(lane)" />
-            <ArchiveSuggestion v-if="entry.key === 'quiet' && isActiveLane(lane)"
+            <ArchiveSuggestion v-if="entry.key === 'quiet' && isActiveLane(lane) && entry.chats.some(chat => chat.archive_eligible)"
               :key="lane.key" :chats="entry.chats" />
             <EmptyChatSuggestion v-if="entry.key === 'quiet' && isActiveLane(lane) && entry.chats.some(mayBeEmpty)"
               :key="`empty:${lane.key}`" :chats="entry.chats" />
             <div
               v-if="entry.chats.length"
+              v-chat-rise="isActiveLane(lane) && entry.chats"
+              @vue:mounted="onTierMount(lane, $event)"
               class="home-tier"
               :class="`home-tier--${entry.key}`"
             >
               <div class="home-tier-label">
                 <span>{{ entry.label }}</span>
-                <button v-if="entry.key === 'quiet' && isActiveLane(lane) && entry.chats.length > RECENT_LIMIT"
-                  class="recent-toggle" :aria-expanded="showAll" @click="showAll = !showAll">
-                  {{ showAll ? t('Show less') : t('Show more') }}
+                <button v-if="hasTierLimit(lane, entry.key) && entry.chats.length > RECENT_LIMIT"
+                  type="button" class="recent-toggle" :aria-expanded="!!showAll[entry.key]"
+                  @click="showAll[entry.key] = !showAll[entry.key]">
+                  {{ showAll[entry.key] ? t('Show less') : t('Show all ({n})').replace('{n}', String(entry.chats.length)) }}
                 </button>
+                <ListSearch v-if="entry.key === searchTier && isActiveLane(lane)" class="home-list-search" scope="all" labelled />
               </div>
               <HomeStalledChats v-if="entry.key === 'needsYou' && isActiveLane(lane) && entry.chats.some(chat => store.chatStalled(chat.chat_id))" :chats="entry.chats" />
-              <div v-for="chat in entry.key === 'quiet' && isActiveLane(lane) && !showAll
-                ? entry.chats.slice(0, RECENT_LIMIT) : entry.chats" :key="chat.chat_id" class="chat-line">
-                <div class="home-chat-row">
+              <div v-for="chat in hasTierLimit(lane, entry.key) && !showAll[entry.key]
+                ? entry.chats.slice(0, RECENT_LIMIT) : entry.chats" :key="chat.chat_id" :data-chat-id="chat.chat_id" class="chat-line">
+                <HomeChatActions :chat="chat" :working="store.chatIsRunning(chat.chat_id)" :needs-you="entry.key === 'needsYou'"
+                  v-slot="{ replayWarning }" @act="runRowAction">
                   <ListRow
                     class="home-chat-item"
                     :class="[`home-chat-item--${entry.key}`, { remote: chat.local === false }]"
@@ -102,6 +111,9 @@
                     :title="homeRowTitle(chat)"
                     @click="chat.local !== false && store.switchChat(chat.chat_id)"
                   >
+                    <template #start>
+                      <HomeTerminalReview v-if="terminalReview(chat)" part="icon" />
+                    </template>
                     <template #heading>
                       <span
                         v-if="chat.title_status === 'pending'"
@@ -127,6 +139,12 @@
                            as text: in the row title for a pointer, and here for AT. -->
                       <span v-if="taskSignals.isTaskChat(chat)" class="sr-only">, {{ taskBadgeTitle(chat) }}</span>
                     </template>
+                    <template #hint>
+                      <span v-if="terminalReview(chat)" class="home-terminal-hint">
+                        {{ t('Review the command in the terminal, then press Enter to run it.') }}
+                        <span class="sr-only">{{ t('Open chat') }}</span>
+                      </span>
+                    </template>
                     <!-- Project plus a status phrase read from the same signals
                          that sorted the row into its tier, so the sub-line can
                          never claim more than the tier heading above it. -->
@@ -144,17 +162,18 @@
                       </span>
                       <span v-if="entry.key !== 'quiet' || taskSignals.isTaskChat(chat) || !store.chatLastSnippet(chat.chat_id)"
                         class="home-chat-status">{{ statusPhrase(entry.key, chat) }}</span>
+                      <span v-if="terminalReview(chat)" class="home-chat-time">{{ relativeActivity(chat) }}</span>
                       <span v-if="chat.local === false" class="remote-chip">{{ t('remote') }}</span>
                     </template>
                     <template #detail>
-                      <span v-if="rowReview(chat)" class="home-command-review">
+                      <span v-if="rowReview(chat) && !terminalReview(chat)" class="home-command-review">
                         {{ rowReview(chat) }}<span aria-hidden="true">&nbsp;→</span>
                       </span>
                       <span v-if="entry.key === 'needsYou' && store.chatPendingQuestion(chat.chat_id)" class="home-chat-question">
                         {{ store.chatPendingQuestion(chat.chat_id) }}
                       </span>
                       <span v-if="entry.key === 'needsYou' && store.chatNeedsManualRetry(chat)" class="home-chat-question">
-                        <template v-if="chat.last_error">{{ chat.last_error }} · </template>{{ t('Review') }}
+                        <template v-if="chat.last_error">{{ chat.last_error }} · </template>{{ replayWarning || t('Review') }}
                       </span>
                       <span v-if="(entry.key === 'unread' || entry.key === 'quiet') && store.chatLastSnippet(chat.chat_id)" class="home-chat-snippet">
                         {{ store.chatLastSnippet(chat.chat_id) }}
@@ -166,15 +185,11 @@
                         density="row"
                         :hue="colorOf(chat)"
                       />
-                      <span class="list-row-when home-chat-time">{{ relativeActivity(chat) }}</span>
+                      <HomeTerminalReview v-if="terminalReview(chat)" part="open" />
+                      <span v-else class="list-row-when home-chat-time">{{ relativeActivity(chat) }}</span>
                     </template>
                   </ListRow>
-                  <HomeChatActions v-if="chat.local !== false" :chat="chat" :working="entry.key === 'working'" @act="runRowAction" />
-                </div>
-                <div v-if="entry.key === 'needsYou' && isActiveLane(lane) && chat.local !== false && !rowReview(chat)"
-                  class="home-answer" @vue:before-unmount="rowReview(chat) && returnAnswerFocus($event)">
-                  <HomeAnswer :chat-id="chat.chat_id" />
-                </div>
+                </HomeChatActions>
               </div>
             </div>
 
@@ -224,10 +239,10 @@
 
 <script setup lang="ts">
 import { formatLocale, t } from '@/i18n'
+import { vChatRise, enterChat } from '../lib/chatRise'
 import { computed, defineAsyncComponent, nextTick, ref, watch, type VNode } from 'vue'
 import { DEFAULT_CHAT_TITLE, useProjectStore } from '../stores/projects'
 import type { ChatInfo, ProjectInfo } from '../lib/types'
-import { isCareChat } from '../lib/automationWorkspace'
 import { SYSTEM_SETTING_TITLES } from '../lib/chatActions'
 import { chatActivityTimestamp, groupHomeTiers, hasAutomaticRetry, type HomeTierKey, type HomeTiers } from '../lib/homeLanes'
 import type { MemoryInsight } from '../lib/memoryInsights'
@@ -242,14 +257,16 @@ import CodeMark from './CodeMark.vue'
 import ChatSignals from './ChatSignals.vue'
 import HomeChatActions from './HomeChatActions.vue'
 import ListRow from './ListRow.vue'
+import ListSearch from './ListSearch.vue'
 import SkeletonLoader from './SkeletonLoader.vue'
 import { roamFocus } from '../lib/listRoaming'
 import TaskGlyph from './TaskGlyph.vue'
-import ArchiveSuggestion from './ArchiveSuggestion.vue'
+const ArchiveSuggestion = defineAsyncComponent(() => import('./ArchiveSuggestion.vue'))
 
 type NewWorkspaceChatAction = { workspace: string; projectId: string; isCreating: boolean }
 const HomeStalledChats = defineAsyncComponent(() => import('./HomeStalledChats.vue'))
-const HomeAnswer = defineAsyncComponent(() => import('./HomeAnswer.vue'))
+// The hint and accessible label remain available without the decorative chunk.
+const HomeTerminalReview = defineAsyncComponent(() => import('./HomeTerminalReview.vue'))
 const EmptyChatSuggestion = defineAsyncComponent(() => import('./EmptyChatSuggestion.vue'))
 // Only gate the download here. The suggestion rechecks eligibility before deleting.
 const mayBeEmpty = (chat: ChatInfo) => chat.user_turn_count === 0 && chat.title === DEFAULT_CHAT_TITLE
@@ -261,22 +278,20 @@ const emit = defineEmits<{
 
 const store = useProjectStore()
 const RECENT_LIMIT = 3
-const showAll = ref(false)
-watch(() => store.activeWorkspace, () => { showAll.value = false })
+const showAll = ref<Partial<Record<HomeTierKey, boolean>>>({})
+watch(() => store.activeWorkspace, () => { showAll.value = {} })
+
+function hasTierLimit(lane: HomeLane, key: HomeTierKey): boolean {
+  return isActiveLane(lane) && (key === 'working' || key === 'quiet')
+}
+
 const taskSignals = useTaskSignalsStore()
-// The Workspace care run's chat has its own entry (Memory > Workspace care and
-// Home's care signal), so it is not a Home chat. The one exception is a run
-// that needs the person (a permission or question card, a failed turn): Home
-// never hides those, and the care signal carries only the report's findings.
-const homeChats = computed<ChatInfo[]>(() => store.activeChatsAll.filter(
-  chat => !isCareChat(chat) || store.chatNeedsYou(chat.chat_id),
-))
 const blockingInsights = computed(() => store.memoryInsightRows.filter(row => row.blocking))
 const hasHomeActivity = computed(() => (
-  homeChats.value.length > 0 || blockingInsights.value.length > 0
+  store.activeChatsAll.length > 0 || blockingInsights.value.length > 0
 ))
 const lanesEl = ref<HTMLElement | null>(null)
-const laneElements = ref<Record<string, HTMLElement>>({})
+const mountedLanes = new Set<string>()
 
 interface HomeLane {
   key: string
@@ -323,7 +338,7 @@ const insightsByWorkspace = computed(() => groupInsightsByWorkspace(blockingInsi
 const lanes = computed<HomeLane[]>(() => {
   const grouped = new Map<string, ChatInfo[]>()
   const unknown: ChatInfo[] = []
-  for (const chat of homeChats.value) {
+  for (const chat of store.activeChatsAll) {
     const workspace = store.projectFor(chat.chat_id)?.workspace
     if (!workspace) {
       unknown.push(chat)
@@ -368,6 +383,11 @@ const lanes = computed<HomeLane[]>(() => {
     result.push(makeLane('unknown', '', '—', DEFAULT_WORKSPACE_COLOR, unknown, null))
   }
   return result
+})
+
+const searchTier = computed(() => {
+  const lane = lanes.value.find(isActiveLane)
+  return lane && tierEntries(lane).find(entry => entry.chats.length)?.key
 })
 
 function makeLane(
@@ -508,11 +528,10 @@ function tierEntries(lane: HomeLane): Array<{ key: HomeTierKey; label: string; c
   return entries
 }
 
-// The sub-line's status phrase. The tier was derived from the store's
-// needs-input / working / unread signals, so it restates that fact in words.
+// The Working heading already explains ordinary agent activity.
 function tierPhrase(tier: HomeTierKey): string {
   if (tier === 'needsYou') return t('waiting for you')
-  if (tier === 'working') return t('agent is working')
+  if (tier === 'working') return ''
   if (tier === 'unread') return t('new reply')
   return t('no new activity')
 }
@@ -537,7 +556,7 @@ function statusPhrase(tier: HomeTierKey, chat: ChatInfo): string {
   if (tier === 'working' && hasAutomaticRetry(chat)) {
     const at = formatTime(chat.retry?.next_at || '')
     const retry = at ? t('retry scheduled for {time}').replace('{time}', at) : t('retry scheduled')
-    return `${workingPhrase(chat)} · ${retry}`
+    return [workingPhrase(chat), retry].filter(Boolean).join(' · ')
   }
   const task = taskSignals.taskForChat(chat)
   // A chat from an earlier attempt does not speak for the newer one.
@@ -559,7 +578,7 @@ function workingPhrase(chat: ChatInfo): string {
   if (!store.chatIsWorking(chat.chat_id)) {
     const agents = store.chatRunningAgents(chat.chat_id)
     if (agents > 0) return agents === 1 ? t('1 subagent running') : t('{n} subagents running').replace('{n}', String(agents))
-    if (store.chatReplyPending(chat.chat_id)) return tierPhrase('working')
+    if (store.chatReplyPending(chat.chat_id)) return t('Reply pending')
     const shells = store.chatRunningShells(chat.chat_id)
     if (shells > 0) return runningShellsLabel(shells)
   }
@@ -581,24 +600,22 @@ function taskBadgeTitle(chat: ChatInfo): string {
 }
 
 // A sole suggestion is already revealed by the chat's NeedsYouStack on open.
-// Keep HomeAnswer and the status for mixed requests or a command in progress.
+// Mixed requests keep the ordinary waiting status.
+function terminalReview(chat: ChatInfo): boolean {
+  return store.chatActions[chat.chat_id]?.[0]?.state === 'working' && !!rowReview(chat)
+}
+
 function rowReview(chat: ChatInfo): string {
   const actions = store.chatActions[chat.chat_id]
-  if (chat.local === false || actions?.length !== 1 || actions[0].state !== 'open'
+  if (chat.local === false || actions?.length !== 1
     || store.chatNeedsInput(chat.chat_id) || store.chatNeedsManualRetry(chat)) return ''
   const [action] = actions
+  if (action.kind === 'command' && action.state === 'working') return t('Open chat')
+  if (action.state !== 'open') return ''
   if (action.kind === 'command') return t('Review command')
   if (action.kind !== 'system_setting') return ''
   const setting = SYSTEM_SETTING_TITLES[action.params.setting ?? '']
   return typeof setting === 'string' ? t('Review {setting}').replace('{setting}', t(setting)) : t('Review')
-}
-
-// Check ownership immediately before removal, while the focused control still
-// exists. A later tick could steal focus from another row or the composer.
-function returnAnswerFocus({ el }: VNode) {
-  if (el instanceof HTMLElement && el.contains(document.activeElement)) {
-    el.parentElement?.querySelector<HTMLElement>('.home-chat-item')?.focus()
-  }
 }
 
 function homeRowTitle(chat: ChatInfo): string {
@@ -606,9 +623,12 @@ function homeRowTitle(chat: ChatInfo): string {
   return taskSignals.isTaskChat(chat) ? `${chat.title}\n${taskBadgeTitle(chat)}` : chat.title
 }
 
-function setLaneRef(key: string, element: HTMLElement | null) {
-  if (element) laneElements.value[key] = element
-  else delete laneElements.value[key]
+// A newly populated tier has no old positions. Children mount before the
+// lane itself, so initial rendering and workspace navigation stay still.
+function onTierMount(lane: HomeLane, node: VNode) {
+  if (isActiveLane(lane) && mountedLanes.has(lane.key)) {
+    enterChat(node.el?.querySelector(':scope > .chat-line'))
+  }
 }
 
 function focusableLanes(): HTMLElement[][] {
@@ -641,11 +661,15 @@ function onArrow(key: string): boolean {
 
 // Marking read, marking unread and archiving all take the row out of its place.
 // From the keyboard, hand focus to the next row so a list can be worked through.
-async function runRowAction(event: MouseEvent, run: () => Promise<unknown>): Promise<void> {
-  const row = (event.currentTarget as HTMLElement).closest('.home-chat-row')?.querySelector<HTMLElement>('.home-chat-item')
+async function runRowAction(host: HTMLElement | null, run: () => Promise<unknown>): Promise<void> {
+  if (!host) {
+    await run()
+    return
+  }
+  const row = host.querySelector<HTMLElement>('.home-chat-item')
   const rows = focusableLanes().flat()
   const at = row ? rows.indexOf(row) : -1
-  const neighbours = event.detail === 0 && at >= 0 ? [...rows.slice(at + 1), ...rows.slice(0, at).reverse()] : []
+  const neighbours = at >= 0 ? [...rows.slice(at + 1), ...rows.slice(0, at).reverse()] : []
   await run()
   await nextTick()
   if (row?.isConnected || (document.activeElement && document.activeElement !== document.body)) return
@@ -705,6 +729,22 @@ defineExpose({ onArrow })
   container-type: inline-size;
 }
 
+.home-list-search {
+  margin-inline-start: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+/* Reserve the Search/Show all height even on tiers without a button. */
+.home-recent--loading .home-tier-label,
+.home-tier .home-tier-label {
+  min-height: calc(var(--touch) + var(--space-1) + 1px);
+}
+.recent-toggle + .home-list-search { margin-inline-start: 0; }
+@container (max-width: 23rem) {
+  .recent-toggle + .home-list-search :deep(span) { display: none; }
+  .recent-toggle + .home-list-search { min-width: var(--touch); justify-content: center; }
+}
 .home-lanes {
   display: grid;
   /* One lane at a time: the grid holds the selected workspace only, so a
@@ -894,8 +934,7 @@ defineExpose({ onArrow })
   flex-direction: column;
   min-width: 0;
 }
-.home-answer { display: grid; min-width: 0; }
-.home-answer:empty, .home-chat-status:empty { display: none; }
+.home-chat-status:empty { display: none; }
 .home-tier .home-tier-label {
   align-items: center;
   color: var(--fg);
@@ -903,7 +942,7 @@ defineExpose({ onArrow })
   font-weight: 600;
   font-size: var(--text-base);
 }
-.recent-toggle {
+.recent-toggle, button.home-list-search {
   min-height: var(--touch);
   margin-inline-start: auto;
   border: 0;
@@ -913,12 +952,17 @@ defineExpose({ onArrow })
   font-size: var(--text-sm);
   cursor: pointer;
 }
-.recent-toggle:hover { color: var(--accent); }
+.recent-toggle:hover, button.home-list-search:hover { color: var(--accent); }
+@media (min-width: 768px) {
+  .home-tier-label .home-list-search { display: none; }
+}
 .home-tier-label span::first-letter { text-transform: uppercase; }
 
 /* The label also carries the top rule of the row list. */
 .home-tier-label {
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: var(--space-2);
   padding-bottom: var(--space-1);
   border-bottom: 1px solid var(--border);
@@ -948,17 +992,6 @@ defineExpose({ onArrow })
   border-bottom-color: transparent;
   border-radius: var(--radius);
 }
-/* Quick actions take the place of the time while the row is hovered or holds
-   keyboard focus. The end column always keeps their width, so nothing moves. */
-.home-chat-row { position: relative; min-width: 0; }
-.home-chat-row:has(:focus-visible) :deep(.home-chat-actions) { visibility: visible; opacity: 1; pointer-events: auto; }
-.home-chat-row:has(:focus-visible) .home-chat-item :deep(.list-row-end) { visibility: hidden; }
-@media (hover: hover) {
-  .home-chat-row .home-chat-item :deep(.list-row-end) { min-width: 68px; }
-  .home-chat-row:hover :deep(.home-chat-actions) { visibility: visible; opacity: 1; pointer-events: auto; }
-  .home-chat-row:hover .home-chat-item:not(:disabled) :deep(.list-row-end) { visibility: hidden; }
-  .home-chat-row:hover .home-chat-item:not(:disabled):not(:active) { background: var(--row-highlight, var(--bg3)); }
-}
 @media (hover: hover) {
   .home-chat-item:hover:not(:disabled):not(:active) {
     background: var(--row-highlight, var(--bg3));
@@ -968,16 +1001,6 @@ defineExpose({ onArrow })
 .home-chat-item:focus-visible {
   background: var(--row-highlight, var(--bg3));
   opacity: 1;
-}
-
-/* Needs-you rows keep one quiet accent: a short rail on the left edge, so
-   the tier stays findable when it is scrolled past its label. */
-.home-chat-item.home-chat-item--needsYou {
-  box-shadow: inset 2px 0 0 var(--accent);
-}
-
-.home-chat-item.home-chat-item--needsYou:focus-visible {
-  box-shadow: inset 2px 0 0 var(--accent), 0 0 0 2px var(--bg);
 }
 
 .home-chat-item.home-chat-item--insight {

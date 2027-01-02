@@ -3050,9 +3050,13 @@ describe('TaskBoardView', () => {
   it('calls a turn that ended without a report unfinished, and says why', async () => {
     const wrapper = await mountWithBody([liveTask({
       attempt_state: 'needs_you', attempt_detail: 'the turn ended without a report from the agent',
+      attempt_unreported: true,
     })])
     const shown = card(wrapper, 'Wire the store')
-    expect(shown.get('.task-agent-band').text()).toContain('Needs you')
+    expect(shown.get('.task-agent-band').text()).toContain('Unfinished')
+    // Neutral, not the failure tone, and the chat is still one press away.
+    expect(shown.get('.task-agent-band').classes()).toContain('task-agent-band--quiet')
+    expect(shown.find('.task-agent-action').exists()).toBe(true)
     expect(shown.get('.task-agent-note').text()).toContain('without a report')
     wrapper.unmount()
   })

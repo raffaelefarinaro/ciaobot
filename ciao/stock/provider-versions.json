@@ -1,17 +1,17 @@
 {
   "schema": 1,
-  "ciaobot": "2.3.1",
-  "recorded": "2026-12-26",
+  "ciaobot": "2.4.0",
+  "recorded": "2027-01-02",
   "providers": {
     "opencode": {
       "status": "tested",
-      "version": "2.6.7",
+      "version": "2.7.0",
       "package": "@opencode/cli"
     },
     "claude": {
       "status": "tested",
-      "version": "2.1.354",
-      "source": "claude 2.1.354"
+      "version": "2.1.358",
+      "source": "claude 2.1.358"
     }
   }
 }

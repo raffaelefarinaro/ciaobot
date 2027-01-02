@@ -7,7 +7,11 @@
       :data-chat-id="toast.chat_id"
       :data-notification-kind="toast.notificationKind"
       :data-notification-event-id="toast.notificationEventId"
-      :class="{ 'toast-error': toast.variant === 'error', 'toast-swiping': swipeId === toast.id }"
+      :class="{
+        'toast-error': toast.variant === 'error',
+        'toast--inline': toast.variant !== 'error' && (toast.onAction || toast.linkUrl),
+        'toast-swiping': swipeId === toast.id,
+      }"
       :style="swipeId === toast.id ? swipeStyle : undefined"
       :role="toast.variant === 'error' ? 'alert' : 'status'"
       @click="onClick(toast)"
@@ -61,6 +65,7 @@ const store = useProjectStore()
 const router = useRouter()
 const modalOpen = useModalOpen()
 const visibleToasts = computed(() => store.toasts.filter((toast) => {
+  if (toast.undo && toast.undo.workspace !== store.activeWorkspace) return false
   if (toast.restoreDraft?.workspace && toast.restoreDraft.workspace !== store.activeWorkspace) return false
   if (!toast.chat_id) return true
   const project = toast.project_id
@@ -195,10 +200,15 @@ async function onFix(toast: InAppToast) {
   max-width: min(360px, calc(100vw - 24px));
   pointer-events: none;
 }
+.toast-stack:has(.toast:nth-child(3)) {
+  max-height: calc(100dvh - var(--safe-top) - var(--safe-bottom) - 24px);
+  overflow-y: auto;
+}
 
 .toast-stack--under-modal { z-index: 99; }
 
 .toast {
+  flex: none;
   background: var(--bg-elev);
   color: var(--fg);
   border: 1px solid var(--border-strong);
@@ -246,28 +256,40 @@ async function onFix(toast: InAppToast) {
 }
 .toast-fix:hover { background: var(--error); color: var(--bg); }
 
-/* Info-toast external link (e.g. "What's new" on the update toast): a quiet
-   accent action, distinct from the error Fix button. The 44px minimum height
-   keeps the tap target comfortably above the 44×44px touch guideline even
-   though the visual is compact. */
+/* Info-toast action or link ("Undo", "What's new"): one filled button beside
+   the text, so the toast stays one row tall and the target is easy to hit. */
 .toast-link {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-height: 44px;
-  margin-top: 8px;
-  padding: 4px 12px;
-  background: transparent;
-  color: var(--accent);
-  border: 1px solid var(--accent);
+  min-width: 72px;
+  min-height: var(--touch);
+  padding: 4px 16px;
+  background: var(--accent);
+  color: var(--on-accent);
+  border: none;
   border-radius: var(--radius-sm);
   font-family: var(--font);
-  font-size: var(--text-sm);
+  font-size: var(--text-base);
+  font-weight: 600;
   text-decoration: none;
   cursor: pointer;
   box-sizing: border-box;
 }
-.toast-link:hover { background: var(--accent); color: var(--bg); }
+.toast-link:active { background: var(--accent-strong); }
+@media (hover: hover) { .toast-link:hover { background: var(--accent-strong); } }
+
+.toast--inline {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto var(--touch);
+  align-items: center;
+  column-gap: 8px;
+  padding: 6px 4px 6px 12px;
+}
+.toast--inline .toast-title { grid-area: 1 / 1; align-self: end; }
+.toast--inline .toast-body { grid-area: 2 / 1; align-self: start; }
+.toast--inline .toast-link { grid-area: 1 / 2 / span 2; }
+.toast--inline .toast-close { position: static; grid-area: 1 / 3 / span 2; }
 
 .toast-title {
   font-size: var(--text-base);
@@ -295,7 +317,7 @@ async function onFix(toast: InAppToast) {
   background: transparent;
   border: none;
   color: var(--fg2);
-  font-size: 18px;
+  font-size: 22px;
   line-height: 1;
   width: var(--touch);
   height: var(--touch);
@@ -310,10 +332,16 @@ async function onFix(toast: InAppToast) {
 }
 
 @media (max-width: 600px) {
+  /* Below the 61px pane header: its controls stay usable, and a repeated tap
+     on Archive cannot land on Undo. */
   .toast-stack {
+    top: calc(61px + var(--space-2) + var(--safe-top));
     left: calc(12px + var(--safe-left));
     right: calc(12px + var(--safe-right));
     max-width: none;
+  }
+  .toast-stack:has(.toast:nth-child(3)) {
+    max-height: calc(100dvh - 61px - var(--safe-top) - var(--safe-bottom) - 24px);
   }
 }
 </style>

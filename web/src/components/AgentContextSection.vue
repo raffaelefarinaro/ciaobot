@@ -46,7 +46,7 @@
         <strong v-if="contextTokensLabel">{{ contextTokensLabel }}</strong>
         <p>{{ t('The context window is how much the model can read at once, including instructions, messages and tool results.') }}</p>
         <p>{{ t('As the window fills, the agent can summarize earlier messages automatically. Compact requests a summary now. Your chat history stays available.') }}</p>
-        <ContextInstructions v-if="opened" :project="project" :reveal-key="reveal" @close="closeInfo" @open-file="openFile" />
+        <ContextInstructions v-if="opened" :project="project" @close="closeInfo" @open-file="openFile" />
       </div>
     </dialog>
   </section>
@@ -55,14 +55,13 @@
 <script setup lang="ts">
 import { t } from '../i18n'
 import './chatDetails.css'
-import { computed, defineAsyncComponent, ref, useId, watch } from 'vue'
+import { computed, defineAsyncComponent, ref, useId } from 'vue'
 import type { ProjectInfo } from '../lib/types'
 import AppIcon from './AppIcon.vue'
 import { formatTokens } from '../lib/workspaceGuide'
 
 const ContextInstructions = defineAsyncComponent(() => import('./ContextInstructions.vue'))
 const opened = ref(false)
-const reveal = ref(0)
 
 const props = defineProps<{
   project: ProjectInfo | null | undefined
@@ -79,8 +78,6 @@ const props = defineProps<{
   compacting: boolean
   /** The chat is streaming or a compact request is in flight. */
   compactDisabled: boolean
-  /** Bumped by a caller that points at this section ("See what Ciao knows"): opens Always loaded. */
-  revealKey?: number
 }>()
 const emit = defineEmits<{ 'open-file': [path: string]; compact: [] }>()
 
@@ -93,12 +90,6 @@ function showInfo() {
   opened.value = true
   info.value?.showModal?.()
 }
-watch(() => props.revealKey, key => {
-  if (key) {
-    reveal.value++
-    showInfo()
-  }
-}, { flush: 'post' })
 function closeInfo() { info.value?.close?.() }
 function openFile(path: string) {
   closeInfo()

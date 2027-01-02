@@ -6,6 +6,7 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import { flushPromises, mount } from '@vue/test-utils'
 import { defineComponent, h, nextTick, ref } from 'vue'
 import { useProjectStore } from '../../stores/projects'
+import { api } from '../../lib/api'
 import { useTerminalStore } from '../../stores/terminal'
 import { useFileViewerStore } from '../../stores/fileViewer'
 import { useItemPeekStore } from '../../stores/itemPeek'
@@ -18,6 +19,7 @@ import { applyKeyboardSettings } from '../../composables/useKeyboardSettings'
 import { homeNewChatProjectId, pendingNewChat } from '../../lib/newChat'
 import { setDesktopClientForStory } from '../../lib/pwaPlatform'
 import { terminalPanelWanted } from '../../lib/terminalPanel'
+import { voiceSource } from '../../lib/voiceSource'
 
 const toggleModelPicker = vi.fn()
 const handleSendShortcut = vi.fn(() => true)
@@ -26,12 +28,13 @@ const selectAdjacentChat = vi.fn(() => true)
 const openRecentChats = vi.fn(() => true)
 const handleQuestionShortcut = vi.fn(() => false)
 const handlePermissionShortcut = vi.fn(() => false)
+const handleChoiceShortcut = vi.fn(() => false)
 
 const ChatPanelStub = defineComponent({
   name: 'ChatPanel',
   emits: ['close', 'pull', 'pull-end'],
   setup(_, { emit, expose, slots }) {
-    expose({ toggleModelPicker, handleSendShortcut, archiveActiveChat, selectAdjacentChat, openRecentChats, handleQuestionShortcut, handlePermissionShortcut })
+    expose({ toggleModelPicker, handleSendShortcut, archiveActiveChat, selectAdjacentChat, openRecentChats, handleQuestionShortcut, handlePermissionShortcut, handleChoiceShortcut })
     return () => h('div', [
       h('button', {
         'data-testid': 'close-chat',
@@ -85,7 +88,44 @@ describe('ChatLayout', () => {
     openRecentChats.mockReturnValue(true)
     handleQuestionShortcut.mockReset().mockReturnValue(false)
     handlePermissionShortcut.mockReset().mockReturnValue(false)
+    handleChoiceShortcut.mockReset().mockReturnValue(false)
     vi.restoreAllMocks()
+  })
+
+  it('exposes only the active iOS mini player and connects its three accessible actions', async ({ onTestFinished }) => {
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: EmptyStub }] })
+    await router.push('/')
+    const store = useProjectStore()
+    store.bootstrapped = true
+    vi.spyOn(store, 'fetchAll').mockResolvedValue()
+    vi.spyOn(useTaskStore(), 'fetchSchedules').mockResolvedValue()
+    const { default: ChatLayout } = await import('../ChatLayout.vue')
+    const wrapper = mount(ChatLayout, {
+      global: { plugins: [router], stubs: { ProjectSidebar: EmptyStub, HomeSurface: EmptyStub } },
+    })
+    onTestFinished(() => { voiceSource.value = undefined; wrapper.unmount() })
+    const selector = '[data-testid="ios-mini-player"]'
+    expect(wrapper.find(selector).exists()).toBe(false)
+    const paused = ref(false)
+    const show = vi.fn()
+    const stop = vi.fn(() => { voiceSource.value = undefined })
+    voiceSource.value = {
+      chatId: 'source', stop, editDetached: vi.fn(),
+      player: { title: 'Budget $& travel', show, toggle: () => { paused.value = !paused.value }, get paused() { return paused.value } },
+    }
+    await nextTick()
+    await vi.dynamicImportSettled()
+    const player = wrapper.get(selector)
+    expect(player.get('[role="status"]').text()).toBe('Reading')
+    await player.get('[aria-label="Pause"]').trigger('click')
+    expect(player.get('[role="status"]').text()).toBe('Paused')
+    await player.get('[aria-label="Play"]').trigger('click')
+    expect(paused.value).toBe(false)
+    await player.get('[aria-label="Open chat Budget $& travel"]').trigger('click')
+    expect(show).toHaveBeenCalledOnce()
+    await player.get('[aria-label="Stop reading"]').trigger('click')
+    expect(stop).toHaveBeenCalledOnce()
+    expect(wrapper.find(selector).exists()).toBe(false)
   })
 
   it('counts unread chats in the home attention summary', async () => {
@@ -302,6 +342,9 @@ describe('ChatLayout', () => {
     )
 
     it('keeps one review summary with Today in the rail', async () => {
+      const get = api.get
+      vi.spyOn(api, 'get').mockImplementation(async (path, signal) =>
+        path.startsWith('/api/openusage?') ? { today: true, supported: false } : get(path, signal))
       const wrapper = await mountHome(1200)
       const rail = wrapper.get('.home-rail')
       expect(wrapper.findAll('.home-review-summary')).toHaveLength(1)
@@ -783,6 +826,172 @@ describe('ChatLayout', () => {
     wrapper.unmount()
   })
 
+  it('toggles Quick actions from an input but yields to another dialog', async () => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1180 })
+
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/', component: EmptyStub }],
+    })
+    await router.push('/')
+    await router.isReady()
+
+    const store = useProjectStore()
+    store.projects = [{
+      project_id: 'project-1',
+      name: 'General',
+      workspace: 'personal',
+    }] as unknown as typeof store.projects
+    store.bootstrapped = true
+    vi.spyOn(store, 'fetchAll').mockResolvedValue()
+    vi.spyOn(store, 'newChatInProject').mockResolvedValue(undefined)
+
+    const taskStore = useTaskStore()
+    vi.spyOn(taskStore, 'fetchSchedules').mockResolvedValue()
+
+    const { default: ChatLayout } = await import('../ChatLayout.vue')
+    const wrapper = mount(ChatLayout, {
+      global: {
+        plugins: [router],
+        stubs: {
+          ChatPanel: ChatPanelStub,
+
+          ProjectView: EmptyStub,
+          SchedulePanel: EmptyStub,
+          SettingsView: EmptyStub,
+          FileViewerModal: EmptyStub,
+          PinnedFilePanel: EmptyStub,
+          PaneHeader: EmptyStub,
+          HomeRecentChats: EmptyStub,
+        },
+      },
+    })
+    await vi.dynamicImportSettled()
+
+    const input = document.createElement('input')
+    document.body.append(input)
+    const signals = useTaskSignalsStore()
+    const reload = vi.spyOn(signals, 'reload').mockResolvedValue()
+    const toggle = () => input.dispatchEvent(new KeyboardEvent('keydown', {
+      key: 'k', code: 'KeyK', ctrlKey: true, cancelable: true, bubbles: true,
+    }))
+    try {
+      input.setAttribute('data-dismissable-layer', '')
+      expect(toggle()).toBe(true)
+      input.removeAttribute('data-dismissable-layer')
+      expect(toggle()).toBe(false)
+      await vi.dynamicImportSettled()
+      await flushPromises()
+      const dialog = wrapper.getComponent({ name: 'ChatSearchDialog' })
+      expect(dialog.props('open')).toBe(true)
+      expect(dialog.props('rows').some((row: { id: string }) => row.id === 'newChat')).toBe(true)
+      // Go to mirrors the sidebar's pages, in the sidebar's order (ProjectSidebar.test pins the same list).
+      const pages = dialog.props('rows').map((row: { id: string }) => row.id).filter((id: string) => id.startsWith('/'))
+      expect(pages).toEqual(['/', '/schedules', '/memory', '/tasks', '/artifacts', '/stats', '/settings'])
+      expect(reload).toHaveBeenCalledWith(store.activeWorkspace)
+      signals.loadedWorkspace = 'another-workspace'
+      signals.tasks = [{ id: 'invoice', title: 'Pay invoice' }] as typeof signals.tasks
+      taskStore.schedules = [
+        { schedule_id: 'weekly', title: 'Weekly digest', workspace: store.activeWorkspace },
+        { schedule_id: 'private', title: 'Other digest', workspace: 'another-workspace' },
+      ] as typeof taskStore.schedules
+      await nextTick()
+      const ids = () => dialog.props('rows').map((row: { id: string }) => row.id)
+      expect(ids()).not.toContain('task:invoice')
+      expect(ids()).not.toContain('automation:weekly')
+      expect(ids()).not.toContain('automation:private')
+      signals.loadedWorkspace = store.activeWorkspace
+      await nextTick()
+      expect(ids()).toContain('task:invoice')
+      expect(ids()).toContain('newTask')
+      expect(ids()).not.toContain('voiceMode')
+      expect(ids()).not.toContain('dictate')
+      const create = vi.spyOn(store, 'createProject').mockResolvedValue(store.projects[0]!)
+      dialog.vm.$emit('run', 'newProject')
+      await flushPromises()
+      expect(dialog.props('step')).toMatchObject({ text: true })
+      dialog.vm.$emit('back')
+      await flushPromises()
+      expect(dialog.props('step')).toBeUndefined()
+      expect(create).not.toHaveBeenCalled()
+      dialog.vm.$emit('run', 'newProject')
+      await flushPromises()
+      dialog.vm.$emit('submit', 'Launch')
+      await flushPromises()
+      expect(create).toHaveBeenCalledWith('Launch')
+      expect(dialog.props('open')).toBe(false)
+      expect(toggle()).toBe(false)
+      await flushPromises()
+      expect(toggle()).toBe(false)
+      await flushPromises()
+      expect(dialog.props('open')).toBe(false)
+      expect(toggle()).toBe(false)
+      await flushPromises()
+      const push = vi.spyOn(router, 'push').mockResolvedValue()
+      dialog.vm.$emit('run', 'newTask')
+      await flushPromises()
+      expect(push).toHaveBeenCalledWith({ name: 'tasks', query: { compose: '1' } })
+      expect(dialog.props('open')).toBe(false)
+    } finally {
+      input.remove()
+      wrapper.unmount()
+    }
+  })
+
+  it('offers Close terminal in Quick actions while the terminal is open', async () => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1280 })
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/chat/:chatId?', component: EmptyStub }],
+    })
+    await router.push('/chat/chat-1')
+    await router.isReady()
+
+    const store = useProjectStore()
+    store.projects = [{ project_id: 'project-1', name: 'General', workspace: 'personal' }] as unknown as typeof store.projects
+    store.chats = [{ chat_id: 'chat-1', project_id: 'project-1', title: 'Chat one' }] as unknown as typeof store.chats
+    store.activeChatId = 'chat-1'
+    store.bootstrapped = true
+    vi.spyOn(store, 'fetchAll').mockResolvedValue()
+    vi.spyOn(useTaskStore(), 'fetchSchedules').mockResolvedValue()
+
+    terminalPanelWanted.value = true
+    const terminal = useTerminalStore()
+    terminal.visible = true
+    terminal.target = { chatId: 'chat-1' }
+    const hide = vi.spyOn(terminal, 'hide')
+
+    const { default: ChatLayout } = await import('../ChatLayout.vue')
+    const wrapper = mount(ChatLayout, {
+      global: {
+        plugins: [router],
+        stubs: {
+          ChatPanel: ChatPanelStub, ProjectView: EmptyStub,
+          SchedulePanel: EmptyStub, SettingsView: EmptyStub, FileViewerModal: EmptyStub,
+          PinnedFilePanel: EmptyStub, PaneHeader: EmptyStub, HomeRecentChats: EmptyStub,
+        },
+      },
+    })
+    try {
+      await vi.waitFor(() => {
+        expect(wrapper.find('.terminal-pane').exists()).toBe(true)
+      }, { timeout: 10_000 })
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', code: 'KeyK', ctrlKey: true, cancelable: true, bubbles: true }))
+      await vi.dynamicImportSettled()
+      await flushPromises()
+      const dialog = wrapper.getComponent({ name: 'ChatSearchDialog' })
+      const rows = () => dialog.props('rows') as { id: string; label: string }[]
+      expect(rows().find(row => row.id === 'terminal')?.label).toBe('Close terminal')
+      expect(rows().some(row => row.label === 'Open terminal')).toBe(false)
+      dialog.vm.$emit('run', 'terminal')
+      await flushPromises()
+      expect(hide).toHaveBeenCalledTimes(1)
+    } finally {
+      terminalPanelWanted.value = false
+      wrapper.unmount()
+    }
+  })
+
   it('Option+N starts in the project Home already names instead of asking again', async () => {
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1180 })
 
@@ -947,7 +1156,7 @@ describe('ChatLayout', () => {
     wrapper.unmount()
   })
 
-  it('archives with Option+Backspace from a focused text field', async () => {
+  it('archives with Alt+Backspace from a focused text field off Apple', async () => {
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1180 })
 
     const router = createRouter({
@@ -1086,6 +1295,69 @@ describe('ChatLayout', () => {
     },
   )
 
+  describe('default shortcuts in a text field on Apple', () => {
+    const key = (init: KeyboardEventInit) => new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init })
+    async function withComposer(run: (textarea: HTMLTextAreaElement) => void | Promise<void>) {
+      Object.defineProperty(navigator, 'platform', { value: 'MacIntel', configurable: true })
+      const wrapper = await mountOpenChat()
+      const textarea = document.createElement('textarea')
+      document.body.appendChild(textarea)
+      textarea.focus()
+      try { await run(textarea) } finally {
+        applyKeyboardSettings({ keyboard_shortcuts: {} })
+        textarea.remove()
+        wrapper.unmount()
+        vi.unstubAllGlobals()
+        delete (navigator as unknown as Record<string, unknown>).platform
+      }
+    }
+
+    it('leaves every Option chord to the field, also when held, and works outside it', () => withComposer(textarea => {
+      for (const code of ['Backspace', 'ArrowLeft', 'ArrowRight', 'KeyN', 'KeyS', 'KeyM', 'KeyR', 'Equal', 'Minus']) {
+        for (const repeat of [false, true]) {
+          const event = key({ code, altKey: true, repeat })
+          textarea.dispatchEvent(event)
+          expect(event.defaultPrevented, code).toBe(false)
+        }
+      }
+      expect(archiveActiveChat).not.toHaveBeenCalled()
+      expect(selectAdjacentChat).not.toHaveBeenCalled()
+      textarea.blur()
+      window.dispatchEvent(key({ code: 'Backspace', altKey: true }))
+      window.dispatchEvent(key({ code: 'ArrowLeft', altKey: true }))
+      expect(archiveActiveChat).toHaveBeenCalledOnce()
+      expect(selectAdjacentChat).toHaveBeenCalledWith(-1)
+    }))
+
+    it('fires a saved Option chord from the field', () => withComposer(textarea => {
+      applyKeyboardSettings({ keyboard_shortcuts: { archiveChat: 'Alt+Backspace' } })
+      const event = key({ code: 'Backspace', altKey: true })
+      textarea.dispatchEvent(event)
+      expect(archiveActiveChat).toHaveBeenCalledOnce()
+      expect(event.defaultPrevented).toBe(true)
+    }))
+
+    it('uses Command+Shift+brackets in the Mac app and leaves text-editing Command chords alone', () => {
+      vi.stubGlobal('__CIAOBOT_DESKTOP__', true)
+      vi.stubGlobal('__CIAOBOT_DESKTOP_COMMAND_M__', true)
+      return withComposer(textarea => {
+        for (const code of ['Backspace', 'ArrowLeft', 'ArrowRight']) {
+          const event = key({ code, metaKey: true })
+          textarea.dispatchEvent(event)
+          expect(event.defaultPrevented, code).toBe(false)
+        }
+        expect(archiveActiveChat).not.toHaveBeenCalled()
+        expect(selectAdjacentChat).not.toHaveBeenCalled()
+        textarea.dispatchEvent(key({ code: 'BracketLeft', metaKey: true, shiftKey: true }))
+        textarea.dispatchEvent(key({ code: 'BracketRight', metaKey: true, shiftKey: true }))
+        expect(selectAdjacentChat.mock.calls).toEqual([[-1], [1]])
+        textarea.blur()
+        window.dispatchEvent(key({ code: 'Backspace', metaKey: true }))
+        expect(archiveActiveChat).toHaveBeenCalledOnce()
+      })
+    })
+  })
+
   it('consumes Option+Right at the end of the chat rail', async () => {
     selectAdjacentChat.mockReturnValue(false)
     const wrapper = await mountOpenChat()
@@ -1218,7 +1490,7 @@ describe('ChatLayout', () => {
     } finally { layer.remove(); wrapper.unmount() }
   })
 
-  it.each(['question', 'permission'])('gives a bare digit to a pending %s card before switching workspaces', async (owner) => {
+  it.each(['question', 'permission', 'choice'])('gives a bare digit to a pending %s card before switching workspaces', async (owner) => {
     const wrapper = await mountOpenChat()
     const store = useProjectStore()
     store.workspaces = [
@@ -1227,11 +1499,15 @@ describe('ChatLayout', () => {
     ]
     const switchWorkspace = vi.spyOn(store, 'switchWorkspace').mockResolvedValue(true)
     if (owner === 'question') handleQuestionShortcut.mockReturnValue(true)
-    else handlePermissionShortcut.mockReturnValue(true)
+    if (owner === 'permission') handlePermissionShortcut.mockReturnValue(true)
+    handleChoiceShortcut.mockReturnValue(true)
     try {
       const event = new KeyboardEvent('keydown', { key: '2', code: 'Digit2', bubbles: true, cancelable: true })
       window.dispatchEvent(event)
-      expect(owner === 'question' ? handleQuestionShortcut : handlePermissionShortcut).toHaveBeenCalledOnce()
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: '2', code: 'Digit2', repeat: true, bubbles: true }))
+      expect(handleQuestionShortcut).toHaveBeenCalledOnce()
+      expect(handlePermissionShortcut).toHaveBeenCalledTimes(owner === 'question' ? 0 : 1)
+      expect(handleChoiceShortcut).toHaveBeenCalledTimes(owner === 'choice' ? 1 : 0)
       expect(switchWorkspace).not.toHaveBeenCalled()
       expect(event.defaultPrevented).toBe(true)
     } finally { wrapper.unmount() }
@@ -2155,6 +2431,31 @@ describe('ChatLayout Home navigation clears the selected chat', () => {
     expect(wrapper.find('[data-testid="close-chat"]').exists()).toBe(true)
     expect(wrapper.find('.chat-split').exists()).toBe(true)
     wrapper.unmount()
+  })
+
+  it.each([390, 1180])('keeps a newly opened pane visible through an older refresh at %i px', async width => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: width })
+    const { wrapper, router, store } = await mountWithSelection()
+    try {
+      const before = [...store.chats]
+      let finish!: () => void
+      const response = new Promise<typeof before>(resolve => { finish = () => resolve(before) })
+      vi.spyOn(api, 'get').mockReturnValueOnce(response)
+      const refresh = store.syncLatest()
+      vi.spyOn(api, 'post').mockResolvedValueOnce({ ...before[0], chat_id: 'fresh' })
+      const chat = await store.createChat('project-1', 'New Chat', undefined, undefined, { deferOpen: true })
+      store.activeChatId = chat.chat_id
+      await router.push(`/chat/${chat.chat_id}`)
+      await flushPromises()
+      expect(wrapper.find('[data-testid="close-chat"]').exists()).toBe(true)
+      finish()
+      await refresh
+      await nextTick()
+      expect(wrapper.find('.empty-shell').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="close-chat"]').exists()).toBe(true)
+    } finally {
+      wrapper.unmount()
+    }
   })
 
   it('a reload of Home does not reopen the chat restored from storage', async () => {

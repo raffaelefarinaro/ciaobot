@@ -2,9 +2,9 @@
 import { t } from '@/i18n'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { enablePush, isPushEnabled, pushSupported } from '../lib/push'
-import { isAndroid, isDesktopClient, isIos, isIosClient, isIpadDesktopMode, isStandalone, SETUP_CARD_DISMISSED_KEY } from '../lib/pwaPlatform'
+import { isAndroid, isDesktopClient, isIos, isIpadDesktopMode, isNativeMobileClient, isStandalone, SETUP_CARD_DISMISSED_KEY } from '../lib/pwaPlatform'
 import { canPromptInstall, installed, installedAppProbed, installedOnDevice, promptInstall } from '../lib/installPrompt'
-import { IOS_APP_STORE_URL, MAC_DOWNLOAD_URL, nativeAppForDevice } from '../lib/nativeApps'
+import { ANDROID_APP_GROUP_URL, IOS_APP_STORE_URL, MAC_DOWNLOAD_URL, nativeAppForDevice } from '../lib/nativeApps'
 import { isLoopbackPage } from '../lib/loopback'
 import { errorMessage } from '../lib/errorMessage'
 import HomeNoticeWindow from './HomeNoticeWindow.vue'
@@ -70,11 +70,10 @@ watch(() => touched.value && complete.value, done => {
 })
 onBeforeUnmount(() => clearTimeout(finishTimer))
 
-const desktop = isDesktopClient() || isIosClient()
+const inNativeApp = isDesktopClient() || isNativeMobileClient()
 const visible = computed(() => {
-  // Ciaobot for Mac and the iOS app are installed apps that notify natively;
-  // phone setup lives in Settings.
-  if (desktop) return false
+  // Browser installation and Web Push setup don't apply inside the apps.
+  if (inNativeApp) return false
   if (dismissed.value || finished.value) return false
   // Neither install prompts nor push subscriptions exist without a secure
   // origin, so the steps would be instructions for something impossible.
@@ -146,16 +145,16 @@ function hide() {
     <ol class="home-setup-steps">
       <li v-if="nativeApp && !installDone" class="home-setup-step">
         <div class="home-setup-text">
-          <span class="home-setup-label">{{ nativeApp === 'ios' ? t('Get the iPhone app') : t('Get Ciaobot for Mac') }}</span>
-          <span class="hint">{{ nativeApp === 'ios' ? t('Notifications, widgets and sharing from any app.') : t('Runs the engine for you, lives in the menu bar and sends native notifications.') }}</span>
+          <span class="home-setup-label">{{ nativeApp === 'ios' ? t('Get the iPhone app') : nativeApp === 'android' ? t('Get Ciaobot for Android') : t('Get Ciaobot for Mac') }}</span>
+          <span class="hint">{{ nativeApp === 'ios' ? t('Notifications, widgets and sharing from any app.') : nativeApp === 'android' ? t('Ciaobot for Android is in closed testing before its Google Play release. Join the testers group, then accept the Play test with the same Google account.') : t('Runs the engine for you, lives in the menu bar and sends native notifications.') }}</span>
         </div>
         <a
           class="btn-small btn-primary home-setup-action"
-          :href="nativeApp === 'ios' ? IOS_APP_STORE_URL : MAC_DOWNLOAD_URL"
+          :href="nativeApp === 'ios' ? IOS_APP_STORE_URL : nativeApp === 'android' ? ANDROID_APP_GROUP_URL : MAC_DOWNLOAD_URL"
           target="_blank"
           rel="noopener noreferrer"
           @click="touched = true"
-        >{{ nativeApp === 'ios' ? 'App Store' : t('Download') }}</a>
+        >{{ nativeApp === 'ios' ? 'App Store' : nativeApp === 'android' ? t('Join testers group') : t('Download') }}</a>
       </li>
       <li v-else class="home-setup-step" :data-done="installDone">
         <div class="home-setup-text">
@@ -197,7 +196,7 @@ function hide() {
              they lead to: the row only says what it is and goes there. -->
         <div class="home-setup-text">
           <span class="home-setup-label">{{ t('Use on your phone') }}</span>
-          <span class="hint">{{ t('Scan a QR code with the Ciaobot iPhone app.') }}</span>
+          <span class="hint">{{ t('Scan a QR code with the Ciaobot iPhone or Android app.') }}</span>
         </div>
         <RouterLink class="btn-small home-setup-action" to="/settings/devices#other-devices">{{ t('Connect') }}</RouterLink>
       </li>

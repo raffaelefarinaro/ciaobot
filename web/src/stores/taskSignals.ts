@@ -112,11 +112,14 @@ export const useTaskSignalsStore = defineStore('taskSignals', () => {
   }
 
   /**
-   * The agent stopped and asked for the user — it reported needs input or
-   * blocked, or ended without a report. The reply goes in the chat.
+   * The agent stopped and asked for the user: it reported needs input or
+   * blocked, or a question or approval is open. The reply goes in the chat.
+   * A turn that only ended without a report asked for nothing, so its chat
+   * reads like any other chat with a finished reply.
    */
   function isWaitingOnUser(task: Task): boolean {
     return task.status !== 'done' && task.attempt_state === 'needs_you' && !!task.live_attempt_id
+      && !task.attempt_unreported
   }
 
   /**
@@ -136,17 +139,8 @@ export const useTaskSignalsStore = defineStore('taskSignals', () => {
   }
 
   /**
-   * The tasks a chat is linked to outside delegation (`task link-chat`).
-   *
-   * A link is a relation, not a lifecycle: the task was not delegated to this
-   * chat, the chat does not hold its attempt, and nothing about the task's
-   * state is this chat's to act on. It is the read path for a chat that
-   * worked on a task without running it — the delegation path
-   * (`taskForChat`) stays the one that answers "which task does this chat
-   * work on", because that answer feeds the completion and closure actions.
-   *
-   * The rows are the loaded workspace's, so a link in another workspace
-   * resolves nothing.
+   * Historical references in the loaded workspace. New links use taskForChat
+   * and the same attempt and approval checks as a newly delegated chat.
    */
   function linkedTasksForChat(chat: Pick<ChatInfo, 'chat_id'> | null | undefined): Task[] {
     if (!chat?.chat_id) return []

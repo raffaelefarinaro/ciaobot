@@ -97,6 +97,8 @@ protocol NotificationPermissionClient: AnyObject {
     /// Set by the controller. The client calls it on the main actor when the
     /// user clicks a delivered notification.
     var onActivation: ((ChatNotificationTarget) -> Void)? { get set }
+    /// Set by the controller. Called on the main actor for a health-alert click.
+    var onServerHealthActivation: ((ServerHealthAlertTarget) -> Void)? { get set }
 
     /// Installs the notification delegate without asking for permission.
     func prepare()
@@ -105,9 +107,23 @@ protocol NotificationPermissionClient: AnyObject {
     /// returned as `.failed`, never collapsed into `.denied`.
     func requestAuthorization(completion: @escaping (ChatNotificationAuthorizationRequest) -> Void)
     func deliver(_ message: ChatNotificationMessage)
+    /// Delivers a server health alert as its own local notification, separate
+    /// from chat banners.
+    func deliverServerHealth(_ message: ServerHealthNotificationMessage)
     /// Withdraws a delivered notification from Notification Center. Unknown
     /// identifiers are a no-op.
     func removeDelivered(identifier: String)
+}
+
+extension NotificationPermissionClient {
+    /// Existing fakes and clients that predate health alerts stay valid and
+    /// simply do not deliver or route them.
+    var onServerHealthActivation: ((ServerHealthAlertTarget) -> Void)? {
+        get { nil }
+        set {}
+    }
+
+    func deliverServerHealth(_ message: ServerHealthNotificationMessage) {}
 }
 
 /// The user's explicit opt-in, remembered only after they click the menu item.
@@ -200,6 +216,9 @@ final class ChatNotificationController: ObservableObject, NotificationMenuProvid
     private let cookieProviderFactory: (WKWebsiteDataStore) -> ChatCookieProviding
     private let presentWindow: () -> Void
     private let openChat: (String) -> Bool
+    /// Opens `/settings/advanced` on the exact origin a health alert came from.
+    /// Nil uses `AppSessionStatus.openAdvancedSettings(for:)`.
+    private let openServerSettings: ((Origin) -> Bool)?
     private let now: () -> Date
     private let hostStoreTracking: HostStoreTrackingBundle?
     /// The other servers this app listens to while notifications are On: every
@@ -233,6 +252,9 @@ final class ChatNotificationController: ObservableObject, NotificationMenuProvid
     private var lastResultFingerprint: [String: String] = [:]
     private var resultFingerprintOrder: [String] = []
     private static let maximumRememberedResults = 256
+    /// Server health alerts are deduplicated per exact origin and event id,
+    /// independently of chat results.
+    private let healthAlertDedup = ServerHealthAlertDeduplicator()
     private var retryWorkItem: DispatchWorkItem?
     private var retryAttempt = 0
     private var permissionRequestInFlight = false
@@ -242,6 +264,13 @@ final class ChatNotificationController: ObservableObject, NotificationMenuProvid
     /// app was connected. It is never an autoconnect request: it waits for the
     /// user to connect the exact same origin, then opens the same-origin chat.
     private var pendingColdLaunchTarget: ChatNotificationTarget?
+    /// A health-alert click waiting for its exact origin to be connected and
+    /// its web view to attach. Independent of chat targets.
+    private var pendingServerHealthTarget: ServerHealthAlertTarget?
+    private var serverHealthOpenRetry: DispatchWorkItem?
+    private var serverHealthOpenAttempts = 0
+    private static let serverHealthOpenRetryDelay: TimeInterval = 0.1
+    private static let serverHealthOpenMaximumAttempts = 50
 
     init(
         status: AppSessionStatus,
@@ -254,7 +283,8 @@ final class ChatNotificationController: ObservableObject, NotificationMenuProvid
         now: @escaping () -> Date = Date.init,
         hostStoreTracking: HostStoreTrackingBundle? = nil,
         background: BackgroundNotificationSourcing? = nil,
-        switchServer: ((ServerSwitchRequest) -> Void)? = nil
+        switchServer: ((ServerSwitchRequest) -> Void)? = nil,
+        openServerSettings: ((Origin) -> Bool)? = nil
     ) {
         self.status = status
         self.permission = permission
@@ -263,12 +293,16 @@ final class ChatNotificationController: ObservableObject, NotificationMenuProvid
         self.cookieProviderFactory = cookieProviderFactory
         self.presentWindow = presentWindow
         self.openChat = openChat
+        self.openServerSettings = openServerSettings
         self.now = now
         self.hostStoreTracking = hostStoreTracking
         self.background = background
         self.switchServer = switchServer
         permission.onActivation = { [weak self] target in
             self?.handleActivation(target)
+        }
+        permission.onServerHealthActivation = { [weak self] target in
+            self?.handleServerHealthActivation(target)
         }
     }
 
@@ -315,8 +349,11 @@ final class ChatNotificationController: ObservableObject, NotificationMenuProvid
         backgroundSubscription = nil
         closeBackgroundStreams()
         cancelRetry()
+        cancelServerHealthOpenRetry()
         resetStream()
         clearRememberedResults()
+        healthAlertDedup.reset()
+        pendingServerHealthTarget = nil
         permissionRequestInFlight = false
         streamStatus = .notConnected
     }
@@ -332,8 +369,11 @@ final class ChatNotificationController: ObservableObject, NotificationMenuProvid
             preferences.isEnabled = false
             state = .off
             cancelRetry()
+            cancelServerHealthOpenRetry()
             resetStream()
             clearRememberedResults()
+            healthAlertDedup.reset()
+            pendingServerHealthTarget = nil
             streamStatus = .notConnected
         case .off:
             guard permission.isAvailable else {
@@ -398,6 +438,8 @@ final class ChatNotificationController: ObservableObject, NotificationMenuProvid
             return
         }
         menuConnectionRetryPending = true
+        serverHealthOpenAttempts = 0
+        openPendingServerHealthIfPossible()
         refreshAuthorization()
     }
 
@@ -488,9 +530,11 @@ final class ChatNotificationController: ObservableObject, NotificationMenuProvid
         guard connection != observedConnection else { return }
         observedConnection = connection
         cancelRetry()
+        serverHealthOpenAttempts = 0
         resetStream()
         guard started else { return }
         openPendingTargetIfPossible()
+        openPendingServerHealthIfPossible()
         // The connected server moved: the one it left becomes a background
         // stream and the one it shows stops being one.
         reconcileBackgroundStreams()
@@ -589,6 +633,8 @@ final class ChatNotificationController: ObservableObject, NotificationMenuProvid
             streamStatus = .ready
             retryAttempt = 0
             cancelRetry()
+            serverHealthOpenAttempts = 0
+            openPendingServerHealthIfPossible()
         }
         apply(event, origin: origin, baseline: &foreground)
     }
@@ -661,9 +707,30 @@ final class ChatNotificationController: ObservableObject, NotificationMenuProvid
             // of the same result must not bring the banner back.
             withdrawDelivered(chatID: chatID, origin: origin)
 
+        case .serverHealthAlert(let eventID, let title, let body):
+            // Health alerts follow the same snapshot baseline as results: an
+            // event before the baseline is not a fresh live incident. They
+            // never alter chat read state, delivered chat banners, or the
+            // chat dedupe map.
+            guard baseline.snapshotReceived, state == .on else { return }
+            announceServerHealthAlert(eventID: eventID, title: title, body: body, origin: origin)
+
         case .tasksChanged, .ignored:
             break
         }
+    }
+
+    private func announceServerHealthAlert(eventID: String, title: String, body: String, origin: Origin) {
+        guard state == .on,
+              let clean = ServerHealthAlertRules.payload(eventID: eventID, title: title, body: body),
+              healthAlertDedup.claim(origin: origin.canonicalKey, eventID: clean.eventID) else { return }
+        let target = ServerHealthAlertTarget(eventID: clean.eventID, origin: origin.canonicalKey)
+        permission.deliverServerHealth(ServerHealthNotificationMessage(
+            identifier: Self.serverHealthNotificationIdentifier(origin: origin.canonicalKey, eventID: clean.eventID),
+            title: clean.title,
+            body: clean.body,
+            target: target
+        ))
     }
 
     private func withdrawDelivered(chatID: String, origin: Origin) {
@@ -819,6 +886,8 @@ final class ChatNotificationController: ObservableObject, NotificationMenuProvid
     private func handleActivation(_ target: ChatNotificationTarget) {
         guard Self.isValidTarget(target) else { return }
         presentWindow()
+        pendingServerHealthTarget = nil
+        cancelServerHealthOpenRetry()
         pendingColdLaunchTarget = target
         openPendingTargetIfPossible()
         guard pendingColdLaunchTarget == target,
@@ -848,6 +917,59 @@ final class ChatNotificationController: ObservableObject, NotificationMenuProvid
         return true
     }
 
+    /// A health-alert click is only a navigation request to the fixed
+    /// `/settings/advanced` page on the alert's exact canonical origin. It
+    /// presents the window and, like a chat click, asks a background server
+    /// to switch; it never autoconnects or sends a credential by itself.
+    private func handleServerHealthActivation(_ target: ServerHealthAlertTarget) {
+        guard target.isValid, let origin = Origin(target.origin) else { return }
+        presentWindow()
+        pendingColdLaunchTarget = nil
+        cancelServerHealthOpenRetry()
+        serverHealthOpenAttempts = 0
+        pendingServerHealthTarget = target
+        openPendingServerHealthIfPossible()
+        guard pendingServerHealthTarget == target,
+              status.currentOrigin?.canonicalKey != target.origin,
+              let request = background?.switchRequest(for: origin) else { return }
+        switchServer?(request)
+    }
+
+    private func openPendingServerHealthIfPossible() {
+        guard let target = pendingServerHealthTarget,
+              target.isValid,
+              let origin = Origin(target.origin),
+              status.isConnected,
+              let current = status.currentOrigin,
+              current.canonicalKey == origin.canonicalKey else { return }
+        let opened = openServerSettings?(origin) ?? status.openAdvancedSettings(for: origin)
+        if opened {
+            pendingServerHealthTarget = nil
+            cancelServerHealthOpenRetry()
+        } else {
+            scheduleServerHealthOpenRetry()
+        }
+    }
+
+    private func scheduleServerHealthOpenRetry() {
+        guard started, pendingServerHealthTarget != nil,
+              serverHealthOpenRetry == nil,
+              serverHealthOpenAttempts < Self.serverHealthOpenMaximumAttempts else { return }
+        serverHealthOpenAttempts += 1
+        let item = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.serverHealthOpenRetry = nil
+            self.openPendingServerHealthIfPossible()
+        }
+        serverHealthOpenRetry = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.serverHealthOpenRetryDelay, execute: item)
+    }
+
+    private func cancelServerHealthOpenRetry() {
+        serverHealthOpenRetry?.cancel()
+        serverHealthOpenRetry = nil
+    }
+
     /// Stable per chat and origin. Two servers cannot overwrite each other's
     /// notification for a chat id that happens to be the same.
     static func notificationIdentifier(origin: String, chatID: String) -> String {
@@ -857,6 +979,18 @@ final class ChatNotificationController: ObservableObject, NotificationMenuProvid
             hash = hash &* 1_099_511_628_211
         }
         return "ciaobot-chat-\(String(hash, radix: 16))"
+    }
+
+    /// Stable per origin and incident. Two servers cannot overwrite each
+    /// other's health alert, and health alerts never share an identifier with
+    /// a chat banner.
+    static func serverHealthNotificationIdentifier(origin: String, eventID: String) -> String {
+        var hash: UInt64 = 14_695_981_039_346_656_037
+        for byte in (origin + "\u{0}" + "server-health" + "\u{0}" + eventID).utf8 {
+            hash ^= UInt64(byte)
+            hash = hash &* 1_099_511_628_211
+        }
+        return "ciaobot-server-health-\(String(hash, radix: 16))"
     }
 }
 

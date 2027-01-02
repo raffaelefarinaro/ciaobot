@@ -400,8 +400,10 @@ def _check_delegate(world: World, data: dict[str, Any]) -> None:
 
 
 def _check_link(world: World, data: dict[str, Any]) -> None:
-    assert data["linked_chats"] == [world.target.chat_id]
-    assert data["status"] != "done"
+    assert data["linked_chats"] == []
+    assert data["chat_id"] == world.target.chat_id
+    assert data["attempt_id"] == world.target.helper["attempt_id"]
+    assert data["status"] == "in_progress" and data["assignee"] == "agent"
 
 
 def _attempt_args(world: World, foreign: bool) -> dict[str, Any]:
@@ -1947,6 +1949,25 @@ async def test_lowering_a_higher_mode_chat_is_held_to_the_ceiling(tmp_path, monk
     async with _session(world) as session:
         peer = await _call(session, "chat", {"action": "update", "chat_id": world.target.chat_id, "mode": "plan"})
     assert _code(peer) == "OK"  # a chat at or below the caller's mode may still be lowered
+
+
+async def test_existing_task_owner_survives_reload_and_blocks_session_reset(tmp_path, monkeypatch) -> None:
+    world = _world(tmp_path, monkeypatch)
+    task = world.task()
+    linked = world.plane.workspace_task_link_chat(
+        "personal", task["id"], expected_revision=task["revision"], chat_id=world.target.chat_id,
+    )
+    reloaded = ProjectChatManager(
+        world.pcm._config, state_store=world.pcm._state,
+        transcript_store=world.pcm._transcripts, path=world.pcm._path,
+    )
+    target = reloaded.get_chat(world.target.chat_id)
+    assert target.helper["existing_chat"] is True
+    assert target.helper["attempt_id"] == linked["attempt_id"]
+    with pytest.raises(ValueError, match="Release the task"):
+        reloaded.new_session(target.chat_id)
+    assert target.helper == world.target.helper
+    assert not world.started
 
 
 async def test_a_project_name_with_invisible_or_line_characters_is_refused(tmp_path, monkeypatch) -> None:

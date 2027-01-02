@@ -17,6 +17,7 @@ import { defineComponent, getCurrentInstance, h, onBeforeUnmount, onMounted, ref
 import { useProjectStore } from '../../stores/projects'
 import { useTaskStore } from '../../stores/tasks'
 import { writeBesideChat } from '../../lib/chatSplit'
+import { rememberHomeLift, takeHomeLift } from '../../lib/sendLift'
 
 const neverResolvingLoad = vi.fn((): Promise<unknown> => new Promise(() => {}))
 
@@ -320,7 +321,7 @@ describe('chat rise lifecycle (#3086)', () => {
     wrapper.unmount()
   })
 
-  it('a same-id main replacement in the render that swaps the branch never inherits a running rise', async () => {
+  it('a pin keeps the running rise on the original pane, a replacement never inherits it', async () => {
     warmChunk()
     const { router, store, wrapper } = await mountRise()
     // The pin is reactive, so the layout's pinned-file computed follows it.
@@ -332,16 +333,17 @@ describe('chat rise lifecycle (#3086)', () => {
     expect(risingCount(wrapper)).toBe(1)
     const original = panes[panes.length - 1]
 
-    // Pinning a file on the same chat swaps the main branch in one render, while the rise runs.
     pinnedPath.value = 'notes/plan.md'
     await flushPromises()
 
     expect(wrapper.find('.chat-split').exists()).toBe(true)
-    const replacement = panes[panes.length - 1]
-    expect(replacement.identity.instance).not.toBe(original.identity.instance)
+    expect(panes[panes.length - 1]).toBe(original)
+    expect(risingCount(wrapper)).toBe(1)
+
+    // A new instance for the same selection must still end the old rise.
+    original.onPaneMounted({ ...original.identity, instance: Symbol('replacement') })
+    await flushPromises()
     expect(wrapper.find('.chat-panel.chat-rise').exists()).toBe(false)
-    // Every render of the replacement, including its first, computed and received no arrival class.
-    expect(everRose(replacement.identity.instance)).toBe(false)
     wrapper.unmount()
   })
 
@@ -451,10 +453,16 @@ describe('chat rise lifecycle (#3086)', () => {
     const { store, wrapper } = await mountRise(undefined, router)
     let refuse = true
     const removeGuard = router.beforeEach(to => (refuse && to.path === '/chat/chat-1' ? false : undefined))
+    store.messages['chat-1'] = [{ role: 'user', content: 'First prompt', timestamp: new Date().toISOString() }]
+    const first = store.messagesFor('chat-1')[0]
+    rememberHomeLift(first, {
+      x: 0, y: 0, draft: first.content, width: 200, font: '', whiteSpace: '', fontSize: 16, chips: [],
+    }, () => store.activeChatId === 'chat-1')
     store.activeChatId = 'chat-1'
     await router.push('/chat/chat-1')
     await flushPromises()
     expect(router.currentRoute.value.path).toBe('/')
+    expect(takeHomeLift(first)).toBeUndefined()
     refuse = false
     removeGuard()
     await router.push('/chat/chat-1')

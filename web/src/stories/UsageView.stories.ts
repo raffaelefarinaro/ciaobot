@@ -68,7 +68,7 @@ export const InitialLoading: Story = {
     expect(canvas.getByRole('status', { name: 'Loading usage' })).toBeTruthy()
     expect(canvas.queryByText('Chats opened')).toBeNull()
     // The grid and the four panels under it, not three generic cards.
-    expect(canvasElement.querySelectorAll('.usage-kpi')).toHaveLength(7)
+    expect(canvasElement.querySelectorAll('.usage-kpi')).toHaveLength(8)
     expect(canvasElement.querySelectorAll('.usage-skeleton-panels .usage-card')).toHaveLength(4)
   },
 }
@@ -91,7 +91,7 @@ export const LoadFailed: Story = {
     await assertFenceQuiet(canvas)
     const retry = canvas.getByRole('button', { name: 'Try again' })
     await userEvent.click(retry)
-    await waitFor(() => expect(canvas.getByText(/Fixture requests: 2/)).toBeTruthy())
+    await waitFor(() => expect(canvas.getByText(/Fixture requests: 3/)).toBeTruthy())
     expect(canvas.getByText(/Could not load usage/)).toBeTruthy()
   },
 }
@@ -117,6 +117,8 @@ export const RangeFocus: Story = {
     const today = canvas.getByRole('button', { name: 'Today' })
     await userEvent.click(today)
     await waitFor(() => expect(canvas.getAllByText('Messages sent, today.')).toHaveLength(2))
+    await waitFor(() => expect(canvas.getByText('30-day average: 842,300.4')).toBeTruthy())
+    expect(canvas.getByText('71,500,000')).toBeTruthy()
     expect(document.activeElement).toBe(today)
     expect(today.getAttribute('aria-pressed')).toBe('true')
     expect(canvas.getByText(/Violations: 0\./)).toBeTruthy()

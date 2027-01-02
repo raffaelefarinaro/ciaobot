@@ -4,6 +4,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { config, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { defineComponent, h, nextTick } from 'vue'
+import { useAuthStore } from '../../stores/auth'
 
 const mockApiGet = vi.fn()
 const mockApiPost = vi.fn()
@@ -86,6 +87,105 @@ async function chooseVault(wrapper: VueWrapper) {
   await wrapper.get('#setup-vault').setValue('/Notes')
   await flushPromises()
 }
+
+describe('iOS biometric sign-in', () => {
+  const original = window.location
+  const replace = vi.fn()
+  const assign = vi.fn()
+  const biometricLogin = vi.fn<(labelOnly?: boolean) => Promise<string>>()
+  const offerBiometrics = vi.fn<() => Promise<void>>()
+
+  beforeEach(() => {
+    mockApiGet.mockResolvedValue({ bootstrap: false })
+    biometricLogin.mockReset().mockResolvedValue('')
+    offerBiometrics.mockReset().mockResolvedValue(undefined)
+    vi.stubGlobal('ciaobotNative', { platform: 'ios', biometricLogin, offerBiometrics })
+    Object.defineProperty(window, 'location', {
+      configurable: true, value: { ...original, replace, assign, search: '?returnTo=/tasks' },
+    })
+  })
+  afterEach(() => {
+    Object.defineProperty(window, 'location', { configurable: true, value: original })
+  })
+
+  it('uses the validated destination after native authentication without submitting a password', async () => {
+    biometricLogin.mockResolvedValueOnce('authenticated')
+    await mountLoginView()
+    expect(replace).toHaveBeenCalledWith('/tasks')
+    expect(biometricLogin).toHaveBeenCalledWith()
+    expect(mockApiPost).not.toHaveBeenCalled()
+    expect(offerBiometrics).not.toHaveBeenCalled()
+  })
+
+  it.each(['Face ID', 'Touch ID'])('offers %s after cancellation and prevents duplicate prompts', async label => {
+    biometricLogin.mockResolvedValueOnce(label)
+    const wrapper = await mountLoginView()
+    expect(biometricLogin).toHaveBeenCalledTimes(1)
+    const retry = wrapper.get('.login-form button[type=button]')
+    expect(retry.text()).toBe(`Use ${label}`)
+    let finish!: (value: string) => void
+    biometricLogin.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    await retry.trigger('click')
+    await retry.trigger('click')
+    expect(biometricLogin).toHaveBeenCalledTimes(2)
+    expect(mockApiPost).not.toHaveBeenCalled()
+    finish('')
+    await flushPromises()
+    expect(wrapper.text()).not.toContain(label)
+    expect(replace).not.toHaveBeenCalled()
+  })
+
+  it('skips setup and requests only the label after explicit logout until tapped', async () => {
+    mockApiGet.mockResolvedValueOnce({ bootstrap: true })
+    await mountLoginView()
+    expect(biometricLogin).not.toHaveBeenCalled()
+    await useAuthStore().logout()
+    expect(assign).toHaveBeenCalledWith('/login?signedOut=1')
+    window.location.search = '?signedOut=1'
+    biometricLogin.mockResolvedValueOnce('Face ID').mockResolvedValueOnce('authenticated')
+    const wrapper = await mountLoginView()
+    expect(wrapper.find('#login-token').exists()).toBe(true)
+    expect(biometricLogin).toHaveBeenCalledExactlyOnceWith(true)
+    expect(replace).not.toHaveBeenCalled()
+    await wrapper.get('.login-form button[type=button]').trigger('click')
+    await flushPromises()
+    expect(biometricLogin).toHaveBeenLastCalledWith()
+    expect(replace).toHaveBeenCalledWith('/')
+  })
+
+  it('only offers enrollment after password success and waits before leaving', async () => {
+    biometricLogin.mockRejectedValueOnce(new Error('unavailable'))
+    const wrapper = await mountLoginView()
+    mockApiPost.mockRejectedValueOnce({ status: 401 })
+    await wrapper.get('#login-token').setValue('wrong')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(offerBiometrics).not.toHaveBeenCalled()
+    let finish!: () => void
+    offerBiometrics.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    mockApiPost.mockResolvedValueOnce({ ok: true })
+    await wrapper.get('#login-token').setValue('fixture')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(offerBiometrics).toHaveBeenCalledWith('fixture')
+    expect(replace).not.toHaveBeenCalled()
+    finish()
+    await flushPromises()
+    expect(replace).toHaveBeenCalledWith('/tasks')
+  })
+
+  it('continues through enrollment failure and ignores non-iOS bridges', async () => {
+    offerBiometrics.mockRejectedValueOnce(new Error('unavailable'))
+    await useAuthStore().login('fixture')
+    expect(replace).toHaveBeenCalledWith('/tasks')
+    vi.stubGlobal('ciaobotNative', { platform: 'android', biometricLogin, offerBiometrics })
+    await mountLoginView()
+    await useAuthStore().login('fixture')
+    expect(biometricLogin).not.toHaveBeenCalled()
+    expect(offerBiometrics).toHaveBeenCalledTimes(1)
+    expect(replace).toHaveBeenCalledTimes(2)
+  })
+})
 
 describe('LoginView setup wizard tests', () => {
   it('holds the login and setup forms until the initial status resolves', async () => {

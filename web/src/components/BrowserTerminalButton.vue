@@ -29,7 +29,7 @@ const store = useTerminalStore()
 
 async function open(): Promise<void> {
   if (props.chatId) {
-    await store.open({ chatId: props.chatId }, { ensureSession: true })
+    await store.openChatTerminal(props.chatId)
     return
   }
   if (props.projectId) {

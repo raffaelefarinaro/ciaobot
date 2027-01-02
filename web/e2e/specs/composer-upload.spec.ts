@@ -92,8 +92,12 @@ test('phone image fill advances from the left without moving either selection', 
   await page.screenshot({ path: testInfo.outputPath('phone-ready.png') })
 })
 
-test('Home keeps its image and remove control while waiting for confirmation', async ({ page }) => {
+test('Home keeps its image and remove control while waiting for confirmation', async ({ page }, info) => {
   await page.setViewportSize({ width: 390, height: 844 })
+  await page.addInitScript(() => {
+    localStorage.setItem('ciao-setup-card-dismissed', '1')
+    localStorage.setItem('ciao-theme', 'dark')
+  })
   let release!: () => void
   const held = new Promise<void>(resolve => { release = resolve })
   await page.route('**/api/chats/*/images', async route => {
@@ -113,6 +117,11 @@ test('Home keeps its image and remove control while waiting for confirmation', a
   expect(await chip.evaluate((el, old) => el === old, original)).toBe(true)
   expect(await chip.boundingBox()).toEqual(box)
   await expect(remove).toBeFocused()
+  const prompt = page.locator('#home-intake-prompt')
+  await prompt.fill('[Image 1] check and fix')
+  await expect(page.locator('.empty-chat-suggestion')).toHaveCount(0)
+  await expect(page.locator('.home-chat-title').filter({ hasText: /^New Chat$/ })).toHaveCount(0)
+  await page.screenshot({ path: info.outputPath('home-upload.png') })
   await remove.press('Enter')
   await expect(chip).toHaveCount(0)
 })
@@ -211,7 +220,8 @@ test('the open preview and later selection survive confirmation at the original 
   await page.screenshot({ path: testInfo.outputPath('chat-confirmed.png') })
 })
 
-test('reload during upload holds the orphaned reservation for review', async ({ page }) => {
+test('reload during upload holds the orphaned reservation for review', async ({ page }, info) => {
+  await page.setViewportSize({ width: 390, height: 844 })
   let release!: () => void
   const pending = new Promise<void>(resolve => { release = resolve })
   await page.route(`**/api/chats/${CHAT_ID}/images`, async route => {
@@ -230,6 +240,13 @@ test('reload during upload holds the orphaned reservation for review', async ({ 
   await expect(editor).toHaveValue('Check [Image 1] ')
   await expect(page.locator('.image-preview')).toHaveCount(0)
   await expect(page.locator('.image-review')).toBeVisible()
+  const review = page.locator('.image-review')
+  const confirm = await review.locator('button').boundingBox()
+  expect(confirm!.height).toBeGreaterThanOrEqual(44)
+  expect(await review.evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0)
+  const text = await review.locator('span').boundingBox()
+  expect(text!.x + text!.width <= confirm!.x || text!.y + text!.height <= confirm!.y).toBe(true)
+  await page.screenshot({ path: info.outputPath('image-review.png') })
   await expect(page.locator('.send-btn')).toBeDisabled()
   await editor.press('Control+Enter')
   await expect(editor).toHaveValue('Check [Image 1] ')

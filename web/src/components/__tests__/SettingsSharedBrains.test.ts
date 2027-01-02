@@ -379,6 +379,37 @@ describe('Shared brain setup drafts', () => {
   })
 })
 
+describe('Shared brain setup status', () => {
+  beforeEach(() => {
+    projectStore.workspaceRegistryStatus = 'ready'
+    projectStore.workspaces = [{ name: 'personal' }] as typeof projectStore.workspaces
+    projectStore.projects = [{ name: 'General', project_id: 'g', workspace: 'personal', order: 1, created_at: '', context: '', vault_folder: '', is_auto: true }]
+  })
+
+  it.each([
+    ['empty', 'Setup needed: this folder is empty', 'Next: open a setup draft', 'Open setup draft'],
+    ['unfinished', 'Setup unfinished: the index is missing', 'Existing files stay as they are.', 'Open setup draft'],
+    ['existing', 'Folder has existing content', 'Next: open a review draft', 'Open review draft'],
+    ['unavailable', 'Setup status unavailable.', '', 'Open setup draft'],
+  ] as const)('names the %s state and its next step beside availability', async (setup, status, next, action) => {
+    apiGet.mockResolvedValueOnce({ revision: 'rev-1', shared_brains: [{ ...LOCAL, setup }] })
+    const view = await mountCard()
+    expect(view.text()).toContain('Folder is locally available.')
+    expect(view.get('[data-brain-setup]').text()).toContain(status)
+    expect(view.text()).toContain(next)
+    expect(button(view, action)).toBeDefined()
+  })
+
+  it('offers no next step without an eligible project and no status for a link that is off', async () => {
+    apiGet.mockResolvedValueOnce({ revision: 'rev-1', shared_brains: [
+      { ...LOCAL, setup: 'empty', project_ids: ['gone'] }, { ...OTHER, enabled: false, setup: '' },
+    ] })
+    const view = await mountCard()
+    expect(view.findAll('[data-brain-setup]')).toHaveLength(1)
+    expect(view.text()).not.toContain('Next:')
+  })
+})
+
 describe('Shared brain routing', () => {
   it('only offers push with the verified case-preserving origin and never sends it back', async () => {
     const push_origin = 'https://github.com/Acme/Team-Notes.git'

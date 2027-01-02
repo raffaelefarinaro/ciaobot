@@ -501,6 +501,24 @@ describe('useChatComposer attachments', () => {
       expect(store.pushToast).not.toHaveBeenCalled()
     })
 
+    it('never uploads a late release after the in-place hint expires', async () => {
+      const { postMessage, hostWindow } = nativeHost(null)
+      const postForm = fakePostForm({ file_refs: [] })
+      const { composer, store } = makeComposer({ postForm, hostWindow })
+      vi.useFakeTimers()
+      try {
+        composer.handleNativeFileDragEnter()
+        composer.hoverZone.value = 'in-place'
+        vi.advanceTimersByTime(3000)
+        await composer.handleDrop(dropEvent([textFile('notes.md')]))
+        expect(postMessage).toHaveBeenCalledWith({ op: 'clear' })
+        expect(postForm).not.toHaveBeenCalled()
+        expect(store.pushErrorToast).toHaveBeenCalled()
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
     it('attaches a copy for a drop outside both zones, and tells the app to forget the drop', async () => {
       const { postMessage, hostWindow } = nativeHost(null)
       const postForm = fakePostForm({ file_refs: [] })

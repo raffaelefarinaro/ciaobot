@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Coroutine, NamedTuple
 
 from ciao.execution_modes import MODE_RANK
+from ciao.web.commands import RepoSkillScope
 from ciao.web.conversation_events import Conversation, control
 from ciao.models import (
     ManagedMcpAttachment,
@@ -522,10 +523,8 @@ def normalize_file_touch_paths(
 
         if item.get("action") == "surfaced" and base is not None:
             # Match CiaoControlPlane._safe_relative: file_surface accepts only
-            # existing files whose requested path is relative to, and resolves
-            # inside, the active workspace.
-            if raw_path.is_absolute():
-                continue
+            # existing files whose path, relative or absolute, resolves inside
+            # the active workspace.
             try:
                 if not resolved.is_relative_to(base) or not resolved.is_file():
                     continue
@@ -898,7 +897,12 @@ class ChatStream:
         "activity_only",
         "execution",
         "completed_execution",
+        "archive_requested_by",
+        "archive_receipt_silenced",
         "archive_suggestion",
+        "reply_suggestions",
+        "interaction_history",
+        "interaction_annotation",
         "previous_archive_suggestion",
         "_managed_mcp",
         # The asyncio.Task currently iterating this stream's turn events.
@@ -985,7 +989,12 @@ class ChatStream:
         self.activity_only = activity_only
         self.execution: ExecutionIdentity | None = None
         self.completed_execution: ExecutionIdentity | None = None
+        self.archive_requested_by: ExecutionIdentity | None = None
+        self.archive_receipt_silenced = False
         self.archive_suggestion: tuple[ExecutionIdentity, int] | None = None
+        self.reply_suggestions: tuple[ExecutionIdentity, int, RepoSkillScope, list[dict[str, str]]] | None = None
+        self.interaction_history: dict[str, Any] | None = None
+        self.interaction_annotation: tuple[ExecutionIdentity, int, str, str] | None = None
         self.previous_archive_suggestion = False
         self.turn_task: asyncio.Task | None = None
         self.force_closing: bool = False

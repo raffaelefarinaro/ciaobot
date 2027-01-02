@@ -201,6 +201,17 @@ def test_one_live_attempt_per_task_does_not_leak_across_tasks(tmp_path: Path) ->
     assert set(store.live_by_task()) == {TASK_ID, OTHER_TASK_ID}
 
 
+def test_existing_chat_can_only_own_one_live_attempt(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    first = _start(store, existing_chat=True, state="needs_you").attempt
+    with pytest.raises(TaskAttemptError) as refused:
+        _start(store, task_id=OTHER_TASK_ID, existing_chat=True)
+    assert refused.value.code == "owner_conflict"
+    assert not store.get_live(OTHER_TASK_ID)
+    store.release(first.attempt_id)
+    assert _start(store, task_id=OTHER_TASK_ID, existing_chat=True).created
+
+
 def test_a_malformed_id_or_revision_is_refused_before_anything_is_written(
     tmp_path: Path,
 ) -> None:

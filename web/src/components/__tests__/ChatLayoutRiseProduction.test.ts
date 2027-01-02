@@ -2,10 +2,8 @@
 //
 // #3086: the production ChatPanel inside the production ChatLayout. Only the
 // panel's own dependencies are mocked (as in ChatPanelRiseContract.test.ts); the
-// layout's chunk loader resolves to the real ChatPanel.vue. The branch swap
-// (pinned file on the same chat) replaces the main panel during a running rise,
-// and every className write is recorded, so a class written on the replacement
-// root is caught even when it is gone by the time the DOM is read.
+// layout's chunk loader resolves to the real ChatPanel.vue. A shared pin
+// must leave the original panel mounted even during a running rise.
 
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
@@ -82,7 +80,7 @@ describe('production ChatLayout + ChatPanel: the rise never reaches a replacemen
     vi.restoreAllMocks()
   })
 
-  test('a branch swap during a running rise writes chat-rise only to the original root', async () => {
+  test('pinning during a running rise keeps the original chat root', async () => {
     // Module loaded before mounting, so the loader resolves at once (a warm chunk).
     await import('../ChatPanel.vue')
     const router = createRouter({
@@ -136,13 +134,11 @@ describe('production ChatLayout + ChatPanel: the rise never reaches a replacemen
 
     const log = recordClassWrites()
     try {
-      // Pinning a file on the same chat swaps the main branch in one render, while the rise runs.
       pinnedPath.value = 'notes/plan.md'
       await flushPromises()
       await flushPromises()
       expect(wrapper.find('.chat-split').exists()).toBe(true)
-      const replacement = wrapper.find('.chat-panel').element
-      expect(replacement).not.toBe(originalRoot)
+      expect(wrapper.find('.chat-panel').element).toBe(originalRoot)
       expect(log.writes.filter(w => w.el !== originalRoot && w.value.includes('chat-rise'))).toEqual([])
     } finally {
       log.restore()

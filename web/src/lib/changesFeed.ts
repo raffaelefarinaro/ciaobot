@@ -21,6 +21,8 @@ export type ChangeKind =
   | 'care-step'
   | 'task-closed'
   | 'skill-suggestion'
+  | 'command-suggestion'
+  | 'preference-suggestion'
   | 'chat-processed'
 
 export interface ChangeWriter {
@@ -82,6 +84,12 @@ export interface LearningSummary {
   skill_proposed: number | null
   skill_applied: number | null
   skill_rejected: number | null
+  command_proposed?: number | null
+  command_applied?: number | null
+  command_rejected?: number | null
+  preference_proposed?: number | null
+  preference_applied?: number | null
+  preference_rejected?: number | null
   automation_proposed: number | null
   automation_applied?: number | null
   automation_dismissed: number | null
@@ -124,7 +132,8 @@ export function filterGroups(groups: ChangeGroup[], filter: ChangeFilter): Chang
  * engine dropped, so Review would land on the queue with nothing exact to open.
  */
 export function canReviewSuggestion(entry: ChangeEntry): boolean {
-  if (entry.kind !== 'skill-suggestion' || !isProposalPath(entry.path || '')) return false
+  if (!['skill-suggestion', 'command-suggestion', 'preference-suggestion'].includes(entry.kind)
+    || !isProposalPath(entry.path || '')) return false
   return entry.status === 'draft' || entry.status === 'ready'
 }
 
@@ -175,6 +184,10 @@ export function entrySentence(entry: ChangeEntry): string {
     case 'care-step':
     case 'task-closed':
       return capital(entry.text || '')
+    case 'command-suggestion':
+      return entry.target ? `${t('Command change')}: /${entry.target}` : t('Command change')
+    case 'preference-suggestion':
+      return t('Interaction preference')
     case 'skill-suggestion':
       return entry.target
         ? t('Suggested a change to the {skill} skill').replace('{skill}', () => entry.target || '')
@@ -225,6 +238,8 @@ export function entrySource(entry: ChangeEntry, passTitles: Map<string, string> 
     case 'care-step':
     case 'task-closed':
       return `${t('Workspace care')} · ${stepName(entry.step || '')}`
+    case 'command-suggestion':
+    case 'preference-suggestion':
     case 'skill-suggestion':
       return [entry.target ? entry.title : '', t(STATUS_WORDS[entry.status || ''] || '')].filter(Boolean).join(' · ')
     case 'chat-processed':
@@ -253,6 +268,8 @@ export function entryMark(entry: ChangeEntry): { glyph: 'remove' | 'edit' | 'mer
     case 'care-step': return { glyph: 'edit', label: 'Care step' }
     case 'task-closed': return { glyph: 'task', label: 'Tasks' }
     case 'skill-suggestion': return { glyph: 'suggest', label: 'Skill suggestion' }
+    case 'command-suggestion': return { glyph: 'suggest', label: 'Command change' }
+    case 'preference-suggestion': return { glyph: 'suggest', label: 'Interaction preference' }
     case 'chat-processed': return { glyph: 'chat', label: 'Archived chat' }
   }
 }

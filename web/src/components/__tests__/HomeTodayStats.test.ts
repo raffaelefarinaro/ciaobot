@@ -21,6 +21,8 @@ const TODAY = {
  
   projects_worked_on: 4,
   tasks_completed: 3,
+  tokens: 1234600,
+  avg_tokens_30d: 842300,
   avg_chats_opened_30d: 10.4,
   avg_messages_sent_30d: 151,
   avg_chats_archived_30d: 4,
@@ -61,7 +63,7 @@ describe('HomeTodayStats', () => {
     const stale = mountToday()
     expect(get).toHaveBeenCalledTimes(2)
     expect(stale.get('strong').text()).toBe('14')
-    expect(stale.get('.home-today-avg').text()).toBe('avg 10')
+    expect(stale.get('.home-today-avg').text()).toBe('avg 10.4')
     expect(stale.find('.sk-line, [role="status"]').exists()).toBe(false)
     finish({ today: { ...TODAY, chats_opened: 18 } })
     await flushPromises()
@@ -145,12 +147,16 @@ describe('HomeTodayStats', () => {
     const rows = wrapper.findAll('.rail-kv')
     expect(rows).toHaveLength(5)
     expect(rows.map(row => row.get('dt').text())).toEqual([
-      'Chats opened', 'Messages sent', 'Chats archived', 'Projects worked on', 'Tasks completed',
+      'Chats opened', 'Messages sent', 'Chats archived', 'Projects worked on', 'Tokens used',
     ])
-    expect(rows.map(row => row.get('strong').text())).toEqual(['14', '212', '5', '4', '3'])
+    expect(rows.map(row => row.get('strong').text())).toEqual(['14', '212', '5', '4', '1.2M'])
     expect(rows.map(row => row.get('.home-today-avg').text())).toEqual([
-      'avg 10', 'avg 151', 'avg 4', 'avg 2.5', 'avg 0.4',
+      'avg 10.4', 'avg 151', 'avg 4', 'avg 2.5', 'avg 842.3K',
     ])
+    expect(rows[4].get('strong').attributes('title')).toBe('1,234,600')
+    expect(rows[4].get('.home-today-avg').attributes('title')).toBe('30-day average: 842,300')
+    expect(rows[4].get('.sr-only').text()).toBe('30-day average: 842,300')
+    expect(wrapper.find('.average-period').exists()).toBe(false)
     wrapper.unmount()
   })
 
@@ -199,16 +205,20 @@ describe('HomeTodayStats', () => {
     get.mockReturnValue(new Promise(() => {}))
     const wrapper = mountToday()
     const link = wrapper.findComponent(RouterLinkStub)
-    expect(link.props('to')).toBe('/stats')
+    expect(link.props('to')).toBe('/stats?range=today')
     expect(link.text()).toBe('Usage')
     expect(wrapper.get('#home-today-title').text()).toBe('Today')
     wrapper.unmount()
   })
 
-  it('keeps the averaging period available only to screen readers', () => {
-    get.mockReturnValue(new Promise(() => {}))
+  it('compares displayed counts with their 30-day averages, skipping unavailable values', async () => {
+    get.mockResolvedValue({ today: { ...TODAY, chats_opened: null, messages_sent: 84, avg_tokens_30d: 1210000 } })
     const wrapper = mountToday()
-    expect(wrapper.get('p.sr-only').text()).toBe('Averages over the last 30 days.')
+    await flushPromises()
+    expect(wrapper.findAll('.rail-kv')[4].get('.comparison').classes()).toContain('level')
+    expect(wrapper.findAll('.comparison.level')).toHaveLength(1)
+    expect(wrapper.findAll('.comparison.below')).toHaveLength(1)
+    expect(wrapper.findAll('.comparison.above')).toHaveLength(2)
     wrapper.unmount()
   })
 

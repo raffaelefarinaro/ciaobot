@@ -1,8 +1,11 @@
 import { t } from '../i18n'
-import { computed, nextTick, ref, shallowRef, watch, type Ref } from 'vue'
+import { computed, inject, nextTick, onScopeDispose, ref, shallowRef, watch, type Ref } from 'vue'
+import { showVoiceSource } from '../lib/voiceSource'
+import { writeChatDraft } from '../lib/chatDrafts'
 import { useProjectStore } from '../stores/projects'
 import type { LiveDictation } from '../lib/liveDictation'
 import { useChatVoice, type VoiceState } from './useChatVoice'
+import type { useWindowVoice } from './useWindowVoice'
 
 /** Below this width the on-screen keyboard would cover the page on refocus. */
 const REFOCUS_MIN_WIDTH = 768
@@ -29,6 +32,8 @@ export interface ComposerDictationOptions {
   start?(): void
   /** The chat a voice error toast belongs to. */
   chatId?: string
+  /** Let the final transcript settle in the visible composer before lifting it. */
+  liftOnSend?: boolean
 }
 
 /**
@@ -42,6 +47,7 @@ export function useComposerDictation(
   input: Ref<WritingField | null | undefined>,
   /** The composer's own draft. Only the final result of a dictation lands here. */
   draft: Ref<string>,
+  createVoice: typeof useWindowVoice = useChatVoice,
 ) {
   const store = useProjectStore()
   // Assigned by connect(). A chat panel binds its text early, before the
@@ -70,6 +76,49 @@ export function useComposerDictation(
   }
   watch(draft, text => { if (text !== written) clearCorrections() }, { flush: 'sync' })
   const composition = ref<string>()
+
+  let pendingReveal: Animation | undefined
+  onScopeDispose(() => pendingReveal?.cancel())
+  async function submitFinal(text: string) {
+    const el = input.value
+    const workspace = store.activeWorkspace
+    if (!options.liftOnSend || !el?.animate || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      options.submit()
+      return
+    }
+    // Home writes through a prop. Wait for both the native final and the
+    // removal of the recording mirror before measuring the real textarea.
+    await nextTick()
+    if (!el.isConnected || input.value !== el || workspace !== store.activeWorkspace || draft.value !== text || el.value !== text
+      || !options.state.active || options.state.blocked || document.hidden || voice.open) return
+    // Keep the hold in the keyframes: WebKit can leave finished pending
+    // forever when the animation has a positive endDelay.
+    const fade = 170
+    const duration = fade + 240
+    const reveal = el.animate([
+      { opacity: .25 }, { opacity: 1, offset: fade / duration }, { opacity: 1 },
+    ], duration)
+    pendingReveal = reveal
+    const cancel = () => reveal.cancel()
+    const stop = watch([draft, input, () => store.activeWorkspace, () => voice.open, () => options.state.active, () => options.state.blocked],
+      cancel, { flush: 'sync' })
+    document.addEventListener('visibilitychange', cancel)
+    window.addEventListener('pagehide', cancel)
+    el.addEventListener('compositionstart', cancel)
+    try {
+      await reveal.finished
+    } catch {
+      return // An edit, a separate Send or navigation superseded this take.
+    } finally {
+      if (pendingReveal === reveal) pendingReveal = undefined
+      stop()
+      document.removeEventListener('visibilitychange', cancel)
+      window.removeEventListener('pagehide', cancel)
+      el.removeEventListener('compositionstart', cancel)
+    }
+    if (el.isConnected && workspace === store.activeWorkspace && el.value === text && draft.value === text && options.state.active
+      && !options.state.blocked && !document.hidden && !voice.open) options.submit()
+  }
 
   function startDictation() {
     const el = input.value
@@ -101,7 +150,7 @@ export function useComposerDictation(
     const move = (offset: number) => offset >= suffix ? offset + delta : Math.min(offset, suffix + delta)
     return { text, start: move(el.selectionStart ?? before.length), end: move(el.selectionEnd ?? before.length), direction: el.selectionDirection ?? undefined }
   }
-  const dictating = computed(() => voice.open && (voice.phase === 'dictating' || voice.reviewing))
+  const dictating = computed(() => voice.open && voice.phase === 'dictating')
   const confirmDictationExit = () => voice.confirmDictationExit()
   function compositionCommitted() {
     voice.setComposing(false)
@@ -135,14 +184,19 @@ export function useComposerDictation(
   /** Start the composer's voice session. Call once, during setup. */
   function connect(connected: ComposerDictationOptions) {
     options = connected
-    voice = useChatVoice(options.key, options.state, options.send, (text, action, heard) => {
+    const chatId = options.chatId
+    const show = inject(showVoiceSource, (id: string) => { void store.switchChat(id) })
+    const chat = chatId ? store.chats.find(c => c.chat_id === chatId) : undefined
+    const projectId = chat?.project_id
+    const workspace = store.activeWorkspace
+    voice = createVoice(options.key, options.state, options.send, (text, action, heard) => {
       if (!dictation.value) {
         if (action === 'recover') {
           inputText.value = [inputText.value, text].filter(Boolean).join(' ')
           options.persist?.()
           return
         }
-        // A deferred hands-free send already left its text in the composer.
+        // A deferred voice turn already left its text in the composer.
         if (!inputText.value) inputText.value = text
         nextTick(() => { options.resize(); options.focus() })
         return
@@ -156,8 +210,16 @@ export function useComposerDictation(
         ? rebaseSelection(el, text)
         : { text, start: voice.selectionEnd, end: voice.selectionEnd }
       if (action === 'recover') options.persist?.()
-      if (action === 'send' && !options.state.blocked) options.submit()
-    }, options.start)
+      if (action === 'send' && !options.state.blocked) void submitFinal(text)
+    }, options.start, chatId ? {
+      title: chat?.title,
+      show: () => show(chatId),
+      persist: text => writeChatDraft(chatId, text, undefined, { projectId, workspace }),
+    } : undefined)
+    if (voice.inline) {
+      speechSelection = { start: voice.speechCaret, end: voice.selectionEnd }
+      dictation.value = { text: voice.caption, ...speechSelection }
+    }
     watch(dictating, (active, _, cleanup) => {
       if (!active) return
       const unregister = store.registerWorkspaceSwitchGuard(async () => confirmDictationExit() ?? true)
@@ -172,7 +234,7 @@ export function useComposerDictation(
         window.removeEventListener('beforeunload', warn)
         window.removeEventListener('pagehide', voice.saveDictation)
       })
-    }, { flush: 'sync' })
+    }, { flush: 'sync', immediate: true })
     // Programmatic edits (e.g. attachment tokens) can replace the native
     // value. Preserve the keyboard selection independently of the marker.
     let restoreSelection: (() => void) | undefined
@@ -222,7 +284,7 @@ export function useComposerDictation(
     /** Valid after connect(). */
     get voice() { return voice },
     inputText,
-    liveInk: computed(() => voice.inline && voice.recordingSince !== undefined && composition.value === undefined
+    liveInk: computed(() => voice.inlineRecording && voice.recordingSince !== undefined && composition.value === undefined
       ? { typedRanges: voice.typedRanges, speechCaret: voice.speechCaret,
           since: voice.recordingSince, levels: voice.levels.mic }
       : undefined),

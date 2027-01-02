@@ -365,11 +365,11 @@ export function linkifyText(text: string, knownPaths: string[] = []): string {
  * known touched paths and exactly confirmed mentions link (see
  * `linkifyChecked`).
  */
-export function linkifyHtml(html: string, knownPaths: string[] = [], fileMentionTargets?: FileMentionTargets): string {
+export function linkifyHtml(html: string, knownPaths: string[] = [], fileMentionTargets?: FileMentionTargets, artifactPaths?: ReadonlyMap<string, string>): string {
   if (!html) return ''
   // One rule set for every span in this document, not one per span.
   const rules = buildKnownPathRules(knownPaths)
-  if (fileMentionTargets) return linkifyChecked(html, rules, fileMentionTargets)
+  if (fileMentionTargets) return linkifyChecked(html, rules, fileMentionTargets, artifactPaths)
   let out = ''
   let i = 0
   const lower = html.toLowerCase()
@@ -408,6 +408,9 @@ export function linkifyHtml(html: string, knownPaths: string[] = [], fileMention
     }
     if (nextTag > i) {
       out += linkifySpan(html.slice(i, nextTag), rules, false)
+      // Let the anchor and button guards inspect this opening tag too.
+      i = nextTag
+      continue
     }
     // Copy the tag itself verbatim (both opening and closing tags).
     const tagEnd = html.indexOf('>', nextTag)
@@ -577,6 +580,39 @@ function mentionNodes(
 const CHECKED_SKIP_TAGS = new Set(['a', 'button', 'script', 'style', 'img'])
 const COMMENT_TAG_SET = new Set<string>(COMMENT_TAGS)
 
+// Only a standalone, known managed ID can supply a directory for companion
+// filenames. A second ID (even an unknown one) makes those names ambiguous.
+function linkArtifactIds(root: DocumentFragment, paths: ReadonlyMap<string, string>, targets: FileMentionTargets): FileMentionTargets {
+  const skip = ['pre', ...CHECKED_SKIP_TAGS, ...COMMENT_TAGS].join(',')
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+  const ids = new Set<string>()
+  const replacements = new Map<Text, Node[]>()
+  for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
+    const text = node.data
+    if (text.length < 32 || node.parentElement?.closest(skip)) continue
+    const nodes: Node[] = []
+    let last = 0
+    for (const match of text.matchAll(/(?:^|[\s([{"'“])([a-f0-9]{32})(?=$|[\s)\]}"'”,;:!?]|\.(?=\s|$))/g)) {
+      const id = match[1]
+      ids.add(id)
+      const path = paths.get(id)
+      if (!path) continue
+      const start = match.index + match[0].length - id.length
+      if (start > last) nodes.push(document.createTextNode(text.slice(last, start)))
+      nodes.push(anchorNode(id, path, undefined))
+      last = start + id.length
+    }
+    if (last) {
+      if (last < text.length) nodes.push(document.createTextNode(text.slice(last)))
+      replacements.set(node, nodes)
+    }
+  }
+  for (const [node, nodes] of replacements) node.replaceWith(...nodes)
+  const entry = ids.size === 1 && paths.get([...ids][0])
+  if (!entry) return targets
+  return new Map(targets).set('index.html', entry).set('data.json', entry.replace(/index\.html$/, 'data.json'))
+}
+
 /**
  * Checked walk over parsed HTML. Text decodes into real text nodes before
  * matching; new nodes come from DOM calls, never from interpolated markup.
@@ -584,9 +620,12 @@ const COMMENT_TAG_SET = new Set<string>(COMMENT_TAGS)
  * Fenced code and quoted-comment subtrees get known rules only: discovery
  * never reads them.
  */
-function linkifyChecked(html: string, rules: KnownPathRule[], targets: FileMentionTargets): string {
+function linkifyChecked(html: string, rules: KnownPathRule[], targets: FileMentionTargets, artifactPaths?: ReadonlyMap<string, string>): string {
   const template = document.createElement('template')
   template.innerHTML = html
+  if (artifactPaths?.size && /[a-f0-9]{32}/.test(html)) {
+    targets = linkArtifactIds(template.content, artifactPaths, targets)
+  }
   linkifyChildren(template.content, rules, targets, false)
   return template.innerHTML
 }

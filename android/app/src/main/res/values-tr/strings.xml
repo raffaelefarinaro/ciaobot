@@ -1,0 +1,17 @@
+<resources>
+    <string name="tasks">Görevler</string>
+    <string name="servers">Sunucular</string>
+    <string name="new_chat">Yeni sohbet</string>
+    <string name="voice">Ses</string>
+    <string name="dictate">Dikte et</string>
+    <string name="chats_widget">Ciaobot sohbetleri</string>
+    <string name="tasks_widget">Ciaobot görevleri</string>
+    <string name="usage_widget">Ciaobot kullanımı</string>
+    <string name="remaining_widget">Kalan kullanım hakkı</string>
+    <string name="quick_widget">Hızlı işlemler</string>
+    <string name="chats_description">Seni bekleyenler, sürenler ve kaldığın yer; her sohbetin projesiyle.</string>
+    <string name="tasks_description">Önce incelemeler, sonra panondaki sıradaki görev.</string>
+    <string name="usage_description">Bir çalışma alanındaki bugünkü etkinlik.</string>
+    <string name="remaining_description">OpenUsage hesaplarınızda kalan yapay zekâ kullanım hakkı.</string>
+    <string name="quick_description">Sohbet başlat, Ciaobot ile konuş veya taslak dikte et.</string>
+</resources>

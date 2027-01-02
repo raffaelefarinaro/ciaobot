@@ -17,9 +17,11 @@ import {
   normalizeOutputPath,
   outputActionTag,
   traceSummaryMetaParts,
+  artifactOutput,
 } from './chatActivity'
 import { newSubagentCard } from './subagentCard'
 import type { ChatMessage } from './types'
+import type { Artifact } from './artifacts'
 
 // Minimal ChatMessage factory for the grouping tests.
 const msg = (over: Partial<ChatMessage>): ChatMessage => ({
@@ -110,11 +112,11 @@ describe('collectTraceOutputs', () => {
 
   it('keeps distinct files that only share a basename', () => {
     expect(collectTraceOutputs([
-      { tool_name: '_filecard', file_path: 'src/index.ts', content: '', action: 'edited' },
-      { tool_name: '_filecard', file_path: 'docs/src/index.ts', content: '', action: 'edited' },
+      { tool_name: '_filecard', file_path: 'sales/index.pdf', content: '', action: 'edited' },
+      { tool_name: '_filecard', file_path: 'docs/sales/index.pdf', content: '', action: 'edited' },
     ])).toEqual([
-      { file_path: 'docs/src/index.ts', action: 'edited' },
-      { file_path: 'src/index.ts', action: 'edited' },
+      { file_path: 'docs/sales/index.pdf', action: 'edited' },
+      { file_path: 'sales/index.pdf', action: 'edited' },
     ])
   })
 
@@ -134,6 +136,26 @@ describe('collectTraceOutputs', () => {
       { tool_name: '_filecard', file_path: 'plan.md', content: '', action: 'edited' },
       { tool_name: '_filecard', file_path: 'plan.md', content: '', action: 'surfaced' },
     ])).toEqual([{ file_path: 'plan.md', action: 'edited' }])
+  })
+})
+
+describe('artifactOutput', () => {
+  it('builds a vault-relative path from the artifact id, not the library folder', () => {
+    const item = {
+      id: '76fbd09fa0583586bc7d8f6dbf3b465e',
+      title: 'SquadraSmart · Weekly analytics',
+      // The library API returns folder relative to the workspace root.
+      folder: 'personal/memory-vault/Artifacts/active/76fbd09fa0583586bc7d8f6dbf3b465e',
+      archived: false,
+    } as Artifact
+    expect(artifactOutput(item)).toEqual({
+      file_path: 'Artifacts/active/76fbd09fa0583586bc7d8f6dbf3b465e/index.html',
+      artifactId: item.id,
+      title: item.title,
+      action: 'created',
+    })
+    const archived = { ...item, archived: true, folder: 'personal/memory-vault/Artifacts/archived/' + item.id } as Artifact
+    expect(artifactOutput(archived).file_path).toBe(`Artifacts/archived/${item.id}/index.html`)
   })
 })
 
@@ -700,7 +722,23 @@ describe('Code mode outputs', () => {
     const cards = paths.map(content => ({ tool_name: '_filecard', content, action: 'written' }))
     expect(collectTraceOutputs(cards, ['/projects/repo', '/tree']).map(f => f.file_path))
       .toEqual(paths.slice(6).reverse())
-    expect(collectTraceOutputs(cards).map(f => f.file_path)).toContain('src/app.ts')
+    expect(collectTraceOutputs(cards).map(f => f.file_path)).not.toContain('src/app.ts')
+  })
+
+  it('keeps vault documents and explicit file handoffs, even for unusual types', () => {
+    const card = (content: string, tool = 'Write') => ({
+      tool_name: '_filecard', content, tool, action: tool === 'Write' ? 'created' : 'surfaced',
+    })
+    const files = collectTraceOutputs([
+      card('README.md'), card('docs/guide.md'), card('/home/me/reports/summary.md'),
+      card('/home/me/memory-vault/projects/plan.md'), card('memory-vault/People/Ada.md'),
+      card('Workspace/export.json', 'mcp__ciaobot__file_surface'), card('demo.py', 'file_surface'),
+      card('/tmp/test.pdf', 'file_surface'), card('old.pdf', 'preview'),
+    ], ['/repo'])
+    expect(files.map(file => file.file_path)).toEqual([
+      'demo.py', 'Workspace/export.json', 'memory-vault/People/Ada.md',
+      '/home/me/memory-vault/projects/plan.md', '/home/me/reports/summary.md',
+    ])
   })
 
   it('uses explicit deliverable links only to fill missing cards', () => {

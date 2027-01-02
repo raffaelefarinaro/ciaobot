@@ -5,23 +5,24 @@
 // know the gesture, selecting and typing is one step instead of two. Modelled on
 // document editors: the selection captures the keyboard until you dismiss it.
 //
-// Three entry points, all gated on `isActive()` (a selection is anchored and no
+// Two entry points, both gated on `isActive()` (a selection is anchored and no
 // draft is open yet):
 //   - a printable character opens the composer seeded with that character
-//   - a paste opens it seeded with the clipboard text, and attaches any images
+//   - a paste opens it seeded with clipboard text and passes images to the popover
 //
 // Keystrokes aimed at a field (the chat composer, the comment textarea itself,
 // a search box) are left alone, so this never steals typing from a focused
 // input.
-import { onBeforeUnmount, onMounted } from 'vue'
+import { onBeforeUnmount, onMounted, shallowRef, watchPostEffect } from 'vue'
+import { isImageUpload } from '../lib/chatAttachments'
 
 export type TypeToCommentOptions = {
   /** True when a selection is anchored and no comment draft is open yet. */
   isActive: () => boolean
   /** Open the composer, seeded with `initialText` (may be empty). */
   open: (initialText: string) => void
-  /** Attach pasted image files to the freshly opened draft. */
-  addImages?: (files: File[]) => void | Promise<void>
+  draft: () => object | null
+  popover: () => { attach(files: File[]): void } | null
 }
 
 function isEditableTarget(target: EventTarget | null): boolean {
@@ -40,6 +41,22 @@ function isTypeThrough(e: KeyboardEvent): boolean {
 }
 
 export function useTypeToComment(options: TypeToCommentOptions): void {
+  // Chat loads its popover asynchronously; file viewers keep it mounted.
+  // Wait for the opening render in both cases, and never seed a later draft.
+  const seed = shallowRef<{ draft: object; files: File[] } | null>(null)
+  watchPostEffect(() => {
+    const pending = seed.value
+    if (!pending) return
+    if (options.draft() !== pending.draft) {
+      seed.value = null
+      return
+    }
+    const popover = options.popover()
+    if (!popover) return
+    seed.value = null
+    void popover.attach(pending.files)
+  })
+
   function onKeydown(e: KeyboardEvent): void {
     if (!options.isActive() || isEditableTarget(e.target)) return
     // Cmd/Ctrl+V arrives as a paste event instead, with the clipboard attached.
@@ -51,13 +68,14 @@ export function useTypeToComment(options: TypeToCommentOptions): void {
   function onPaste(e: ClipboardEvent): void {
     if (!options.isActive() || isEditableTarget(e.target)) return
     const data = e.clipboardData
-    if (!data) return
+    if (!data || e.defaultPrevented) return
     const text = data.getData('text/plain')
-    const images = Array.from(data.files ?? []).filter(f => f.type.startsWith('image/'))
-    if (!text.trim() && !images.length) return
+    const files = Array.from(data.files ?? []).filter(isImageUpload)
+    if (!text.trim() && !files.length) return
     e.preventDefault()
     options.open(text)
-    if (images.length && options.addImages) void options.addImages(images)
+    const draft = options.draft()
+    if (draft && files.length) seed.value = { draft, files }
   }
 
   onMounted(() => {

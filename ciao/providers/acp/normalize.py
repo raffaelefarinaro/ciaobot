@@ -152,32 +152,80 @@ def _canonical_value(value: Any) -> Any:
     return value
 
 
+_SILENT = "[silent]"
+
+
 @dataclass(slots=True)
 class TurnText:
     """Top-level text of one turn.
 
-    ``result`` is all of it; ``final_text`` the last segment after the last
-    top-level tool call. Subagent text (events with a parent) is excluded.
+    ``result`` is all of it; ``final_text`` the last segment delimited by
+    a top-level tool call or a new message id. Subagent text is excluded.
     """
 
     _segments: list[str] = field(default_factory=lambda: [""])
     _split: bool = False
     _seen_tools: set[str] = field(default_factory=set)
+    _message_id: str | None = None
 
-    def feed(self, event: StreamEvent) -> None:
+    _prefix: str = ""
+    silent: bool = False
+
+    def _split_segment(self) -> list[AssistantTextDelta]:
+        pending = self.finish()
+        self.silent = False
+        self._split = True
+        self._segments.append("")
+        self._message_id = None
+        return pending
+
+    def feed(self, event: StreamEvent) -> list[StreamEvent]:
+        """Return only displayable events, holding a possible prefix until its boundary."""
+        if isinstance(event, (AssistantTextDelta, ToolUseEvent)) and event.parent_tool_use_id is not None:
+            return [event]
+        pending: list[StreamEvent] = []
         if isinstance(event, AssistantTextDelta):
-            if event.parent_tool_use_id is None:
-                self._segments[-1] += event.text
+            chunk = event.text
+            if event.message_id and chunk:
+                if self._message_id and self._message_id != event.message_id:
+                    pending.extend(self._split_segment())
+                self._message_id = event.message_id
+            if not self._segments[-1]:
+                if self.silent:
+                    chunk = chunk.lstrip()
+                else:
+                    chunk = self._prefix + chunk
+                    candidate = chunk.lstrip()
+                    if _SILENT.startswith(candidate):
+                        self._prefix = chunk
+                        return pending
+                    self._prefix = ""
+                    if candidate.startswith(_SILENT) and candidate[len(_SILENT)].isspace():
+                        self.silent = True
+                        chunk = candidate[len(_SILENT):].lstrip()
+            if not chunk:
+                return pending
+            self._segments[-1] += chunk
+            event.text = chunk
         elif isinstance(event, ToolUseEvent) and event.type == "tool_use":
-            if event.parent_tool_use_id is not None:
-                return
             # A refresh re-announces a call already seen: it does not split the text.
             if event.tool_use_id is not None:
                 if event.tool_use_id in self._seen_tools:
-                    return
+                    return [event]
                 self._seen_tools.add(event.tool_use_id)
-            self._split = True
-            self._segments.append("")
+            pending.extend(self._split_segment())
+        pending.append(event)
+        return pending
+
+    def finish(self) -> list[AssistantTextDelta]:
+        """An exact marker at segment end is silent; shorter prefixes are literal."""
+        prefix, self._prefix = self._prefix, ""
+        if prefix.lstrip() == _SILENT:
+            self.silent = True
+        elif prefix:
+            self._segments[-1] += prefix
+            return [AssistantTextDelta(type="text", text=prefix)]
+        return []
 
     @property
     def result(self) -> str:
@@ -282,6 +330,26 @@ def _display_name(call: _Call) -> str:
     if call.name == "skill" or call.claude_tool == "Skill":
         return "Skill"
     return call.name
+
+
+_CODEX_MCP_TITLE = re.compile(r"Tool: ([A-Za-z0-9_-]{1,64}/[A-Za-z0-9_-]{1,64})")
+
+
+def _telemetry_name(call: _Call) -> str:
+    """The tool's own name, never its title: a title can quote a command, a path or other arguments.
+
+    An unnamed call falls back to its kind, unless its title is a bare
+    ``server_tool`` identifier or Codex's ``Tool: server/tool``, which name an MCP call.
+    """
+    shown = _display_name(call)
+    if shown != call.name:
+        return shown
+    if call.claude_tool:
+        return call.claude_tool
+    if call.named or (call.kind != "execute" and "_" in call.name and call.name.isidentifier()):
+        return call.name
+    codex = _CODEX_MCP_TITLE.fullmatch(call.name)
+    return codex[1] if codex else call.kind or "tool"
 
 
 def _agent_summary(raw: Any) -> str:
@@ -727,7 +795,11 @@ class UpdateNormalizer:
             text = chunk_text(u)
             if text is None:
                 return []
-            return [AssistantTextDelta(type="text", text=text, parent_tool_use_id=parent)]
+            message_id = u.get("messageId")
+            return [AssistantTextDelta(
+                type="text", text=text, parent_tool_use_id=parent,
+                message_id=message_id if isinstance(message_id, str) else None,
+            )]
         if kind == "agent_thought_chunk":
             text = chunk_text(u)
             if text is None:
@@ -917,6 +989,7 @@ class UpdateNormalizer:
         return ToolUseEvent(
             type="tool_use",
             tool_name=name,
+            telemetry_name=_telemetry_name(call),
             tool_input=_summary(call, raw, name),
             tool_use_id=call_id,
             parent_tool_use_id=call.parent,
@@ -1371,6 +1444,7 @@ def result_event(
     origin: str = "",
 ) -> ResultEvent:
     """The terminal event for one ``session/prompt`` response."""
+    text.finish()
     is_error, stopped = True, False
     if stop_reason == "end_turn":
         is_error, body = False, text.result
@@ -1397,4 +1471,5 @@ def result_event(
         stopped=stopped,
         origin=origin,
         final_text=text.final_text,
+        silent=text.silent and stop_reason == "end_turn",
     )

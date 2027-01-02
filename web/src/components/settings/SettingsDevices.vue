@@ -47,7 +47,10 @@
             </button>
           </li>
         </ul>
-        <a class="btn-small devices-store" :href="IOS_APP_STORE_URL" target="_blank" rel="noopener noreferrer">{{ t('Download on the App Store') }}</a>
+        <div class="devices-stores">
+          <a class="btn-small devices-store" :href="IOS_APP_STORE_URL" target="_blank" rel="noopener noreferrer">{{ t('Download on the App Store') }}</a>
+          <a class="btn-secondary btn-small devices-store-android" :href="ANDROID_APP_GROUP_URL" target="_blank" rel="noopener noreferrer">{{ t('Join testers group') }}</a>
+        </div>
       </div>
     </div>
 
@@ -125,7 +128,7 @@ import CiaoMark from '../CiaoMark.vue'
 import { api } from '../../lib/api'
 import { errorMessage } from '../../lib/errorMessage'
 import { writeClipboard } from '../../lib/codeCopy'
-import { IOS_APP_STORE_URL, REMOTE_GUIDE_URL } from '../../lib/nativeApps'
+import { ANDROID_APP_GROUP_URL, IOS_APP_STORE_URL, REMOTE_GUIDE_URL } from '../../lib/nativeApps'
 import { isPhone } from '../../lib/pwaPlatform'
 
 const phone = isPhone()
@@ -317,6 +320,8 @@ onBeforeUnmount(() => clearInterval(refresh))
 }
 .devices-url--small { font-size: var(--text-xs); }
 .devices-store { margin-top: var(--space-2); }
+.devices-stores { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.devices-stores .devices-store, .devices-stores .devices-store-android { margin-top: var(--space-2); }
 .devices-list {
   width: 100%;
   margin: var(--space-2) 0 0;

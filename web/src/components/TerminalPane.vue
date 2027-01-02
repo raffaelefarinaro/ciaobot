@@ -20,7 +20,7 @@ import { t } from '../i18n'
  * that showed two sessions would be showing two histories at once.
  *
  * **Close is not End.** Closing the pane leaves every shell running on the
- * engine; closing an individual session tab ends only that shell.
+ * engine; confirming End stops only the selected shell.
  *
  * **The terminal belongs to the chat on screen.** The layout names the chat
  * (`chatId`, `''` off a chat route) and the store's `followChat` hides the
@@ -39,7 +39,9 @@ import { t } from '../i18n'
  * terminal's own listener, which is the whole point of letting the shell
  * have the keyboard.
  *
- * The one exception is the focus escape, Shift+Tab, which is intercepted in
+ * On Apple, offer Quick actions to the layout before xterm handles the
+ * chord. The shell still receives the key if the layout declines it.
+ * The focus escape, Shift+Tab, is intercepted in
  * the capture phase so it moves the keyboard to this pane's own controls
  * instead of reaching the shell. It has to exist: the shell keeps Tab, so
  * without it the keyboard could not leave the terminal at all, and a pane
@@ -54,6 +56,8 @@ import { t } from '../i18n'
  * shell: a tap that moved the focus would also dismiss the soft keyboard.
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { useKeyboardSettings } from '../composables/useKeyboardSettings'
+import { currentShortcutProfile, isAppleProfile, matchesConfiguredShortcut } from '../lib/keyboardShortcuts'
 import { useTerminalStore } from '../stores/terminal'
 import type { TerminalSessionInfo } from '../lib/terminalProtocol'
 import type { TerminalFolderChoice, TerminalLocation } from '../stores/terminal'
@@ -62,6 +66,8 @@ import { terminalKeyBytes, type TerminalKey } from '../lib/terminalKeys'
 import TerminalKeyRow from './TerminalKeyRow.vue'
 
 const store = useTerminalStore()
+const keyboard = useKeyboardSettings()
+const shortcutProfile = currentShortcutProfile()
 
 /**
  * Whether the pane is in the slot beside the chat.
@@ -78,7 +84,7 @@ const props = withDefaults(defineProps<{
   chatId?: string
   focusHandoff?: { save(session: string, token: number): void; take(session: string): number | undefined }
 }>(), { inTile: false, chatId: '' })
-const emit = defineEmits<{ open: [boolean] }>()
+const emit = defineEmits<{ open: [boolean]; quickActions: [event: KeyboardEvent] }>()
 
 /** The element the screen is mounted into. It exists for the pane's whole life. */
 const surfaceEl = ref<HTMLElement | null>(null)
@@ -117,7 +123,15 @@ const keyboardHint = computed(() =>
 )
 const hostLabel = computed(() => store.status?.host || t('unknown host'))
 const platformLabel = computed(() => store.status?.platform || t('unknown platform'))
-const folderLabel = computed(() => store.activeSession?.folder || t('no folder'))
+const help = ref(false)
+const endingId = ref<string | null>(null)
+const panel = ref<HTMLElement>()
+const tabs = ref<HTMLElement>()
+const helpButton = ref<HTMLButtonElement>()
+const endButton = ref<HTMLButtonElement>()
+const newButton = ref<HTMLButtonElement>()
+const reminder = computed(() => t('Commands run as the engine user and can change files on {host}.')
+  .replace('{host}', () => hostLabel.value))
 /**
  * The truncation notice says what actually happened: the engine's ring of
  * output lost its beginning, so the screen was cleared and the replay
@@ -168,7 +182,9 @@ async function openScreen(sessionId: string): Promise<void> {
   const created = new module.TerminalRenderer({
     sessionId,
     element,
-    onInput: (bytes) => { store.sendInput(bytes) },
+    onInput: (bytes) => {
+      if (!store.sendInput(bytes) && pasteField.value) pasteRejected = true
+    },
     onResize: (cols, rows) => {
       measured = { cols, rows }
       store.resize(cols, rows)
@@ -200,7 +216,7 @@ function applyInputState(): void {
   const current = renderer.value
   if (!current) return
   const mine = rendererSession === store.activeSession?.session_id
-  current.setInputEnabled(mine && store.unlocked && store.phase === 'live')
+  current.setInputEnabled(mine && keysEnabled.value && !overlay.value)
 }
 
 /** Put the keyboard on the screen. */
@@ -235,46 +251,56 @@ function pressKey(key: TerminalKey, pointer: boolean): void {
   if (pointer && keyRowHasFocus()) focusScreen()
 }
 
-/** The field a person pastes into when the page may not read the clipboard. */
+/** Clipboard reads only prefill the editor. Insert is the sole send action. */
 const pasteField = ref(false)
 const pasteFieldEl = ref<HTMLTextAreaElement | null>(null)
+const draft = ref('')
+let pasteGeneration = 0
+let pasteRejected = false
 
 /**
- * Paste the clipboard at the prompt. Reading it needs a secure page and the
- * person's consent; without either, a plain field takes the paste instead.
+ * Never replace an edit with a late read, or carry a clipboard result
+ * across sessions, disconnects or a cancelled review.
  */
-async function pasteClipboard(pointer: boolean): Promise<void> {
-  const current = renderer.value
-  if (!current || !keysEnabled.value) return
-  let text: string
+async function pasteClipboard(): Promise<void> {
+  if (!keysEnabled.value || overlay.value || pasteField.value) return
+  const request = ++pasteGeneration
+  pasteField.value = true
+  void nextTick(() => pasteFieldEl.value?.focus())
   try {
-    text = await navigator.clipboard.readText()
-  } catch {
-    if (renderer.value !== current) return
-    pasteField.value = true
-    await nextTick()
-    pasteFieldEl.value?.focus()
-    return
-  }
-  // The answer may arrive after another shell took the screen.
-  if (renderer.value !== current || !keysEnabled.value) return
-  current.paste(text)
-  if (pointer && keyRowHasFocus()) focusScreen()
+    const text = await navigator.clipboard.readText()
+    if (request === pasteGeneration && pasteField.value) draft.value = text
+  } catch { /* The native paste gesture works without clipboard access. */ }
 }
 
-function onPasteField(event: ClipboardEvent): void {
-  const text = event.clipboardData?.getData('text/plain')
-  if (!text || !keysEnabled.value) return
-  renderer.value?.paste(text)
-  closePasteField()
+function reviewNativePaste(event: ClipboardEvent): void {
+  if (!keysEnabled.value || overlay.value) return
+  event.preventDefault()
+  event.stopPropagation()
+  pasteGeneration++
+  draft.value = event.clipboardData?.getData('text/plain') ?? ''
+  pasteField.value = true
+  void nextTick(() => pasteFieldEl.value?.focus())
+}
+
+function insertPaste(): void {
+  if (!keysEnabled.value || !pasteField.value || !draft.value || overlay.value) return
+  // xterm emits the bracketed, sanitized paste synchronously through onInput.
+  pasteRejected = false
+  renderer.value?.paste(draft.value)
+  if (!pasteRejected) closePasteField()
+}
+
+function resetPaste(): void {
+  pasteGeneration++
+  pasteField.value = false
+  draft.value = ''
 }
 
 function closePasteField(): void {
-  pasteField.value = false
+  resetPaste()
   focusScreen()
 }
-
-watch([renderer, keysEnabled], () => { pasteField.value = false })
 
 /** True when the focus sits on one of the on-screen keys. */
 function keyRowHasFocus(): boolean {
@@ -289,8 +315,12 @@ function closePane(): void {
   store.hide()
 }
 
-async function end(session: TerminalSessionInfo): Promise<void> {
-  await store.endSession(session.session_id)
+async function confirmEnd(): Promise<void> {
+  const id = endingId.value
+  if (!id || id !== store.activeSession?.session_id || store.ending) return
+  endingId.value = null
+  focusControls()
+  await store.endSession(id)
 }
 
 /**
@@ -305,8 +335,27 @@ const offersChoice = computed(() => store.locations.length > 1)
 /** Phases with a live grant and a listed scope: a pick can be acted on. */
 const CHOOSER_PHASES = new Set<string>(['ready', 'connecting', 'live', 'reconnecting', 'ended'])
 const showChooser = computed(() => offersChoice.value
+  && !store.listing
   && CHOOSER_PHASES.has(store.phase)
-  && (choosing.value || (!store.activeSession && !store.creating)))
+  && (choosing.value || (!store.activeSession && !store.sessions.length && !store.creating)))
+const overlay = computed(() => help.value || !!endingId.value || showChooser.value)
+
+function dismiss(): void {
+  const opener = help.value ? helpButton : endingId.value ? endButton : newButton
+  help.value = false
+  endingId.value = null
+  choosing.value = false
+  void nextTick(() => (opener.value ?? closeButtonEl.value)?.focus())
+}
+
+watch([renderer, keysEnabled, overlay, () => store.visible], resetPaste, { flush: 'sync' })
+watch(overlay, applyInputState)
+watch([help, endingId, choosing], () => {
+  if (overlay.value) panel.value?.querySelector('button')?.focus()
+}, { flush: 'post' })
+watch([() => store.activeSession?.session_id, overlay, () => store.visible], () => {
+  tabs.value?.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+}, { flush: 'post' })
 
 const LOCATION_LABELS: Record<TerminalLocation, string> = {
   workspace: 'Workspace',
@@ -317,11 +366,18 @@ function folderName(folder: string): string {
   return folder.split(/[\\/]/).filter(Boolean).at(-1) || folder
 }
 
+function tabName(session: TerminalSessionInfo): string {
+  const name = folderName(session.folder)
+  const matches = store.sessions.filter(other => folderName(other.folder) === name)
+  return matches.length > 1 ? `${name} ${matches.findIndex(row => row.session_id === session.session_id) + 1}` : name
+}
+
 async function create(): Promise<void> {
   if (offersChoice.value) {
     choosing.value = !choosing.value
     return
   }
+  if (!store.sessions.length) focusControls()
   const element = document.activeElement
   const pending = store.createSession()
   if (store.focusOpen) actionFocus = { token: store.focusOpen.token, element }
@@ -331,6 +387,7 @@ async function create(): Promise<void> {
 
 async function createIn(choice: TerminalFolderChoice): Promise<void> {
   choosing.value = false
+  focusControls()
   const element = document.activeElement
   const pending = store.createSession(choice.location)
   if (store.focusOpen) actionFocus = { token: store.focusOpen.token, element }
@@ -356,7 +413,7 @@ function onTabKeydown(event: KeyboardEvent, index: number): void {
       : (index + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length
   tabs[next].focus()
   const session = store.sessions[next]
-  if (session) openSession(session)
+  if (session) store.selectSession(session.session_id)
 }
 
 async function takeover(): Promise<void> {
@@ -385,6 +442,12 @@ function sessionState(session: TerminalSessionInfo): string {
  * Shift+Tab is the browser's ordinary "back" and is left alone.
  */
 function onPaneKeydownCapture(event: KeyboardEvent): void {
+  if (isAppleProfile(shortcutProfile)
+    && matchesConfiguredShortcut(event, keyboard.settings.value, 'quickActions', shortcutProfile)) {
+    emit('quickActions', event)
+    if (event.defaultPrevented) event.stopPropagation()
+    return
+  }
   if (event.key !== 'Tab' || !event.shiftKey) return
   if (!terminalHasFocus()) return
   // A composition in progress owns the keyboard: moving the focus now would
@@ -408,10 +471,13 @@ function terminalHasFocus(): boolean {
  * The handler sits on the pane root in the bubble phase, so the terminal's
  * own listener has already run and the key has already reached the shell.
  * Stopping it here keeps the workspace's 1-9 shortcuts, the chat's Escape
- * and every other app chord from firing while the pane is on screen.
+ * and other app chords from firing while someone types in the shell.
  */
 function onPaneKeydown(event: KeyboardEvent): void {
   event.stopPropagation()
+  if (event.key !== 'Escape' || event.isComposing || terminalHasFocus()) return
+  if (pasteField.value) closePasteField()
+  else if (help.value || endingId.value || choosing.value) dismiss()
 }
 
 /** Move the keyboard to the pane's own controls. */
@@ -421,7 +487,11 @@ function focusControls(): void {
 
 // ── Lifecycle ───────────────────────────────────────────────────────────
 
-watch(() => store.target, () => { choosing.value = false })
+watch([() => store.target, () => store.visible, () => store.activeSession?.session_id], () => {
+  choosing.value = false
+  endingId.value = null
+  help.value = false
+})
 
 watch(() => store.activeSession?.session_id, (sessionId) => {
   if (!sessionId) {
@@ -526,56 +596,77 @@ onBeforeUnmount(() => {
       <div class="tp-titles">
         <h2 class="tp-title">{{ t('Terminal') }}</h2>
         <p class="tp-status">
-          <span class="tp-status-item">{{ hostLabel }}</span>
-          <span class="tp-status-item tp-status-folder" :title="folderLabel">{{ folderLabel }}</span>
+          <span class="tp-status-item" :title="hostLabel">{{ hostLabel }}</span> ·
           <span class="tp-status-item">{{ platformLabel }}</span>
         </p>
       </div>
+      <button ref="helpButton" type="button" class="btn-icon tp-help" :title="t('Terminal help')" :aria-label="t('Terminal help')"
+        :aria-expanded="help" :disabled="!!endingId || choosing" @click="help ? dismiss() : help = true">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="9.5"/><path d="M9 9a3 3 0 1 1 5 2.2Q12 12 12 14M12 17h.01"/>
+        </svg>
+      </button>
       <!-- Close sits top right, where the pinned file tile keeps its own. -->
       <button ref="closeButtonEl" type="button" class="btn-icon tp-close" :title="t('Close terminal')" :aria-label="t('Close')" @click="closePane">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg>
       </button>
     </header>
 
-    <p class="tp-warning">
-      {{ t('This is a shell on the engine\'s machine, not a sandbox: what runs here acts on the engine\'s files as the engine\'s user.') }}
-    </p>
-    <p v-if="truncatedMessage" class="tp-truncated" role="status">{{ truncatedMessage }}</p>
+    <p v-if="truncatedMessage && !overlay" class="tp-truncated" role="status">{{ truncatedMessage }}</p>
     <p v-if="store.capacityError" class="tp-error" role="alert">{{ store.capacityError }}</p>
-    <p v-if="store.error" class="tp-error" role="alert">{{ store.error }}</p>
+    <p v-if="store.error && store.phase !== 'takeover' && !store.canRetry" class="tp-error" role="alert">{{ store.error }}</p>
 
     <template v-if="store.status?.available !== false">
-      <nav class="tp-sessions" :aria-label="t('Terminal sessions')">
-        <div class="tp-tabs" role="tablist" :aria-label="t('Terminal sessions')">
+      <nav v-if="store.sessions.length && !overlay" class="tp-sessions" :aria-label="t('Terminal sessions')">
+        <div ref="tabs" class="tp-tabs" role="tablist" :aria-label="t('Terminal sessions')">
           <div v-for="session in store.sessions" :key="session.session_id" class="tp-tab-wrap">
             <button type="button" class="tp-tab" role="tab"
+              :disabled="!store.unlocked"
               :aria-selected="session.session_id === store.activeSession?.session_id"
               :tabindex="session.session_id === store.activeSession?.session_id || (!store.activeSession && store.sessions[0]?.session_id === session.session_id) ? 0 : -1"
               :title="`${session.folder} · ${sessionState(session)}`"
               @keydown="onTabKeydown($event, store.sessions.indexOf(session))" @click="openSession(session)">
-              <span class="tp-session-folder">{{ folderName(session.folder) }}</span>
-              <span class="tp-session-state">{{ sessionState(session) }}</span>
+              <span class="tp-session-folder">{{ tabName(session) }}</span>
+              <span v-if="session.exited" class="tp-session-state">{{ sessionState(session) }}</span>
             </button>
-            <button type="button" class="btn-icon tp-session-end" :aria-label="t('End terminal session {folder}').replace('{folder}', () => session.folder)" :title="t('End session')" :disabled="store.ending" @click="end(session)">×</button>
           </div>
-          <button type="button" class="btn-icon tp-new" :aria-label="t('New terminal session')" :title="store.creating ? t('Starting…') : t('New session')" :aria-expanded="offersChoice ? choosing : undefined" :disabled="store.creating || store.sessions.length >= 4" @click="create">+</button>
         </div>
-        <div v-if="store.phase === 'takeover'" class="tp-takeover" role="alert">
-          <p class="tp-takeover-text">{{ t('Another connection took over this terminal session.') }}</p>
-          <button type="button" class="btn-small tp-takeover-button" @click="takeover">{{ t('Take over') }}</button>
-        </div>
+        <button ref="newButton" type="button" class="btn-icon tp-new" :aria-label="t('New terminal session')"
+          :title="store.sessions.length >= 4 ? t('Four sessions open') : store.creating ? t('Starting…') : t('New session')"
+          :disabled="store.creating || store.sessions.length >= 4 || !CHOOSER_PHASES.has(store.phase)" @click="create">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg>
+        </button>
+        <button v-if="store.activeSession" ref="endButton" type="button" class="btn-small tp-session-end"
+          :aria-label="store.activeSession.exited ? t('Remove session') : t('End terminal session {folder}').replace('{folder}', () => store.activeSession!.folder)"
+          :disabled="store.ending || store.creating" @click="endingId = store.activeSession.session_id">
+          {{ store.activeSession.exited ? t('Remove') : t('End') }}
+        </button>
       </nav>
       <div class="tp-body">
       <div class="tp-surface-wrap">
-        <div ref="surfaceEl" class="tp-surface" @click="focusScreen"></div>
-        <p v-if="store.phase === 'connecting' || store.phase === 'reconnecting'" class="tp-phase" role="status">
-          {{ t('Connecting to the terminal…') }}
-        </p>
-        <p v-else-if="store.phase === 'ended'" class="tp-phase" role="status">
-          {{ t('This session has ended. Its output stays on the engine until the session is removed.') }}
-        </p>
-        <div v-if="showChooser" class="tp-chooser" role="group" :aria-label="t('Where to open the shell')">
-          <p class="tp-chooser-title">{{ t('Open a shell in') }}</p>
+        <div ref="surfaceEl" class="tp-surface" :inert="overlay || !store.activeSession" @paste.capture="reviewNativePaste" @click="focusScreen"></div>
+        <div v-if="help" ref="panel" class="tp-chooser">
+          <h3>{{ t('Terminal help') }}</h3>
+          <code v-if="store.activeSession">{{ store.activeSession.folder }}</code>
+          <p class="tp-warning">{{ t('This is a shell on the engine\'s machine, not a sandbox: what runs here acts on the engine\'s files as the engine\'s user.') }}</p>
+          <p class="tp-hint">
+            {{ t('The terminal keeps the keyboard while it has focus: Escape, Tab, the arrows, Ctrl+C and Ctrl+D go to the shell.') }}
+            <span class="tp-hint-touch">{{ t('On a touch screen, the keys under the terminal send them.') }}</span>
+            {{ keyboardHint[0] }}<kbd>Shift</kbd>+<kbd>Tab</kbd>{{ keyboardHint[1] }}<strong>{{ t('Close') }}</strong>{{ keyboardHint[2] }}
+          </p>
+          <button type="button" class="btn-small" @click="dismiss">{{ t('Back') }}</button>
+        </div>
+        <div v-else-if="endingId && store.activeSession" ref="panel" class="tp-chooser" role="group" :aria-label="t('End session')">
+          <h3 role="alert">{{ (store.activeSession.exited ? t('Remove {folder}?') : t('End {folder}?')).replace('{folder}', () => tabName(store.activeSession!)) }}</h3>
+          <p>{{ store.activeSession.exited ? '' : t('Running commands will stop.') + ' ' }}{{ t('This session’s output will be removed.') }}</p>
+          <div class="tp-actions">
+            <button type="button" class="btn-small tp-cancel" @click="dismiss">{{ t('Cancel') }}</button>
+            <button type="button" class="btn-small tp-confirm-end" :disabled="store.ending" @click="confirmEnd">{{ store.activeSession.exited ? t('Remove session') : t('End session') }}</button>
+          </div>
+        </div>
+        <div v-else-if="showChooser" ref="panel" class="tp-chooser" role="group" :aria-label="t('Where to open the shell')">
+          <h3 role="status">{{ store.sessionMissing ? t('Previous session unavailable') : t('Open a shell') }}</h3>
+          <p>{{ store.sessionMissing ? t('Choose a folder to start a new shell.') + ' ' : '' }}{{ reminder }}</p>
           <div class="tp-chooser-options">
             <button
               v-for="choice in store.locations"
@@ -586,25 +677,43 @@ onBeforeUnmount(() => {
               :disabled="store.creating || store.sessions.length >= 4"
               @click="createIn(choice)"
             >
-              <span class="tp-chooser-label">{{ t(LOCATION_LABELS[choice.location]) }}</span>
-              <span class="tp-chooser-folder">{{ folderName(choice.folder) }}</span>
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
+                <g v-if="choice.location === 'repo'"><path d="M6 8v8m12-8v1q0 4-5 4H9q-3 0-3 3"/><circle cx="6" cy="5" r="3"/><circle cx="18" cy="5" r="3"/><circle cx="6" cy="19" r="3"/></g>
+                <path v-else d="M3 5h7l2 3h9v12H3z"/>
+              </svg>
+              <span class="tp-choice"><strong>{{ folderName(choice.folder) }}</strong>{{ t(LOCATION_LABELS[choice.location]) }}</span>
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>
             </button>
           </div>
-          <button v-if="store.activeSession" type="button" class="btn-small tp-chooser-cancel" @click="choosing = false">{{ t('Cancel') }}</button>
+          <button v-if="store.sessions.length" type="button" class="btn-small tp-chooser-cancel" @click="dismiss">{{ t('Cancel') }}</button>
         </div>
         <p v-else-if="!store.activeSession && store.creating" class="tp-phase" role="status">
           {{ t('Starting a shell…') }}
         </p>
-        <p v-else-if="!store.activeSession" class="tp-phase" role="status">
-          {{ store.target && 'workspace' in store.target ? t('No shell is open for this workspace yet.')
-            : store.target && 'projectId' in store.target ? t('No shell is open for this project yet.') : t('No shell is open for this chat yet.') }}
-        </p>
+        <div v-else-if="!store.activeSession && (store.phase === 'loading' || store.listing)" class="tp-chooser tp-loading" aria-busy="true" :aria-label="t('Connecting to the terminal…')"><span/><span/><span/></div>
+        <div v-else-if="!store.activeSession && !store.sessions.length && (store.phase === 'ready' || store.phase === 'ended')" class="tp-chooser">
+          <h3 v-if="store.sessionMissing" role="status">{{ t('Previous session unavailable') }}</h3>
+          <p v-else role="status">{{ store.target && 'workspace' in store.target ? t('No shell is open for this workspace yet.')
+            : store.target && 'projectId' in store.target ? t('No shell is open for this project yet.') : t('No shell is open for this chat yet.') }}</p>
+          <p>{{ reminder }}</p>
+          <button type="button" class="btn-small tp-new" :aria-label="t('New terminal session')" @click="create">{{ t('New session') }}</button>
+        </div>
       </div>
-
-      <!-- The keys a soft keyboard cannot produce. Rendered only with a
-           screen, and shown only under a coarse pointer (see TerminalKeyRow). -->
-      <div v-if="pasteField" class="tp-paste">
+      <div v-if="!overlay && store.activeSession && store.phase === 'takeover'" class="tp-takeover tp-row" role="alert">
+        <p class="tp-takeover-text">{{ t('Another device controls this session.') }}</p>
+        <button type="button" class="btn-small tp-takeover-button" @click="takeover">{{ t('Take over') }}</button>
+      </div>
+      <div v-else-if="!overlay && store.activeSession && store.phase === 'ended'" class="tp-row" role="status">
+        <p>{{ t('Session ended. Output stays until removed.') }}</p>
+        <button v-if="store.sessions.length < 4" type="button" class="btn-small" :disabled="store.creating" @click="create">{{ t('New session') }}</button>
+      </div>
+      <div v-else-if="!overlay && store.activeSession && (store.canRetry || store.phase === 'reconnecting' || store.phase === 'connecting')" class="tp-row" role="status">
+        <p>{{ store.phase === 'connecting' ? t('Connecting to the terminal…') : store.error || t('Connection lost. Input paused.') }}</p>
+        <button v-if="store.canRetry" type="button" class="btn-small" @click="store.reconnect()">{{ t('Retry') }}</button>
+      </div>
+      <div v-else-if="pasteField" class="tp-paste tp-row">
         <textarea
+          v-model="draft"
           ref="pasteFieldEl"
           class="tp-paste-field"
           rows="1"
@@ -613,27 +722,32 @@ onBeforeUnmount(() => {
           spellcheck="false"
           :aria-label="t('Paste into the terminal')"
           :placeholder="t('Touch and hold to paste')"
-          @paste.prevent="onPasteField"
+          @input="pasteGeneration++"
         />
+        <p v-if="/[\r\n]/.test(draft)" role="alert">{{ t('Multiple lines may run immediately.') }}</p>
         <button type="button" class="btn-small tp-paste-cancel" @click="closePasteField">{{ t('Cancel') }}</button>
+        <button type="button" class="btn-small tp-insert" :disabled="!draft" @click="insertPaste">{{ t('Insert') }}</button>
       </div>
-      <TerminalKeyRow v-if="renderer" :disabled="!keysEnabled" @press="pressKey" @paste="pasteClipboard" />
+      <template v-else-if="keysEnabled && !overlay">
+        <TerminalKeyRow :disabled="!keysEnabled" @press="pressKey" @paste="pasteClipboard" />
+        <div class="tp-row tp-desktop">
+          <p>{{ t('Shift+Tab for controls · Close keeps the shell running.') }}</p>
+          <button type="button" class="btn-small" @click="pasteClipboard">{{ t('Paste') }}</button>
+        </div>
+      </template>
 
       </div>
     </template>
 
-    <p class="tp-hint">
-      {{ t('The terminal keeps the keyboard while it has focus: Escape, Tab, the arrows, Ctrl+C and Ctrl+D go to the shell.') }}
-      <span class="tp-hint-touch">{{ t('On a touch screen, the keys under the terminal send them.') }}</span>
-      {{ keyboardHint[0] }}<kbd>Shift</kbd>+<kbd>Tab</kbd>{{ keyboardHint[1] }}<strong>{{ t('Close') }}</strong>{{ keyboardHint[2] }}
-    </p>
   </section>
 </template>
 
 <style scoped>
 .terminal-pane {
   display: none;
+  container-type: inline-size;
 }
+.terminal-pane button { min-height: var(--touch); min-width: var(--touch); }
 .terminal-pane--open {
   display: flex;
   flex-direction: column;
@@ -652,9 +766,9 @@ onBeforeUnmount(() => {
 }
 .tp-head {
   display: flex;
-  align-items: flex-start;
-  gap: var(--space-3);
-  padding: var(--space-2) var(--space-3);
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-1) var(--space-2) var(--space-1) var(--space-4);
   border-bottom: 1px solid var(--border);
   flex: 0 0 auto;
 }
@@ -667,18 +781,12 @@ onBeforeUnmount(() => {
 .tp-status {
   margin: 2px 0 0;
   display: flex;
-  flex-wrap: wrap;
   gap: 2px var(--space-2);
   font-size: var(--text-xs);
   color: var(--fg3);
   min-width: 0;
 }
-.tp-status-item { overflow-wrap: anywhere; }
-/* The folder is a path: it is shown, and it is never wrapped into a
-   column. A phone's drawer has room for a line of it, and the whole path
-   is in the tooltip. */
-.tp-status-folder {
-  font-family: var(--font-mono);
+.tp-status-item {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -686,20 +794,16 @@ onBeforeUnmount(() => {
   min-width: 0;
 }
 .tp-close { flex: 0 0 auto; }
-.tp-warning,
 .tp-truncated,
-.tp-error,
-.tp-hint {
+.tp-error {
   margin: 0;
   padding: var(--space-2) var(--space-3);
   font-size: var(--text-xs);
   color: var(--fg3);
   flex: 0 0 auto;
 }
-.tp-warning { color: var(--fg2); }
 .tp-truncated { color: var(--warning); }
 .tp-error { color: var(--error-text); }
-.tp-hint { border-top: 1px solid var(--border); }
 .tp-hint kbd {
   font-family: var(--font-mono);
   padding: 0 3px;
@@ -712,8 +816,6 @@ onBeforeUnmount(() => {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: var(--space-3);
-  padding: var(--space-2) var(--space-3);
 }
 .tp-surface-wrap {
   position: relative;
@@ -721,19 +823,30 @@ onBeforeUnmount(() => {
   min-width: 0;
   min-height: 0;
   display: flex;
+  padding: var(--space-2);
+  background: var(--bg2);
 }
 .tp-surface {
   flex: 1;
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
+  background: var(--bg2);
 }
-.tp-paste { display: flex; flex: 0 0 auto; gap: var(--space-2); }
+.tp-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  border-top: 1px solid var(--border);
+  color: var(--fg2);
+  font-size: var(--text-sm);
+}
+.tp-row p { flex: 1 1 120px; margin: 0; }
+.tp-paste p { flex-basis: 100%; color: var(--warning); }
 .tp-paste-field {
-  flex: 1;
+  flex: 1 1 140px;
   min-width: 0;
   min-height: var(--touch);
   padding: var(--space-2);
@@ -765,33 +878,42 @@ onBeforeUnmount(() => {
   inset: 0;
   display: flex;
   flex-direction: column;
-  align-items: center;
-  justify-content: center;
+  align-items: flex-start;
+  overflow-y: auto;
   gap: var(--space-3);
-  padding: var(--space-3);
-  background: color-mix(in srgb, var(--bg) 94%, transparent);
-  border-radius: var(--radius-sm);
-}
-.tp-chooser-title {
-  margin: 0;
+  padding: var(--space-4) max(var(--space-4), (100% - 390px) / 2);
+  background: var(--bg);
+  overflow-wrap: anywhere;
   font-size: var(--text-sm);
+}
+.tp-chooser > * { flex-shrink: 0; margin: 0; max-width: 100%; }
+.tp-chooser > :first-child { margin-top: auto; }
+.tp-chooser > :last-child { margin-bottom: auto; }
+.tp-chooser h3 { font-size: var(--text-lg); }
+.tp-chooser p { color: var(--fg2); }
+.tp-loading span { width: 100%; height: 68px; background: var(--bg2); border-radius: var(--radius); }
+.tp-loading span:first-child { width: 65%; height: 24px; }
+.tp-actions { display: flex; gap: var(--space-2); flex-wrap: wrap; }
+.tp-confirm-end { color: var(--error-text); }
+.tp-choice {
+  flex: 1;
+  min-width: 0;
   color: var(--fg2);
 }
+.tp-choice strong { display: block; font-size: var(--text-base); color: var(--fg); }
+.tp-chooser-option svg:first-child { color: var(--accent); }
 .tp-chooser-options {
   display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
+  width: 100%;
+  flex-direction: column;
   gap: var(--space-2);
 }
 .tp-chooser-option {
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
-  min-width: 160px;
-  max-width: 240px;
-  padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--border);
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--border-strong);
   border-radius: var(--radius);
   background: var(--bg2);
   color: var(--fg);
@@ -803,42 +925,35 @@ onBeforeUnmount(() => {
 .tp-chooser-option:disabled { opacity: 0.5; cursor: default; }
 .tp-chooser-option:focus-visible,
 .tp-chooser-cancel:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.tp-chooser-label { font-size: var(--text-sm); font-weight: 600; }
-.tp-chooser-folder {
-  max-width: 100%;
-  font-family: var(--font-mono);
-  font-size: var(--text-xs);
-  color: var(--fg3);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 .tp-sessions {
+  display: flex;
+  align-items: center;
+  padding-inline: var(--space-2);
+  border-bottom: 1px solid var(--border);
   flex: 0 0 auto;
   min-width: 0;
   overflow: hidden;
 }
 .tp-tabs {
+  flex: 1;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 2px;
   overflow-x: auto;
-  padding: 0 var(--space-3) var(--space-1);
-  border-bottom: 1px solid var(--border);
+  scrollbar-width: thin;
 }
 .tp-tab-wrap {
   display: flex;
   align-items: center;
   flex: 0 0 auto;
   min-width: 0;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
-  background: var(--bg3);
 }
-.tp-tab-wrap:has(.tp-tab[aria-selected="true"]) {
-  background: var(--bg);
-  border-bottom-color: var(--bg);
+.tp-tab[aria-selected="true"] {
+  color: var(--accent);
+  box-shadow: inset 0 -2px currentColor;
 }
+.tp-tab:hover { background: var(--bg3); }
 .tp-tab {
   display: flex;
   align-items: center;
@@ -856,8 +971,8 @@ onBeforeUnmount(() => {
 .tp-new:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .tp-session-folder {
   min-width: 0;
-  font-family: var(--font-mono);
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
+  font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -869,20 +984,7 @@ onBeforeUnmount(() => {
 }
 .tp-session-end { flex: 0 0 auto; }
 .tp-new { flex: 0 0 auto; }
-.tp-takeover {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  padding: var(--space-2);
-  border: 1px solid var(--warning);
-  border-radius: var(--radius-sm);
-  background: color-mix(in srgb, var(--warning) 12%, transparent);
-}
-.tp-takeover-text {
-  margin: 0;
-  font-size: var(--text-xs);
-  color: var(--fg);
-}
+.tp-takeover-text { color: var(--warning); }
 
 /* The drawer: the terminal covers the pane it is in, because a shell needs
    the whole screen to be useful, and a narrow column beside a chat is not.
@@ -894,11 +996,29 @@ onBeforeUnmount(() => {
   inset: 0;
   z-index: 60;
   height: auto;
+  max-height: var(--app-h, 100dvh);
   min-height: 0;
-  padding-bottom: var(--safe-bottom);
+  padding: var(--chrome-top) var(--safe-right) var(--safe-bottom) var(--safe-left);
+}
+/* Embedded web views can report a zero inset with the keyboard closed. */
+@media (pointer: coarse) {
+  .terminal-pane--drawer.terminal-pane--open {
+    padding-bottom: max(var(--space-3), var(--safe-bottom));
+  }
+}
+/* --app-h already stops at the keyboard, even if WebKit still reports the
+   home indicator inset. Give that space back to the terminal grid. */
+:global(:root.keyboard-open .terminal-pane--drawer.terminal-pane--open) {
+  padding-bottom: 0;
+}
+/* Below the five-row PTY minimum the renderer keeps its previous grid.
+   Let the user scroll to the prompt in that case. */
+.terminal-pane--drawer .tp-surface {
+  overflow-y: auto;
 }
 @media (pointer: coarse) {
   .tp-hint-touch { display: inline; }
+  .tp-desktop { display: none; }
   .tp-close,
   .tp-session-end,
   .tp-takeover-button,
@@ -910,5 +1030,9 @@ onBeforeUnmount(() => {
   .tp-chooser-option,
   .tp-chooser-cancel { min-height: var(--touch); }
   .tp-tab { min-height: var(--touch); }
+}
+@container (max-width: 540px) {
+  .tp-desktop { display: none; }
+  .tp-hint-touch { display: inline; }
 }
 </style>

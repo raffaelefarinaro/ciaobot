@@ -15,12 +15,18 @@ export function syntheticUsageRaw(workspace: string, range: StatsRange) {
   return {
     range_days: typeof range === 'number' ? range : 1,
     generated_at: '2026-11-09T10:00:00Z',
+    today: {
+      tokens: Math.round(71500000 * totalsScale), avg_tokens_30d: 842300.4,
+      avg_chats_opened_30d: 13, avg_messages_sent_30d: 89, avg_chats_archived_30d: 13,
+      avg_projects_worked_on_30d: 3.9, avg_tasks_completed_30d: 0, avg_tasks_created_30d: 1.6,
+    },
     totals: {
       chats_opened: Math.round(248 * totalsScale),
       messages_sent: Math.round(4517 * totalsScale),
       chats_archived: Math.round(171 * totalsScale),
      
       tasks_completed: Math.round(37 * totalsScale),
+      tasks_created: Math.round(45 * totalsScale),
       projects_worked_on: Math.round(16 * totalsScale),
       automation_runs: Math.round(180 * totalsScale),
       tokens: Math.round(71500000 * totalsScale),
@@ -31,6 +37,7 @@ export function syntheticUsageRaw(workspace: string, range: StatsRange) {
       chats_archived: Math.round(157 * totalsScale),
      
       tasks_completed: Math.round(31 * totalsScale),
+      tasks_created: Math.round(36 * totalsScale),
       projects_worked_on: Math.round(13 * totalsScale),
       automation_runs: Math.round(173 * totalsScale),
       tokens: null,

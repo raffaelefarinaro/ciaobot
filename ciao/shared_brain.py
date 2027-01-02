@@ -37,7 +37,7 @@ from ciao.os_support.private import (
     make_private_dir,
 )
 from ciao.os_support.child_env import child_env
-from ciao.os_support.folder_io import directory_registration_identity, open_chain, revalidate_chain
+from ciao.os_support.folder_io import directory_registration_identity, open_linked_chain, revalidate_chain
 from ciao.redact import redact_text
 
 logger = logging.getLogger(__name__)
@@ -244,6 +244,11 @@ def nested_brain_problem(config: Any, link: SharedBrainLink) -> str:
     return "nested_brain" if nested_brain_paths(link.path, _registered_paths(config)) else ""
 
 
+def probe_folder(path: str) -> None:
+    """Raise ``OSError`` unless the folder can be listed, within the open time limit."""
+    folder_io.bounded(path, lambda: os.scandir(path).close(), folder_io.FOLDER_OPEN_TIMEOUT_S)
+
+
 def validate_folder_path(config: Any, raw: str) -> str:
     """Resolve an accessible ordinary folder outside every protected root."""
     if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw):
@@ -257,8 +262,7 @@ def validate_folder_path(config: Any, raw: str) -> str:
     if not os.access(resolved, os.R_OK | os.X_OK):
         raise ValueError(f"Shared brain folder is not accessible: {resolved}")
     try:
-        with os.scandir(resolved):
-            pass
+        probe_folder(resolved)
     except OSError as exc:
         raise ValueError(f"Shared brain folder is not accessible: {resolved}") from exc
     if overlaps_protected(config, resolved):
@@ -335,7 +339,7 @@ def _own_entries(folder: Path) -> list[tuple[str, str]]:
     """Read only the selected checkout's own configuration files."""
     _require_own_git_dir(str(folder))
     parts = (*folder.parts[1:], ".git", ".")
-    fd, chain = folder_io.open_chain("/", parts)
+    fd, chain = folder_io.open_linked_chain(parts)
     try:
         if folder_io.stat_entry(fd, "commondir") is not None:
             raise ValueError("Automatic updates need a standalone Git checkout")
@@ -556,7 +560,7 @@ def _push_origin(link: SharedBrainLink, config: Any) -> str:
         return ""
     parts = (*Path(link.path).parts[1:], ".")
     try:
-        fd, chain = open_chain("/", parts)
+        fd, chain = open_linked_chain(parts)
         try:
             if directory_registration_identity(fd) != link.directory_identity:
                 return ""
@@ -642,7 +646,7 @@ def resolve_links(
         path = validate_folder_path(config, raw_path)
         parts = (*Path(path).parts[1:], ".")
         try:
-            folder_fd, chain = open_chain("/", parts)
+            folder_fd, chain = open_linked_chain(parts)
             try:
                 directory_identity = directory_registration_identity(folder_fd)
                 approval = None
@@ -737,8 +741,7 @@ def link_problem(config: Any, link: SharedBrainLink) -> str:
     if not os.access(path, os.R_OK | os.X_OK):
         return "inaccessible"
     try:
-        with os.scandir(path):
-            pass
+        probe_folder(path)
     except OSError:
         return "inaccessible"
     return ""
@@ -813,6 +816,9 @@ def _brain_state_owned(link: SharedBrainLink, config: Any) -> dict[str, Any]:
     folder = Path(link.path)
     try:
         entries = _vetted_entries(folder)
+    except folder_io.FolderUnresponsive:
+        state["problem"] = "inaccessible"
+        return state
     except (ValueError, OSError):
         state["problem"] = "unsafe_config"
         return state
@@ -947,6 +953,8 @@ async def update_brain(link: SharedBrainLink, config: Any) -> dict[str, Any]:
                 result = await _update_unlocked(config, Path(key), [link, *registrations])
         except folder_io.FolderChanged:
             result = _result("failed", "moved")
+        except folder_io.FolderUnresponsive:
+            result = _result("failed", "inaccessible")
         except OSError:
             result = _result("failed", "lock_unavailable")
     _last_update[key] = result
@@ -1000,7 +1008,7 @@ class _CheckoutPin:
 def _pin_checkout(folder: Path) -> Iterator[_CheckoutPin]:
     """Keep the worktree and its Git directory inodes alive across transport."""
     with ExitStack() as cleanup:
-        root_fd, chain = folder_io.open_chain("/", (*folder.parts[1:], ".git"))
+        root_fd, chain = folder_io.open_linked_chain((*folder.parts[1:], ".git"))
         cleanup.callback(os.close, root_fd)
         try:
             git_fd = os.open(".git", os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY, dir_fd=root_fd)
@@ -1116,6 +1124,8 @@ async def _update_unlocked(
     problem = path_problem(config, str(folder))
     if problem:
         return _result("failed", problem)
+    # A slow open waits here, off the event loop; the pin then opens at once.
+    await asyncio.to_thread(probe_folder, str(folder))
     with _pin_checkout(folder) as pin:
         return await _update_pinned(config, pin, registrations)
 
@@ -1126,6 +1136,8 @@ async def _update_pinned(
     folder = pin.folder
     try:
         entries = await asyncio.to_thread(_vetted_entries, folder)
+    except folder_io.FolderUnresponsive:
+        return _result("failed", "inaccessible")
     except (ValueError, OSError):
         return _result("failed", "unsafe_config")
     origin = _origin_from_listing(entries)

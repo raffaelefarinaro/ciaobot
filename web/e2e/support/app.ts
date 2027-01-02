@@ -1,5 +1,21 @@
 import { expect, type Browser, type BrowserContextOptions, type Locator, type Page } from '@playwright/test'
 
+/** Chromium touch input exercises hit testing and the click synthesized on release. */
+export async function longPress(row: Locator) {
+  const page = row.page()
+  await page.clock.install()
+  await row.scrollIntoViewIfNeeded()
+  await settled(row)
+  const box = (await row.boundingBox())!
+  const cdp = await page.context().newCDPSession(page)
+  try {
+    const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] })
+    await page.clock.fastForward(600)
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+  } finally { await cdp.detach() }
+}
+
 /**
  * Give this browser context its own slice of the fixture's mutable state, so a
  * spec that rewrites the events snapshot cannot be seen by a spec running
@@ -305,4 +321,15 @@ export async function secondDevice(browser: Browser, session: string, opts?: Bro
   const page = await context.newPage()
   await isolate(page, session)
   return page
+}
+
+/** Search Settings from the page on screen and return the results. */
+export async function searchSettings(page: Page, query: string, tab = 'Settings'): Promise<Locator> {
+  const dialog = page.locator('.chat-search')
+  if (!await dialog.isVisible()) await page.locator('.sidebar-search-item').click()
+  const scope = dialog.locator('.search-scopes').getByRole('button', { name: tab, exact: true })
+  if (await scope.getAttribute('aria-pressed') !== 'true') await scope.click()
+  await dialog.getByRole('combobox').fill(query)
+  await expect(dialog.locator('.chat-search-status')).not.toHaveText('Searching…')
+  return dialog.getByRole('option')
 }

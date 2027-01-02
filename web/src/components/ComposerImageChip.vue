@@ -1,5 +1,5 @@
 <template>
-  <span class="comment-chip image-preview" :class="{ 'is-uploading': upload }" :title="label">
+  <span ref="chip" class="comment-chip image-preview" :class="{ 'is-uploading': upload }" :title="label">
     <img v-if="url" :src="url" alt="" aria-hidden="true" class="image-preview-thumb" @click="open" />
     <button v-if="url" type="button" class="comment-chip-body image-ref-chip" :aria-label="t('Open {name}').replace('{name}', () => label.toLowerCase())" :title="t('Open image')" @click.stop.prevent="open">
       <span class="comment-chip-note">{{ label }}</span>
@@ -26,6 +26,7 @@ import './composerAttachments.css'
 const props = defineProps<{ source: string | File | null; label: string; downloadName?: string; chatId?: string; upload?: ComposerUpload; uploaded?: boolean; removingDisabled?: boolean; readonly?: boolean }>()
 const emit = defineEmits<{ remove: [] }>()
 const viewer = useFileViewerStore()
+const chip = ref<HTMLElement | null>(null)
 const url = ref('')
 
 watch(() => props.source, (source, _, onCleanup) => {
@@ -40,8 +41,8 @@ watch(() => props.source, (source, _, onCleanup) => {
 
 function open(): void {
   // The viewer uses this name for Download. Keep the extension and original bytes.
-  if (props.source instanceof File) viewer.openImageFile(props.source, props.source.name || props.label, props.chatId)
-  else if (url.value) viewer.openImageUrl(url.value, props.downloadName || props.label, props.chatId)
+  if (props.source instanceof File) viewer.openImageFile(props.source, props.source.name || props.label, props.chatId, chip.value)
+  else if (url.value) viewer.openImageUrl(url.value, props.downloadName || props.label, props.chatId, chip.value)
 }
 </script>
 

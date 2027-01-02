@@ -3,14 +3,38 @@ import CiaobotWidgetData
 import Foundation
 import UserNotifications
 
-/// Only the default click opens a chat. Dismiss, clear, and any custom action
-/// must never navigate.
+/// What a clicked notification asks the app to do. Only the default action is
+/// accepted; dismiss, clear, and any custom action never navigate.
+enum NotificationActivation: Equatable {
+    case chat(ChatNotificationTarget)
+    case serverHealth(ServerHealthAlertTarget)
+}
+
+/// Only the default click opens a chat or Advanced settings. Dismiss, clear,
+/// and any custom action must never navigate.
 enum NotificationResponsePolicy {
     static func target(actionIdentifier: String, userInfo: [AnyHashable: Any]) -> ChatNotificationTarget? {
         guard actionIdentifier == UNNotificationDefaultActionIdentifier,
               let chatID = userInfo["chat_id"] as? String,
               let origin = userInfo["origin"] as? String else { return nil }
         return ChatNotificationTarget(eventID: userInfo["event_id"] as? String, chatID: chatID, origin: origin)
+    }
+
+    static func activation(
+        actionIdentifier: String,
+        categoryIdentifier: String? = nil,
+        userInfo: [AnyHashable: Any]
+    ) -> NotificationActivation? {
+        guard actionIdentifier == UNNotificationDefaultActionIdentifier else { return nil }
+        let isHealth = categoryIdentifier == ServerHealthAlertNotification.categoryIdentifier
+            || (userInfo["kind"] as? String) == "server_health"
+        if isHealth {
+            guard let origin = userInfo["origin"] as? String,
+                  let eventID = userInfo["event_id"] as? String else { return nil }
+            let target = ServerHealthAlertTarget(eventID: eventID, origin: origin)
+            return target.isValid ? .serverHealth(target) : nil
+        }
+        return target(actionIdentifier: actionIdentifier, userInfo: userInfo).map(NotificationActivation.chat)
     }
 }
 
@@ -127,9 +151,19 @@ final class SystemNotificationPermissionClient: NSObject, NotificationPermission
             }
         }
     }
+    var onServerHealthActivation: ((ServerHealthAlertTarget) -> Void)? {
+        didSet {
+            guard let target = pendingHealthActivation, let onServerHealthActivation else { return }
+            pendingHealthActivation = nil
+            DispatchQueue.main.async {
+                onServerHealthActivation(target)
+            }
+        }
+    }
 
     private var notificationCenter: UNUserNotificationCenter?
     private var pendingActivation: ChatNotificationTarget?
+    private var pendingHealthActivation: ServerHealthAlertTarget?
     private let foreground: @MainActor () -> ForegroundSnapshot
     private let confirmPage: @MainActor (ChatNotificationTarget, String, String) async -> Bool
 
@@ -234,6 +268,35 @@ final class SystemNotificationPermissionClient: NSObject, NotificationPermission
         }
     }
 
+    func deliverServerHealth(_ message: ServerHealthNotificationMessage) {
+        guard isAvailable, message.target.isValid else { return }
+        let content = UNMutableNotificationContent()
+        content.title = message.title
+        content.body = message.body
+        content.threadIdentifier = ServerHealthAlertNotification.threadIdentifier
+        content.categoryIdentifier = ServerHealthAlertNotification.categoryIdentifier
+        content.userInfo = [
+            "kind": "server_health",
+            "origin": message.target.origin,
+            "event_id": message.target.eventID,
+        ]
+        if #available(macOS 12.0, *) {
+            content.interruptionLevel = .active
+        }
+        let request = UNNotificationRequest(
+            identifier: message.identifier,
+            content: content,
+            trigger: nil
+        )
+        resolvedCenter().add(request) { error in
+            // The alert text is server-supplied data. Log only the failure,
+            // never the notification content.
+            if let error {
+                NSLog("Ciaobot server health notification delivery failed: %@", error.localizedDescription)
+            }
+        }
+    }
+
     func removeDelivered(identifier: String) {
         guard isAvailable else { return }
         resolvedCenter().removeDeliveredNotifications(withIdentifiers: [identifier])
@@ -270,10 +333,11 @@ final class SystemNotificationPermissionClient: NSObject, NotificationPermission
         didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
-        let info = response.notification.request.content.userInfo
-        guard let target = NotificationResponsePolicy.target(
+        let content = response.notification.request.content
+        guard let activation = NotificationResponsePolicy.activation(
             actionIdentifier: response.actionIdentifier,
-            userInfo: info
+            categoryIdentifier: content.categoryIdentifier,
+            userInfo: content.userInfo
         ) else {
             completionHandler()
             return
@@ -281,10 +345,19 @@ final class SystemNotificationPermissionClient: NSObject, NotificationPermission
         Task { @MainActor [weak self] in
             defer { completionHandler() }
             guard let self else { return }
-            if let onActivation = self.onActivation {
-                onActivation(target)
-            } else {
-                self.pendingActivation = target
+            switch activation {
+            case .chat(let target):
+                if let onActivation = self.onActivation {
+                    onActivation(target)
+                } else {
+                    self.pendingActivation = target
+                }
+            case .serverHealth(let target):
+                if let onServerHealthActivation = self.onServerHealthActivation {
+                    onServerHealthActivation(target)
+                } else {
+                    self.pendingHealthActivation = target
+                }
             }
         }
     }

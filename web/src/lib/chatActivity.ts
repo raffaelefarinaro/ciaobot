@@ -7,7 +7,18 @@ import { managedArtifactId, type Artifact } from './artifacts'
 export type TraceOutput = { file_path: string; action?: string; artifactId?: string; title?: string }
 
 export function artifactOutput(item: Artifact, action = 'created'): TraceOutput {
-  return { file_path: `${item.folder}/index.html`, artifactId: item.id, title: item.title, action }
+  // The artifact library returns `folder` relative to the workspace root
+  // (e.g. `personal/memory-vault/Artifacts/active/<id>`), while chat file
+  // links resolve against the agent root and then the vault root. A prefixed
+  // library path missed both roots and fuzzy matching could land on another
+  // artifact's index.html. Build the canonical vault-relative path from the id.
+  const area = item.archived ? 'archived' : 'active'
+  return {
+    file_path: `Artifacts/${area}/${item.id}/index.html`,
+    artifactId: item.id,
+    title: item.title,
+    action,
+  }
 }
 
 /** Canonical spelling used to compare two file-card paths.
@@ -113,19 +124,19 @@ export function collectTraceOutputs(
         : { file_path: key, artifactId: id, title: step.content, action: step.action })
       continue
     }
-    // A preview alone isn't a write. Older turns may have only the surfaced
-    // entry page; the workspace index confirms which artifacts this chat made.
+    // Explicit handoffs can be any workspace file. Artifact ownership still
+    // comes from the index, and an ordinary preview isn't a handoff.
     if (step.action === 'surfaced') {
       const item = id && artifacts?.get(id)
       if (item) outputs.push(artifactOutput(item, 'surfaced'))
+      else if (!id && (step.tool === 'file_surface' || step.tool === 'mcp__ciaobot__file_surface')) {
+        outputs.push({ file_path: filePath, action: 'surfaced' })
+      }
       continue
     }
-    // Cards are workspace-relative or absolute. In Code mode keep checkout
-    // edits in Activity, including docs and images inside the worktree.
-    if (roots.length) {
-      if (inCheckout(key, roots)) continue
-      if (!isDeliverablePath(key) && !isImageFilePath(key) && step.action !== 'generated') continue
-    }
+    // A missing checkout path must never turn every tool write into an output.
+    if (isRepoOutput(key, roots)) continue
+    if (!isDeliverablePath(key) && !isImageFilePath(key) && step.action !== 'generated') continue
     const item = id && artifacts?.get(id)
     if (item) {
       outputs.push(artifactOutput(item, step.action))
@@ -141,8 +152,7 @@ export function collectTraceOutputs(
   outputs.reverse()
   for (const path of links) {
     const key = normalizeOutputPath(path)
-    if (!isDeliverablePath(key) || isScratchPath(key) || inCheckout(key, roots)) continue
-    if (roots.length && /\.(?:md|markdown)$/i.test(key) && !/^(?:Workspace|memory-vault)\//.test(key)) continue
+    if (!isDeliverablePath(key) || isScratchPath(key) || isRepoOutput(key, roots)) continue
     const id = managedArtifactId(key)
     if (id) {
       const item = artifacts?.get(id)
@@ -152,6 +162,14 @@ export function collectTraceOutputs(
     }
   }
   return uniqueOutputs(outputs, true)
+}
+
+function isRepoOutput(path: string, roots: string[]): boolean {
+  if (!roots.length) return false
+  if (inCheckout(path, roots)) return true
+  // Relative repository docs can arrive without the checkout prefix.
+  return !path.startsWith('/') && /\.(?:md|markdown)$/i.test(path)
+    && !/(?:^|\/)(?:Workspace|memory-vault)\//.test(path)
 }
 
 /** Across turns a later edit supersedes an earlier creation. */

@@ -1,11 +1,12 @@
 import { isMemoryPassChat } from './memoryPass'
+import { isCareChat } from './automationWorkspace'
 import type { ChatInfo } from './types'
 
-export const RECENT_CHAT_LIMIT = 5
+export const RECENT_CHAT_LIMIT = 3
 const sessionHistory = new Map<string, string[]>()
 
 export function isRecentChat(chat: ChatInfo): boolean {
-  return !chat.archived && chat.local !== false && !isMemoryPassChat(chat)
+  return !chat.archived && chat.local !== false && !isMemoryPassChat(chat) && !isCareChat(chat)
 }
 
 export function recentlyOpenedChatIds(workspace: string): string[] {
@@ -23,7 +24,7 @@ export function recentlyOpenedChatIds(workspace: string): string[] {
 export function rememberOpenedChat(workspace: string, id: string, chats: ChatInfo[]): void {
   const previous = recentlyOpenedChatIds(workspace)
   // Retain one entry per available chat. Pruning here lets the list still fill
-  // its five slots if several newer chats are later removed.
+  // its slots if several newer chats are later removed.
   const available = new Set(chats.filter(isRecentChat).map(chat => chat.chat_id))
   const next = [id, ...previous.filter(other => other !== id && available.has(other))]
   if (previous[0] === id && next.length === previous.length) return

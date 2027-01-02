@@ -9,8 +9,8 @@ import XCTest
 final class SparklePackagingTests: XCTestCase {
     private var scratch: URL!
     private let fileManager = FileManager.default
-    private static let sparkleVersion = "2.10.1"
-    private static let sparkleRevision = "ab7d71291238df6e0492143b120c9b696a35f603"
+    private static let sparkleVersion = "2.11.2"
+    private static let sparkleRevision = "436ee087635f9632a2337e3f8ad0d91a6daeff65"
 
     override func setUpWithError() throws {
         scratch = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
@@ -30,8 +30,8 @@ final class SparklePackagingTests: XCTestCase {
             encoding: .utf8
         )
         XCTAssertTrue(
-            manifest.contains(#".package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.10.1")"#),
-            "Sparkle must stay an exact 2.10.1 dependency, not a branch or range"
+            manifest.contains(#".package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.11.2")"#),
+            "Sparkle must stay an exact 2.11.2 dependency, not a branch or range"
         )
         XCTAssertTrue(
             manifest.contains(#".product(name: "Sparkle", package: "Sparkle")"#),
@@ -1119,7 +1119,7 @@ final class SparklePackagingTests: XCTestCase {
         elif [ "$1" = appintentsmetadataprocessor ]; then
             mkdir -p "$3/Metadata.appintents"
             case "$*" in
-                *--static-metadata-file-list*) echo '{"actions":{"WidgetServerIntent":{},"QuickActionIntent":{}}}' ;;
+                *--static-metadata-file-list*) echo '{"actions":{"WidgetServerIntent":{},"WidgetTaskIntent":{},"QuickActionIntent":{}}}' ;;
                 *) echo '{"actions":{"QuickActionIntent":{}}}' ;;
             esac > "$3/Metadata.appintents/extract.actionsdata"
         else

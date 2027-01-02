@@ -1,0 +1,154 @@
+# Ciaobot for Android
+
+This is a Kotlin companion for the Ciaobot engine on your computer. Android
+loads the engine's existing PWA. Pairing, server selection, Android sharing,
+speech, notifications and home screen widgets run in the app.
+
+## Build
+
+Use JDK 17 or 21, Android SDK 36, build tools 35.0.0 and an up-to-date
+Android System WebView with multi-profile support. Minimum Android version: 9.
+Set `ANDROID_HOME` to the SDK directory. The offline speech build uses
+Rustup, the Android NDK, Python 3, curl and sha256sum or shasum on Linux
+or macOS. From `android/`:
+
+```sh
+rustup toolchain install 1.90.0 --profile minimal --target aarch64-linux-android,x86_64-linux-android
+"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'ndk;28.2.13676358'
+python3 scripts/phonon-assets.test.py
+./gradlew testDebugUnitTest lintDebug assembleDebug
+./gradlew installDebug
+```
+
+`phonon/build.sh` compiles the shared `mac/Phonon/src/lib.rs` CPU decoder
+for arm64-v8a and x86_64. Gradle packages both libraries. On a dependency
+change, review the generated notices for both targets before updating the
+digest in `scripts/phonon-notices.py`. The model and voice use the same
+pinned downloads and SHA-256 checks as iOS. They add roughly 65 MB of
+assets plus a private, verified copy on first playback. No runtime model
+download is needed. Run `./gradlew connectedDebugAndroidTest` only with
+a fresh disposable emulator; `TobyTest` checks actual PCM, asset recovery
+and cancellation followed by playback.
+
+The debug APK is `app/build/outputs/apk/debug/app-debug.apk`. For a Play
+bundle use `./gradlew bundleRelease` and sign with the operator's upload key
+outside the repository. The repository contains no Play credentials or keys.
+The release steps are in `skills/ciao-release-android/`.
+
+## Pairing and privacy
+
+Open **Settings → Devices & access** on the computer. Scan the HTTPS QR
+code with **Scan QR Code** or choose **Enter Address**. Confirm the address, connect, and sign in
+through the PWA. The unauthenticated startup check refuses redirects. It
+checks the endpoint shape; always verify the displayed hostname yourself.
+The debug build also permits HTTP to `10.0.2.2` for a disposable emulator
+fixture on the host. Release builds require HTTPS even on the LAN.
+
+Each origin has a separate WebView profile, including different ports on
+one host. The app reads only the `ciao_session` cookie for native requests;
+it never copies passwords into app preferences. Forgetting a server drops
+the cookie store and retires the profile. Android WebView permits deletion
+of previously loaded profile data on the next process start.
+
+Tap the server name in the Home header to switch computers and manage
+notifications. Older engines show a separate server button above the page.
+The app watches
+events in the foreground. WorkManager checks for changes in the background
+at a nominal 15-minute interval; Android can defer this. There is no
+external push relay.
+
+Native text follows **Settings → Interface language** like the iOS and Mac apps:
+the page reports the choice, and Auto uses the phone's languages. `tr("…")`
+(`Language.kt`) reads the shared catalogs in `../mac/Localization`; add new text
+to all five. The widget picker and launcher shortcuts always follow the phone,
+from `res/values-*`. `tests/test_native_strings.py` checks both.
+
+Chats, Tasks, Usage and Quick Actions widgets match the iOS widgets' tiers,
+words, glyphs and workspace colours at small, medium and large sizes. Each
+follows the active server, and the Tasks and usage widgets its first workspace, until the
+launcher's widget settings (`WidgetSettings.kt`) choose others. A forgotten
+server asks for a new choice instead of showing another one. Offline,
+Chats keeps its last list without a Working state and shows its age. Signing
+out clears it. **New chat**, **Voice** and **Dictate** create a chat in the
+default project and open it inside the loaded page, so drafts survive. A tap
+expires after 15 seconds, and each recording still asks for confirmation.
+
+**Usage remaining** shows the accounts selected under **Settings → Appearance
+& language → Home** and what OpenUsage last read for them, from
+`/api/openusage/limits`. Its server and workspace settings are those of Usage.
+Small sizes list percentages, medium ones add bars and large ones reset times;
+accounts that do not fit whole are counted. A window whose reset has passed
+shows no value. Android can delay background checks for hours, so an alarm
+that does not wake the phone redraws the saved readings up to ten minutes
+after one resets, and marks all of them out of date after an hour without an
+answer. A failed check
+or signing out removes the saved readings. Tapping opens the Usage page, or
+the usage settings when there is nothing selected to show.
+
+Quick Settings tiles (`QuickTiles.kt`) run the same actions on the active
+server. Chats and Quick Actions also declare the lock screen category, for
+devices whose lock screen hosts widgets.
+
+Share text, links or files to Ciaobot, select a project and review before
+sending. Dictation uses Android 12+ on-device recognition with confirmation
+for each recording. On Android 13+, a missing language pack can be requested
+from the system recognizer. Auto can use an installed regional variant of
+the same language. After a download, tap the microphone again. The app never
+switches to cloud recognition. Read Aloud and spoken replies use the bundled English
+Phonon 31M Q8 model and Toby voice. Other languages, explicit Android output
+and fallback before the first audio frame use an installed offline Android
+voice. Auto detects the text language locally and uses the phone's language
+for ambiguous text. Capture and playback stop in the background.
+If dictation stops early, the page keeps the finished phrases as an unsent draft
+and shows the reason. Cancel discards them.
+
+### Fluid Speech Pro
+
+On 64-bit Android 12+, Settings → Voice → Dictation offers the official
+[Fluid Speech Pro by FluidVoice](https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-onnx)
+int8 model (801 MB, CC BY 4.0). The app confirms device-wide changes and
+downloads the pinned files directly over HTTPS. It verifies size and SHA-256
+before installation and again before opening the decoder. The model lives
+in private storage excluded from backups. Keep the app open during installation;
+if Android kills the process, retry the download. No speech data leaves the
+device except the final transcript passed to the paired page.
+
+The build downloads a checksum-pinned sherpa-onnx AAR. Only its Kotlin API
+and the ARM64 and x86-64 JNI and ONNX Runtime libraries ship. AudioRecord
+captures mono 16 kHz PCM after confirmation; the CPU decoder processes
+chunks of up to 20 seconds. Unsupported explicit languages and startup
+failures use Android's offline recognizer. Stop inserts the transcript.
+
+To exercise the optional model on a disposable emulator, install the debug
+and test APKs, grant RECORD_AUDIO and run `adb shell am instrument -w -e fluid true
+com.raffaelefarinaro.ciaobot.test/androidx.test.runner.AndroidJUnitRunner`.
+This test downloads the model, checks transcription, opens the microphone,
+switches engines, removes the model and checks cancellation.
+
+## Device checks
+
+Use a disposable installation and workspace. Never connect an emulator to
+a production engine for these tests.
+
+1. Check first launch, invalid QR, camera denial, invalid address, offline
+   retry and an untrusted certificate. Verify a valid QR only fills the field.
+2. Pair two servers, sign in separately and switch between them. Check
+   Back, rotation, keyboard insets, file attachments, external links,
+   relaunch and Forget. Check that the other session survives.
+3. Share text and a file. Cancel once and verify there is no new chat.
+   Send once and verify the selected project, attachment and chat link.
+   On Android 9 to 11, check that taps do nothing while another app draws over it.
+4. Check microphone denial, a missing language, dictation across a pause,
+   foreground playback, and interruption on background or server switch.
+5. Enable notifications, open a result and check the widget destinations.
+   Add all five widgets, resize them, switch light and dark, and try each
+   Quick Action with the app closed and open. Give one widget another server
+   and workspace, then forget that server. Add the three Quick Settings tiles
+   and tap one while the phone is locked with a PIN. Stop the server and check the
+   offline states. In Usage remaining, turn usage off and on again, select no
+   accounts, and check where a tap leads. Sign out, then verify no widget displays private data.
+
+`WidgetViewsTest` draws every widget at each size in light, dark and large
+text, fails when a row is cut off, and leaves PNGs in the app's external
+`files/widgets` directory. After a visual change, replace the picker previews
+in `res/drawable-nodpi` and `res/drawable-night-nodpi` from those PNGs.

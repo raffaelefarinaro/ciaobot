@@ -1,19 +1,11 @@
 #!/bin/sh
-# Publish one release asset: the notarized Ciaobot-<version>.dmg.
+# Publish the manual download and its byte-identical Sparkle enclosure.
 #
 # usage: scripts/publish-release.sh --tag TAG --asset PATH --notes PATH
 #                                   [--title TITLE] [--repo OWNER/NAME]
 #                                   [--draft] [--prerelease]
 #
-# A release page is a download page. One obvious file is the whole point, so
-# this script accepts exactly one --asset and refuses anything that is not a
-# Ciaobot-<version>.dmg. The appcast enclosure is that same DMG; there is no
-# second archive and no .sha256 asset. Record the printed digest in the release
-# notes instead.
-#
-# This is the only script in the release flow that talks to GitHub. It never
-# tags, pushes or edits the appcast: publishing the feed stays a separate,
-# deliberate step.
+# Resolve the companion from the manual image. Publish the feed separately.
 set -eu
 
 usage() {
@@ -23,16 +15,14 @@ usage: scripts/publish-release.sh --tag TAG --asset PATH --notes PATH
                                   [--draft] [--prerelease]
 
   --tag TAG          the release tag, for example v0.1.2
-  --asset PATH       the one file to publish; must be Ciaobot-<version>.dmg
+  --asset PATH       Ciaobot-<version>.dmg beside Sparkle-<version>.dmg
   --notes PATH       a file with the release notes, including the DMG digest
   --title TITLE      release title; defaults to the tag
   --repo OWNER/NAME  repository to publish to; defaults to the current checkout
   --draft            create the release as a draft
   --prerelease       mark the release as a pre-release
 
-Exactly one asset may be attached. A ZIP and a .sha256 file are refused here:
-the DMG is the download and Sparkle's enclosure, and the digest belongs in the
-notes.
+Pass --asset once. Both images are verified against each other and uploaded.
 EOF
 }
 
@@ -105,9 +95,8 @@ done
 [ -n "$asset" ] || usage_error
 [ -n "$notes" ] || usage_error
 
-# One download, or none. A second asset would make the page ambiguous again.
 [ "$asset_count" -eq 1 ] \
-    || die "a release publishes exactly one asset, the DMG; got $asset_count --asset arguments"
+    || die "expected exactly one asset argument for the manual DMG; got $asset_count"
 
 case $tag in
     *[!A-Za-z0-9._-]*) die "tag must be a plain release tag, got: $tag" ;;
@@ -118,13 +107,17 @@ esac
 [ -s "$asset" ] || die "asset is empty: $asset"
 asset_name=$(basename "$asset")
 case $asset_name in
-    *.zip) die "refusing a ZIP: the release publishes Ciaobot-<version>.dmg, which is also Sparkle's enclosure: $asset_name" ;;
+    *.zip) die "refusing a ZIP: expected Ciaobot-<version>.dmg, got: $asset_name" ;;
     *.sha256) die "refusing a checksum asset: put the digest in the notes instead: $asset_name" ;;
     *.dmg) ;;
     *) die "asset must be Ciaobot-<version>.dmg, got: $asset_name" ;;
 esac
-printf '%s' "$asset_name" | grep -Eq '^Ciaobot-[0-9][0-9.]*\.dmg$' \
-    || die "asset must be Ciaobot-<version>.dmg, got: $asset_name"
+printf '%s' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' || die "expected vX.Y.Z, got: $tag"
+version=${tag#v}
+[ "$asset_name" = "Ciaobot-$version.dmg" ] || die "expected Ciaobot-$version.dmg for $tag"
+sparkle=${asset%"$asset_name"}Sparkle-$version.dmg
+[ -f "$sparkle" ] && [ ! -L "$sparkle" ] || die "missing or unsafe Sparkle image: $sparkle"
+cmp -s "$asset" "$sparkle" || die "Sparkle image differs from the manual download"
 
 [ -f "$notes" ] && [ ! -L "$notes" ] \
     || die "notes file is missing, not a regular file, or a symlink: $notes"
@@ -140,23 +133,23 @@ command -v gh >/dev/null 2>&1 \
     || die "gh is not installed; install the GitHub CLI to publish a release"
 
 # release-on-main creates the release for a version tag before the DMG exists.
-# When that release is there, the DMG goes onto it; otherwise the release is
+# When that release is there, both images go onto it; otherwise the release is
 # created here. The probe's output is discarded, and only its status matters.
 set -- release view "$tag"
 if [ -n "$repo" ]; then
     set -- "$@" --repo "$repo"
 fi
 if gh "$@" >/dev/null 2>&1; then
-    set -- release upload "$tag" "$asset"
+    set -- release upload "$tag" "$asset" "$sparkle"
     if [ -n "$repo" ]; then
         set -- "$@" --repo "$repo"
     fi
     gh "$@" || die "gh release upload failed"
-    printf 'Attached %s to the existing release %s\n' "$asset_name" "$tag"
+    printf 'Attached both disk images to the existing release %s\n' "$tag"
     exit 0
 fi
 
-set -- release create "$tag" "$asset"
+set -- release create "$tag" "$asset" "$sparkle"
 if [ -n "$title" ]; then
     set -- "$@" --title "$title"
 else
@@ -171,4 +164,4 @@ fi
 
 gh "$@" || die "gh release create failed"
 
-printf 'Published %s as the only asset of %s\n' "$asset_name" "$tag"
+printf 'Published both disk images for %s\n' "$tag"

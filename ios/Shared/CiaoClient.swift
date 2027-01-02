@@ -34,6 +34,43 @@ struct CiaoClient {
         try await get("/api/menubar-chats", query: [URLQueryItem(name: "limit", value: String(limit)), URLQueryItem(name: "widget", value: "1")])
     }
 
+    func serverAlerts() async throws -> ServerAlerts {
+        try await get("/api/server/alerts")
+    }
+
+    struct UsageResponse: Decodable {
+        let glance: UsageGlance
+        let generated: Date
+
+        private enum Keys: String, CodingKey { case generated_at }
+        init(from decoder: Decoder) throws {
+            glance = try UsageGlance(from: decoder)
+            let values = try decoder.container(keyedBy: Keys.self)
+            let timestamp = try values.decode(String.self, forKey: .generated_at)
+            guard let date = ISO8601DateFormatter().date(from: timestamp) else { throw CiaoClientError.invalidResponse }
+            generated = date
+        }
+
+        // WidgetKit can defer reloads. Bound the display even when the
+        // engine and the device observe midnight at different times.
+        func expiration(now: Date, calendar: Calendar = .current) -> Date {
+            let start = min(generated, now)
+            let limit = start.addingTimeInterval(30 * 60)
+            return min(limit, calendar.dateInterval(of: .day, for: start)?.end ?? limit)
+        }
+    }
+
+    func usageGlance(workspace: String?) async throws -> (UsageResponse, String?) {
+        let choice = try await self.workspace(workspace)
+        let usage: UsageResponse = try await get("/api/stats", query: UsageGlance.query(choice.name))
+        guard usage.glance.workspace == choice.name else { throw CiaoClientError.invalidResponse }
+        return (usage, choice.color)
+    }
+
+    func usageLimits(workspace: String) async throws -> UsageLimits {
+        try await get("/api/openusage/limits", query: UsageLimits.query(workspace))
+    }
+
     func taskGlance(workspace: String?) async throws -> TaskGlance {
         let projects = try await projects()
         guard let name = workspace ?? projects.first(where: { $0.isAuto && !$0.isSystem })?.workspace ?? projects.first?.workspace else { throw CiaoClientError.invalidResponse }
@@ -53,6 +90,14 @@ struct CiaoClient {
         struct ListResponse: Decodable { let workspaces: [Workspace] }
         let response: ListResponse = try await get("/api/workspaces")
         return response.workspaces
+    }
+
+    /// The named workspace, or the first when a widget has no choice yet.
+    func workspace(_ name: String?) async throws -> Workspace {
+        guard let choice = try await workspaces().first(where: { name == nil || $0.name == name }) else {
+            throw CiaoClientError.invalidResponse
+        }
+        return choice
     }
 
     func projects() async throws -> [ProjectSummary] {

@@ -2,17 +2,20 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
-import { flushPromises, mount } from '@vue/test-utils'
-import { nextTick } from 'vue'
+import { flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
+import { nextTick, reactive } from 'vue'
+import { routeLocationKey, routerKey } from 'vue-router'
 import UsageView from '../UsageView.vue'
 import { useProjectStore } from '../../stores/projects'
 import { api } from '../../lib/api'
+import { useOpenUsageStore } from '../../stores/openUsage'
 
 vi.mock('../../lib/api', () => ({
   api: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), del: vi.fn() },
 }))
 
-const get = vi.mocked(api.get)
+const get = vi.fn()
+const prefs = { supported: true, installed: true, connected: false, dismissed: true, today: true, home: false, selected: null }
 
 const SAMPLE = {
   range_days: 30,
@@ -28,17 +31,107 @@ function deferred<T>() {
   return { promise, resolve, reject }
 }
 
-function mountView() {
-  return mount(UsageView, { global: { stubs: { PaneHeader: true } } })
+function mountView(range?: string) {
+  const route = reactive({ query: { range } })
+  const router = { replace: ({ query }: typeof route) => { route.query = query } }
+  return mount(UsageView, { global: {
+    stubs: { PaneHeader: true, RouterLink: RouterLinkStub },
+    provide: { [routeLocationKey as symbol]: route, [routerKey as symbol]: router },
+  } })
 }
 
 beforeEach(() => {
   get.mockReset()
+  vi.mocked(api.get).mockImplementation(async path => path.startsWith('/api/openusage?') ? prefs : get(path))
   setActivePinia(createPinia())
   useProjectStore().activeWorkspace = 'personal'
 })
 
 describe('UsageView', () => {
+  it('retries failed preferences and empty readings without reloading history', async () => {
+    const history = vi.fn().mockResolvedValue(SAMPLE)
+    const settings = vi.fn().mockRejectedValueOnce(new Error()).mockResolvedValue({ ...prefs, connected: true })
+    const limits = vi.fn().mockResolvedValueOnce({ accounts: [], selected: null })
+      .mockResolvedValue({ accounts: [{ key: 'a' }], selected: [] })
+    vi.mocked(api.get).mockImplementation(async path => path.includes('/limits') ? limits()
+      : path.startsWith('/api/openusage?') ? settings() : history())
+    const wrapper = mountView()
+    await flushPromises()
+    const panel = wrapper.get('.open-usage')
+    expect(panel.text()).toContain('Could not load usage settings.')
+    await panel.get('.notice button').trigger('click')
+    await flushPromises()
+    expect(panel.text()).toContain('No readings yet.')
+    await panel.get('.notice button').trigger('click')
+    await flushPromises()
+    expect(panel.text()).toContain('Choose accounts in Settings')
+    expect(panel.find('.notice button').exists()).toBe(false)
+    expect(history).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
+  it('keeps selected limits above history across range changes, refresh failures and retries', async () => {
+    const first = deferred<unknown>()
+    const account = {
+      label: 'Claude 2', provider: 'claude', key: 'second', stale: false,
+      fetched_at: new Date().toISOString(), session: null,
+      weekly: { remaining: 10, resets_at: '2027-01-04T10:00:00Z' },
+    }
+    const limits = { accounts: [account], selected: ['second'] }
+    const read = vi.fn().mockReturnValueOnce(first.promise).mockRejectedValueOnce(new Error()).mockResolvedValue(limits)
+    vi.mocked(api.get).mockImplementation(async path => path.includes('/limits') ? read(path)
+      : path.startsWith('/api/openusage?') ? { ...prefs, connected: true, selected: ['second'] } : SAMPLE)
+    const wrapper = mountView('today')
+    await flushPromises()
+    const panel = wrapper.get('.open-usage')
+    expect(panel.find('.skeleton').exists()).toBe(true)
+    expect(wrapper.findAll('.usage-kpi')).toHaveLength(8)
+    first.resolve(limits)
+    await flushPromises()
+    expect(panel.getComponent(RouterLinkStub).props('to')).toBe('/settings#home-usage')
+    expect(panel.text()).toContain('Claude 2')
+    expect(panel.text()).toContain('Not reported')
+    expect(panel.get('.low').text()).toContain('Low 10%')
+    expect(panel.get('.track span').attributes('style')).toContain('10%')
+    expect(panel.text()).toContain('Resets ')
+    expect(wrapper.html().indexOf('open-usage')).toBeLessThan(wrapper.html().indexOf('usage-range'))
+    await wrapper.findAll('.usage-range-btn')[1].trigger('click')
+    await flushPromises()
+    expect(read).toHaveBeenCalledTimes(1)
+    await useOpenUsageStore().retry()
+    expect(panel.text()).toContain('Out of date')
+    expect(panel.text()).toContain('Low 10%')
+    await panel.get('.notice button').trigger('click')
+    await flushPromises()
+    expect(read).toHaveBeenLastCalledWith('/api/openusage/limits?workspace=personal&retry=1')
+    expect(panel.find('.notice').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('offers setup on Usage even after Home dismissal', async () => {
+    get.mockResolvedValue(SAMPLE)
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.text()).toContain('Use on Usage only')
+    expect(wrapper.find('.open-usage').exists()).toBe(false)
+    wrapper.unmount()
+  })
+  it('opens the Home link on Today with exact values, task completions and 30-day averages', async () => {
+    get.mockResolvedValue({ ...SAMPLE, today: { avg_tokens_30d: 842300.4, avg_tasks_completed_30d: 0, avg_tasks_created_30d: 1.6 } })
+    const wrapper = mountView('today')
+    await flushPromises()
+    expect(get).toHaveBeenCalledWith('/api/stats?workspace=personal&range=today')
+    expect(wrapper.findAll('.usage-kpi-value')[6].text()).toBe('71,500,000')
+    expect(wrapper.findAll('.usage-kpi-average').map(el => el.text())).toEqual([
+      '30-day average: 0', '30-day average: 842,300.4', '30-day average: 1.6',
+    ])
+    expect(wrapper.text()).toContain('Tasks completed')
+    expect(wrapper.text()).toContain('vs yesterday')
+    await wrapper.findAll('.usage-range-btn')[1].trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.usage-kpi-average').exists()).toBe(false)
+  })
+
   it('shows the separate count of user-confirmed memory notes when known', async () => {
     get.mockResolvedValue({ ...SAMPLE, managed_notes: { user: 3 } })
     const wrapper = mountView()
@@ -46,16 +139,20 @@ describe('UsageView', () => {
     expect(wrapper.text()).toContain('User-confirmed memory notes: 3')
   })
 
-  it('shows the seven totals with deltas against the previous period', async () => {
-    get.mockResolvedValue(SAMPLE)
+  it('shows the eight totals with deltas against the previous period', async () => {
+    get.mockResolvedValue({
+      ...SAMPLE,
+      totals: { ...SAMPLE.totals, tasks_created: 45 },
+      previous: { ...SAMPLE.previous, tasks_created: 36 },
+    })
     const wrapper = mountView()
     await flushPromises()
 
     const tiles = wrapper.findAll('.usage-kpi')
-    expect(tiles).toHaveLength(7)
+    expect(tiles).toHaveLength(8)
     expect(wrapper.findAll('.usage-kpi-label').map(l => l.text())).toEqual([
       'Chats opened', 'Messages sent', 'Chats archived',
-      'Tasks completed', 'Projects worked on', 'Scheduled runs', 'Tokens processed',
+      'Tasks completed', 'Projects worked on', 'Scheduled runs', 'Tokens processed', 'Tasks created',
     ])
     expect(tiles[0].find('.usage-kpi-value').text()).toBe('248')
     expect(tiles[0].find('.usage-kpi-delta').text()).toBe('+18% vs previous 30 days')
@@ -63,6 +160,8 @@ describe('UsageView', () => {
     const tokens = tiles[6]
     expect(tokens.find('.usage-kpi-value').text()).toBe('71.5M')
     expect(tokens.find('.usage-kpi-delta').exists()).toBe(false)
+    expect(tiles[7].find('.usage-kpi-value').text()).toBe('45')
+    expect(tiles[7].find('.usage-kpi-delta').text()).toBe('+25% vs previous 30 days')
   })
 
   it('draws the shared skeleton on the first load, not a grid of dashes', async () => {
@@ -74,7 +173,7 @@ describe('UsageView', () => {
     expect(skeleton.exists()).toBe(true)
     expect(skeleton.attributes('aria-label')).toBe('Loading usage')
     // The page's own grid and four panels, not three generic cards or dashes.
-    expect(skeleton.findAll('.usage-kpi')).toHaveLength(7)
+    expect(skeleton.findAll('.usage-kpi')).toHaveLength(8)
     expect(skeleton.findAll('.usage-card')).toHaveLength(4)
     expect(wrapper.find('.usage-kpi-value').exists()).toBe(false)
     expect(wrapper.find('.usage-breakdown').exists()).toBe(false)

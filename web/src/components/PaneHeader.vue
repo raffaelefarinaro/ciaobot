@@ -72,7 +72,7 @@
 import { t } from '@/i18n'
 import { computed, defineAsyncComponent, useSlots } from 'vue'
 import NotificationBell from './NotificationBell.vue'
-import { hasNativeServerSwitcher, nativeServer } from '../lib/pwaPlatform'
+import { hasNativeServerSwitcher, isIosClient, nativeServer } from '../lib/pwaPlatform'
 import { useHistoryNav } from '../composables/useHistoryNav'
 
 const NativeServerChip = defineAsyncComponent(() => import('./NativeServerChip.vue'))
@@ -100,7 +100,8 @@ const hasTitle = computed(() => !!slots.title)
 // The middle track only earns its symmetric siblings when it has something
 // to centre.
 const homePicker = props.homeServerSwitcher && hasNativeServerSwitcher()
-const showServerChip = !props.noServerChip && (homePicker || nativeServer() !== null)
+// Android publishes status on every page. Only legacy iOS used it to request a tile.
+const showServerChip = !props.noServerChip && (homePicker || (isIosClient() && nativeServer() !== null))
 const hasCenter = computed(() => !!props.pageTag || showServerChip)
 </script>
 

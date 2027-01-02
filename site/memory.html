@@ -35,7 +35,7 @@
         <a href="memory.html" aria-current="page">Memory</a>
         <a href="features.html">Features</a>
         <a href="releases.html">What’s new</a>
-        <a href="ios.html">iPhone app</a>
+        <a href="mobile.html">Mobile app</a>
         <a href="https://github.com/raffaelefarinaro/ciaobot">GitHub</a>
       </nav>
       <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch colour theme"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10 3a7 7 0 0 1 0 14z" fill="currentColor"/></svg></button>
@@ -46,7 +46,7 @@
   <main class="narrow">
     <section class="doc-intro">
       <h1>How memory works</h1>
-      <p class="lead">Your notes live in Markdown. In the Ciaobot 2.0 preview, Memory Queue keeps captured evidence and proposed changes separate from what you've saved.</p>
+      <p class="lead">Your notes live in Markdown. Memory Queue keeps captured evidence and proposed changes separate from what you've saved.</p>
       <ul class="toc" aria-label="On this page">
         <li><a href="#loop">The loop</a></li>
         <li><a href="#layers">Three layers</a></li>
@@ -59,7 +59,7 @@
 
     <section id="loop" aria-labelledby="loop-h">
       <h2 id="loop-h">The loop, on one page</h2>
-      <p>Eligible chat archives, task completions and project closures can leave evidence in <strong>Memory → Queue → Captured activity</strong>. Capturing evidence does not create a note or add a question to Unsure. You can review it, draft a statement worth keeping, or discard it.</p>
+      <p>Eligible chat archives, task completions and project closures can leave evidence in <strong>Memory → Captured activity</strong>. Capturing evidence does not create a note or add a question to Unsure. After daily Workspace care, Ciaobot suggests the few facts worth keeping. You can also draft a statement yourself, or discard the evidence.</p>
       <div class="home-map">
         <svg class="diagram" viewBox="0 0 1100 330" overflow="visible" role="img" aria-labelledby="loop-title-m loop-desc-m">
           <title id="loop-title-m">The memory loop</title>
@@ -126,10 +126,11 @@
 
     <section id="control" aria-labelledby="control-h">
       <h2 id="control-h">Memory Queue</h2>
+      <p>Open <strong>Memory → Queue</strong> to see questions, Unsure findings and proposals together. Expand a row to review it. The count includes only items waiting for a decision.</p>
       <ul>
         <li><strong>Unsure.</strong> The existing <code>Workspace/Unsure.md</code> list is read in place. Approve a supported item, dismiss it, or skip it. The next Care run handles eligible lines you ticked. An unanswered question is not a fact to save.</li>
         <li><strong>Proposals.</strong> Review suggested changes, such as skill or workspace-guide edits, and check their evidence before deciding.</li>
-        <li><strong>Captured activity.</strong> Review evidence from eligible chats, tasks and projects. <strong>Draft in chat</strong> opens an unsent request using your existing provider; sending attaches the evidence. <strong>Draft proposal</strong> stages a statement you choose. To save an approved statement as a new note, confirm the note separately on the Ciaobot host.</li>
+        <li><strong>Captured activity.</strong> Open this separate section in the Memory sidebar to review evidence from eligible chats, tasks and projects. <strong>Draft in chat</strong> opens an unsent request using your existing provider; sending attaches the evidence. <strong>Draft proposal</strong> stages a statement you choose. To save an approved statement as a new note, confirm the note separately on the Ciaobot host.</li>
         <li><strong>Linked evidence.</strong> <strong>Read linked evidence</strong> opens a read-only excerpt in Queue while the linked revision is still available. The excerpt does not go to a provider chat or create a note.</li>
         <li><strong>The undo log.</strong> Before a line in a note or in core memory is replaced or removed, the original is copied to <code>Workspace/Memory-Consolidations.md</code>, so it can be put back even without a backup.</li>
         <li><strong>Git history.</strong> When Git backup is configured, changes that reached a backup commit can be recovered from history.</li>
@@ -141,11 +142,11 @@
 
     <section id="care" aria-labelledby="care-h">
       <h2 id="care-h">Workspace care</h2>
-      <p>Each enabled workspace gets a daily Care run while Ciaobot is running. You can change its time or pause it in Automations. A missed run is caught up once when Ciaobot starts again. Care runs unattended and puts anything that needs a decision in its report.</p>
+      <p>Each enabled workspace gets a daily Care run while Ciaobot is running. You can change its time or pause it in Automations. A missed run is caught up once when Ciaobot starts again. Care runs unattended and puts anything that needs a decision in its report. It works without asking for approval, unless you set the permission mode to Manual: then it asks before every action and waits for you.</p>
 
       <h3 id="care-queue">What Care checks in Queue</h3>
       <p>After a successful Care run, the engine checks the workspace's pending proposals together in one pass. It compares exact text from the same source, preserves the keeper, and can archive an eligible duplicate after seven days without new qualifying evidence. Explicit and conflicting proposals are protected. The check does not call an agent for each item, group by project, or merge similar statements.</p>
-      <p>Raw Captured activity stays available for your review. Care does not turn it into proposals or notes. When a pinned linked brain has Care enabled, a successful run can also add read-only findings to Captured activity.</p>
+      <p>After a clean care run, Ciaobot checks waiting Captured activity and adds suggestions to the Queue. Checked excerpts are then cleared. Nothing becomes a note until you approve and confirm it. When a pinned linked brain has Care enabled, a successful run can also add read-only findings to Captured activity.</p>
 
       <h3 id="care-run">How a run goes</h3>
       <ol class="steps">
@@ -153,12 +154,12 @@
         <li><strong>Writes a checklist.</strong> It reads the last report, runs read-only checks, and writes one unticked line per step that is due into <code>Workspace/Care-Report.md</code>. When nothing is due it says so and stops.</li>
         <li><strong>Runs each due step, one at a time.</strong> Care follows the shared rules and the instructions for each step.</li>
         <li><strong>Checks the work, then ticks.</strong> The run itself runs the step's check and ticks the line only with the step's evidence and the check's output. Otherwise the line is marked blocked, with the reason.</li>
-        <li><strong>Tries a blocked step once more.</strong> The older-notes review waits for the next daily run instead. Other steps stay blocked after a second attempt. The run does not finish while any line is still open.</li>
+        <li><strong>Tries a blocked step once more.</strong> The older-notes and project-notes steps wait for the next daily run instead. Other steps stay blocked after a second attempt. The run does not finish while any line is still open.</li>
         <li><strong>Counts and reports.</strong> It adds a numbered “What needs you” list to the report: one decision per item, in plain words, each naming the file to open. What you need not act on (work a limit left for the next run, a step that runs again tomorrow) goes in a separate “Notes” list instead. Then it ends with a reply of a few short lines: how many steps finished and how many things need you, then those things, each saying which button to use in the app.</li>
       </ol>
 
       <h3 id="care-steps-h">The steps</h3>
-      <p>Three steps run when their daily check finds work; three are considered weekly. The report lists only steps due for that run, so one step or none is normal.</p>
+      <p>Four steps run when their daily check finds work; four are considered weekly. The report lists only steps due for that run, so one step or none is normal.</p>
       <ol class="care-steps" role="list">
           <li id="step-unsure">
             <h4>Apply the lines you ticked <code>unsure</code></h4>
@@ -189,6 +190,15 @@
             </dl>
             <p class="care-file">Instructions: <a href="https://github.com/raffaelefarinaro/ciaobot/blob/main/ciao/stock/skills/ciao-capabilities/references/memory-operations/references/curation-pass-3-stale-notes.md">curation-pass-3-stale-notes.md</a></p>
           </li>
+          <li id="step-projects">
+            <h4>Keep project notes short <code>projects</code></h4>
+            <dl>
+              <dt>Runs when</dt><dd>daily, when a project in this workspace needs it.</dd>
+              <dt>What it does</dt><dd><p>Keeps what is true now in a project's main note and moves finished work to the <code>log.md</code> beside it. It sorts one project per run, and only after you agree to sorting. The engine moves the text word for word and keeps a copy of the original. Anything unclear stays where it is, and a question only you can settle is listed for you.</p></dd>
+              <dt>Checked by</dt><dd>a fresh check must no longer list what it fixed, apart from files still waiting for another try.</dd>
+            </dl>
+            <p class="care-file">Instructions: <a href="https://github.com/raffaelefarinaro/ciaobot/blob/main/ciao/stock/skills/ciao-capabilities/references/memory-operations/references/curation-pass-10-projects.md">curation-pass-10-projects.md</a></p>
+          </li>
           <li id="step-hygiene">
             <h4>Rebuild the index and fix what is safe to fix <code>hygiene</code></h4>
             <dl>
@@ -207,6 +217,15 @@
             </dl>
             <p class="care-file">Instructions: <a href="https://github.com/raffaelefarinaro/ciaobot/blob/main/ciao/stock/skills/ciao-capabilities/references/memory-operations/references/curation-pass-7-guide-body.md">curation-pass-7-guide-body.md</a></p>
           </li>
+          <li id="step-opportunities">
+            <h4>Suggest useful follow-ups <code>opportunities</code></h4>
+            <dl>
+              <dt>Runs when</dt><dd>weekly.</dd>
+              <dt>What it does</dt><dd><p>Looks at finished tasks and repeated requests for work worth turning into a skill, a command or a routine. It only writes proposals for you to review, within a weekly limit, and often finds none. It never sends a message or starts a routine.</p></dd>
+              <dt>Checked by</dt><dd>every proposal passes the format check.</dd>
+            </dl>
+            <p class="care-file">Instructions: <a href="https://github.com/raffaelefarinaro/ciaobot/blob/main/ciao/stock/skills/ciao-capabilities/references/memory-operations/references/curation-pass-opportunities.md">curation-pass-opportunities.md</a></p>
+          </li>
           <li id="step-rules">
             <h4>Turn your decisions into review rules <code>rules</code></h4>
             <dl>
@@ -219,7 +238,7 @@
       </ol>
 
       <h3 id="care-weekly">Weekly steps and retries</h3>
-      <p>The three weekly steps (hygiene, guide review and rules) are due when the report's “Weekly done” date is missing or seven or more days old. That date moves to today only when every weekly line of the run is ticked or blocked. A weekly step that ends blocked is retried on its own on the next run, without the rest of the weekly batch, and the report counts the runs. A retry that succeeds is dropped; after three runs blocked it stops retrying and is listed under “What needs you” with its reason.</p>
+      <p>The four weekly steps (hygiene, guide review, opportunities and rules) are due when the report's “Weekly done” date is missing or seven or more days old. That date moves to today only when every weekly line of the run is ticked or blocked. A weekly step that ends blocked is retried on its own on the next run, without the rest of the weekly batch, and the report counts the runs. A retry that succeeds is dropped; after three runs blocked it stops retrying and is listed under “What needs you” with its reason.</p>
 
       <h3 id="care-rules">Rules every step follows</h3>
       <ul>
@@ -236,7 +255,7 @@
 
       <h3 id="care-results">Where to see what it did</h3>
       <ul>
-        <li><strong>Home.</strong> Under <em>At a glance</em>, select <em>Workspace care</em> to open the Care report. On a narrow screen, expand <em>At a glance</em> below your chats first.</li>
+        <li><strong>Home.</strong> Under <em>At a glance</em>, select <em>Workspace care</em> to open the Care report. On a narrow screen, <em>At a glance</em> is below your chats.</li>
         <li><strong>Care report.</strong> What needs you comes first, with links to Unsure, an exact proposal, or the relevant note or report section. The checklist and the run's notes are below. <strong>Run care again</strong> rechecks what is due.</li>
         <li><strong>Memory → Changes.</strong> See logged replacements and removals, completed Care steps, skill suggestions and notes created through Queue. <strong>Undo</strong>, where offered, opens a draft chat so you can decide whether to restore the earlier text.</li>
         <li><strong>The files.</strong> <code>Workspace/Care-Report.md</code> records the run, <code>Workspace/Unsure.md</code> holds the existing Unsure list, <code>Workspace/Proposals/</code> holds file-based proposals, and <code>Workspace/Memory-Consolidations.md</code> is the undo log.</li>

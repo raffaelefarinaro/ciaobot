@@ -233,7 +233,7 @@ final class AppSettingsWebKitTests: XCTestCase {
         let id = #"a'); throw Error('oops')"#
         _ = js(h.webView, """
             window.addEventListener('ciao-voice', e => window.voiceResult = e.detail);
-            window.webkit.messageHandlers.ciaoVoice.postMessage({op:'listen',id:"\(id)",language:'auto'});
+            window.webkit.messageHandlers.ciaoVoice.postMessage({op:'listen',id:"\(id)",language:'auto',manual:true});
             """)
         let deadline = Date().addingTimeInterval(3)
         while Date() < deadline && js(h.webView, "!!window.voiceResult") as? Bool != true {

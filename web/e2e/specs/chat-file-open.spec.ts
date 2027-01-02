@@ -5,6 +5,28 @@ import { gzipSync } from 'node:zlib'
 import { boot, COMPOSER, horizontalOverflow, isolate } from '../support/app'
 
 for (const mobile of [false, true]) {
+  test(`published artifact links fit on ${mobile ? 'mobile' : 'desktop'}`, async ({ page }, info) => {
+    await isolate(page, `published-${info.workerIndex}-${mobile}`)
+    await page.setViewportSize(mobile ? { width: 390, height: 844 } : { width: 1280, height: 900 })
+    const id = 'a1b2c3d4'.repeat(4)
+    await page.route('**/api/artifacts?workspace=alpha', route => route.fulfill({ json: {
+      artifacts: [{ id, title: 'Weekly status', origin_chat_id: 'alpha-chat-1', archived: false }],
+    } }))
+    await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: snapshot([
+      { role: 'user', content: 'Check my report', turn_index: 0 },
+      { role: 'assistant', content: `Artifact id: \`${id}\` (published).\n\nChecked \`index.html\` and \`data.json\`.`, turn_index: 0 },
+    ]) }))
+    await boot(page, '/chat/alpha-chat-1', COMPOSER)
+    const reply = page.locator('.message-content').filter({ hasText: 'Artifact id:' })
+    const link = reply.getByRole('link', { name: id })
+    await expect(link).toHaveAttribute('data-file-path', `Artifacts/active/${id}/index.html`)
+    await expect(reply.getByRole('link', { name: 'data.json' })).toHaveAttribute('data-file-path', `Artifacts/active/${id}/data.json`)
+    await link.focus()
+    await expect(link).toBeFocused()
+    expect((await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
+    await reply.screenshot({ path: info.outputPath('published.png') })
+  })
+
   test(`chat-relative file opens on ${mobile ? 'mobile' : 'desktop with a failed pin'}`, async ({ page }, testInfo) => {
     await isolate(page, `chat-file-${testInfo.workerIndex}-${mobile}`)
     await page.setViewportSize(mobile ? { width: 390, height: 844 } : { width: 1280, height: 900 })
@@ -190,6 +212,7 @@ test('a direct chat stays below the cost of also loading Home', async ({ page },
   expect([...assets].some(path => path.includes('SubagentCard-'))).toBe(false)
   expect([...assets].some(path => path.includes('ScheduleCard-'))).toBe(false)
   expect([...assets].some(path => path.includes('ListenControls-'))).toBe(false)
+  expect([...assets].some(path => path.includes('/NeedsYouStack-'))).toBe(false)
   expect([...assets].some(path => path.includes('ChatVoiceDock-'))).toBe(false)
   expect([...assets].some(path => path.includes('ArchiveSuggestion'))).toBe(false)
   expect([...assets].some(path => path.includes('ArchiveTaskDialog'))).toBe(false)
@@ -214,7 +237,15 @@ test('a direct chat stays below the cost of also loading Home', async ({ page },
   // chosen theme at once; the theme editor stays lazy with Settings. With the
   // folding queue as well, Node 26.15.1 measures 454,758, and CI has run about
   // 1,200 higher, so the budget moves from 453,000 to 457,000.
-  checkBundleBudget('direct chat', chatBytes, 457_000)
+  // Inline mentions (Node 26.15.1): 460,114 on e0ac372e4 and 465,746
+  // with scoped resolution, live signals and detail dialogs. Carry forward
+  // the existing overage and account for the measured 5,632-byte delta.
+  // Home settings anchor in shared navigation (Node 24.22.1): 471,865 on
+  // 08403e770 and 471,913 here. Keep the existing overage visible.
+  // Sending deferred writes when the page closes (Node 22.23.4): 471,917 on
+  // 2f70d1cc5, 16 bytes under the limit, and 472,117 here on a newer develop.
+  // It must load with the shell, so the budget moves to 463,000.
+  checkBundleBudget('direct chat', chatBytes, 463_000)
 })
 
 test('Home loads chat and file code only when the user needs it', async ({ page }, testInfo) => {
@@ -234,6 +265,7 @@ test('Home loads chat and file code only when the user needs it', async ({ page 
   expect(optionalRequests).toEqual([])
   expect([...homeAssets].filter(path => /\/(TaskSidebarList|TaskBoardView|taskBoard)-/.test(path))).toEqual([])
   expect([...homeAssets].some(path => path.includes('/voiceModels-'))).toBe(false)
+  expect([...homeAssets].some(path => path.includes('/elapsedTime-'))).toBe(false)
   expect([...homeAssets].some(path => path.includes('/webhooks-'))).toBe(false)
   const compressedHomeBytes = compressedBytes(homeAssets)
   // 290,000 bytes (~283 KiB) since 2026-12-14. It was 285,000 earlier that
@@ -289,7 +321,29 @@ test('Home loads chat and file code only when the user needs it', async ({ page 
   // its cards and restart code are lazy. Node 26.15.1: 313,167 on 8289ad39e,
   // 313,482 with it (+315). CI measured 313,852 on that base, so the budget
   // moves to 315,000.
-  checkBundleBudget('Home', compressedHomeBytes, 315_000)
+  // Shared swipe handling, scoped search triggers and Undo add 2,038 bytes
+  // on Node 26.15.1 (318,246 on 9848eee18 vs 320,284; Linux CI: 321,339).
+  // The search dialog, archive review and touch menu load on demand. Add
+  // only the measured feature cost, keeping the existing overage visible.
+  // Long-press row actions, deferred send progress and pending reply status:
+  // Node 24.22.1 measured 323,299 on e5f40b848 and 323,793 combined (+494).
+  // #4295: the shared drag timeout and late-release protection bring Home
+  // to 323,982 compressed bytes on Node 22. Allow 200 bytes for this change.
+  // Unified search keeps the dialog and registry lazy. Node 26.15.1 measured
+  // 323,387 on d90293da3 and 323,559 with the launcher and voice hooks.
+  // Add only the 172-byte difference (Linux CI measured 324,257 on 17327a3e9).
+  // Node 22.23.4: 324,121 on 49cb67b8d, 324,693 with compact pins,
+  // Today tokens and the visible Home health check. The reading and its
+  // formatters load only on an alert. Add just the measured 572 bytes.
+  // Shared chat signals and link recognition: 323,559 on e0ac372e4 and
+  // 323,867 with inline mentions (Node 26.15.1). Add only those 308 bytes.
+  // The refresh guard must be present before an update replaces lazy chunks.
+  // Node 24.22.1: 324,869 on 7570f9f5b, 325,647 with the guard (+778).
+  // Home validates the failed turn before a swipe without loading chat.
+  // Node 22.23.4: 325,647 on f8b46b9b2, 326,493 with Retry (+846).
+  // Workspace activity preferences (Node 24.22.1): 326,533 on 08403e770
+  // and 328,070 here (+1,537). Setup, limits and provider marks load on demand.
+  checkBundleBudget('Home', compressedHomeBytes, 322_007)
   await page.screenshot({ path: testInfo.outputPath('home.png'), fullPage: true })
 
   await page.getByRole('button', { name: /^Notifications,/ }).first().click()

@@ -10,7 +10,14 @@
 - **Every chat and every project has a way in, and a repository is not required.** Chat details has a **Terminal** row in its **Open** section and a project page carries a **Terminal** section; neither sits inside the repository's, so a chat or a project with no linked folder still has one. The project's button is **Open in Terminal** and the chat's row is **Terminal**; either one opens the panel and adopts a running shell, or starts one when there is none. A chat or project with a linked repository asks first whether to open it in the workspace or the repository; **+** asks the same question for each further shell.
 - **The panel follows the chat.** Switching to another chat hides it, as the pinned file does; coming back shows it again if it was open, and leaves it closed if it was closed. Hiding never ends the shell.
 - **The shell** is `$SHELL`, or `/bin/sh` if unset, started as an interactive login shell in a real pty.
-- **On a phone or tablet** a row of keys under the screen sends Esc, Tab, Ctrl+C, Ctrl+D, the arrows and Enter, which a soft keyboard does not have. They go to the shell like typed keys; a tap does not close the soft keyboard.
+
+## Using the terminal
+
+- **Where will my command run?** Check the host in the header. **Help** shows the full starting folder path, the warning about the engine account's unsandboxed access and keyboard shortcuts. Type `pwd` to check the current folder after changing directories.
+- **How do I type on a phone?** Tap the prompt. The row below it includes Tab, Ctrl+C, Up, Down and Enter. Tap **More** for Esc, Left, Right and Ctrl+D. On a physical keyboard, Shift+Tab returns to the panel controls.
+- **How do I paste?** **Paste** opens an editable field. If the browser allows clipboard access, the text appears there automatically. Otherwise paste into the field yourself. Pasting directly on the terminal also opens the field. Review it before choosing **Insert**. **Line breaks can run commands immediately, even a single newline at the end.** Cancel sends nothing.
+- **How do I free a session slot?** Select the tab. Confirm **End** to stop the shell and discard its output, or **Remove** to discard an exited shell's output. Both kinds count toward the four-session limit. **Close** leaves a running shell available for reconnection.
+- **How do I reconnect?** If input pauses after a connection loss, **Retry** reconnects to the same session. **Take over** gives this device control and disconnects the previous controller. If you see **Previous session unavailable**, choose a folder to start a fresh shell.
 
 ## When to use it, and when not to
 
@@ -21,8 +28,10 @@
 
 ## Asking the user to run a command
 
+- **Multiple commands.** Each distinct command has its own card. Running or dismissing one leaves the others available. Match the completion message to the card ID returned by `request_action`. For dependent steps, verify the first result before requesting the next command.
 - **The agent asks; the user runs.** Raise the card with `request_action {action:'command', params:{command:'…', note:'why'}}`, whenever the user must run something you cannot (sudo, an interactive login, a GUI prompt). Never put a secret value in it. The same tool raises the other needs-you cards (`permission_mode`, `device_code`, `system_setting`, `restart`); its description lists their params.
 - **Review from Home.** When a single suggested command is all a chat needs, its **Needs you** row can show **Review command →**. Selecting the row opens the suggestion in chat. It doesn’t type or run the command.
+- After you choose **Type it in a terminal**, the same row reminds you to review the command and press Enter in the terminal. **Open chat** (a chevron on narrow screens) returns to the chat without running anything.
 - **Suggested command — review before running.** The agent wrote the command and the engine has not checked it. **Type it in a terminal** opens this chat’s terminal and types the command at the prompt. The user reviews it there and presses Enter to run it. **Copy** copies it instead, and **Not now** dismisses the open card. A multi-line command is only typed when the shell accepts a bracketed paste; otherwise it is copied.
 - **After it ran.** Choosing **I ran it** asks the chat to continue with a note that the command ran. The card never runs the command and never brings the exit status or shell output back into the chat. Check the result with your own tools, and never claim to have seen the output.
 - **The plain entry is always there.** **Open in Terminal** works with or without a card, so a card adds a shortcut and is never a gate.
@@ -55,7 +64,7 @@ The engine keeps at most four terminal sessions at once, and that count includes
 - **The engine decides the folder.** The caller names a target (and optionally a location), and `ciao.host_terminal.resolve_folder` resolves it from `folder_choices`. The same resolution decides whether the target exists: 400 for a target that names nothing, 404 for one that does not exist, 409 for one whose folder is gone.
 - **One controller per session.** The controller is a random connection id minted per attachment, never a cookie and never a browser. A second connection needs `"takeover": true` and is otherwise closed with `4409`. Two tabs of one browser are two controllers, so the second one cannot silently steal the first one's shell.
 - **Takeover is explicit.** Nothing displaces an attachment on its own; the new connection says so in its attach frame, and the old one then finds out with a `4409` of its own.
-- **A disconnect detaches; it never ends.** The panel's two endings are different on purpose: **Hide** leaves the shell running, **End** stops it. A hidden shell keeps running and the session stays recoverable; only the explicit end route kills a shell. A session nobody is attached to is pruned fifteen minutes after it became detached, and that deadline is fixed: output does not push it back.
+- **Close and disconnect both detach.** The engine prunes a detached session after fifteen minutes. Output does not extend that deadline.
 - **The replay is bounded.** The engine keeps the last 256 KiB of a session's output. An attach whose offset has already been evicted is answered with a truncated snapshot of what is left, and the client resets its renderer and replays from `replay_start`; the bytes that are gone are gone. A live read that fell behind the ring is refused with `4413` rather than answered with a hole in the stream.
 - **The grant is a browser credential, never an agent's.** The grant's bearer travels in one host-only, HttpOnly, SameSite=Strict `ciao_terminal` cookie and nowhere else: not in the JSON, not in a URL, not in a log line. The agent cannot read that cookie — it lives in the user's browser, not in the chat's session — cannot mint a grant, and must not treat the terminal API as if it were a `ciao` command. The local HTTP API is the PWA's and the operator's surface, not an in-chat agent's.
 - **Interrupting a running program**: the shell is an interactive tty, so Ctrl+C is a byte the line discipline turns into an interrupt for the foreground job.

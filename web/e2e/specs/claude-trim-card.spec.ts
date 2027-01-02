@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { boot, isolate, TOUCH_FLOOR } from '../support/app'
+import { boot, isolate, searchSettings, TOUCH_FLOOR } from '../support/app'
 
 // The engine's trim catalog, injected on GET /api/workspaces. The fixture does
 // not carry one, so the card only renders here.
@@ -51,16 +51,14 @@ test.describe('Claude context trimming card', () => {
       json: { connections: { claude: { label: 'Claude', state: 'disabled' } } },
     }))
     await boot(page, '/settings/providers', '#connection-claude')
-    const search = page.getByRole('searchbox')
     for (const term of ['Claude context trimming', 'Extra denied tools', 'Notebook editing']) {
-      await search.fill(term)
-      await expect(page.locator('.settings-nav-list [role="status"]')).toHaveText('No matching settings.')
+      await searchSettings(page, term)
+      await expect(page.locator('.chat-search-status')).toHaveText('No matches.')
     }
     await page.unroute('**/api/settings/providers')
     await page.reload()
     await expect(page.locator('.provider-advanced > summary')).toBeVisible()
-    await search.fill('Notebook editing')
-    await page.getByRole('link', { name: /Notebook editing.*Providers/ }).click()
+    await (await searchSettings(page, 'Notebook editing')).filter({ hasText: /Notebook editing.*Providers/ }).click()
     await expect(page.getByRole('switch', { name: 'Notebook editing' })).toBeFocused()
   })
 

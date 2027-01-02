@@ -6,6 +6,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { defineComponent, h } from 'vue'
 import { flushPromises, shallowMount, type VueWrapper } from '@vue/test-utils'
 import { api } from '../../lib/api'
+import { historyWindow, type ChatEvent } from '../../lib/agUi'
 import { formatTime } from '../../lib/time'
 import type { ChatInfo, ProjectInfo } from '../../lib/types'
 import { useProjectStore } from '../../stores/projects'
@@ -271,7 +272,7 @@ describe('ChatPanel retry from error bubble', () => {
     wrapper.unmount()
   })
 
-  it.each([false, true])('re-sends the verified request, requiring confirmation if ambiguous: %s', async (ambiguous) => {
+  it.each([false, true])('retries the verified request once with an inline warning and no extra dialog: %s', async (ambiguous) => {
     // A schedule run whose session never opened (the network was down on wake):
     // no session, so nothing to continue. Retry must re-send the request.
     const failed = makeChat('chat-1', {
@@ -297,17 +298,71 @@ describe('ChatPanel retry from error bubble', () => {
     expect(wrapper.text()).not.toContain('continue')
     // Hourly recovery would send "continue": not offered for an unsent request.
     expect(wrapper.findAll('button').some(button => button.text() === 'Retry every hour')).toBe(false)
+    askConfirm.mockClear()
+    await Promise.all([retry.trigger('click'), retry.trigger('click')])
+    await flushPromises()
+    expect(askConfirm).not.toHaveBeenCalled()
+    expect(resend).toHaveBeenCalledExactlyOnceWith('chat-1', 'failure-1', ambiguous)
+    expect(recover).not.toHaveBeenCalled()
+    expect(sendMessage).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  const HANDED_OVER = 'Handed over from OpenCode / openai/gpt-5.6 to Claude Code / opus.'
+  async function mountHandover(overrides: Partial<ChatInfo>) {
+    const failed = makeChat('chat-1', { user_turn_count: 1, session_id: '', ...overrides })
+    const mounted = await mountPanel({ chat: failed })
+    // The event log the engine serves: the handover follows the failed run and
+    // shares its history slot.
+    const page = {
+      events: [
+        { type: 'RUN_STARTED', timestamp: 1, threadId: 'chat-1', runId: 'run-1' },
+        { type: 'CUSTOM', timestamp: 1, name: 'ciao.user_echo', value: { text: 'close the issues', images: [], turn_index: 0, sent_at: '2026-12-27T22:13:00Z' } },
+        { type: 'RUN_ERROR', timestamp: 2, message: 'opencode could not complete the turn.', ciao: { is_error: true, sent_at: '2026-12-27T22:13:00Z' } },
+        { type: 'CUSTOM', name: 'ciao.handover', value: { role: 'system', content: HANDED_OVER, timestamp: '2026-12-27T22:16:00Z', origin: 'handover' } },
+      ] as unknown as ChatEvent[],
+      total: 1, offset: 0, limit: 50, hasMore: false, nextOffset: null,
+    }
+    vi.mocked(api.get).mockImplementation((path: string) => {
+      if (path.endsWith('/messages?limit=50')) return Promise.resolve(page) as never
+      if (path === '/api/chats/chat-1') return Promise.resolve(failed) as never
+      return Promise.resolve([]) as never
+    })
+    const resend = vi.spyOn(mounted.store, 'resendFailedTurn').mockResolvedValue(failed)
+    mounted.store.messages['chat-1'] = historyWindow(page).rows as never
+    await flushPromises()
+    const card = mounted.wrapper.get('.injected-card--handover')
+    const button = () => card.findAll('button').find(b => b.text() === 'Continue')
+    return { ...mounted, resend, button }
+  }
+
+  it.each([false, true])('continues the failed request from the handover card, confirming if it may have run: %s', async (ambiguous) => {
+    const { wrapper, resend, button, sendMessage } = await mountHandover({
+      failure_id: 'failure-1', resend_eligible: !ambiguous, replay_eligible: ambiguous,
+    })
+    expect(button()!.attributes('disabled')).toBeUndefined()
+    // The older error card no longer offers a second way to run it.
+    expect(wrapper.findAll('button').some(b => b.text() === 'Retry')).toBe(false)
     if (ambiguous) {
       askConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(true)
-      await retry.trigger('click')
+      await button()!.trigger('click')
       await flushPromises()
       expect(resend).not.toHaveBeenCalled()
     }
-    await retry.trigger('click')
+    await button()!.trigger('click')
     await flushPromises()
-    expect(resend).toHaveBeenCalledWith('chat-1', 'failure-1', ambiguous)
-    expect(recover).not.toHaveBeenCalled()
+    expect(resend).toHaveBeenCalledExactlyOnceWith('chat-1', 'failure-1', ambiguous)
     expect(sendMessage).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it.each([
+    ['the last turn did not fail', {}],
+    ['the engine holds no request to run', { failure_id: 'failure-1' }],
+    ['a retry is already pending', { failure_id: 'failure-1', replay_eligible: true, retry: { status: 'pending', mode: 'literal', next_at: '', last_error: 'x', attempts: 0, interval_seconds: 3600 } }],
+  ])('offers no Continue on the handover card when %s', async (_why, overrides) => {
+    const { wrapper, button } = await mountHandover(overrides as Partial<ChatInfo>)
+    expect(button()).toBeUndefined()
     wrapper.unmount()
   })
 
@@ -1360,6 +1415,26 @@ describe('ChatPanel retry from error bubble', () => {
     wrapper.unmount()
   })
 
+  it.each([
+    'opencode could not complete the turn. Provider authentication failed. Try again. If the error persists, reconnect the provider.',
+    'Encountered invalidated oauth token for user, failing request (provider: opencode openai, action: sign in again)',
+  ])('offers terminal login only on the current failure: %s', async content => {
+    const { wrapper, store } = await mountPanel({ chat: { provider: 'opencode', model: 'openai/gpt-5.6' } })
+    store.messages['chat-1'] = [
+      { role: 'user', content: 'Hi', timestamp: '2026-10-05T15:44:00Z' },
+      { role: 'assistant', content, timestamp: '2026-10-05T15:44:01Z', is_error: true },
+    ]
+    await flushPromises()
+    expect(wrapper.getComponent({ name: 'ChatProviderLogin' }).props()).toMatchObject({
+      provider: 'opencode', model: 'openai/gpt-5.6', chatId: 'chat-1',
+    })
+    expect(wrapper.find('.fix-btn').exists()).toBe(false)
+    store.messages['chat-1'].push({ role: 'user', content: 'continue', timestamp: '2026-10-05T15:45:00Z' })
+    await flushPromises()
+    expect(wrapper.findComponent({ name: 'ChatProviderLogin' }).exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it('offers sign-in steps under a signed-out error and retries from them', async () => {
     const { wrapper, store, sendMessage } = await mountPanel()
     store.messages['chat-1'] = [
@@ -1409,6 +1484,7 @@ describe('ChatPanel retry from error bubble', () => {
     await flushPromises()
 
     expect(wrapper.find('.retry-state-title').text()).toBe('Signed out — retrying this turn')
+    expect(wrapper.findAllComponents({ name: 'ChatProviderLogin' })).toHaveLength(1)
     const hint = wrapper.findComponent({ name: 'ProviderSignInHint' })
     expect(hint.props('actionLabel')).toBe('Try now')
     hint.vm.$emit('action')
@@ -1578,6 +1654,33 @@ describe('ChatPanel recovery model picker', () => {
   afterEach(() => {
     vi.restoreAllMocks()
     localStorage.clear()
+  })
+
+  it('keeps provider handover confirmation when a Quick actions model change is cancelled', async () => {
+    const { wrapper, store } = await mountPanel({ chat: { session_id: 'sess-1' } })
+    const handover = vi.spyOn(store, 'handoverChat').mockResolvedValue(undefined as never)
+    askConfirm.mockResolvedValueOnce(false)
+    const panel = wrapper.vm.$.exposed!
+    expect(panel.pickerModelSections.value).toContainEqual(expect.objectContaining({ key: 'opencode' }))
+    await panel.selectModel('openai/gpt-5.6', 'opencode')
+    expect(askConfirm).toHaveBeenCalledOnce()
+    expect(handover).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('applies Quick actions title and mode choices to the panel chat', async () => {
+    const { wrapper, store } = await mountPanel()
+    const rename = vi.spyOn(store, 'renameChat').mockResolvedValue(undefined as never)
+    const update = vi.spyOn(store, 'updateChat').mockResolvedValue(undefined as never)
+    const panel = wrapper.vm.$.exposed!
+    await panel.renameChat('   ')
+    expect(rename).not.toHaveBeenCalled()
+    await panel.renameChat('  New title  ')
+    expect(rename).toHaveBeenCalledWith('chat-1', 'New title')
+    expect(panel.permissionModes).toContain('plan')
+    await panel.selectPermissionMode('plan')
+    expect(update).toHaveBeenCalledWith('chat-1', { mode: 'plan' })
+    wrapper.unmount()
   })
 
   function picker(wrapper: VueWrapper) {

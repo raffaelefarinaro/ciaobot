@@ -1836,7 +1836,7 @@ def test_brain_create_resumes_after_failure_without_replacing_files(starter_revi
     from datetime import date
     from types import SimpleNamespace
     from ciao import brain_management, brain_templates
-    from ciao.brain_review import STARTER_PURPOSE
+    from ciao.brain_review import STARTER
     from ciao.web import routes_api
 
     client, config, folder, endpoint, review = starter_review
@@ -1883,7 +1883,7 @@ def test_brain_create_resumes_after_failure_without_replacing_files(starter_revi
     assert retry.status_code == 200, retry.text
     after = snapshot()
     assert before.items() <= after.items()
-    expected = brain_templates.starter_files(STARTER_PURPOSE, [], today="2024-01-02" if before else None)
+    expected = brain_templates.starter_files(STARTER, [], today="2024-01-02" if before else None)
     assert {name: data for name, (_, _, data) in after.items()} == {name: text.encode() for name, text in expected.items()}
     assert len(config.workspace("personal").shared_brains) == 1
 
@@ -1891,12 +1891,12 @@ def test_brain_create_resumes_after_failure_without_replacing_files(starter_revi
 @pytest.mark.parametrize("change", ["edited", "extra", "nested", "symlink", "hardlink", "directory_link", "mixed_date"])
 def test_brain_create_retry_rejects_nonstarter_content(starter_review, change):
     import os
-    from ciao.brain_review import STARTER_PURPOSE
+    from ciao.brain_review import STARTER
     from ciao.brain_templates import starter_files
 
     client, config, folder, endpoint, review = starter_review
     folder.mkdir()
-    files = starter_files(STARTER_PURPOSE, [], today="2024-01-02")
+    files = starter_files(STARTER, [], today="2024-01-02")
     (folder / "README.md").write_text(files["README.md"])
     body = review()
     outside = folder.parent / "outside"
@@ -1906,7 +1906,7 @@ def test_brain_create_retry_rejects_nonstarter_content(starter_review, change):
     elif change == "extra":
         (folder / ".hidden").write_text("keep")
     elif change == "mixed_date":
-        (folder / "INDEX.md").write_text(starter_files(STARTER_PURPOSE, [], today="2024-01-03")["INDEX.md"])
+        (folder / "INDEX.md").write_text(starter_files(STARTER, [], today="2024-01-03")["INDEX.md"])
     elif change == "nested":
         (folder / "Ideas").mkdir()
         (folder / "Ideas" / "keep.md").write_text("keep")

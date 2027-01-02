@@ -46,6 +46,8 @@
 	</dict>
 	<key>NSCameraUsageDescription</key>
 	<string>Ciaobot uses the camera to scan the QR code shown in Settings → Devices on your Ciaobot server.</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>Use Face ID to sign in to your server or unlock Ciaobot.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Ciaobot uses the microphone for voice conversations and dictating chat messages.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
@@ -53,6 +55,7 @@
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>fetch</string>
+		<string>audio</string>
 	</array>
 	<key>UILaunchScreen</key>
 	<dict/>

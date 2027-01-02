@@ -14,7 +14,7 @@ from typing import Any
 
 from ciao import shared_brain
 from ciao.brain_management import _write_starters, starter_subset
-from ciao.brain_templates import SUPPORTED_CATEGORIES
+from ciao.brain_templates import SUPPORTED_CATEGORIES, PublicSetup
 from ciao.config import CiaoConfig, WorkspaceConfig, shared_brain_row
 from ciao.fts_search import ConnectedRegistration
 from ciao.os_support import folder_io
@@ -22,7 +22,7 @@ from ciao.shared_brain_graph import _open_scan_root, _protected_roots
 
 TTL_SECONDS = 900
 MAX_PENDING = 128
-STARTER_PURPOSE = "Shared notes and templates."
+STARTER = PublicSetup("Shared notes and templates.")
 
 
 def revision(workspace: WorkspaceConfig) -> str:
@@ -40,6 +40,10 @@ class Proposal:
     enabled: bool
     project_ids: tuple[str, ...]
     expires: float
+    # The owner reviews both. Only ``public`` reaches the shared folder; the
+    # audience becomes a private routing field of the link.
+    public: PublicSetup = STARTER
+    audience: str = ""
 
     def rows(self, workspace: WorkspaceConfig) -> list[dict[str, Any]]:
         if self.workspace != workspace.name or self.revision != revision(workspace) or time.monotonic() >= self.expires:
@@ -60,7 +64,7 @@ class Proposal:
         if self.action in {"brain_create", "brain_link"}:
             if len(rows) >= shared_brain.MAX_BRAINS_PER_WORKSPACE:
                 raise ValueError("Too many links")
-            rows.append(dict(name=self.brain, path=self.path, kind="folder",
+            rows.append(dict(name=self.brain, path=self.path, kind="folder", audience=self.audience,
                              enabled=self.enabled, project_ids=list(self.project_ids)))
         elif not any(link.name == self.brain for link in workspace.shared_brains):
             raise ValueError("Registration missing")
@@ -87,6 +91,8 @@ class Proposal:
                 raise ValueError("Only scope may change")
         elif selected.kind != "folder" or selected.git_push or selected.sync_approval:
             raise ValueError("Local folders only")
+        elif selected.audience != self.audience:
+            raise ValueError("Audience changed")
 
     def inspect(self, config: CiaoConfig, workspace: WorkspaceConfig, *, create: bool = False,
                 expected: str = "", initialize: bool = False) -> str:
@@ -125,7 +131,7 @@ class Proposal:
                 raise ValueError("Folder changed")
             if not missing and self.action == "brain_create":
                 kinds = list(SUPPORTED_CATEGORIES)
-                files, present = starter_subset(directory, STARTER_PURPOSE, kinds)
+                files, present = starter_subset(directory, self.public, kinds)
             registration.verify()
             if missing and create:
                 if not expected:
@@ -146,7 +152,7 @@ class Proposal:
             if initialize and self.action == "brain_create":
                 if missing or not expected:
                     raise ValueError("No reviewed folder")
-                _write_starters(directory, STARTER_PURPOSE, kinds, files, present, registration.verify)
+                _write_starters(directory, self.public, kinds, files, present, registration.verify)
                 registration.verify()
             return pin
 
@@ -160,12 +166,12 @@ class Reviews:
         self._expiry: dict[str, asyncio.TimerHandle] = {}
 
     def add(self, workspace: WorkspaceConfig, action: str, brain: str, path: str,
-            enabled: bool, ids: tuple[str, ...]) -> str:
+            enabled: bool, ids: tuple[str, ...], *, public: PublicSetup = STARTER, audience: str = "") -> str:
         while len(self.pending) >= MAX_PENDING:
             self.drop(next(iter(self.pending)))
         key = secrets.token_hex(16)
         self.pending[key] = Proposal(workspace.name, revision(workspace), action, brain, path,
-                                     enabled, ids, time.monotonic() + TTL_SECONDS)
+                                     enabled, ids, time.monotonic() + TTL_SECONDS, public, audience)
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:

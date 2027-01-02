@@ -30,6 +30,7 @@ from ciao.jsonio import loads_untrusted
 from ciao.voice_vocabulary import record_voice_edits
 from ciao.web.auth import authorize_websocket
 from ciao.web.chat_broker import STREAM_KEEPALIVE_SECONDS, ChatStream, ChatStreamBroker
+from ciao.web.commands import resolve_reply_items
 from ciao.web.conversation_events import control, run_message
 from ciao.models import ImageAttachment
 from ciao.web.project_chats import ChatInfo, ChatTurnClosingError, NativeQueueHold, ProjectChatManager, RestartDrainingError
@@ -129,7 +130,67 @@ class _RunOptions(TypedDict, total=False):
     run_id: str
 
 
-def _admit_message(pcm: ProjectChatManager, chat_id: str, msg: dict, send_id: str) -> dict | None:
+def _send_admitted(pcm: ProjectChatManager, chat_id: str, send_id: str) -> bool:
+    return pcm.find_turn_by_send_id(chat_id, send_id) is not None or pcm.has_pending_send(chat_id, send_id)
+
+
+async def _admit_run(pcm: ProjectChatManager, chat_id: str, msg: dict, send_id: str) -> dict | None:
+    from ciao.interaction_learning import intent
+
+    verified = ""
+    selected = "reply_suggestion_revision" in msg or "reply_suggestion_index" in msg
+    # The first send consumed the offer, so its resend skips the offer and gets
+    # the ordinary duplicate echo.
+    if selected and not _send_admitted(pcm, chat_id, send_id):
+        command = await _selected_command(pcm, chat_id, msg)
+        if command is not None:
+            verified = command
+        # The same send can be admitted on another socket during the await.
+        elif not _send_admitted(pcm, chat_id, send_id):
+            return {"type": "error", "message": "This suggested reply is no longer available."}
+    elif not selected and msg.get("interaction_source") in ("typed", "edited") and isinstance(msg.get("text"), str):
+        action, _ = intent(msg["text"])
+        if action.startswith("/") and (chat := pcm.get_chat(chat_id)) is not None:
+            scope = pcm.picker_scope(chat)
+            if scope is not None:
+                with contextlib.suppress(OSError, ValueError):
+                    await resolve_reply_items(scope, [{"command": action[1:]}])
+                    if pcm.get_chat(chat_id) is chat and scope == pcm.picker_scope(chat):
+                        verified = action
+    return _admit_message(pcm, chat_id, msg, send_id, verified_command=verified)
+
+
+async def _selected_command(pcm: ProjectChatManager, chat_id: str, msg: dict) -> str | None:
+    """The offered choice's command ("" for a plain reply), or None when it is stale."""
+    chat = pcm.get_chat(chat_id)
+    offer = chat.reply_suggestions if chat else None
+    index = msg.get("reply_suggestion_index")
+    if (chat is None or offer is None or msg.get("reply_suggestion_revision") != offer["revision"]
+            or type(index) is not int or not 0 <= index < len(offer["items"])
+            or msg.get("images") or msg.get("origin")):
+        return None
+    verified = ""
+    item = offer["items"][index]
+    scope = pcm.picker_scope(chat)
+    if scope is None or msg.get("text") != (item.get("reply") or "/" + item["command"]):
+        return None
+    if "command" in item:
+        try:
+            if await resolve_reply_items(scope, [{"command": item["command"]}]) != [item]:
+                return None
+            verified = "/" + item["command"]
+        except (OSError, ValueError):
+            return None
+    # No suspension between checking ownership and consuming the offer in start_stream.
+    if (chat.reply_suggestions is not offer or pcm.picker_scope(chat) != scope
+            or chat.turn_owner or chat.last_response_status != "success" or not pcm.reply_candidate(chat)
+            or pcm.get_active_stream(chat_id) is not None or pcm._should_defer_background_followups(chat)):
+        return None
+    return verified
+
+
+def _admit_message(pcm: ProjectChatManager, chat_id: str, msg: dict, send_id: str,
+                   *, verified_command: str = "") -> dict | None:
     """Admit before acknowledging: a suspended socket must not undo the send."""
     text = msg.get("text", "")
     target = pcm.get_chat(chat_id)
@@ -189,7 +250,18 @@ def _admit_message(pcm: ProjectChatManager, chat_id: str, msg: dict, send_id: st
                 pcm.start_stream(chat_id, text, images=images or None, send_id=send_id,
                                  _memory_draft_intent="foreground", **run_options)
             else:
-                pcm.start_stream(chat_id, text, images=images or None, send_id=send_id, **run_options)
+                source = ""
+                if "reply_suggestion_revision" in msg:
+                    source = "selected"
+                elif msg.get("interaction_source") in ("typed", "edited") and not refs:
+                    source = msg["interaction_source"]
+                    if source == "typed" and getattr(target, "reply_suggestions", None):
+                        source = "alternative"
+                if source:
+                    pcm.start_stream(chat_id, text, send_id=send_id, _interaction_source=source,
+                                     _verified_command=verified_command, **run_options)
+                else:
+                    pcm.start_stream(chat_id, text, images=images or None, send_id=send_id, **run_options)
             reply = {"type": "status", "message": "thinking"}
     if send_id and isinstance(target, ChatInfo):
         # Optional evidence must never fail an accepted send or escape into
@@ -203,11 +275,37 @@ def _admit_message(pcm: ProjectChatManager, chat_id: str, msg: dict, send_id: st
 
 async def _attach_streams(websocket: WebSocket, pcm, chat_id: str) -> None:
     broker = getattr(pcm, "_broker", None)
-    if isinstance(broker, ChatStreamBroker):
-        with broker.watch_activity(chat_id) as activity:
-            await _forward_chat(websocket, pcm, chat_id, activity)
-    else:
-        await _forward_chat(websocket, pcm, chat_id, asyncio.Queue())
+    # A sibling task: a request must show while a long turn is being forwarded too.
+    permissions = asyncio.create_task(_forward_permission_state(websocket, pcm, chat_id))
+    try:
+        if isinstance(broker, ChatStreamBroker):
+            with broker.watch_activity(chat_id) as activity:
+                await _forward_chat(websocket, pcm, chat_id, activity)
+        else:
+            await _forward_chat(websocket, pcm, chat_id, asyncio.Queue())
+    finally:
+        permissions.cancel()
+        await asyncio.gather(permissions, return_exceptions=True)
+
+
+async def _forward_permission_state(websocket: WebSocket, pcm, chat_id: str) -> None:
+    """Send the chat's unanswered approvals on connect and whenever they change.
+
+    A request can outlive the stream that announced it, or be settled while no
+    stream runs. Each frame is the complete list, so the client replaces its
+    cards instead of pairing separate shown and resolved events.
+    """
+    sent: tuple[object, ...] | None = None
+    while True:
+        state = pcm.permission_state(chat_id)
+        current = (state["pending_permission"], *(request["request_id"] for request in state["requests"]))
+        if current != sent:
+            sent = current
+            try:
+                await websocket.send_json(control({"type": "permission_state", **state}))
+            except (WebSocketDisconnect, RuntimeError):
+                return
+        await asyncio.sleep(_ATTACH_POLL_SECONDS)
 
 
 async def _forward_chat(websocket: WebSocket, pcm, chat_id: str, activity: asyncio.Queue[ChatStream]) -> None:
@@ -577,7 +675,7 @@ async def ws_chat(websocket: WebSocket) -> None:
                     await respond({"type": "error", "message": "invalid run"})
                     continue
                 try:
-                    reply = _admit_message(pcm, chat_id, msg, send_id)
+                    reply = await _admit_run(pcm, chat_id, msg, send_id)
                 except ChatTurnClosingError as exc:
                     reply = {"type": "error", "message": str(exc), "retryable": True}
                 except RestartDrainingError as exc:
@@ -613,6 +711,7 @@ async def ws_events(websocket: WebSocket) -> None:
     - `chat_streaming_started`  {chat_id, project_id, background?}  (background: a wake)
     - `chat_streaming_done`     {chat_id, project_id, is_error, last_error}
     - `chat_result_ready`       {event_id, chat_id, project_id, title, snippet}
+    - `server_health_alert`     {event_id, time, title, body} (no chat or unread count)
     - `chat_read`               {chat_id, last_read_at}
     - `chat_unread`             {chat_id, last_read_at}  (marked unread on purpose)
     - `chat_pin_changed`        {chat_id, path, dismissed_paths, revision}

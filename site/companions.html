@@ -5,12 +5,12 @@
   <script>try{var t=localStorage.getItem("ciao-site-theme");if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Companion tools · Ciaobot</title>
-  <meta name="description" content="Ask Ciaobot to set up tools for system-wide dictation, browser access, usage tracking and Google Workspace.">
+  <meta name="description" content="Ask Ciaobot to set up browser access, usage tracking and Google Workspace for your agent.">
   <link rel="canonical" href="https://www.raffaelefarinaro.com/ciaobot/companions.html">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Ciaobot">
   <meta property="og:title" content="Companion tools · Ciaobot">
-  <meta property="og:description" content="Ask Ciaobot to set up tools for system-wide dictation, browser access, usage tracking and Google Workspace.">
+  <meta property="og:description" content="Ask Ciaobot to set up browser access, usage tracking and Google Workspace for your agent.">
   <meta property="og:url" content="https://www.raffaelefarinaro.com/ciaobot/companions.html">
   <meta property="og:image" content="https://www.raffaelefarinaro.com/ciaobot/assets/img/og.png">
   <meta property="og:image:type" content="image/png">
@@ -19,7 +19,7 @@
   <meta property="og:image:alt" content="Ciaobot — a personal assistant that remembers.">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Companion tools · Ciaobot">
-  <meta name="twitter:description" content="Ask Ciaobot to set up tools for system-wide dictation, browser access, usage tracking and Google Workspace.">
+  <meta name="twitter:description" content="Ask Ciaobot to set up browser access, usage tracking and Google Workspace for your agent.">
   <meta name="twitter:image" content="https://www.raffaelefarinaro.com/ciaobot/assets/img/og.png">
   <link rel="icon" href="assets/img/favicon.png">
   <link rel="stylesheet" href="assets/style.css">
@@ -35,7 +35,7 @@
         <a href="memory.html">Memory</a>
         <a href="features.html">Features</a>
         <a href="releases.html">What’s new</a>
-        <a href="ios.html">iPhone app</a>
+        <a href="mobile.html">Mobile app</a>
         <a href="https://github.com/raffaelefarinaro/ciaobot">GitHub</a>
       </nav>
       <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch colour theme"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10 3a7 7 0 0 1 0 14z" fill="currentColor"/></svg></button>
@@ -46,10 +46,9 @@
   <main class="narrow">
     <section>
       <h1>Tools to pair with Ciaobot</h1>
-      <p class="lead">Add a browser for your agent, track usage or dictate across all your apps with these optional tools.</p>
+      <p class="lead">Give your agent a browser, check your usage limits or connect Google Workspace.</p>
       <ul class="toc" aria-label="On this page">
         <li><a href="#why">Why use companion tools?</a></li>
-        <li><a href="#dictation">Dictation</a></li>
         <li><a href="#browser">A browser for the agent</a></li>
         <li><a href="#usage">How much usage is left</a></li>
         <li><a href="#google">Google Workspace</a></li>
@@ -58,18 +57,8 @@
 
     <section id="why">
       <h2>Why use companion tools?</h2>
-      <p>Some tools are useful beyond a single chat. A system-wide dictation app lets you use the same shortcut in Ciaobot, your email and your notes.</p>
-      <p>Below is what I use with my own setup. Each one is open source. You don't need to install anything by hand: copy the line under each tool into a Ciaobot chat and the agent installs it for you.</p>
-    </section>
-
-    <section id="dictation">
-      <h2>Dictation</h2>
-      <p>See <a href="releases.html#dictation">dictation in Ciaobot’s Mac New Chat panel</a>. For dictation in the browser and other apps too, try a system-wide tool.</p>
-      <div class="card">
-        <h3><a href="https://github.com/altic-dev/FluidVoice">FluidVoice</a></h3>
-        <p>On-device speech-to-text for macOS, so what you say isn't sent to a server to be transcribed. An open-source alternative to Wispr Flow.</p>
-        <p class="note ask">Ask Ciaobot: <code>Install FluidVoice from https://github.com/altic-dev/FluidVoice</code></p>
-      </div>
+      <p>If you switch agents, you can keep using the same tools. For example, set up Google Workspace once and each agent can check your calendar.</p>
+      <p>Copy the “Ask Ciaobot” line under a tool into a chat. Your agent can install it and walk you through any sign-in steps.</p>
     </section>
 
     <section id="browser">
@@ -77,7 +66,7 @@
       <p>Many tasks need a web page: checking a booking, filling a form, reading a site that has no API. An agent browser lets the agent open pages, click and read them, ideally using the accounts you are already signed in to.</p>
       <div class="card">
         <h3><a href="https://github.com/citrolabs/ego-lite">ego lite</a></h3>
-        <p>A browser built for agents such as Claude Code and Codex. It shares your logged-in browser state with the agent without taking over the window you are using.</p>
+        <p>Ask Claude Code, Codex, OpenCode or Antigravity CLI (<code>agy</code>) to use ego lite. Your agent can browse sites you’re signed in to without taking over the window you’re using.</p>
         <p class="note ask">Ask Ciaobot: <code>Install ego lite from https://github.com/citrolabs/ego-lite and set it up for this agent</code></p>
       </div>
       <p>The agent acts with your accounts in that browser, so treat it like handing someone your unlocked laptop.</p>
@@ -89,13 +78,19 @@
       <div class="card">
         <h3><a href="https://github.com/robinebers/openusage">OpenUsage</a></h3>
         <p>Shows how much of each AI subscription you have used and how much is left, so you can see a limit coming.</p>
+        <p>On a Mac, Ciaobot can show what is left on Home and the Usage page, including on your paired phone:</p>
+        <ol>
+          <li><a href="https://github.com/robinebers/openusage/releases/latest">Download OpenUsage</a> on the Mac that runs Ciaobot, open it and add your accounts.</li>
+          <li>In Ciaobot, open Home and choose <strong>Show on Home</strong>.</li>
+          <li>Choose which accounts appear in <strong>Settings → Appearance &amp; language → Home</strong>.</li>
+        </ol>
         <p class="note ask">Ask Ciaobot: <code>Install OpenUsage from https://github.com/robinebers/openusage</code></p>
       </div>
     </section>
 
     <section id="google">
       <h2>Google Workspace</h2>
-      <p>Your agent connects to Google Workspace. We recommend Google's official CLI, especially if you use more than one agent.</p>
+      <p>For OpenCode or Antigravity CLI (<code>agy</code>), we recommend Google’s official Workspace CLI. Claude Code and Codex can use the same setup or their own connectors.</p>
       <div class="grid">
         <div class="card">
           <h3><a href="https://developers.google.com/workspace/guides/workspace-cli">Google Workspace CLI</a></h3>
@@ -119,7 +114,7 @@
   <footer class="site-footer">
     <div class="inner">
       <span>Ciaobot is open source under the MIT License. No telemetry, and this site runs no analytics.</span>
-      <span>Last updated 21 November 2026</span>
+      <span>Last updated 27 December 2026</span>
       <span><a href="https://github.com/raffaelefarinaro/ciaobot">GitHub</a> · <a href="releases.html">Release notes</a> · <a href="https://github.com/raffaelefarinaro/ciaobot/issues">Report an issue</a></span>
     </div>
   </footer>

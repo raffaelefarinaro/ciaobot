@@ -1,7 +1,13 @@
 <template>
-  <div class="chat-layout" data-ios-home-switcher :class="{ 'sidebar-open': !sidebarCollapsed }">
+  <div class="chat-layout" data-ios-home-switcher data-native-home-switcher :class="{ 'sidebar-open': !sidebarCollapsed }">
     <ProjectSidebar
       ref="projectSidebarRef"
+      v-model:quick-open="quickOpen"
+      :commands="commands"
+      :step="quickStep"
+      @back="quickStep = undefined"
+      @submit="submitQuick"
+      @run="runCommand"
       :collapsed="sidebarCollapsed && !sidebarClosing"
       :class="{ 'sidebar--closing': sidebarClosing }"
       :mode="viewMode"
@@ -43,9 +49,11 @@
           'chat-body--window': besideInTile,
         }"
         :style="chatColumnStyle"
-        @pointerdown.capture="focusPane('main')"
-        @focusin="focusPane('main')"
+        @pointerdown.capture="focusMainPane"
+        @focusin="focusMainPane"
       >
+        <ListenMiniPlayer v-if="miniPlayer" :title="sourceTitle" :paused="miniPlayer.paused"
+          @show="miniPlayer.show()" @toggle="miniPlayer.toggle()" @stop="voiceSource?.stop()" />
         <!-- Behind an item being pulled down by its title: where letting go leads. -->
         <div v-if="pullY > 0" class="chat-pull-home" :style="{ opacity: String(Math.min(1, pullY / PULL_CLOSE_PX)) }" aria-hidden="true">
           <svg v-if="pullTarget === 'schedule'" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"><rect x="3" y="3" width="18" height="18" /><polyline points="12 8 12 12 15 14" /></svg>
@@ -105,9 +113,9 @@
           />
         </template>
         <template v-else>
-          <!-- A split change replaces the main pane; its rise belongs to the old instance. -->
+          <!-- A shared pin can change while someone reads. Keep the same chat mounted. -->
           <template v-if="store.activeChat">
-            <ChatPanel ref="chatPanelRef" :key="`${fileInTile}:${store.activeChat.chat_id}`" :chat-id="store.activeChat.chat_id" :file-pinned="fileInTile" :inactive="besideInTile && focusedPane === 'beside'" @close="closeChat" :rise-for-instance="risingMain?.instance ?? null" @pane-mounted="onMainPaneMounted" @pane-unmounted="onMainPaneUnmounted" :style="pullStyle" @pull="onItemPull" @pull-end="onItemPullEnd" @open-sidebar="sidebarCollapsed = false">
+            <ChatPanel ref="chatPanelRef" :key="store.activeChat.chat_id" :chat-id="store.activeChat.chat_id" :file-pinned="fileInTile" :inactive="besideInTile && focusedPane === 'beside'" @close="closeChat" :rise-for-instance="risingMain?.instance ?? null" @pane-mounted="onMainPaneMounted" @pane-unmounted="onMainPaneUnmounted" :style="pullStyle" @pull="onItemPull" @pull-end="onItemPullEnd" @open-sidebar="sidebarCollapsed = false">
               <template v-if="!fileInTile" #below-header>
                 <!-- Narrow shared pin: a compact native opener for the chat's
                      server-owned pin, not a forced split pane and never an
@@ -193,10 +201,10 @@
         />
         <!-- Preserve the pin and any unsaved edits while the shell borrows the tile. -->
         <PinnedFilePanel v-if="fileInTile" v-show="!terminalDocked" ref="pinnedFilePanelRef" :key="activePinKey" :file-path="panelPath" :close-disabled="pinWritePending" @close="unpinCurrent" />
-        <TerminalPane v-if="terminalMounted && terminalInTile" in-tile :chat-id="activePinKey" :focus-handoff="terminalFocusHandoff" @open="terminalOpen = $event" />
+        <TerminalPane @quick-actions="onQuickKeydown" v-if="terminalMounted && terminalInTile" in-tile :chat-id="activePinKey" :focus-handoff="terminalFocusHandoff" @open="terminalOpen = $event" />
       </div>
       <!-- The drawer is for narrow panes and phones. -->
-      <TerminalPane v-if="terminalMounted && !terminalInTile" :chat-id="activePinKey" :focus-handoff="terminalFocusHandoff" @open="terminalOpen = $event" />
+      <TerminalPane @quick-actions="onQuickKeydown" v-if="terminalMounted && !terminalInTile" :chat-id="activePinKey" :focus-handoff="terminalFocusHandoff" @open="terminalOpen = $event" />
     </div>
     <FileViewerModal v-if="fileViewerMounted" :opener="fileViewerOpener" />
     <ItemPeekHost v-if="itemPeekMounted" />
@@ -206,18 +214,24 @@
 <script setup lang="ts">
 import { t } from '../i18n'
 import { automationsPageFor, automationsPagePath, isAutomationsPath } from '../lib/automationsNav'
-import { computed, defineAsyncComponent, h, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, defineAsyncComponent, h, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from 'vue'
+import { showVoiceSource, voiceSource } from '../lib/voiceSource'
 import { useRoute, useRouter, type RouteLocationNormalized } from 'vue-router'
 import { useProjectStore } from '../stores/projects'
+import { takeHomeLift } from '../lib/sendLift'
 import { terminalPanelWanted } from '../lib/terminalPanel'
 import { readBesideChat, writeBesideChat } from '../lib/chatSplit'
 import { isRecentChat, rememberOpenedChat } from '../lib/recentChats'
 import { homeNewChatProjectId, openNewChatPicker, pendingNewChat } from '../lib/newChat'
-import { isDesktopClient } from '../lib/pwaPlatform'
+import { androidNavigation, isDesktopClient, navigationEnd } from '../lib/pwaPlatform'
 import { isFolderPin, useFileViewerStore } from '../stores/fileViewer'
 import { api } from '../lib/api'
 import { artifactUrl, managedArtifactId, type Artifact } from '../lib/artifacts'
 import { useItemPeekStore } from '../stores/itemPeek'
+import { useTaskSignalsStore } from '../stores/taskSignals'
+import { useChatActions } from '../composables/useChatActions'
+import type { Step } from '../lib/quickActions'
+import { errorMessage } from '../lib/errorMessage'
 import { useTaskStore } from '../stores/tasks'
 import { useNotificationInboxStore } from '../stores/notificationInbox'
 import { useMemoryMapStore } from '../stores/memoryMap'
@@ -317,9 +331,18 @@ import { useReleaseNotes } from '../composables/useReleaseNotes'
 import { FONT_SCALE_STEP, useFontScale } from '../composables/useFontScale'
 import { useKeyboardSettings } from '../composables/useKeyboardSettings'
 import { useAppearanceSettings } from '../composables/useAppearanceSettings'
-import { currentShortcutProfile, matchesConfiguredShortcut, type ShortcutId } from '../lib/keyboardShortcuts'
+import { currentShortcutProfile, isMacAppProfile, matchesConfiguredShortcut, type ShortcutId } from '../lib/keyboardShortcuts'
 
 const store = useProjectStore()
+const ListenMiniPlayer = defineAsyncComponent(() => import('./ListenMiniPlayer.vue'))
+const miniPlayer = computed(() => voiceSource.value?.player)
+const sourceTitle = computed(() => store.chats.find(chat => chat.chat_id === voiceSource.value?.chatId)?.title
+  || miniPlayer.value?.title || t('Chat'))
+function focusMainPane(event: Event) {
+  // On iPad, using playback controls must not switch the keyboard between panes.
+  if (event.target instanceof Element && event.target.closest('.listen-mini-player')) return
+  void focusPane('main')
+}
 useReleaseNotes(() => store.serverRestarting ? null : store.packageStatus)
 const fileViewer = useFileViewerStore()
 const fileViewerMounted = ref(fileViewer.isOpen)
@@ -353,7 +376,7 @@ const homeRef = ref<InstanceType<typeof HomeSurface> | null>(null)
 const projectSidebarRef = ref<InstanceType<typeof ProjectSidebar> | null>(null)
 const schedulePanelRef = ref<any>(null)
 // ProjectView is loaded on first visit, so the ref is typed by what is called on it.
-const projectViewRef = ref<{ selectAdjacent?: (direction: -1 | 1) => boolean } | null>(null)
+const projectViewRef = ref<{ canComplete: boolean; doComplete: () => void; selectAdjacent?: (direction: -1 | 1) => boolean } | null>(null)
 // The task board is loaded on first visit too.
 const taskBoardRef = ref<{
   selectAdjacent?: (direction: -1 | 1) => boolean
@@ -365,12 +388,13 @@ const taskBoardRef = ref<{
 const fontScale = useFontScale()
 const keyboard = useKeyboardSettings()
 const shortcutProfile = currentShortcutProfile()
-const nativeMacShortcuts = shortcutProfile !== 'browser'
+const nativeMacShortcuts = isMacAppProfile(shortcutProfile)
 void keyboard.load().catch(() => {})
 void useAppearanceSettings().load().catch(() => {})
 
-function matchesShortcut(event: KeyboardEvent, id: ShortcutId): boolean {
-  return matchesConfiguredShortcut(event, keyboard.settings.value, id, shortcutProfile)
+// Pass `typing` for a chord that must leave a focused text field's own keys alone.
+function matchesShortcut(event: KeyboardEvent, id: ShortcutId, typing = false): boolean {
+  return matchesConfiguredShortcut(event, keyboard.settings.value, id, shortcutProfile, typing)
 }
 
 // Wide enough for the nav row to show the active item's label ("automations" is
@@ -750,7 +774,8 @@ async function handleNewChatShortcut() {
   await chooseNewChat()
 }
 
-const macNavigation = isDesktopClient() ? new AbortController() : null
+const navigation = new AbortController()
+const { signal } = navigation
 
 async function handleWidgetNewChat(request: Event) {
   if (!isDesktopClient() || !store.bootstrapped) return
@@ -940,6 +965,13 @@ async function closeBeside(): Promise<void> {
   setBeside('')
   void nextTick(() => chatPanelRef.value?.focusComposer?.())
 }
+provide(showVoiceSource, id => {
+  if (besideInTile.value && id === besideChat.value?.chat_id) void focusPane('beside', true)
+  else if (besideInTile.value && id === activePinKey.value) void focusPane('main', true)
+  else void store.switchChat(id)
+})
+onBeforeUnmount(() => voiceSource.value?.stop())
+
 async function focusPane(pane: 'main' | 'beside', moveFocus = false): Promise<void> {
   if (!besideInTile.value) return
   if (focusedPane.value !== pane) {
@@ -996,7 +1028,7 @@ function onResize() {
     sidebarCollapsed.value = true
   }
 }
-window.addEventListener('resize', onResize)
+window.addEventListener('resize', onResize, { signal })
 
 function startLatestStatusSync() {
   if (latestStatusSyncTimer) return
@@ -1264,6 +1296,8 @@ function refuseChatNavigation(to: RouteLocationNormalized, fromPath: string): vo
   // Only the ordinary chat route (`/chat/<id>`) names a chat target; a subagent route under it does not.
   const targetChatId = /^\/chat\/([^/]+)$/.exec(to.path)?.[1] ?? ''
   if (!targetChatId || targetChatId !== store.activeChatId) return
+  const first = store.messagesFor(targetChatId)[0]
+  if (first) takeHomeLift(first)
   const pending = pendingRise.value
   // routeEpoch is kept with the origin path: any route edge bumps it, so "still at the origin"
   // means no edge since arming, while a return to the same path after an edge does not match.
@@ -1366,10 +1400,8 @@ function isTypingTarget(el: EventTarget | null): boolean {
   return el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable
 }
 
-// Native Command chords are deliberate even from the composer. The browser
-// retains its existing Option/Alt chords and keeps bare digits typeable.
-function actionModifier(event: KeyboardEvent): boolean {
-  return event.altKey || (nativeMacShortcuts && event.metaKey)
+function isTyping(event: KeyboardEvent): boolean {
+  return isTypingTarget(event.target) || isTypingTarget(document.activeElement)
 }
 
 // Workspace bindings, bare arrows in the home grid, and Escape live here.
@@ -1399,8 +1431,8 @@ function onUnreservedKeydown(e: KeyboardEvent) {
   const bare = !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey
 
   // Workspace navigation is also useful from the automations view, where the
-  // chat-only shortcuts are disabled. Match the visible workspace order and
-  // keep unmodified and non-Alt shortcuts out of text fields so numbers remain typeable.
+  // chat-only shortcuts are disabled. Match the visible workspace order; the
+  // typing rule in keyboardShortcuts.ts keeps numbers typeable in text fields.
   //
   // An open AskUserQuestion card gets first refusal on the same digits. Two
   // features want 1-9, and the card wins *while it is up*: the model is blocked
@@ -1413,18 +1445,25 @@ function onUnreservedKeydown(e: KeyboardEvent) {
   // preventDefault. Both branches stay inside the existing viewShortcutsActive
   // and typing-target gates, so a confirm dialog or the file viewer still
   // swallows the digit and the composer still types it.
+  const editing = isTyping(e)
   const workspaceSlot = Array.from({ length: 9 }, (_, i) => i + 1)
-    .find(i => matchesShortcut(e, `workspace${i}` as ShortcutId))
-  const editing = isTypingTarget(e.target) || isTypingTarget(document.activeElement)
+    .find(i => matchesShortcut(e, `workspace${i}` as ShortcutId, editing))
   const canNavigateByKey = viewShortcutsActive.value && !e.defaultPrevented
     && !document.querySelector('[data-dismissable-layer]')
   const promptDigit = nativeMacShortcuts ? /^Digit[1-9]$/.test(e.code) : workspaceSlot !== undefined
-  if (canNavigateByKey && bare && !editing && promptDigit
-    && (focusedPanel.value?.handleQuestionShortcut?.(e) || focusedPanel.value?.handlePermissionShortcut?.(e))) {
+  // A held key must not activate a second choice or switch workspaces after
+  // the first keydown has removed the prompt.
+  if (canNavigateByKey && bare && !editing && promptDigit && e.repeat) {
     e.preventDefault()
     return
   }
-  if (canNavigateByKey && (!editing || actionModifier(e)) && workspaceSlot) {
+  if (canNavigateByKey && bare && !editing && promptDigit
+    && (focusedPanel.value?.handleQuestionShortcut?.(e) || focusedPanel.value?.handlePermissionShortcut?.(e)
+      || focusedPanel.value?.handleChoiceShortcut?.(e))) {
+    e.preventDefault()
+    return
+  }
+  if (canNavigateByKey && workspaceSlot) {
     const workspace = store.workspaceOptions[workspaceSlot - 1]
     if (workspace) {
       e.preventDefault()
@@ -1623,6 +1662,71 @@ function onUnreservedKeydown(e: KeyboardEvent) {
 
 }
 
+const quickStep = ref<Step>()
+const actionChat = shallowRef<typeof store.activeChat>(null)
+const chatActions = useChatActions()
+const signals = useTaskSignalsStore()
+
+async function submitQuick(value: string) {
+  const step = quickStep.value
+  if (!step?.submit || step.busy || !value.trim()) return
+  step.busy = true
+  step.error = ''
+  try {
+    await step.submit(value.trim())
+    if (quickStep.value === step) {
+      quickOpen.value = false
+      onChatSelected()
+    }
+  } catch (error) {
+    step.error = errorMessage(error)
+  } finally {
+    step.busy = false
+  }
+}
+
+const quickOpen = ref(false)
+const actionPanel = shallowRef<typeof focusedPanel.value>(null)
+watch(quickOpen, open => {
+  quickStep.value = undefined
+  if (open && (signals.loadedWorkspace !== store.activeWorkspace || signals.health.status === 'stale')) {
+    void signals.reload(store.activeWorkspace)
+  }
+  actionChat.value = open ? (besideInTile.value && focusedPane.value === 'beside' ? besideChat.value : store.activeChat) : null
+  actionPanel.value = open ? focusedPanel.value : null
+}, { flush: 'sync' })
+watch(() => [route.fullPath, store.activeWorkspace], () => { quickOpen.value = false })
+
+function onQuickKeydown(event: KeyboardEvent) {
+  if (event.defaultPrevented || event.isComposing || event.keyCode === 229
+    || event.getModifierState('AltGraph') || !matchesShortcut(event, 'quickActions')) return
+  if (!quickOpen.value && (overlayOpen.value || pendingNewChat.value
+    || document.querySelector('[data-dismissable-layer], [aria-modal="true"], dialog[open]'))) return
+  event.preventDefault()
+  if (!event.repeat) quickOpen.value = !quickOpen.value
+}
+
+const commands = computed(() => {
+  if (!quickOpen.value) return []
+  if (quickStep.value) return quickStep.value.choices ?? []
+  return projectSidebarRef.value?.quickActions?.buildQuickActions({
+    store, signals, chatActions, homeRef, keyboard, shortcutProfile, fontScale, router,
+    quickStep, actionChat, actionPanel, terminalOpen, activePinKey, besideInTile, splitFits,
+    closeBeside, openBeside, projectIdParam, projectViewRef, projectSidebarRef,
+    chooseNewChat, handleNewChatShortcut, viewMode, showNewSchedule, sidebarCollapsed,
+  }) ?? []
+})
+
+async function runCommand(id: string) {
+  const command = commands.value.find(row => row.id === id)
+  if (!command) return
+  if (command.more) { command.run(); return }
+  quickOpen.value = false
+  if (id !== 'toggleSidebar') onChatSelected()
+  await nextTick()
+  await command.run()
+}
+
 function onShortcutKeydown(e: KeyboardEvent) {
   if (!shortcutsActive.value) return
   // See onUnreservedKeydown: the new-chat dialog owns the keyboard while open.
@@ -1638,12 +1742,12 @@ function onShortcutKeydown(e: KeyboardEvent) {
   // sweep against the one before it, so the panel kept snapping to a newer
   // chat instead of opening directly), and sidebar/model-picker
   // would otherwise toggle back and forth for as long as the key was held.
+  const typing = isTyping(e)
   if (e.repeat) {
     if (recentsOpen && matchesShortcut(e, 'recentChats')) e.preventDefault()
     if (nativeMacShortcuts && store.activeChat && matchesShortcut(e, 'modelPicker')) e.preventDefault()
-    if ((actionModifier(e) || (!isTypingTarget(e.target) && !isTypingTarget(document.activeElement)))
-      && store.activeChat && !besideInTile.value
-      && (matchesShortcut(e, 'previousChat') || matchesShortcut(e, 'nextChat'))) e.preventDefault()
+    if (store.activeChat && !besideInTile.value
+      && (matchesShortcut(e, 'previousChat', typing) || matchesShortcut(e, 'nextChat', typing))) e.preventDefault()
     return
   }
 
@@ -1694,15 +1798,13 @@ function onShortcutKeydown(e: KeyboardEvent) {
     return
   }
 
-  if (!actionModifier(e) && (isTypingTarget(e.target) || isTypingTarget(document.activeElement))) return
-
-  if (matchesShortcut(e, 'newChat')) {
+  if (matchesShortcut(e, 'newChat', typing)) {
     e.preventDefault()
     void handleNewChatShortcut()
     return
   }
 
-  if (matchesShortcut(e, 'archiveChat')) {
+  if (matchesShortcut(e, 'archiveChat', typing)) {
     if (!store.activeChat) return
     e.preventDefault()
     // The ref is on `<ChatPanel>`, but while the chunk is in flight the
@@ -1716,7 +1818,7 @@ function onShortcutKeydown(e: KeyboardEvent) {
 
   // Previous / next chat in the header rail's order (Home's order, this workspace).
   // Each pane has its own rail; the chord steps the pane with the keyboard.
-  const chatStep = matchesShortcut(e, 'previousChat') ? -1 : matchesShortcut(e, 'nextChat') ? 1 : 0
+  const chatStep = matchesShortcut(e, 'previousChat', typing) ? -1 : matchesShortcut(e, 'nextChat', typing) ? 1 : 0
   if (chatStep) {
     if (!store.activeChat) return
     e.preventDefault()
@@ -1726,19 +1828,19 @@ function onShortcutKeydown(e: KeyboardEvent) {
 
   // Recently opened on the focused pane's title: opens it with the first row
   // focused; pressed again while it is open, steps to the next row.
-  if (matchesShortcut(e, 'recentChats')) {
+  if (matchesShortcut(e, 'recentChats', typing)) {
     if (!store.activeChat) return
     if (focusedPanel.value?.openRecentChats?.()) e.preventDefault()
     return
   }
 
-  if (matchesShortcut(e, 'toggleSidebar')) {
+  if (matchesShortcut(e, 'toggleSidebar', typing)) {
     e.preventDefault()
     sidebarCollapsed.value = !sidebarCollapsed.value
     return
   }
 
-  if (matchesShortcut(e, 'modelPicker')) {
+  if (matchesShortcut(e, 'modelPicker', typing)) {
     if (!store.activeChat) return
     e.preventDefault()
     // Same as the archive chord above: the ref can be the loading
@@ -1750,8 +1852,8 @@ function onShortcutKeydown(e: KeyboardEvent) {
   // Step, bounds and persistence come from useFontScale, shared with the
   // Settings +/- buttons.
   {
-    const zoomIn = matchesShortcut(e, 'fontIncrease')
-    const zoomOut = matchesShortcut(e, 'fontDecrease')
+    const zoomIn = matchesShortcut(e, 'fontIncrease', typing)
+    const zoomOut = matchesShortcut(e, 'fontDecrease', typing)
     if (zoomIn) {
       e.preventDefault()
       fontScale.adjust(FONT_SCALE_STEP)
@@ -1772,9 +1874,16 @@ function closeProject() {
 
 // Edge-swipe follows the visible page Back button, otherwise opens the drawer.
 // Swipe-left closes an open sidebar. Only track gestures starting from the
-// left edge (or from inside the open sidebar), so normal horizontal scrolling
+// navigation strip (or from inside the open sidebar), so normal horizontal scrolling
 // inside messages / code blocks stays untouched.
-const EDGE_WIDTH = 24 // px from left where a right swipe can begin
+const android = androidNavigation()
+const setDrawerOpen = android?.setDrawerOpen
+// Vue also runs the cleanup on unmount, returning Back to Android.
+if (setDrawerOpen) watch(() => isMobile.value && !sidebarCollapsed.value, (open, _, cleanup) => {
+  if (!open) return
+  setDrawerOpen(true, () => { sidebarCollapsed.value = true })
+  cleanup(() => setDrawerOpen(false))
+})
 const RIGHT_THRESHOLD = 60
 const CLOSE_THRESHOLD = 60 // px of leftward travel to count as "close"
 const VERTICAL_TOLERANCE = 0.8 // |dy| must be < this * |dx| to count as horizontal
@@ -1787,7 +1896,7 @@ function edgeAction(): 'open' | HTMLButtonElement {
   // headers (e.g. the task list under a detail page) have no visible arrow.
   if (viewMode.value === 'chat') return 'open'
   const selector = viewMode.value === 'settings'
-    ? '.chat-body > .settings-pane > button.settings-back'
+    ? '.chat-body > .settings-pane > .settings-bar > .settings-back'
     : '.chat-body .pane-header > .header-lead > button.header-back'
   for (const button of chatMainEl.value?.querySelectorAll<HTMLButtonElement>(selector) ?? []) {
     if (button.getClientRects().length) return button
@@ -1806,7 +1915,7 @@ function onTouchStart(e: TouchEvent) {
   const { clientX: x, clientY: y } = e.touches[0]
   // The backdrop has its own click-to-close.
   if (sidebarCollapsed.value) {
-    if (x > EDGE_WIDTH) return
+    if ((android && x < 32) || x > navigationEnd()) return
   } else if (!(e.target instanceof Element) || !e.target.closest('.sidebar')) return
   if (swipeBlocked(e)) return
   // A nested board or chip strip can consume a horizontal swipe itself.
@@ -1842,15 +1951,17 @@ onMounted(() => {
       chatMainObserver.observe(chatMainEl.value)
     }
   }
-  window.addEventListener('touchstart', onTouchStart, { passive: true })
-  window.addEventListener('touchend', onTouchEnd, { passive: true })
-  window.addEventListener('touchcancel', onTouchEnd, { passive: true })
+  const touch = { passive: true, signal }
+  window.addEventListener('touchstart', onTouchStart, touch)
+  window.addEventListener('touchend', onTouchEnd, touch)
+  window.addEventListener('touchcancel', onTouchEnd, touch)
   // Arrow keys and Esc are not browser-reserved, so they bind in the PWA too.
-  window.addEventListener('keydown', onUnreservedKeydown)
-  window.addEventListener('keydown', onShortcutKeydown)
-  window.addEventListener('ciaobot-widget-new-chat', handleWidgetNewChat)
-  if (macNavigation) void import('../lib/macAppSettings')
-    .then(m => m.bindMacSettingsNavigation(router, macNavigation.signal))
+  window.addEventListener('keydown', onUnreservedKeydown, { signal })
+  window.addEventListener('keydown', onQuickKeydown, { signal })
+  window.addEventListener('keydown', onShortcutKeydown, { signal })
+  window.addEventListener('ciaobot-widget-new-chat', handleWidgetNewChat, { signal })
+  if (isDesktopClient()) void import('../lib/macAppSettings')
+    .then(m => m.bindMacSettingsNavigation(router, signal))
     .catch(() => { /* The native menu stays available if the chunk cannot load. */ })
 })
 
@@ -1859,14 +1970,7 @@ onBeforeUnmount(() => {
   chatMainObserver?.disconnect()
   stopLatestStatusSync()
   notificationInbox.dispose()
-  window.removeEventListener('resize', onResize)
-  window.removeEventListener('touchstart', onTouchStart)
-  window.removeEventListener('touchend', onTouchEnd)
-  window.removeEventListener('touchcancel', onTouchEnd)
-  window.removeEventListener('keydown', onUnreservedKeydown)
-  window.removeEventListener('keydown', onShortcutKeydown)
-  window.removeEventListener('ciaobot-widget-new-chat', handleWidgetNewChat)
-  macNavigation?.abort()
+  navigation.abort()
   window.removeEventListener('mousemove', handleSidebarDrag)
   window.removeEventListener('mouseup', stopSidebarDrag)
   window.removeEventListener('mousemove', handleSplitDrag)
@@ -1918,6 +2022,8 @@ onBeforeUnmount(() => {
   container-type: inline-size;
   container-name: chat-pane;
 }
+/* The player already cleared the status bar above this pane. */
+.chat-body > .listen-mini-player ~ * { --safe-top: 0px; }
 /* While the slot is on screen the chat column is the split's left half: it
    keeps the shared ratio, and the split's own container queries answer to
    it — the same box the file panel's split used to measure. */

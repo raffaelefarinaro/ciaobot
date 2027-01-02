@@ -2,6 +2,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { useEventListener, useNow, useStorage } from '@vueuse/core'
 import { formatLocale, t } from '../i18n'
+import { useArchiveChat } from '../composables/useArchiveChat'
 import { CHAT_DRAFTS_STORAGE_KEY, chatDraftIds } from '../lib/chatDrafts'
 import type { ChatInfo } from '../lib/types'
 import { useHomePinOrderStore } from '../stores/homePinOrder'
@@ -10,6 +11,7 @@ import AppIcon from './AppIcon.vue'
 
 const props = defineProps<{ chat?: ChatInfo; chats?: ChatInfo[] }>()
 const store = useProjectStore()
+const { archiveChatWithTaskCheck } = useArchiveChat()
 const pins = useHomePinOrderStore()
 const workspace = store.activeWorkspace
 const day = 86_400_000
@@ -73,11 +75,11 @@ function pause() {
   pausedUntil.value = Date.now() + 7 * day
   review(false)
 }
-async function keep(item: ChatInfo) {
+async function keep(item: ChatInfo, temporary = false) {
   if (busy.value) return
   busy.value = true
   try {
-    await store.updateChat(item.chat_id, { archive_suggestion_dismissed: true })
+    await store.updateChat(item.chat_id, { archive_suggestion_dismissed: true, ...(temporary && { temporary: true as const }) })
     if (!props.chat) await nextTick(() => heading.value?.focus())
   } catch (error) {
     store.pushErrorToast(t('Could not save your choice.'), String(error))
@@ -102,6 +104,16 @@ async function confirm() {
         continue
       }
       try {
+        if (props.chat) {
+          // The optimistic flag is ours. All other eligibility checks still
+          // apply when the undo window closes, including drafts in other tabs.
+          await archiveChatWithTaskCheck(current, {
+            archive_if_unchanged: last_activity_at,
+            eligible: latest => latest.last_activity_at === last_activity_at
+              && !!eligible({ ...latest, archived: false }, chatDraftIds(), Date.now()),
+          })
+          return
+        }
         await store.archiveChat(chat_id, { archive_if_unchanged: last_activity_at })
       } catch {
         // The store rolls back just this row and reports the failure.
@@ -138,14 +150,16 @@ async function confirm() {
     <details v-if="chat || reviewing">
       <summary>{{ t('What does Ciaobot keep?') }}</summary>
       <p>{{ t('Text stays in your vault. Archiving removes attached images. Only chats without images are suggested.') }}</p>
-      <p>{{ t('Eligible chats appear in Memory → Queue → Captured activity. You choose what becomes a lasting note.') }}</p>
+      <p>{{ t('Eligible chats appear in Memory → Captured activity. You choose what becomes a lasting note.') }}</p>
     </details>
     <div class="actions">
       <button type="button" class="btn-primary" :disabled="busy || (reviewing && !chosen.length)" @click="confirm">{{ primary }}</button>
-      <button v-if="chat" type="button" class="btn-small" :disabled="busy" @click="keep(chat)">{{ t('Keep chatting') }}</button>
+      <template v-if="chat">
+        <button type="button" class="btn-small" :disabled="busy" @click="keep(chat, true)">{{ t('Keep open for now') }}</button>
+        <button type="button" class="dismiss" :disabled="busy" @click="keep(chat)">{{ t('Never suggest again') }}</button>
+      </template>
       <button v-else type="button" class="btn-small" :disabled="busy" @click="reviewing ? review(false) : pause()">{{ reviewing ? t('Back') : t('Next week') }}</button>
     </div>
-    <p v-if="chat" class="hint">{{ t('Choose Keep chatting and we’ll never suggest archiving this chat again.') }}</p>
   </section>
 </template>
 

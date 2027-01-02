@@ -1462,6 +1462,32 @@ async def test_load_replay_rebuilds_missing_journal_but_not_live_queue(tmp_path:
         assert all(getattr(event, "text", None) != "from-before-the-switch" for event in events)
 
 
+@pytest.mark.asyncio
+async def test_a_load_replay_is_not_kept_when_the_journal_already_exists(tmp_path: Path) -> None:
+    """A long session replays hundreds of MB; only a missing journal needs any of it."""
+    path = journal_path(tmp_path / "runtime", "fake", "old-session")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('{"type":"user","text":"typed earlier"}\n', encoding="utf-8")
+    before = path.read_text(encoding="utf-8")
+    kept: list[int] = []
+    original = AcpSession._try_load
+
+    async def spy(self: AcpSession, *args: Any) -> Any:
+        response, replay = await original(self, *args)
+        kept.append(len(replay))
+        return response, replay
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(AcpSession, "_try_load", spy)
+        async with _started(
+            tmp_path, resume="old-session", initialize={"loadSession": True},
+            load_replay=[_text("replayed")] * 5,
+        ) as harness:
+            assert harness.session.session_id == "old-session"
+    assert kept == [0]
+    assert path.read_text(encoding="utf-8") == before
+
+
 def _user_chunk(text: str, message_id: str | None = None, **extra: Any) -> dict[str, Any]:
     update: dict[str, Any] = {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": text}}
     if message_id is not None:
@@ -2051,3 +2077,22 @@ async def test_a_prompt_still_closes_the_agents_own_late_reply_with_its_result(t
     while not session._late_queue.empty():
         queued.append(session._late_queue.get_nowait())
     assert any(isinstance(event, ResultEvent) and event.origin == "task-notification" for event in queued)
+
+
+@pytest.mark.asyncio
+async def test_a_request_queued_while_a_turn_starts_joins_that_turn(tmp_path: Path) -> None:
+    """Nothing reads the late queue during a prompt, so a background agent's request would wait it out."""
+    options = [{"optionId": "once", "kind": "allow_once", "name": "Once"}]
+    async with _started(tmp_path) as harness:
+        def ask(call_id: str) -> asyncio.Task[dict[str, Any]]:
+            return asyncio.create_task(harness.broker.request(
+                harness.session.session_id, {"toolCallId": call_id, "title": "Tool"}, options))
+
+        answered, waiting = ask("answered"), ask("waiting")
+        await asyncio.sleep(0)
+        first, second = harness.broker.pending_events()
+        harness.broker.respond(first.request_id, True)
+        events = await _collect(harness, approve=True)
+        shown = [event.request_id for event in events if isinstance(event, PermissionRequestEvent)]
+        assert shown == [second.request_id]
+        assert await answered == await waiting == {"outcome": "selected", "optionId": "once"}

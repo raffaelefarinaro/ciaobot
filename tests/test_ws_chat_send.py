@@ -67,6 +67,9 @@ def _raw_frame(ws):
     assert frame["type"] == "websocket.send", frame
     event = json.loads(frame.get("text") or frame["bytes"])
     assert event["type"].isupper()
+    if event.get("name") == "ciao.permission_state":
+        # Every socket opens with this snapshot; tests/test_permission_response.py covers it.
+        return _raw_frame(ws)
     return event
 
 
@@ -138,7 +141,7 @@ def test_send_while_closed_turn_owns_broker_can_retry(admission_case, monkeypatc
 
     monkeypatch.setattr(manager, "stream_chat", run)
     monkeypatch.setattr(manager, "refresh_repo_location", refresh)
-    manager._providers[chat.chat_id] = SimpleNamespace(active_handle=lambda: None, can_drain=False,
+    manager._providers[chat.chat_id] = SimpleNamespace(active_handle=lambda: None, can_drain=False, provider=None,
                                                        background_work_outstanding=False)
     app = _storage_app(manager)
     app.add_route("/api/chats/{chat_id}/prompt", chat_prompt, methods=["POST"])
@@ -197,6 +200,7 @@ def test_managed_socket_queues_during_native_settlement(admission_case, monkeypa
     expected_draft = chat.memory_draft
     service = SimpleNamespace(
         native_followups_unsettled=True, background_work_outstanding=False, can_drain=False,
+        provider=None,
     )
     manager._providers[chat.chat_id] = service
     probe = _socket_probe(manager, chat, monkeypatch)
@@ -339,6 +343,7 @@ def _app(started: list[tuple[str, str]]) -> Starlette:
     manager = SimpleNamespace(
         get_chat=lambda _cid: SimpleNamespace(archived=False),
         get_active_stream=lambda _cid: None,
+        permission_state=lambda _cid: {"requests": [], "pending_permission": ""},
         find_turn_by_send_id=lambda _cid, _sid: None,
         has_pending_send=lambda _cid, _sid: False,
         queue_background_followup=lambda *_a, **_k: None,
@@ -376,12 +381,12 @@ def test_only_run_agent_input_can_start_a_turn():
     started = []
     with signed_in(TestClient(_app(started))).websocket_connect("/ws/chat/chat-1") as ws:
         ws.send_json({"type": "message", "text": "legacy"})
-        assert ws.receive_json()["type"] == "RUN_ERROR"
+        assert _raw_frame(ws)["type"] == "RUN_ERROR"
         ws.send_json({"threadId": "wrong", "runId": "run",
                       "messages": [{"role": "user", "content": "wrong chat", "id": "id"}]})
-        assert ws.receive_json()["type"] == "RUN_ERROR"
+        assert _raw_frame(ws)["type"] == "RUN_ERROR"
         _send_run(ws, "valid")
-        assert ws.receive_json()["name"] == "ciao.status"
+        assert _raw_frame(ws)["name"] == "ciao.status"
     assert started == [("chat-1", "valid")]
 
 
@@ -630,6 +635,7 @@ def test_ws_message_queues_image_only_follow_up() -> None:
     manager = SimpleNamespace(
         get_chat=lambda _cid: SimpleNamespace(archived=False),
         get_active_stream=lambda _cid: stream,
+        permission_state=lambda _cid: {"requests": [], "pending_permission": ""},
         resolve_image_ref=resolve_image_ref,
         find_turn_by_send_id=lambda _cid, _sid: None,
         has_pending_send=lambda _cid, _sid: False,
@@ -657,6 +663,7 @@ def test_archived_chat_is_rejected_without_starting_a_stream() ->  None:
     manager = SimpleNamespace(
         get_chat=lambda _cid: SimpleNamespace(archived=True),
         get_active_stream=lambda _cid: None,
+        permission_state=lambda _cid: {"requests": [], "pending_permission": ""},
         find_turn_by_send_id=lambda _cid, _sid: None,
         has_pending_send=lambda _cid, _sid: False,
         start_stream=start_stream,
@@ -694,7 +701,10 @@ async def test_attach_streams_ends_when_keepalive_send_fails(monkeypatch) -> Non
         async def send_json(self, payload) -> None:
             raise WebSocketDisconnect()
 
-    pcm = SimpleNamespace(get_active_stream=lambda _cid: None)
+    pcm = SimpleNamespace(
+        get_active_stream=lambda _cid: None,
+        permission_state=lambda _cid: {"requests": [], "pending_permission": ""},
+    )
     await asyncio.wait_for(
         routes_chat._attach_streams(_DeadWebSocket(), pcm, "chat-1"), 2
     )
@@ -716,6 +726,7 @@ def _steer_app(calls: list, stream: ChatStream | None) -> Starlette:
     manager = SimpleNamespace(
         get_chat=lambda _cid: SimpleNamespace(archived=False, pending_queue=[]),
         get_active_stream=lambda _cid: stream,
+        permission_state=lambda _cid: {"requests": [], "pending_permission": ""},
         resolve_image_ref=lambda ref: None,
         find_turn_by_send_id=lambda _cid, _sid: None,
         has_pending_send=lambda _cid, _sid: False,
@@ -894,6 +905,7 @@ def _duplicate_app(started: list[dict]) -> Starlette:
     manager = SimpleNamespace(
         get_chat=lambda _cid: SimpleNamespace(archived=False, user_turn_origin={}),
         get_active_stream=lambda _cid: None,
+        permission_state=lambda _cid: {"requests": [], "pending_permission": ""},
         find_turn_by_send_id=find_turn_by_send_id,
         has_pending_send=lambda _cid, _sid: False,
         queue_background_followup=lambda *_a, **_k: None,
@@ -1313,6 +1325,7 @@ def test_a_duplicate_send_id_is_not_queued_twice() -> None:
     manager = SimpleNamespace(
         get_chat=lambda _cid: SimpleNamespace(archived=False),
         get_active_stream=lambda _cid: ChatStream("chat-1"),
+        permission_state=lambda _cid: {"requests": [], "pending_permission": ""},
         resolve_image_ref=lambda ref: None,
         find_turn_by_send_id=lambda _cid, _sid: None,
         has_pending_send=lambda _cid, send_id: send_id in queued_ids,
@@ -1362,6 +1375,7 @@ def _origin_app(calls: list, stream: ChatStream | None = None) -> Starlette:
     manager = SimpleNamespace(
         get_chat=lambda _cid: SimpleNamespace(archived=False, user_turn_origin={}),
         get_active_stream=lambda _cid: stream,
+        permission_state=lambda _cid: {"requests": [], "pending_permission": ""},
         resolve_image_ref=lambda ref: None,
         find_turn_by_send_id=lambda _cid, _sid: None,
         has_pending_send=lambda _cid, _sid: False,
@@ -1482,6 +1496,7 @@ def _duplicate_origin_app(
     manager = SimpleNamespace(
         get_chat=lambda _cid: SimpleNamespace(archived=False, user_turn_origin=origins),
         get_active_stream=lambda _cid: None,
+        permission_state=lambda _cid: {"requests": [], "pending_permission": ""},
         find_turn_by_send_id=find_turn_by_send_id,
         has_pending_send=lambda _cid, _sid: pending,
         start_stream=start_stream,

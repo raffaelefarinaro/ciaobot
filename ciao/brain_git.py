@@ -305,6 +305,7 @@ async def sync_note(
         raise ValueError("Git push is not approved for this brain.")
     folder = Path(link.path)
     async with sb._checkout_lock(link.path), sb._checkout_claim(link.path, config):
+        await asyncio.to_thread(sb.probe_folder, link.path)
         with sb._pin_checkout(folder) as pin, tempfile.TemporaryDirectory(prefix="ciao-note-") as tmp:
             stage = Path(tmp).resolve()
 

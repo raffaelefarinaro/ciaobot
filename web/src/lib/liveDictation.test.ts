@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { LiveDictation, spellingHints } from './liveDictation'
+import { LiveDictation } from './liveDictation'
+import { spellingHints } from './voiceSpelling'
 
 describe('LiveDictation', () => {
   it('waits for speech before replacing the selection and tracks the live caret', () => {

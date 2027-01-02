@@ -217,6 +217,16 @@ test.describe('narrow viewport', () => {
     expect(strip).not.toBeNull()
     expect(card).not.toBeNull()
     expect(strip!.width).toBeLessThanOrEqual(card!.width)
+
+    await page.locator('.usage-range').getByRole('button', { name: 'Today', exact: true }).click()
+    const tokens = page.locator('.usage-kpi').filter({ hasText: 'Tokens processed' })
+    await expect(tokens.locator('.usage-kpi-value')).toHaveText('1,234,600')
+    await expect(tokens.locator('.usage-kpi-average')).toHaveText('30-day average: 842,300')
+    const created = page.locator('.usage-kpi').last()
+    await expect(created.locator('.usage-kpi-label')).toHaveText('Tasks created')
+    await expect(created.locator('.usage-kpi-value')).toHaveText('5')
+    await expect(created.locator('.usage-kpi-average')).toHaveText('30-day average: 2.8')
+    expect((await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
   })
 
   // On a phone every brand-row control is a 44px touch box; the bell used to
@@ -879,14 +889,15 @@ test('content-driven layout keeps needs-you actions reachable at keyboard height
 test('height shrink does not move the column when focus is in the transcript', async ({ page }, testInfo) => {
   await isolate(page, `question-transcript-focus-${testInfo.workerIndex}`)
   await page.setViewportSize({ width: 390, height: 361 })
+  await page.request.post('/__fixture__/transcript', { data: {} })
   await boot(page, CHAT, COMPOSER)
-  const suggestion = page.getByRole('button', { name: 'Review the latest project notes and flag what needs a decision' })
-  await suggestion.focus()
-  await expect(suggestion).toBeFocused()
+  const action = page.locator('.message-wrap.assistant .message-actions button').first()
+  await action.focus()
+  await expect(action).toBeFocused()
   const column = page.locator('.chat-column')
   const before = await column.evaluate(el => el.scrollTop)
   await mockKeyboardHeight(page)
-  await expect(suggestion).toBeFocused()
+  await expect(action).toBeFocused()
   expect(await column.evaluate(el => el.scrollTop)).toBe(before)
 })
 
@@ -1000,7 +1011,7 @@ for (const viewport of [361, 280]) test(`a question option taller than the ${vie
 test('content-size containment keeps composer pickers inside the app with and without a question', async ({ page }, testInfo) => {
   await isolate(page, `question-picker-edges-${testInfo.workerIndex}`)
   await page.route('**/api/commands**', route => route.fulfill({ json: { commands: [{ name: 'help', description: 'Show help', argument_hint: '', source: 'builtin', path: '' }], skills: [] } }))
-  await page.route('**/api/agent-assets', route => route.fulfill({ json: { subagents: [{ name: 'reviewer', description: 'Review code' }] } }))
+  await page.route('**/api/agent-assets?workspace=alpha', route => route.fulfill({ json: { subagents: [{ name: 'reviewer', description: 'Review code' }] } }))
   for (const scenario of [
     { width: 390, height: 844, question: false },
     { width: 390, height: 844, question: true },
@@ -1052,7 +1063,7 @@ test('content-size containment keeps composer pickers inside the app with and wi
 test('focused composer follows live dock layout, keyboard resize reversal and picker hit targets', async ({ page }, testInfo) => {
   await isolate(page, `question-focused-layout-${testInfo.workerIndex}`)
   await page.route('**/api/commands**', route => route.fulfill({ json: { commands: [{ name: 'help', description: 'Show help', argument_hint: '', source: 'builtin', path: '' }], skills: [] } }))
-  await page.route('**/api/agent-assets', route => route.fulfill({ json: { subagents: [{ name: 'reviewer', description: 'Review code' }] } }))
+  await page.route('**/api/agent-assets?workspace=alpha', route => route.fulfill({ json: { subagents: [{ name: 'reviewer', description: 'Review code' }] } }))
   await page.addInitScript(() => localStorage.setItem('ciao-font-scale', '1.5'))
   const appearance = await page.request.patch('/api/settings/appearance', { data: { font_scale: 1.5 } })
   expect(appearance.ok()).toBe(true)
@@ -1309,7 +1320,7 @@ test('keyboard navigation keeps slash and mention highlights visible in short pa
   const commands = Array.from({ length: 12 }, (_, i) => ({ name: `command${i}`, description: `Command ${i}`, argument_hint: '', source: 'builtin', path: '' }))
   const subagents = Array.from({ length: 12 }, (_, i) => ({ name: `agent${i}`, description: `Agent ${i}` }))
   await page.route('**/api/commands**', route => route.fulfill({ json: { commands, skills: [] } }))
-  await page.route('**/api/agent-assets', route => route.fulfill({ json: { subagents } }))
+  await page.route('**/api/agent-assets?workspace=alpha', route => route.fulfill({ json: { subagents } }))
   await page.setViewportSize({ width: 390, height: 361 })
   await boot(page, CHAT, COMPOSER)
   await injectQuestion(page)

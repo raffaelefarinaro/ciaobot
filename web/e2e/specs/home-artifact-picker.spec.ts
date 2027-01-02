@@ -5,6 +5,48 @@ import { boot, horizontalOverflow, isolate, TOUCH_FLOOR } from '../support/app'
 // both the service worker and page routes intercept this fixture's requests.
 test.use({ serviceWorkers: 'block' })
 
+test('pin titles stay fixed while actions appear and server warnings survive stacking', async ({ page }, info) => {
+  await isolate(page, `home-health-${info.workerIndex}`)
+  await page.setViewportSize({ width: 1440, height: 960 })
+  await page.route('**/api/server/health', route => route.fulfill({ json: {
+    platform: 'macos', alerts: ['cpu_high'], cpu_percent: 96, memory: null, disk: null,
+    version: 'test', uptime_seconds: 600, checks: [], events: [],
+  } }))
+  await page.route('**/api/artifacts?workspace=alpha', route => route.fulfill({ json: {
+    artifacts: ['Ciaobot', 'SquadraSmart', 'Upwordo'].map((name, i) => ({
+      id: `weekly-${i}`, title: `${name} · Weekly analytics`, saved: true, updated_at: '2026-12-28T15:11:00Z',
+    })),
+  } }))
+  await boot(page, '/', '.home-pins .dots')
+  const pins = page.locator('.home-pins')
+  const action = pins.locator('.dots').first()
+  const title = pins.locator('strong').first()
+  const warning = page.locator('.home-resource-alert a')
+  await expect(warning).toContainText('Mac · CPU 96%')
+  await expect(warning).toHaveAttribute('href', '/settings/advanced')
+  await expect(pins.locator('time')).toHaveCount(3)
+  await page.evaluate(() => document.fonts.ready.then(() => true))
+  const before = await title.boundingBox()
+  if (await page.evaluate(() => matchMedia('(hover: hover) and (pointer: fine) and (not (any-pointer: coarse))').matches)) {
+    await page.mouse.move(0, 0)
+    await expect(action).toHaveCSS('opacity', '0')
+    await title.hover()
+    await expect(action).toHaveCSS('opacity', '1')
+    await page.mouse.move(0, 0)
+  } else {
+    expect((await action.boundingBox())!.height).toBeGreaterThanOrEqual(TOUCH_FLOOR)
+  }
+  await action.focus()
+  await expect(action).toHaveCSS('opacity', '1')
+  expect(await title.boundingBox()).toEqual(before)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(pins).toBeHidden()
+  await expect(page.locator('.home-today')).toBeVisible()
+  await expect(warning).toBeVisible()
+  await warning.click()
+  await expect(page.locator('#server-health-title')).toBeVisible()
+})
+
 test('keyboard entry focuses the first enabled pin action even in the mount millisecond', async ({ page }, info) => {
   await isolate(page, `pin-entry-${info.workerIndex}`)
   await page.setViewportSize({ width: 1440, height: 900 })
@@ -30,7 +72,7 @@ test('keyboard entry focuses the first enabled pin action even in the mount mill
   }
 })
 
-test('Home uses one sidebar card, folds At a glance when the pane stacks, and hides Pinned on phones', async ({ page }, info) => {
+test('Home uses one sidebar card, keeps At a glance open when the pane stacks, and hides Pinned on phones', async ({ page }, info) => {
   await isolate(page, `home-sidebar-${info.workerIndex}`)
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.addInitScript(() => {
@@ -60,10 +102,7 @@ test('Home uses one sidebar card, folds At a glance when the pane stacks, and hi
   await page.setViewportSize({ width: 1100, height: 900 })
   await expect(rail).toBeVisible()
   await expect(pins).toBeVisible()
-  const glanceToggle = glance.getByRole('button', { name: 'At a glance', exact: true })
-  await expect(glanceToggle).toBeVisible()
-  await expect(glanceToggle).toHaveAttribute('aria-expanded', 'false')
-  await expect(usage).toBeHidden()
+  await expect(usage).toBeVisible()
   await expect(draft).toBeFocused()
   await expect(draft).toHaveValue('Keep this draft')
   await expect(add).toBeVisible()
@@ -73,28 +112,22 @@ test('Home uses one sidebar card, folds At a glance when the pane stacks, and hi
   await expect(add).toBeFocused()
 
   // On a phone the separate Pinned section disappears and its chats return to recents.
-  // The remaining At a glance sidebar keeps its collapse control and starts folded.
+  // At a glance stays, open and without a collapse control.
   await page.setViewportSize({ width: 390, height: 844 })
   await expect(pins).toBeHidden()
   await expect(page.locator('.home-pins:visible')).toHaveCount(0)
   await expect(rail.locator(':scope > .home-review-summary')).toBeVisible()
   await expect(page.locator('.home-chat-item').filter({ hasText: 'alpha second conversation' })).toBeVisible()
   await expect(draft).toHaveValue('Keep this draft')
-  const phoneToggle = glance.getByRole('button', { name: 'At a glance', exact: true })
-  await expect(phoneToggle).toBeVisible()
-  await expect(phoneToggle).toHaveAttribute('aria-expanded', 'false')
-  await expect(usage).toBeHidden()
-  await page.screenshot({ path: info.outputPath('home-phone-single-sidebar.png') })
-  await phoneToggle.press('Enter')
-  await expect(phoneToggle).toHaveAttribute('aria-expanded', 'true')
+  await expect(glance.getByRole('heading', { name: 'At a glance' })).toBeVisible()
+  await expect(glance.getByRole('button', { name: 'At a glance' })).toHaveCount(0)
   await usage.scrollIntoViewIfNeeded()
   await expect(usage).toBeInViewport()
   expect((await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
-  await page.screenshot({ path: info.outputPath('home-phone-sidebar-expanded.png') })
+  await page.screenshot({ path: info.outputPath('home-phone-single-sidebar.png') })
 
   await page.setViewportSize({ width: 1440, height: 900 })
   await expect(pins).toBeVisible()
-  await expect(glance.getByRole('button', { name: 'At a glance', exact: true })).toHaveCount(0)
   await expect(usage).toBeVisible()
   await expect(page.locator('.home-chat-item').filter({ hasText: 'alpha second conversation' })).toHaveCount(0)
 })
@@ -202,7 +235,7 @@ test('mixed pins and the Home draft share the single sidebar without folding', a
   await expect(rail.locator('article')).toHaveCount(3)
   const glance = page.getByRole('region', { name: 'At a glance' })
   const usage = glance.getByRole('link', { name: 'Usage' })
-  await expect(usage).toHaveAttribute('href', '/stats')
+  await expect(usage).toHaveAttribute('href', '/stats?range=today')
   await expect(page.locator('.home-review-item--care')).toHaveCount(1)
   await expect(glance.locator('[data-glance="queue"]')).toBeVisible()
   await expect(page.locator('.home-today')).toHaveCount(1)
@@ -230,7 +263,7 @@ test('mixed pins and the Home draft share the single sidebar without folding', a
   const menu = page.getByRole('menu')
   const actions = menu.getByRole('menuitem')
   await dots.first().click()
-  await expect(actions).toHaveText(['Open chat', 'Move down', 'Remove from Home'])
+  await expect(actions).toHaveText(['Manage', 'Move down', 'Remove from Home'])
   await page.keyboard.press('Escape')
   await expect(dots.first()).toBeFocused()
   await page.mouse.move(0, 0)
@@ -276,15 +309,9 @@ test('mixed pins and the Home draft share the single sidebar without folding', a
   await expect(pins).toBeHidden()
   await expect(draft).toBeFocused()
   await expect(draft).toHaveValue('Review this week’s orders')
-  const phoneToggle = glance.getByRole('button', { name: 'At a glance', exact: true })
-  await expect(phoneToggle).toHaveAttribute('aria-expanded', 'false')
-  await expect(usage).toBeHidden()
   await expect(page.locator('.home-review-summary')).toHaveCount(1)
-  await phoneToggle.press('Enter')
-  await expect(phoneToggle).toHaveAttribute('aria-expanded', 'true')
   await expect(usage).toBeVisible()
   await page.setViewportSize({ width: 1440, height: 940 })
-  await expect(glance.getByRole('button', { name: 'At a glance', exact: true })).toHaveCount(0)
   await expect(usage).toBeVisible()
   await page.evaluate(() => { document.documentElement.style.fontSize = '24px' })
   expect(await pins.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
@@ -326,7 +353,6 @@ for (const success of [true, false]) {
   test(`late save ${success ? 'success' : 'failure'} leaves a reopened Home picker alone`, async ({ page }, info) => {
     await isolate(page, `art-late-${info.workerIndex}-${success}`)
     await page.addInitScript(() => {
-      localStorage.setItem('ciao.artifacts.list', 'true')
       localStorage.setItem('ciao-setup-card-dismissed', '1')
     })
     const artifacts = ['Budget', 'Orders'].map(title => ({

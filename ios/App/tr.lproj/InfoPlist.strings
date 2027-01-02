@@ -1,3 +1,4 @@
 NSCameraUsageDescription = "Ciaobot, sunucundaki Ayarlar → Cihazlar bölümünde gösterilen QR kodunu taramak için kamerayı kullanır.";
 NSMicrophoneUsageDescription = "Ciaobot, sesli konuşmalar ve mesaj dikte etmek için mikrofonu kullanır.";
 NSSpeechRecognitionUsageDescription = "Ciaobot, konuşmanı bu cihazda sohbet metnine dönüştürür.";
+NSFaceIDUsageDescription = "Sunucunuzda oturum açmak veya Ciaobot’un kilidini açmak için Face ID kullanın.";

@@ -2,8 +2,10 @@
   <ChatVoiceButtons
     :has-draft="hasDraft"
     :dictating="voice.inline"
+    :paused="voice.dictationPaused" @resume="voice.resumeDictation"
     :cancel-only="voice.preparing"
     :available="!blocked && !voice.micBusy"
+    :can-start-voice="voice.voiceModeAvailable"
     @dictate="voice.inline ? voice.submit() : startDictation()"
     @cancel="voice.requestEnd"
     @start="emit('start')"
@@ -47,6 +49,7 @@ const dictation = useComposerDictation(input, draft)
 // creates the chat, which opens in voice mode.
 const voice = dictation.connect({
   key: `composer:${props.variant}`,
+  liftOnSend: props.variant !== 'quick',
   state: {
     active: true,
     get blocked() { return props.blocked },
@@ -69,9 +72,17 @@ watch([() => props.input, dictation.liveInk, dictation.inputText], ([el, ink], [
 onBeforeUnmount(() => { if (props.input) removeLiveInk(props.input) })
 
 defineExpose({
+  voiceActions: computed(() => {
+    if (!props.input || props.blocked || !voice.available || voice.open || voice.micBusy) return
+    return {
+      dictate: startDictation,
+      voice: voice.voiceModeAvailable && !props.hasDraft ? () => emit('start') : undefined,
+    }
+  }),
   /** The textarea's text, including manual edits during capture. */
   text: dictation.inputText,
   inline: computed(() => voice.inline),
+  inlineRecording: computed(() => voice.inlineRecording),
   preparing: computed(() => voice.preparing),
   levels: computed(() => voice.levels.mic),
   open: computed(() => voice.open),

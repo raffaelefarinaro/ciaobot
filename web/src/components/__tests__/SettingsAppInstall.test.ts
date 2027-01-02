@@ -5,7 +5,7 @@ import { mount, type VueWrapper } from '@vue/test-utils'
 import SettingsAppInstall from '../settings/SettingsAppInstall.vue'
 import { SETUP_CARD_DISMISSED_KEY } from '../../lib/pwaPlatform'
 import { _resetInstallPromptForTests, installedOnDevice } from '../../lib/installPrompt'
-import { IOS_APP_STORE_URL, MAC_DOWNLOAD_URL } from '../../lib/nativeApps'
+import { ANDROID_APP_GROUP_URL, ANDROID_PLAY_TEST_URL, IOS_APP_STORE_URL, MAC_DOWNLOAD_URL } from '../../lib/nativeApps'
 
 const MAC_SAFARI_UA =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15'
@@ -37,6 +37,7 @@ const VENDOR_LINKS = [
   'https://support.google.com/chrome/answer/9658361?hl=en&co=GENIE.Platform%3DDesktop',
   'https://support.microsoft.com/en-us/edge/install-manage-or-uninstall-apps-in-microsoft-edge',
   IOS_APP_STORE_URL,
+  ANDROID_APP_GROUP_URL,
   'https://support.google.com/chrome/answer/9658361?hl=en&co=GENIE.Platform%3DAndroid',
 ]
 
@@ -145,7 +146,7 @@ describe('SettingsAppInstall', () => {
     const view = mountCard()
 
     expect(view.text()).toContain('Use Ciaobot as an app')
-    expect(view.findAll('.install-route')).toHaveLength(5)
+    expect(view.findAll('.install-route')).toHaveLength(6)
   })
 
   it('reports a browser tab and then the installed app, for this window only', () => {
@@ -217,29 +218,25 @@ describe('SettingsAppInstall', () => {
     expect(currentRouteNames(view)).toEqual([])
   })
 
-  it('marks this browser without hiding the other four routes', () => {
-    setUserAgent(ANDROID_CHROME_UA)
+  it.each([
+    { ua: ANDROID_CHROME_UA, why: 'Chrome on Android' },
+    { ua: ANDROID_FIREFOX_UA, why: 'Firefox on Android' },
+  ])('offers Ciaobot for Android instead of browser install steps on $why', ({ ua }) => {
+    setUserAgent(ua)
     const view = mountCard()
 
-    const routes = view.findAll('.install-route')
-    expect(routes).toHaveLength(5)
-    expect(routes.filter(r => r.attributes('data-current') === 'true')).toHaveLength(1)
-    expect(routes.find(r => r.attributes('data-current') === 'true')!.text()).toContain('Chrome on Android')
-    // Nothing is dropped: the other rows are all still on the page, and a Mac
-    // or an iPhone is pointed at its native app.
-    for (const name of ['Mac', 'Chrome on Windows', 'Edge on Windows', 'iPhone or iPad']) {
-      expect(view.text()).toContain(name)
-    }
-    expect(view.text()).toContain('Get Ciaobot for Mac')
-    expect(view.text()).toContain('Get the Ciaobot iPhone app')
-    expect(view.text()).not.toContain('Add to Home Screen')
-    expect(view.text()).not.toContain('Add to Dock')
+    expect(view.element.id).toBe('install-app')
+    expect(view.get('h2.section-title').text()).toBe('Get Ciaobot for Android')
+    const links = view.findAll('a').map(a => a.attributes('href'))
+    expect(links).toContain(ANDROID_APP_GROUP_URL)
+    expect(links).toContain(ANDROID_PLAY_TEST_URL)
+    expect(view.text()).not.toContain('Use Ciaobot as an app')
+    expect(view.find('details').exists()).toBe(false)
   })
 
   it.each([
     [WINDOWS_CHROME_UA, 'Chrome on Windows'],
     [WINDOWS_EDGE_UA, 'Edge on Windows'],
-    [ANDROID_CHROME_UA, 'Chrome on Android'],
   ])('highlights the route this browser is on', (ua, expected) => {
     setUserAgent(ua)
     const view = mountCard()
@@ -251,17 +248,16 @@ describe('SettingsAppInstall', () => {
 
   // A badge names a browser and an OS together, so a half-right answer is a
   // wrong one: each of these would send the reader to a menu or a platform the
-  // row does not describe. None of them is placed, and all five rows stay.
+  // row does not describe. None of them is placed, and all six rows stay.
   it.each([
     { ua: LINUX_FIREFOX_UA, why: 'Firefox on Linux' },
     { ua: LINUX_CHROME_UA, why: 'Chrome on Linux, a row that names Windows' },
-    { ua: ANDROID_FIREFOX_UA, why: 'Firefox on Android, a row that names Chrome' },
     { ua: WINDOWS_BRAVE_UA, why: 'Brave on Windows, another Chromium browser rather than Chrome' },
   ])('marks no route for $why', ({ ua }) => {
     setUserAgent(ua)
     const view = mountCard()
 
-    expect(view.findAll('.install-route')).toHaveLength(5)
+    expect(view.findAll('.install-route')).toHaveLength(6)
     expect(currentRouteNames(view)).toEqual([])
     expect(view.text()).not.toContain('Your browser')
   })
@@ -322,7 +318,7 @@ describe('SettingsAppInstall', () => {
     const view = mountCard()
 
     expect(view.find('h2.section-title').text()).toBe('Use Ciaobot as an app')
-    expect(view.findAll('h3.install-route-name')).toHaveLength(5)
+    expect(view.findAll('h3.install-route-name')).toHaveLength(6)
 
     // A div with a click handler would be unreachable by keyboard; a summary is.
     const details = view.get('details.install-platforms')
@@ -330,7 +326,7 @@ describe('SettingsAppInstall', () => {
     expect(summary.text()).toBe('Steps for every platform')
     expect(summary.attributes('tabindex')).toBeUndefined()
     expect(summary.attributes('role')).toBeUndefined()
-    expect(details.findAll('li')).toHaveLength(5)
+    expect(details.findAll('li')).toHaveLength(6)
   })
 
   it('names an app installed on this device from a browser tab', () => {

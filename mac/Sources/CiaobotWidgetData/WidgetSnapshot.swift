@@ -32,6 +32,12 @@ public struct WidgetContent: Codable, Equatable {
     /// The configured workspaces on this server. Only boards requested by a
     /// widget (or the default board) carry task data and a routing key.
     public var workspaceBoards: [WidgetWorkspaceBoard]?
+    public var defaultUsageBoardID: String?
+
+    public func usageBoard(workspaceID: String?) -> WidgetWorkspaceBoard? {
+        guard let id = workspaceID ?? defaultUsageBoardID else { return nil }
+        return workspaceBoards?.first { $0.id == id }
+    }
     public let workingKnown: Bool
     public let color: String?
 
@@ -49,6 +55,8 @@ public struct WidgetWorkspaceBoard: Codable, Equatable, Identifiable {
     public let id: String
     public let name: String
     public let color: String?
+    public var usage: UsageGlance?
+    public var usageRequestID: String { WidgetServerChoice.identifier("usage:" + id) }
     public var tasks: TaskGlance?
     public var routeKey: UUID?
 

@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
-from ciao.jsonio import extract_json, write_private_text
+from ciao.jsonio import append_capped_jsonl, extract_json, write_private_text
 from ciao.os_support.private import is_private
 
 
@@ -45,3 +46,14 @@ def test_extract_json_returns_only_objects() -> None:
     assert extract_json('"text"') is None
     assert extract_json("42") is None
     assert extract_json('Note: [1] then {"ok": true}') == {"ok": True}
+
+
+def test_append_capped_jsonl_keeps_the_newest_lines_once_over_the_cap(tmp_path: Path) -> None:
+    path = tmp_path / "deep" / "log.jsonl"
+    for n in range(40):
+        append_capped_jsonl(path, {"n": n, "text": "é"}, max_bytes=300, keep_lines=4)
+    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    assert rows[-1]["n"] == 39
+    assert [row["n"] for row in rows] == list(range(rows[0]["n"], 40))
+    assert path.stat().st_size <= 330
+    assert list(path.parent.iterdir()) == [path]

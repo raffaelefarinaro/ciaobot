@@ -159,6 +159,8 @@ export interface SharedBrainState extends SharedBrainRouting {
   // outside_install, unsafe_config, origin_changed, inaccessible, or
   // registry_unavailable (a Git link the engine could not inspect).
   problem: string
+  /** Read-only setup status. '' when the link is off or the folder cannot be used. */
+  setup?: '' | 'empty' | 'unfinished' | 'existing' | 'unavailable'
   branch: string
   head: string
   head_date: string
@@ -291,6 +293,10 @@ export interface ChatInfo {
   unsure_discussion?: true
   archive_eligible?: boolean
   archive_suggested?: boolean
+  reply_suggestions?: {
+    revision: string
+    items: Array<{ reply: string } | { command: string; description: string }>
+  } | null
   last_activity_at?: string
   /**
    * Compact origin metadata for a memory pass: its source's title and archive path.
@@ -362,6 +368,7 @@ export interface ChatInfo {
     // A delegated board task's chat (ciao/task_attempts.py::task_delegation_helper):
     // the only record of which task and attempt the chat belongs to.
     kind: 'task_delegation'
+    existing_chat?: boolean
     task_id: string
     task_revision: string
     attempt_id: string
@@ -396,17 +403,7 @@ export interface ChatPinState {
 }
 
 /** A needs-you kind the engine can raise on a chat. */
-export type ChatActionKind = 'command' | 'permission_mode' | 'device_code' | 'system_setting' | 'restart' | 'limit' | 'request_input' | 'provider_settings' | 'mail_draft_handoff'
-
-export interface MailDraft {
-  from_account: string
-  to: string[]
-  cc: string[]
-  bcc: string[]
-  subject: string
-  body: string
-  attachments: string[]
-}
+export type ChatActionKind = 'command' | 'permission_mode' | 'device_code' | 'system_setting' | 'restart' | 'limit' | 'request_input' | 'provider_settings'
 
 export interface InputField {
   id: string
@@ -438,7 +435,6 @@ export interface ChatAction {
   created_at: number
   revision?: string
   input?: InputRequest
-  draft?: MailDraft
 }
 
 /** The memory pass's step on an archived chat's postprocess record. */
@@ -541,6 +537,16 @@ export interface ChatMessage {
   full_length?: number
 }
 
+export interface PermissionRequestPayload {
+  tool_name: string
+  tool_input?: string
+  shell_command?: boolean
+  shell_cwd?: string
+  message: string
+  request_id: string
+  session_id?: string
+}
+
 // Application-specific AG-UI CUSTOM payloads on the chat socket.
 export type ChatControl =
   | { name: 'ciao.status'; value: { message: string } }
@@ -549,7 +555,10 @@ export type ChatControl =
   // Emitted from partial stream events so the live trace can show a token
   // count as the model works; the authoritative totals still land on `result`.
   | { name: 'ciao.token_usage'; value: { input_tokens: number; output_tokens: number } }
-  | { name: 'ciao.permission_request'; value: { tool_name: string; tool_input?: string; shell_command?: boolean; shell_cwd?: string; message: string; request_id: string; session_id?: string } }
+  | { name: 'ciao.permission_request'; value: PermissionRequestPayload }
+  // Every approval the engine still waits for, sent on connect and on each
+  // change. It replaces the chat's cards and its persisted slot.
+  | { name: 'ciao.permission_state'; value: { requests: PermissionRequestPayload[]; pending_permission: string } }
   | { name: 'ciao.permission_response_result'; value: {
       request_id: string;
       session_id?: string;
@@ -713,6 +722,9 @@ export interface InAppToast {
   // An in-app action button on an info toast, which is dismissed after it runs.
   actionLabel?: string
   onAction?: () => void
+  // List actions settle when their Undo window closes, including an explicit dismissal.
+  // `deferred` marks a write that has not been sent yet.
+  undo?: { key: string; workspace: string; duration: number; deferred: boolean; finish: () => void }
   // When set, "Fix" becomes "Restore draft": reopens `text` as a fresh chat
   // draft in `projectId` (falling back to General if that project is gone)
   // instead of the error/fixRoute flow. `originalChatId` is the dead chat's
@@ -1028,6 +1040,8 @@ export interface ProviderReleaseCheck {
 export type ProviderState = 'disabled' | 'not_installed' | 'adapter_missing' | 'ready' | 'failed'
 
 export interface ProviderConnection {
+  terminal_command?: string
+  device_auth_command?: string
   name: string
   // Display names from the backend registry, so the Settings card never has to
   // map provider ids to product names itself.
@@ -1077,14 +1091,6 @@ export interface ProviderConfigSettings {
   connections?: Record<string, ProviderConnection>
 }
 
-export interface AdminStatus {
-  cost: number
-  branch: string
-  models: string[]
-  default_model: string
-  default_mode: string
-}
-
 export interface LocalStatus {
   git_repo: boolean
   branch: string | null
@@ -1108,14 +1114,6 @@ export interface SkillInventoryItem {
   path: string
   content?: string
   installed_targets: string[]
-}
-
-export interface SkillInventory {
-  counts: {
-    custom: number
-    stock: number
-  }
-  skills: SkillInventoryItem[]
 }
 
 // ── Settings command inventory ───────────────────────────────────────────
@@ -1281,6 +1279,11 @@ export interface SetupStatus {
 
 /** `/api/settings/providers/{provider}/{connect|logout|check}`. */
 export interface ProviderActionResult {
+  reason?: string
+  error?: string
+  fallback_command?: string
+  mode?: string
+  device_auth?: boolean
   ok?: boolean
   launched?: string
   command?: string
@@ -1297,7 +1300,14 @@ export interface LocalHandbackResult {
   conflict?: boolean
 }
 
+export interface LinuxUpdate {
+  automatic: boolean
+  phase: 'idle' | 'staging' | 'waiting' | 'restarting' | 'updated' | 'rolled_back' | 'failed'
+  version: string
+}
+
 export interface PackageStatus {
+  linux_update?: LinuxUpdate
   current_version?: string
   latest_version?: string
   update_available?: boolean
@@ -1412,6 +1422,8 @@ export interface Task {
   attempt_summary: string
   /** The engine's note on how the current attempt ended, when it says one. */
   attempt_detail: string
+  /** The turn ended normally with no report: unfinished, but not a request to the user. */
+  attempt_unreported?: boolean
   /**
    * When the latest completion was recorded (`completed_at`), or `null` for a task
    * never completed. Done-today reads this, never `updated_at`: an edit to a done

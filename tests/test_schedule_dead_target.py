@@ -497,6 +497,106 @@ def test_deleting_the_run_chat_fails_a_retrying_run(tmp_path: Path) -> None:
     assert store.get(entry.schedule_id).last_status == "error"
 
 
+@pytest.mark.parametrize("verdict", ["archive", "notify", "read", "archive_failed", "new_turn", "retry"])
+async def test_result_push_waits_for_auto_archive_decision(tmp_path: Path, verdict: str, monkeypatch) -> None:
+    import asyncio
+    import json
+    from types import SimpleNamespace
+
+    from ciao.models import ResultEvent
+    from ciao.web.routes_api import menubar_chats_endpoint
+
+    pcm, store = _dispatch_manager(tmp_path)
+    project = pcm.create_project("Holder", workspace="personal")
+    entry = store.create(
+        daily_time_utc="08:00", prompt="brief", model="opus", chat_id=0,
+        frequency="daily", web_project_id=project.project_id, workspace="personal", archive_policy="auto",
+    )
+    cid = pcm.prepare_schedule_chat(entry, entry.prompt, "opus", "auto", "claude")
+    assert cid
+    entry.last_run_chat_id = cid
+    entry.last_dispatch_id = "2026-06-15#first"
+    entry.last_status = "running"
+    store.replace(entry)
+    pushes = []
+    events = []
+    monkeypatch.setattr(pcm._events, "publish", events.append)
+    if verdict == "archive_failed":
+        async def refuse(*args, **kwargs):
+            raise RuntimeError("archive unavailable")
+
+        monkeypatch.setattr(pcm, "archive_chat", refuse)
+
+    def ready():
+        return [event for event in events if event["type"] == "chat_result_ready"]
+
+    async def attention():
+        app = SimpleNamespace(state=SimpleNamespace(project_chat_manager=pcm))
+        response = await menubar_chats_endpoint(SimpleNamespace(app=app, query_params={"widget": "1"}))
+        return json.loads(response.body)["attention_count"]
+
+    pcm._push_delay_seconds = 0
+    pcm.notify_result_cb = lambda *args: pushes.append(args)
+
+    async def succeed(chat_id, prompt, **kwargs):
+        yield ResultEvent(type="result", result="Nothing new." if prompt == "brief" else "New answer.", is_error=False)
+
+    decisions = []
+
+    async def decide(*args, **kwargs):
+        # Run the push timer to expiry before returning the archive decision.
+        await asyncio.sleep(0)
+        decisions.append((len(pushes), len(ready()), await attention()))
+        if verdict == "read":
+            pcm.mark_read(cid)
+        elif verdict == "new_turn":
+            stream = pcm.start_stream(cid, "A new question")
+            async for _ in stream.subscribe():
+                pass
+        elif verdict == "retry":
+            pcm.get_chat(cid).retry_status = "pending"
+            pcm.get_chat(cid).retry_kind = "network"
+        return verdict in ("notify", "read")
+
+    pcm.stream_chat = succeed
+    pcm._schedule_run_needs_user = decide
+    await pcm.dispatch_schedule(entry, entry.prompt, "opus", "auto", "claude", target_chat_id=cid)
+    await asyncio.sleep(0)
+    assert decisions == [(0, 0, 0)]
+    assert not pcm.result_pending(cid)
+    assert pcm.get_chat(cid).archived == (verdict == "archive")
+    expected = [cid] if verdict in ("notify", "archive_failed", "new_turn") else []
+    if verdict == "new_turn":
+        assert [e["snippet"] for e in ready()] == ["New answer."]
+    if verdict != "retry":
+        assert await attention() == len(expected)
+    assert [event["chat_id"] for event in ready()] == expected
+    assert [call[0] for call in pushes] == expected
+
+
+@pytest.mark.parametrize("reason", ["failure", "question", "permission"])
+async def test_auto_archive_does_not_hide_attention(tmp_path: Path, reason: str, monkeypatch) -> None:
+    pcm, _ = _dispatch_manager(tmp_path)
+    project = pcm.create_project("Holder", workspace="personal")
+    chat = pcm.create_chat(project.project_id, title="Report")
+    events = []
+    monkeypatch.setattr(pcm._events, "publish", events.append)
+    decision = pcm._begin_archive_decision(chat.chat_id)
+    chat.last_response_status = "success"
+    if reason == "failure":
+        chat.last_error = "Failed"
+        chat.last_response_status = "error"
+    elif reason == "question":
+        chat.pending_question = "Which file?"
+    else:
+        chat.pending_permission = "Approve?"
+    pcm._announce_result_ready(chat.chat_id, chat.project_id, chat.title, reason)
+    assert not pcm.result_pending(chat.chat_id)
+    assert [e["snippet"] for e in events if e["type"] == "chat_result_ready"] == [reason]
+    pcm._end_archive_decision(chat.chat_id, decision)
+    assert len([e for e in events if e["type"] == "chat_result_ready"]) == 1
+
+
 @pytest.mark.parametrize("replay", [True, False])
 async def test_archived_run_credits_only_a_successful_retry_not_a_follow_up(tmp_path: Path, replay: bool) -> None:
     from ciao.models import ResultEvent

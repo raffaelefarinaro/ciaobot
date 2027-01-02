@@ -663,7 +663,7 @@ def test_stale_config_save_refuses_busy_then_changed_and_preserves_link(
     import threading
     import time
 
-    from ciao.workspaces import WorkspaceRegistryBusy, WorkspaceRegistryChanged
+    from ciao.workspaces import WorkspaceRegistryBusy, WorkspaceRegistryConflict
 
     config = _fresh(tmp_path)
     runtime = tmp_path / ".runtime"
@@ -723,7 +723,7 @@ os.close(fd)
     finally:
         release.write_text("go", encoding="utf-8")
         assert registrar.wait(timeout=5) == 0
-    with pytest.raises(WorkspaceRegistryChanged):
+    with pytest.raises(WorkspaceRegistryConflict):
         config.persist_workspace_registry()
     rows = json.loads(registry.read_text(encoding="utf-8"))
     personal = next(row for row in rows if row["name"] == "personal")

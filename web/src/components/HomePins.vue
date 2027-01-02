@@ -3,6 +3,8 @@ import { computed, defineAsyncComponent, h, nextTick, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { t } from '@/i18n'
 import { useArtifactIndex } from '../composables/useArtifactIndex'
+import { useArtifactActions } from '../composables/useArtifactActions'
+import { offerUndo } from '../lib/listUndo'
 import { useHomePinOrderStore } from '../stores/homePinOrder'
 import { artifactRefreshFailed, type Artifact } from '../lib/artifacts'
 import { apiErrorMessage } from '../lib/errorMessage'
@@ -11,7 +13,6 @@ import { TASK_COLUMNS } from '../lib/taskBoard'
 import { useProjectStore } from '../stores/projects'
 import { useTaskSignalsStore } from '../stores/taskSignals'
 import AppIcon from './AppIcon.vue'
-import ActivityGlyph from './ActivityGlyph.vue'
 import SkeletonLoader from './SkeletonLoader.vue'
 
 export interface HomePin {
@@ -21,7 +22,7 @@ export interface HomePin {
   detail: string
   meta: string
   path: string
-  working?: boolean
+  timestamp?: string
   artifact?: Artifact
 }
 const HomePinMenu = defineAsyncComponent(() => import('./HomePinMenu.vue'))
@@ -35,7 +36,8 @@ const props = defineProps<{ workspace: string }>()
 const emit = defineEmits<{ pins: [ids: string[]] }>()
 const projects = useProjectStore()
 const tasks = useTaskSignalsStore()
-const { items, loading, loadError, load, busy, toggle } = useArtifactIndex(props, 'home')
+const { items, loading, loadError, load, busy, pending } = useArtifactIndex(props, 'home')
+const artifactActions = useArtifactActions(props.workspace)
 const pinOrder = useHomePinOrderStore()
 const { order, keys } = storeToRefs(pinOrder)
 const { setPinned } = pinOrder
@@ -55,22 +57,24 @@ const tasksLoading = computed(() => !taskError.value && tasks.loadedWorkspace !=
 const choices = computed(() => {
   const rows: HomePin[] = []
   for (const a of items.value ?? []) {
-    if (a.archived || (!a.saved && !picking.value)) continue
+    if (a.archived || (!a.saved && (!picking.value || pending.has(a.id)))) continue
+    const failed = a.schedules?.some(s => artifactRefreshFailed(s.status))
     rows.push({ key: `artifact:${a.id}`, artifact: a, kind: 'Artifact', title: a.title,
       detail: a.summary, path: `/artifacts/${a.id}`,
-      meta: a.schedules?.some(s => artifactRefreshFailed(s.status)) ? t('Last update failed')
-        : t('Last updated {time}').replace('{time}', formatTime(a.updated_at)) })
+      timestamp: failed ? undefined : a.updated_at,
+      meta: failed ? t('Last update failed') : formatTime(a.updated_at) })
   }
   for (const chat of projects.activeChatsAll) {
     const id = chat.chat_id
     if (!picking.value && !keys.value.has(`chat:${id}`)) continue
     const project = projects.projectFor(id)
     if (project?.workspace !== props.workspace || chat.local === false) continue
-    const working = projects.chatIsRunning(id)
-    rows.push({ key: `chat:${id}`, kind: 'Chat', title: chat.title, path: `/chat/${id}`, working,
+    const status = projects.chatNeedsYou(id) ? t('Needs you') : projects.chatUnread(id) ? t('Unread')
+      : projects.chatIsRunning(id) ? t('Working') : ''
+    const timestamp = status ? undefined : chat.last_activity_at || chat.created_at
+    rows.push({ key: `chat:${id}`, kind: 'Chat', title: chat.title, path: `/chat/${id}`, timestamp,
       detail: projects.chatPendingQuestion(id) || (projects.chatFailed(id) && chat.last_error) || projects.chatLastSnippet(id) || project.name,
-      meta: projects.chatNeedsYou(id) ? t('Needs you') : projects.chatUnread(id) ? t('Unread')
-        : working ? t('Working') : formatTime(chat.last_activity_at || chat.created_at) })
+      meta: status || formatTime(timestamp) })
   }
   if (tasks.loadedWorkspace === props.workspace) {
     for (const task of tasks.tasks) {
@@ -117,15 +121,31 @@ async function change(row: HomePin, index = -1) {
   if ((row.artifact && busy.value) || projects.activeWorkspace !== props.workspace) return
   const session = picking.value
   const removing = pinned(row)
+  const { workspace } = props
+  const { key } = row
+  const position = [...keys.value].indexOf(key)
+  function undoHomeOrder() {
+    if (projects.activeWorkspace !== workspace) return
+    // Restore only this key, preserving unrelated pins and moves since the action.
+    const next = [...keys.value].filter(k => k !== key)
+    if (position >= 0) next.splice(position, 0, key)
+    order.value = next
+  }
   const trigger = strip.value?.querySelectorAll<HTMLButtonElement>('.dots')[index]
   trigger?.focus({ preventScroll: true })
   actionError.value = ''
   try {
-    if (row.artifact && !await toggle(row.artifact)) return
+    if (row.artifact && !await artifactActions.pin(row.artifact, undoHomeOrder)) return
     if (projects.activeWorkspace !== props.workspace || !add.value?.isConnected) return
     // Keep references to temporarily unavailable rows. Artifact membership
     // always comes from the server; only its position is local.
     setPinned(row.key, !removing, pins.value.map(p => p.key))
+    if (!row.artifact) offerUndo({
+      key: `home:${workspace}:${key}`,
+      title: removing ? t('Unpinned from Home') : t('Pinned to Home'),
+      body: row.title,
+      undo: undoHomeOrder,
+    })
     if (session !== picking.value) return
     if (session) dismiss()
     else if (trigger) {
@@ -157,7 +177,10 @@ function move(key: string, to: number) {
   <section class="home-pins" :aria-label="t('Pinned')">
     <div class="home-pins-head">
       <h2 v-if="pins.length" class="rail-title">{{ t('Pinned') }}</h2>
-      <button ref="add" class="btn-small" aria-haspopup="dialog" @click="openPicker"><span aria-hidden="true">＋</span><span>{{ pins.length ? t('Add') : t('Pin something') }}</span></button>
+      <button ref="add" :class="pins.length ? 'btn-icon' : 'btn-small'" aria-haspopup="dialog"
+        :aria-label="pins.length ? t('Add') : t('Pin something')" :title="t('Add to Home')" @click="openPicker">
+        <span aria-hidden="true">＋</span><span v-if="!pins.length">{{ t('Pin something') }}</span>
+      </button>
     </div>
     <p v-if="loadError" role="alert">{{ t('Could not load artifacts.') }} {{ loadError }}
       <button class="btn-small" @click="load">{{ t('Retry') }}</button>
@@ -173,13 +196,17 @@ function move(key: string, to: number) {
         @dragstart.stop="dragging = row.key; $event.dataTransfer?.setData('application/x-ciao-pin', row.key)"
         @dragend="dragging = ''" @dragover.prevent.stop @drop.prevent.stop="move(dragging, i)">
         <RouterLink class="open" :to="row.path" :title="row.artifact?.summary || row.title" draggable="false">
-          <span class="type"><ActivityGlyph v-if="row.working" kind="working" />
-            <AppIcon v-else :name="row.artifact ? 'doc' : row.kind === 'Chat' ? 'comment' : 'task'" />
-            {{ t(row.kind) }}</span>
+          <span class="sr-only">{{ t(row.kind) }}</span>
           <strong>{{ row.title }}</strong>
-          <time>{{ row.meta }}</time>
+          <time v-if="row.timestamp && row.meta" class="meta" :datetime="row.timestamp"
+            :aria-label="(row.artifact ? t('Last updated {time}') : t('Last activity {time}')).replace('{time}', row.meta)">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+              <circle cx="12" cy="12" r="9.5" /><path d="M12 6v6l4 2" />
+            </svg>{{ row.meta }}
+          </time>
+          <span v-else class="meta" :class="{ failed: row.artifact }">{{ row.meta }}</span>
         </RouterLink>
-        <HomePinMenu :row="row" :index="i" :count="pins.length" :busy="!!busy || loading"
+        <HomePinMenu :row="row" :index="i" :count="pins.length" :busy="!!busy || loading || (!!row.artifact && artifactActions.locked(row.artifact.id))"
           @move="move(row.key, $event)" @remove="change(row, i)" />
       </article>
     </div>
@@ -198,21 +225,23 @@ function move(key: string, to: number) {
 </template>
 
 <style scoped>
-.home-pins { min-width: 0; color: var(--fg); overflow-wrap: anywhere; }
-.home-pins-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); min-height: 44px; margin-bottom: 6px; }
-.home-pins-head .rail-title { margin: 0; font-size: var(--text-sm); color: var(--fg2); }
-.home-pins-head:not(:has(h2)) { margin-bottom: 0; }
+.home-pins { min-width: 0; margin-inline: -10px; padding-inline: 10px; color: var(--fg); overflow-wrap: anywhere; }
+.home-pins-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); min-height: var(--touch); }
+.home-pins-head .rail-title { margin: 0; }
+.home-pins-head .btn-icon { color: var(--accent); font-size: var(--text-lg); margin-inline-end: -10px; }
 dialog > header { display: flex; gap: var(--space-2); align-items: center; }
 .home-pins .btn-small[aria-haspopup] { background: transparent; border: 0; color: var(--fg2); padding-inline: var(--space-1); }
 .home-pins button[aria-haspopup]:hover { color: var(--accent); }
 button { min-height: var(--touch); min-width: var(--touch); white-space: normal; }
-article { min-width: 0; display: grid; grid-template-columns: minmax(0,1fr) auto; border-top: 1px solid var(--border); }
-.open { display: grid; min-width: 0; grid-template-columns: auto minmax(0,1fr); gap: var(--space-1) var(--space-3); padding-block: var(--space-3); color: inherit; text-decoration: none; }
-.open:hover strong { color: var(--accent); }
-time { color: var(--fg2); font-size: var(--text-sm); }
-.type { display: flex; align-items: center; grid-row: span 2; font-size: 0; color: var(--fg2); }
-strong { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; font-size: var(--text-base); font-weight: 600; }
-.list article:first-child { border-top: 0; }
+article { position: relative; margin-inline: calc(-1 * var(--space-2)); border-radius: var(--radius); }
+article:hover, article:focus-within { background: var(--bg3); }
+.open { display: grid; gap: 3px; padding: 7px var(--space-2) 9px; color: inherit; text-decoration: none; }
+.meta { display: flex; gap: var(--space-1); align-items: center; margin-inline-end: var(--touch); color: var(--fg2); font-size: var(--text-xs); line-height: 1.4; }
+.failed { color: var(--warning); }
+strong { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; font-size: var(--text-sm); font-weight: 550; letter-spacing: -.015em; line-height: 1.35; }
+@media (any-pointer: coarse) {
+  .open { padding-block: 10px; }
+}
 dialog { margin: auto; width: min(30rem,92vw); max-height: 75dvh; padding: var(--space-4); background: var(--bg); color: var(--fg); border: 1px solid var(--border); border-radius: var(--radius); }
 dialog::backdrop { background: rgb(0 0 0 / 45%); }
 </style>

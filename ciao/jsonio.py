@@ -23,6 +23,29 @@ def read_json_dict(path: Path) -> dict[str, Any]:
     return data
 
 
+def append_capped_jsonl(path: Path, record: Any, *, max_bytes: int, keep_lines: int) -> None:
+    """Append one JSON line; past ``max_bytes`` keep only the newest ``keep_lines``.
+
+    The trim replaces the file atomically, so a reader never sees half of it.
+    Raises ``OSError``: whether a lost telemetry row matters is the caller's
+    call. Concurrent writers must hold their own lock, or a trim could drop a
+    line appended meanwhile.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8", newline="") as handle:
+        handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+        size = handle.tell()
+    if size <= max_bytes:
+        return
+    with path.open(encoding="utf-8", errors="replace") as handle:
+        lines = handle.readlines()
+    if len(lines) <= keep_lines:
+        return
+    tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}")
+    tmp.write_text("".join(lines[-keep_lines:]), encoding="utf-8", newline="")
+    os.replace(tmp, path)
+
+
 # Untrusted request bodies (the API, agent and webhook endpoints) nest no
 # deeper than a settings or command object, a handful of levels at most; 64
 # leaves an order of magnitude of headroom. The limit is explicit so it holds on

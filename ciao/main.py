@@ -149,12 +149,15 @@ def schedule_run_mode(
     """The permission mode a schedule run's chat starts in.
 
     A user routine takes the provider default for its workspace, exactly like a
-    new chat. A system routine (the packaged care routines) runs unattended with
-    nobody to approve anything, so it runs in bypass whatever the default is.
+    new chat. A system routine (the packaged care routines) runs with nobody
+    watching, so it runs in bypass where the default is auto. A default that asks
+    for every action, or only plans, is the user's own limit and holds here too:
+    the run then raises approval cards and waits for them (#4209).
     """
-    if getattr(entry, "scope", "user") == "system":
+    mode = config.default_mode_for_provider(provider, workspace)
+    if getattr(entry, "scope", "user") == "system" and mode == "auto":
         return "bypass"
-    return config.default_mode_for_provider(provider, workspace)
+    return mode
 
 
 def _refresh_vault_index(
@@ -491,7 +494,7 @@ def _ensure_tool_dirs_on_path() -> None:
     this exact problem and includes what a hardcoded Homebrew pair misses -
     notably nvm's ``node/*/bin``, the most common way node is installed.
     """
-    from ciao.os_support.tool_path import dedupe_path
+    from ciao.os_support.tool_path import dedupe_path, prepend_engine_path
     from ciao.package_version import app_engine_root, ensure_ciao_shim
     from ciao.tool_path import common_tool_dirs
 
@@ -503,13 +506,13 @@ def _ensure_tool_dirs_on_path() -> None:
         # A shim directory holding only `ciao` goes first, so child `ciao`
         # commands run the bundled engine and stay on the app's version. The
         # engine's own bin is not exposed: it would shadow `python3`.
-        composed = [str(ensure_ciao_shim(engine_root)), *parts, *missing]
-    else:
-        composed = [*missing, *parts]
+        ensure_ciao_shim(engine_root)
+        os.environ["PATH"] = prepend_engine_path(os.pathsep.join([*parts, *missing]))
+        return
     # Deduped even when nothing was missing: an inherited PATH that already
     # repeats a directory must not reach the engine's children, or the service
     # definition, with the repeat still in it.
-    os.environ["PATH"] = dedupe_path(os.pathsep.join(composed))
+    os.environ["PATH"] = dedupe_path(os.pathsep.join([*missing, *parts]))
 
 
 #: How long the restart watchdog lets asyncio cleanup run before forcing the restart.
@@ -1307,11 +1310,7 @@ async def _run_server_locked(
     # the user sees "chat completed" notifications for chats created in the
     # wrong place. Hold every dispatcher until setup is done; the post-setup
     # restart (no longer in bootstrap mode) starts them.
-    if getattr(config, "bootstrap_mode", False):
-        logger.info(
-            "Bootstrap mode: holding schedule dispatch until setup completes."
-        )
-    else:
+    def start_dispatchers() -> None:
         # One ticker for every cadence. Interval entries resume on their own
         # within an interval of boot; they are excluded from the catch-up pass
         # because replaying intervals missed during downtime is worthless.
@@ -1391,6 +1390,19 @@ async def _run_server_locked(
                 logger.exception("Webhook dispatch resume failed")
 
         asyncio.create_task(_resume_webhook_dispatches())
+
+    trial = os.environ.pop("CIAO_LINUX_TRIAL", "")
+    activated: asyncio.Event | None = None
+    if getattr(config, "bootstrap_mode", False):
+        logger.info("Bootstrap mode: holding schedule dispatch until setup completes.")
+    elif trial and sys.platform == "linux" and os.environ.get("CIAO_LINUX_SUPERVISED") == "1":
+        from ciao.linux_updates import TrialGate
+
+        activated = asyncio.Event()
+        pcm.begin_restart_drain(trial)
+        app.add_middleware(TrialGate, activated=activated)
+    else:
+        start_dispatchers()
 
     # ── Memory backup ────────────────────────────────────────
     # Backs up the same repo the sync flow targets (the repo containing the
@@ -1611,6 +1623,12 @@ async def _run_server_locked(
 
     async def on_bound() -> None:
         await _mark_bound_when_serving(server, tracker)
+        if activated is not None:
+            from ciao.linux_updates import await_activation
+
+            await await_activation(trial, activated)
+            pcm.cancel_restart_drain(trial)
+            start_dispatchers()
         if not config.bootstrap_mode and config.pwa_auth_token and config.pwa_host == "0.0.0.0":
             from ciao.network_addresses import maintain_tailnet_https
 

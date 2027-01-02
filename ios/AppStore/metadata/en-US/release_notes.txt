@@ -1,11 +1,9 @@
-Voice mode now listens until you tap Send, with the speech model you chose for dictation, so a pause no longer cuts you off.
+With an updated Ciaobot server over HTTPS, sign in once with your password and choose Face ID or Touch ID for future sign-ins. Ciaobot does not save your password.
 
-The app, widgets, Share extension and Siri phrases are now available in Italian, German, French, Spanish and Turkish.
+In Servers, open App security to lock Ciaobot when you leave the app. Choose an immediate lock or a delay of 1, 5 or 15 minutes.
 
-Fixed: a voice model that was already installed could show an error at 100% and ask to be downloaded again.
+With the matching Ciaobot update on your computer, you can keep listening to a message when you switch apps or lock your iPhone. The microphone stays off until you return and resume.
 
-After you update the computer you connect to with Ciaobot 2.3.1:
-• The microphone opens again after each spoken answer. You can turn this off with Listen after replies in Settings → Voice.
-• Hold the microphone button to add something while Ciaobot is still working.
-• A timer shows how long you have been speaking.
-• The terminal has a Paste button, and the menu closes when you choose a page.
+Voice mode reads progress updates and continues into the final answer without repeating the parts you already heard.
+
+Add the Usage remaining widget to your Home Screen to see how much of your Claude, Codex and other limits is left. The Ciaobot Usage widget shows today's activity. Usage remaining needs the free OpenUsage app on the Mac that runs Ciaobot.

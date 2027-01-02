@@ -42,7 +42,7 @@ protocol ClientUpdaterEngine: AnyObject {
 /// bundled engine drained first (`UpdateInstallGate`).
 @MainActor
 final class ClientUpdateInstallDelegate: NSObject, SPUUpdaterDelegate {
-    /// The Sparkle 2.10.1 selector from `SPUUpdaterDelegate.h`. It is spelled
+    /// The Sparkle 2.11.2 selector from `SPUUpdaterDelegate.h`. It is spelled
     /// out so the runtime contract cannot drift with a Swift rename.
     static let immediateInstallSelector = NSSelectorFromString(
         "updater:willInstallUpdateOnQuit:immediateInstallationBlock:"

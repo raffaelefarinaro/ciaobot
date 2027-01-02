@@ -5,7 +5,7 @@ import { useRouter } from 'vue-router'
 import { useNotificationInboxStore } from '../stores/notificationInbox'
 import { notificationPath } from '../lib/notificationInbox'
 import type { NotificationRow } from '../lib/notificationInbox'
-import { formatRelative } from '../lib/time'
+import { formatRelative } from '../lib/elapsedTime'
 
 withDefaults(defineProps<{ density?: 'popover' | 'sheet' }>(), { density: 'popover' })
 const emit = defineEmits<{ navigate: [] }>()

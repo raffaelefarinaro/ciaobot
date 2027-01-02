@@ -515,10 +515,13 @@ def opencode_status_probe(
     env: Mapping[str, str],
     *,
     startup: bool = False,
+    inventory: bool = True,
     **_unused: Any,
 ) -> dict[str, Any]:
     from ciao.opencode_cli import opencode_login_status
 
+    if not inventory:
+        return opencode_login_status(inventory=False)
     return opencode_login_status(startup=startup)
 
 

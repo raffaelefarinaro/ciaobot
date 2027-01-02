@@ -1058,6 +1058,21 @@ def test_normal_launch_requires_supervisor_process_inspection(tmp_path, monkeypa
         acceptance.launch_normal(tmp_path, tmp_path / "engine", 1234, {})
 
 
+def _denied_exec_hangs(program) -> bool:
+    """Whether this Mac blocks a sandboxed exec without ever returning the refusal.
+
+    Seen on macOS 27.0.1: a denied ``execv`` from Python never returns.
+    """
+    command = ["/usr/bin/sandbox-exec", "-p", acceptance.NORMAL_ENGINE_PROFILE, sys.executable, "-I", "-c",
+               "import os, sys; os.execv(sys.argv[1], sys.argv[1:])", str(program)]
+    try:
+        probe = subprocess.run(command, capture_output=True, text=True, timeout=5)
+    except subprocess.TimeoutExpired:
+        return True
+    assert "PermissionError" in probe.stderr, "the sandbox ran a denied program"
+    return False
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS sandbox and process inspection")
 def test_normal_engine_sandbox_inherits_pipe_and_denies_descendant_tailscale(tmp_path):
     import os
@@ -1070,6 +1085,9 @@ def test_normal_engine_sandbox_inherits_pipe_and_denies_descendant_tailscale(tmp
     fake = home / "tailscale"
     shutil.copy("/usr/bin/true", fake)
     subprocess.run([fake], check=True)
+    # CI must always prove the sandbox, so a runner with this hang fails there.
+    if not os.environ.get("CI") and _denied_exec_hangs(fake):
+        pytest.skip("this macOS never returns from a denied exec")
     entry = tmp_path / "engine/bin/ciao"
     entry.parent.mkdir(parents=True)
     entry.write_text(f"#!{sys.executable} -I\n" + '''

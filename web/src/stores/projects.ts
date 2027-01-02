@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { ref, shallowReactive, shallowRef, computed, nextTick, onScopeDispose, watch, toRaw, reactive } from 'vue'
+import { ref, shallowRef, computed, nextTick, onScopeDispose, watch, toRaw, reactive } from 'vue'
 import { api } from '../lib/api'
 import { UPDATE_TOAST_SEEN_KEY } from '../lib/releaseKeys'
 import {
@@ -17,6 +17,7 @@ import { errorPage } from '../lib/errorPage'
 import { isQuickEntryPage } from '../lib/quickPanelBridge'
 import { hasAutomaticRetry } from '../lib/homeLanes'
 import { isCareChat } from '../lib/automationWorkspace'
+import { isRecentChat } from '../lib/recentChats'
 import { ConversationState, conversationReducer, historyWindow, runInput, type ChatEvent, type HistoryPage, type StreamEntry } from '../lib/agUi'
 import { permissionActivityLine } from '../lib/chatActivity'
 import { useTaskSignalsStore } from './taskSignals'
@@ -28,12 +29,13 @@ import {
   restartMessageForDisplay,
 } from '../lib/serverRestart'
 import { apiErrorMessage, errorMessage, errorPayload } from '../lib/errorMessage'
-import { nativeHaptic } from '../lib/pwaPlatform'
+import { isMobileDevice, nativeHaptic } from '../lib/pwaPlatform'
 import { foregroundPushDecision } from '../lib/foregroundPush'
 import { notificationOnScreen, type ForegroundNotice } from '../lib/notificationSurface'
 import { applyKeyboardSettings } from '../composables/useKeyboardSettings'
 import { applyAppearanceSettings } from '../composables/useAppearanceSettings'
 import { clearChatDraft, needsImageReview, readChatDraft, readOrphanCandidates, writeChatDraft, type OrphanDraft } from '../lib/chatDrafts'
+import { voiceSource } from '../lib/voiceSource'
 import { t } from '../i18n'
 import { isMemoryProject, isMemoryPassChat, memoryPassNeedsAttention as memoryPassNeedsAttentionFor } from '../lib/memoryPass'
 import { memoryInsights, type MemoryInsight } from '../lib/memoryInsights'
@@ -52,6 +54,7 @@ import type {
   InAppToast,
   PackageStatus,
   PendingPermission,
+  PermissionRequestPayload,
   RuntimeProvider,
   ClaudeTrimOption,
   WorkspaceInfo,
@@ -91,7 +94,7 @@ import {
   type CapabilityQuestion,
 } from '../lib/chatQuestions'
 import { ChatPinConflict, createChatAnnotations, type PreparedMessage } from './chatAnnotations'
-import { spellingHints, type LiveDictation } from '../lib/liveDictation'
+import { spellingHints, type VoiceCorrection } from '../lib/voiceSpelling'
 
 // Moved to focused modules; re-exported so importers of this store keep
 // resolving them. `lib/chatWs.ts` owns the reconnect policy and
@@ -431,10 +434,6 @@ export const useProjectStore = defineStore('projects', () => {
     removePendingChatComment,
     clearPendingChatComments,
     updatePendingChatComment,
-    addPendingChatCommentImage,
-    removePendingChatCommentImage,
-    addFileCommentImage,
-    removeFileCommentImage,
     prepareMessage,
     consumePreparedAttachments,
   } = annotations
@@ -487,6 +486,9 @@ export const useProjectStore = defineStore('projects', () => {
   // streaming). Cleared when the server echoes them back as a user_echo at
   // flush time, or on result when the queue ends up empty.
   const queuedMessages = ref<Record<string, QueuedMessage[]>>({})
+  // Only a live echo links a departing queue row to a transcript turn.
+  // Queue edits, removals and snapshots must never look like sends.
+  const lastQueueStart = shallowRef<{ chatId: string; entryId: string; turnIndex: number }>()
   const QUEUE_HOLD_MS = 30_000
 
   function queueChip(entry: Omit<QueuedMessage, 'id'> & { id?: string }): QueuedMessage {
@@ -504,7 +506,14 @@ export const useProjectStore = defineStore('projects', () => {
     scheduleTimer(() => { held.settling = false }, QUEUE_HOLD_MS)
     return held
   }
-  type SendFrame = {
+  type SuggestionSelection = { reply_suggestion_revision: string; reply_suggestion_index: number }
+  function savedSelection(row: Partial<SuggestionSelection>): SuggestionSelection | undefined {
+    const { reply_suggestion_revision: revision, reply_suggestion_index: index } = row
+    if (typeof revision === 'string' && revision && typeof index === 'number' && Number.isInteger(index) && index >= 0 && index < 3) {
+      return { reply_suggestion_revision: revision, reply_suggestion_index: index }
+    }
+  }
+  type SendFrame = Partial<SuggestionSelection> & {
     text: string
     send_id: string
     images?: string[]
@@ -529,7 +538,7 @@ export const useProjectStore = defineStore('projects', () => {
       if (!Array.isArray(frames)) continue
       for (const f of frames) {
         if (typeof f?.send_id !== 'string' || !f.send_id || typeof f.text !== 'string') continue
-        const frame: RetainedSend = { send_id: f.send_id, text: f.text }
+        const frame: RetainedSend = { send_id: f.send_id, text: f.text, ...savedSelection(f) }
         if (typeof f.rejection === 'string') frame.rejection = f.rejection
         if (Array.isArray(f.images) && f.images.every((v: unknown) => typeof v === 'string')) frame.images = f.images
         if (f.origin === 'retry') frame.origin = 'retry'
@@ -646,6 +655,11 @@ export const useProjectStore = defineStore('projects', () => {
   // renders Approve/Deny buttons for each entry; clicking sends a
   // `permission_response` on the per-chat WS and waits for the provider ack.
   const pendingPermissions = ref<Record<string, PendingPermission[]>>({})
+  // Requests this chat's open socket says are still waiting. A chat read can be
+  // older than the request, so it must not remove these cards.
+  const livePermissionIds = new Map<string, Set<string>>()
+  // Requests a turn's stream already announced with an activity line.
+  const announcedPermissions = new Set<string>()
   type PermissionResponse = {
     requestId: string
     sessionId: string
@@ -666,13 +680,14 @@ export const useProjectStore = defineStore('projects', () => {
   // Per-project "new chat is being created" flag so UI can disable buttons
   // and prevent double-clicks while the POST is in flight.
   const creatingChatProjectIds = ref<Record<string, boolean>>({})
-  // Optimistic archiving: chats whose archive POST is in flight. They are
+  // Optimistic archiving: chats awaiting Undo or their archive POST. They are
   // removed from active lists immediately and shown in the home "archiving…"
   // queue so the chat panel can close without waiting for the server's disk
   // work (the transcript write). The map is keyed by chat_id
   // and cleared on success (including Memory Queue capture) or on
   // failure (archived is rolled back, row reappears).
   const archivingChats = ref<Record<string, boolean>>({})
+  const confirmedArchives = new Set<string>()
   // The POST often finishes before Home mounts. Keep a short receipt per
   // workspace, separate from real work and the double-submit guard.
   const ARCHIVE_RECEIPT_MS = 4000
@@ -736,6 +751,30 @@ export const useProjectStore = defineStore('projects', () => {
   function hasHomeDraft(): boolean {
     return [...homeDraftGuards].some(guard => guard())
   }
+
+  // One draft per workspace survives Home unmounting. Its upload destination
+  // belongs to the composer until Send hands it over to the chat.
+  type HomeUploadDraft = {
+    quickRetry: { chatId: string } | null
+    creating?: { projectId: string; known: Set<string> }
+  }
+  const homeUploads = reactive(new Set<HomeUploadDraft>())
+  const discardingUploads = reactive(new Set<string>())
+  const activeUploads = computed(() => [...homeUploads].filter(d => d.quickRetry || d.creating))
+  function trackHomeUpload(draft: HomeUploadDraft) {
+    homeUploads.add(draft)
+  }
+  function isHomeUpload(chat: ChatInfo) {
+    if (discardingUploads.has(chat.chat_id)) return true
+    for (const draft of activeUploads.value) {
+      if (draft.quickRetry?.chatId === chat.chat_id) return true
+      // chat_created can beat the POST response that identifies our chat.
+      const pending = draft.creating
+      if (pending && pending.projectId === chat.project_id && !pending.known.has(chat.chat_id)
+        && chat.title === DEFAULT_CHAT_TITLE && !chat.last_activity_at) return true
+    }
+    return false
+  }
   const chatMutationQueues = new Map<string, Promise<unknown>>()
   const pendingChatModeWrites = ref<Record<string, number>>({})
 
@@ -755,7 +794,6 @@ export const useProjectStore = defineStore('projects', () => {
   const activeQuestions = ref<Record<string, ActiveQuestion[]>>({})
   const questionBlockToastIds: Record<string, number> = {}
   type QuestionResponse = {
-    home?: boolean
     requestId: string
     sessionId: string
     action: 'reply' | 'cancel'
@@ -771,7 +809,7 @@ export const useProjectStore = defineStore('projects', () => {
   // A native form blocks the turn until the server acknowledges its response.
   // Keep the complete frame outside reactive card state so a reconnect can
   // flush it without persisting potentially sensitive answers to localStorage.
-  const queuedQuestionResponses = shallowReactive(new Map<string, QuestionResponse>())
+  const queuedQuestionResponses = new Map<string, QuestionResponse>()
   const questionSubmissionTimers: Record<string, ReturnType<typeof setTimeout>> = {}
   const permissionSubmissionTimers: Record<string, ReturnType<typeof setTimeout>> = {}
   const RESPONSE_ACK_TIMEOUT_MS = 15_000
@@ -844,7 +882,6 @@ export const useProjectStore = defineStore('projects', () => {
           || (sessionId && current.sessionId !== sessionId)
           || !current.pending
         ) return
-        if (current.home) return unconfirmedHomeAnswer(chatId, current)
         queuedQuestionResponses.set(
           responseKey(chatId, requestId, current.sessionId),
           {
@@ -910,14 +947,14 @@ export const useProjectStore = defineStore('projects', () => {
       && Boolean(permission.session_id)
       && permission.session_id !== sessionId
     ))
+    // One submission is tracked per chat; it may belong to another card.
+    const ownsSubmission = submission?.requestId === requestId
     if (
       conflicting
-      || (submission && (
-        submission.requestId !== requestId
-        || (sessionId && submission.sessionId && submission.sessionId !== sessionId)
-      ))
+      || (ownsSubmission && sessionId && submission.sessionId && submission.sessionId !== sessionId)
     ) return
 
+    livePermissionIds.get(chatId)?.delete(requestId)
     if (list) {
       const next = list.filter(permission => !(
         permission.request_id === requestId
@@ -926,12 +963,10 @@ export const useProjectStore = defineStore('projects', () => {
       if (next.length) pendingPermissions.value[chatId] = next
       else delete pendingPermissions.value[chatId]
     }
-    if (!submission || submission.requestId === requestId) {
-      delete permissionSubmissions.value[chatId]
-    }
+    if (ownsSubmission) delete permissionSubmissions.value[chatId]
     const effectiveSession = sessionId
       || matching?.session_id
-      || submission?.sessionId
+      || (ownsSubmission ? submission.sessionId : '')
       || ''
     clearResponseTimer(
       permissionSubmissionTimers,
@@ -1091,7 +1126,9 @@ export const useProjectStore = defineStore('projects', () => {
         && Object.prototype.hasOwnProperty.call(chat, 'pending_permission')
         && pendingPermissions.value[chatId]?.length
       ) {
-        delete pendingPermissions.value[chatId]
+        const live = pendingPermissions.value[chatId].filter(p => livePermissionIds.get(chatId)?.has(p.request_id))
+        if (live.length) pendingPermissions.value[chatId] = live
+        else delete pendingPermissions.value[chatId]
       }
       return
     }
@@ -1116,6 +1153,50 @@ export const useProjectStore = defineStore('projects', () => {
         received_at: Date.now(),
       },
     ]
+  }
+
+  function pendingPermissionCard(request: PermissionRequestPayload): PendingPermission {
+    return {
+      request_id: request.request_id,
+      session_id: request.session_id,
+      tool_name: request.tool_name,
+      tool_input: request.tool_input || '',
+      shell_command: request.shell_command === true,
+      shell_cwd: request.shell_cwd,
+      message: request.message,
+      received_at: Date.now(),
+    }
+  }
+
+  function storedPermissionId(stored: string): string {
+    try {
+      return String((JSON.parse(stored || '{}') as { request_id?: string }).request_id || '')
+    } catch {
+      return ''
+    }
+  }
+
+  // The socket's complete list wins over anything drawn from streams or chat
+  // reads: missing cards appear, settled ones go, and a dead request that only
+  // the persisted slot remembers is rebuilt from it.
+  function applyPermissionState(chatId: string, requests: PermissionRequestPayload[], stored: string) {
+    const waiting = new Set(requests.map(request => request.request_id))
+    const chat = chats.value.find(c => c.chat_id === chatId)
+    if (chat) chat.pending_permission = stored
+    const storedId = storedPermissionId(stored)
+    const submission = permissionSubmissions.value[chatId]
+    for (const card of [...(pendingPermissions.value[chatId] || [])]) {
+      // An answer in flight is settled by its own result, which may carry a warning.
+      const answering = submission?.pending && submission.requestId === card.request_id
+      if (!waiting.has(card.request_id) && card.request_id !== storedId && !answering) {
+        clearPermission(chatId, card.request_id, card.session_id)
+      }
+    }
+    livePermissionIds.set(chatId, waiting)
+    const shown = pendingPermissions.value[chatId] || []
+    const added = requests.filter(request => !shown.some(card => card.request_id === request.request_id))
+    if (added.length) pendingPermissions.value[chatId] = [...shown, ...added.map(pendingPermissionCard)]
+    if (stored) rebuildPendingPermission(chatId)
   }
   const eventsSocket = ref<WebSocket | null>(null)
   const awaitingActivitySnapshot = ref(false)
@@ -1169,9 +1250,10 @@ export const useProjectStore = defineStore('projects', () => {
   // The newest ordinary frame owns an optimistic turn while its socket is
   // live. After a disconnect it becomes an uncertain draft, just like a
   // queue frame; neither transcript text nor a missing receipt proves delivery.
-  interface UnackedSend { id: string; text: string; images?: string[]; origin?: 'retry'; voice?: true }
+  interface UnackedSend extends Partial<SuggestionSelection> { id: string; text: string; images?: string[]; origin?: 'retry'; voice?: true }
   function frameForUnacked(send: UnackedSend): SendFrame {
-    return { text: send.text, images: send.images, send_id: send.id, origin: send.origin, ...(send.voice ? { voice: true } : {}) }
+    const { id, ...frame } = send
+    return { ...frame, send_id: id }
   }
   const unackedSends: Record<string, UnackedSend> = {}
   // One id per logical send. The engine records it per user turn, so it can
@@ -1273,10 +1355,7 @@ export const useProjectStore = defineStore('projects', () => {
     }
     return streamingText.value[chatId] || ''
   }
-  function narrationFor(chatId: string): string {
-    // ACP normally leaves phase unset. Explicit commentary uses the slower progress cues.
-    return streamingTextPhase.value[chatId] === 'commentary' ? '' : streamingTextFor(chatId)
-  }
+  function isCommentaryFor(chatId: string): boolean { return streamingTextPhase.value[chatId] === 'commentary' }
   function liveSubagentActivityFor(chatId: string): string { return liveSubagentActivity.value[chatId] || '' }
   function streamingThinkingFor(chatId: string): string { return streamingThinking.value[chatId] || '' }
   function queuedFor(chatId: string): QueuedMessage[] { return queuedMessages.value[chatId] || [] }
@@ -1376,7 +1455,7 @@ export const useProjectStore = defineStore('projects', () => {
     // row is the only way back to its pending question. Notification predicates
     // still exclude it by project kind.
     return chats.value
-      .filter(c => c.project_id === projectId && !c.archived && c.local !== false && !isMemoryPassChat(c))
+      .filter(c => c.project_id === projectId && isRecentChat(c) && !isHomeUpload(c))
       // Newest activity on top, same timestamp as chatActivity() and the
       // project page. Project drag order stays on workspaceProjects.
       .sort((a, b) => (b.last_activity_at || b.created_at).localeCompare(a.last_activity_at || a.created_at))
@@ -1389,10 +1468,8 @@ export const useProjectStore = defineStore('projects', () => {
   // Most recent (max 5) non-archived chats in the active workspace.
   const recentChats = computed<ChatInfo[]>(() => {
     const wsProjectIds = new Set(workspaceProjects.value.map(p => p.project_id))
-    return chats.value
-      .filter(c => !c.archived && c.local !== false && wsProjectIds.has(c.project_id))
-      .filter(c => Boolean(chatActivity(c)))
-      .sort((a, b) => chatActivity(b).localeCompare(chatActivity(a)))
+    return activeChatsAll.value
+      .filter(c => wsProjectIds.has(c.project_id))
       .slice(0, 5)
   })
 
@@ -1401,19 +1478,23 @@ export const useProjectStore = defineStore('projects', () => {
   // home surface is a global hub, so unlike recentChats it isn't scoped to
   // the active workspace — each chat carries its own workspace/project tag.
   //
-  // Memory passes with a declared helper are the one exclusion. A pass is a
+  // Memory passes with a declared helper are excluded. A pass is a
   // real chat, so it used to land in these tiers as "Memory pass · <title>"
   // under Working or Unread and then appear a second time, as the archived
   // conversation it works on, in the memory-insight rail below. It now appears
   // once, there — where the entry opens the pass itself. A project-fallback
   // pass has no rail row, so it stays here as the non-notification way back to
   // its pending input; the notification predicates exclude it by project kind.
-  const activeChatsAll = computed<ChatInfo[]>(() => {
+  // Notifications still need Care questions, approvals and failures even
+  // though conversations never include the run itself.
+  const notificationChats = computed<ChatInfo[]>(() => {
     return chats.value
-      .filter(c => !c.archived && c.local !== false && !isMemoryPassChat(c))
+      .filter(c => !c.archived && c.local !== false && !isMemoryPassChat(c) && !isHomeUpload(c))
       .filter(c => Boolean(chatActivity(c)))
       .sort((a, b) => chatActivity(b).localeCompare(chatActivity(a)))
   })
+
+  const activeChatsAll = computed(() => notificationChats.value.filter(c => !isCareChat(c)))
 
   function isChatStreaming(chatId: string): boolean {
     return Boolean(projectStreaming.value[chatId] || streaming.value[chatId])
@@ -1517,7 +1598,7 @@ export const useProjectStore = defineStore('projects', () => {
     // (archived or remote) must never light the project header dot.
     // A silent turn is not work either: its row asks for a decision instead.
     return chats.value.some(
-      c => c.project_id === projectId && !c.archived && c.local !== false
+      c => c.project_id === projectId && isRecentChat(c)
         && isChatStreaming(c.chat_id) && !chatStalled(c.chat_id),
     )
   }
@@ -1576,9 +1657,24 @@ export const useProjectStore = defineStore('projects', () => {
     toasts.value.push(t)
     // Notifications auto-dismiss; error toasts persist until dismissed or acted on.
     if (t.variant !== 'error') {
-      scheduleTimer(() => dismissToast(t.id), 5000)
+      const duration = t.undo?.duration ?? 5000
+      toastDeadlines.set(t.id, Date.now() + duration)
+      scheduleTimer(() => dismissToast(t.id), duration)
     }
     return t
+  }
+
+  // iOS pauses page timers in the background, so a toast can outlive its
+  // window by the whole pause. Settle overdue ones as soon as the page returns.
+  const toastDeadlines = new Map<number, number>()
+  function dismissOverdueToasts(): void {
+    const now = Date.now()
+    for (const [id, deadline] of [...toastDeadlines]) if (deadline <= now) dismissToast(id)
+  }
+
+  // A page that goes away cannot send a deferred write later, so send it now.
+  function commitDeferredToasts(): void {
+    for (const toast of [...toasts.value]) if (toast.undo?.deferred) dismissToast(toast.id)
   }
 
   // Native and browser handoffs carry the same engine occurrence ID.
@@ -1634,8 +1730,9 @@ export const useProjectStore = defineStore('projects', () => {
   }
 
   function dismissToast(id: number) {
+    toastDeadlines.delete(id)
     const idx = toasts.value.findIndex(t => t.id === id)
-    if (idx >= 0) toasts.value.splice(idx, 1)
+    if (idx >= 0) toasts.value.splice(idx, 1)[0].undo?.finish()
   }
 
   // Keyed by version so the toast fires once per newly-available release, not
@@ -1853,6 +1950,7 @@ export const useProjectStore = defineStore('projects', () => {
                   // Old records without IDs still need a local dismissal key.
                   id: typeof row.id === 'string' && row.id ? row.id : newSendId(),
                   text: row.text,
+                  ...savedSelection(row),
                   images: Array.isArray(row.images) ? row.images.map(String) : undefined,
                   // Only the exact 'retry' tag is restored. Any other value
                   // is dropped, never defaulted: an engine origin must not
@@ -1986,8 +2084,8 @@ export const useProjectStore = defineStore('projects', () => {
 
   // Whether the user is the one this chat is waiting on: a live question or
   // permission card (`chatNeedsInput`), an idle chat that needs a manual
-  // retry, or a delegated board task whose agent stopped for them — it
-  // reported needs input or blocked, or ended without a report. The reply goes
+  // retry, or a delegated board task whose agent stopped for them (it
+  // reported needs input or blocked, not merely ended a turn without a report). The reply goes
   // in the chat either way, so Home files these under "Needs you" and all count
   // as attention. Deliberately separate from `chatNeedsInput`, which drives the
   // question/permission UI and notifications and must not light up for a task
@@ -2093,7 +2191,9 @@ export const useProjectStore = defineStore('projects', () => {
 
   // Cross-device read: optimistic local clear + POST to server. The server
   // publishes `chat_read` over /ws/events so other devices/tabs update too.
-  async function markRead(chatId: string) {
+  const manualReadIntents = new Map<string, symbol>()
+  async function markRead(chatId: string, intent?: symbol) {
+    if (!intent) manualReadIntents.delete(chatId)
     const chat = chats.value.find(c => c.chat_id === chatId)
     if (!chat) return
     // Optimistic: clear overlay immediately so UI responds without waiting.
@@ -2113,10 +2213,13 @@ export const useProjectStore = defineStore('projects', () => {
     postServiceWorkerMessage({ type: 'chat-focused', chat_id: chatId })
     try {
       await api.post(`/api/chats/${chatId}/read`, {})
-    } catch { /* fire-and-forget; next fetchAll will reconcile */ }
+    } catch (error) {
+      if (intent) throw error // Automatic reads reconcile on the next fetchAll.
+    }
   }
 
   async function markAllRead() {
+    manualReadIntents.clear()
     // Optimistic: clear all overlays, bump read timestamps locally.
     unread.value = {}
     persistUnread()
@@ -2138,13 +2241,42 @@ export const useProjectStore = defineStore('projects', () => {
   // chat re-enters the unread state on every device, and locally so the dot
   // appears without waiting for the WS echo. Opening the chat marks it read
   // again through the normal path.
-  async function markUnread(chatId: string) {
+  async function markUnread(chatId: string, intent?: symbol) {
+    if (!intent) manualReadIntents.delete(chatId)
     const chat = chats.value.find(c => c.chat_id === chatId)
     if (!chat) return
     chat.last_read_at = ''
     try {
       await api.post(`/api/chats/${chatId}/unread`, {})
-    } catch { /* fire-and-forget; next fetchAll will reconcile */ }
+    } catch (error) {
+      if (intent) throw error
+    }
+  }
+
+  // Roll back a failed save only while this action still owns the read state.
+  async function changeChatRead(chatId: string, read: boolean): Promise<void> {
+    const chat = chatById(chatId)
+    if (!chat || chat.archived) return
+    const activity = chat.last_activity_at
+    const previous = chat.last_read_at
+    const overlay = unread.value[chatId]
+    const intent = Symbol()
+    manualReadIntents.set(chatId, intent)
+    try {
+      await (read ? markRead(chatId, intent) : markUnread(chatId, intent))
+    } catch (error) {
+      const row = chatById(chatId)
+      if (row && manualReadIntents.get(chatId) === intent && row.last_activity_at === activity) {
+        row.last_read_at = previous
+        if (overlay) {
+          unread.value[chatId] = overlay
+          persistUnread()
+        }
+      }
+      throw error
+    } finally {
+      if (manualReadIntents.get(chatId) === intent) manualReadIntents.delete(chatId)
+    }
   }
 
   // ── Data fetching ───────────────────────────────────────────────────
@@ -2386,6 +2518,8 @@ export const useProjectStore = defineStore('projects', () => {
   // would not do: two events in the same millisecond would compare equal, and
   // the read that raced them would be taken as fresh.
   let chatReadClock = 0
+  // A list already in flight when a chat arrives cannot establish its deletion.
+  const chatAddedClock = new Map<string, number>()
   // The clock value at which the live stream last mirrored an AskUserQuestion
   // onto a chat's `pending_question`. A chat-list read that started before it
   // carries the pre-question snapshot and must not erase the mirror.
@@ -2597,6 +2731,9 @@ export const useProjectStore = defineStore('projects', () => {
 
     // Prune messages for deleted chats.
     const validIds = new Set(nextChats.map(ch => ch.chat_id))
+    for (const id of chatAddedClock.keys()) {
+      if (!validIds.has(id)) chatAddedClock.delete(id)
+    }
 
     for (const key of Object.keys(messages.value)) {
       if (!validIds.has(key)) delete messages.value[key]
@@ -2639,7 +2776,10 @@ export const useProjectStore = defineStore('projects', () => {
     const merged: ChatInfo[] = []
     const activeById = new Map(activeChats.map(c => [c.chat_id, c]))
     for (const existing of chats.value) {
-      if (existing.archived) {
+      // While Undo is available we still need fresh activity for the guard
+      // and for rollback. applyPendingArchived keeps the fresh row hidden.
+      const refreshingArchive = isArchiving(existing.chat_id) && activeById.has(existing.chat_id)
+      if (existing.archived && !refreshingArchive) {
         // Archived rows are kept as-is; an active-only poll must never
         // resurrect them. Consume any matching payload id so it isn't
         // re-appended below.
@@ -2648,10 +2788,16 @@ export const useProjectStore = defineStore('projects', () => {
       } else if (activeById.has(existing.chat_id)) {
         merged.push(keepLivePendingQuestion(activeById.get(existing.chat_id)!, readStartedAt))
         activeById.delete(existing.chat_id)
+      } else if (readStartedAt < (chatAddedClock.get(existing.chat_id) ?? 0)) {
+        merged.push(existing)
       }
       // else: an active row that vanished server-side is dropped.
     }
-    for (const c of activeById.values()) merged.push(c)
+    for (const c of activeById.values()) {
+      // Order overlapping lists by request start, regardless of arrival order.
+      chatAddedClock.set(c.chat_id, readStartedAt)
+      merged.push(c)
+    }
     chats.value = merged
     // Reuse reconcileChatList's side effects (message pruning, unread, overlay).
     reconcileChatList(merged, readStartedAt)
@@ -3164,8 +3310,13 @@ export const useProjectStore = defineStore('projects', () => {
 
   // Deliberate delete: drop any draft riding along with these chats now, so
   // a later reload never mistakes it for a sweep-orphaned one.
+  function clearDeletedChatDraft(chatId: string) {
+    if (voiceSource.value?.chatId === chatId) voiceSource.value.stop()
+    clearChatDraft(chatId)
+  }
+
   function clearDraftsForProject(projectId: string) {
-    chats.value.filter(c => c.project_id === projectId).forEach(c => clearChatDraft(c.chat_id))
+    chats.value.filter(c => c.project_id === projectId).forEach(c => clearDeletedChatDraft(c.chat_id))
   }
 
   // `?delete_vault=1`: a vault-backed project is deleted with its vault
@@ -3398,6 +3549,7 @@ export const useProjectStore = defineStore('projects', () => {
     chatId: string,
     updates: {
       archive_suggestion_dismissed?: true
+      temporary?: true
       model?: string
       mode?: string
       provider?: RuntimeProvider
@@ -3410,7 +3562,7 @@ export const useProjectStore = defineStore('projects', () => {
       return await enqueueChatMutation(chatId, async () => {
         const readStart = chatReadStart()
         const c = await api.patch<ChatInfo>(`/api/chats/${chatId}`, updates)
-        if (updates.archive_suggestion_dismissed) dismissedArchiveSuggestions.value.add(chatId)
+        if (updates.archive_suggestion_dismissed && !updates.temporary) dismissedArchiveSuggestions.value.add(chatId)
         const idx = chats.value.findIndex(x => x.chat_id === chatId)
         if (idx >= 0) chats.value[idx] = c
         applyChatPinFromChatInfo(c)
@@ -3491,7 +3643,7 @@ export const useProjectStore = defineStore('projects', () => {
     setChatActions(chatId, [])
     // Deliberate delete: the chat is really gone, so any draft riding along
     // with it is by construction never a sweep casualty — clear it now.
-    clearChatDraft(chatId)
+    clearDeletedChatDraft(chatId)
     chats.value = chats.value.filter(c => c.chat_id !== chatId)
     delete messages.value[chatId]
     conversations.delete(chatId)
@@ -3511,8 +3663,10 @@ export const useProjectStore = defineStore('projects', () => {
   // is undefined for a chat that was never opened, and reading that as "no
   // user turns" made a real conversation look like a discarded draft.
   function isEmptyDraft(chatId: string): boolean {
+    // A recording can finish after closing a still-empty New Chat.
+    if (voiceSource.value?.chatId === chatId) return false
     const chat = chats.value.find(c => c.chat_id === chatId)
-    if (!chat || chat.archived || chat.session_id) return false
+    if (!chat || chat.archived || chat.session_id || isHomeUpload(chat)) return false
     // A renamed chat is a deliberate act, not an abandoned draft.
     if (chat.title !== DEFAULT_CHAT_TITLE) return false
     // So is a typed-but-unsent prompt. The composer persists one per chat
@@ -3618,7 +3772,12 @@ export const useProjectStore = defineStore('projects', () => {
   // archived chat reappears in the lists; the open chat stays where it is.
   // The committed archive, distinct from the optimistic flag set before the POST.
   const lastArchivedChatId = ref('')
-  async function archiveChat(chatId: string, options: { next?: string; archive_if_unchanged?: string } = {}) {
+  type ArchiveOptions = { next?: string; archive_if_unchanged?: string }
+  async function archiveChat(chatId: string, options: ArchiveOptions = {}) {
+    await beginArchive(chatId, options)?.commit()
+  }
+
+  function beginArchive(chatId: string, options: ArchiveOptions = {}) {
     // Guard against double-clicks: the button is already disabled while the
     // optimistic state is live, but event handlers can still double-fire.
     if (archivingChats.value[chatId]) return
@@ -3635,6 +3794,8 @@ export const useProjectStore = defineStore('projects', () => {
     const prevArchived = chatBefore ? chatBefore.archived : false
     const wasActive = activeChatId.value === chatId
     const wasBeside = besideChatId.value === chatId
+    const workspace = activeWorkspace.value
+    let settled = false
     // Optimistic UI: hide from active lists immediately and show in the
     // home "archiving…" queue so the panel can close without waiting for
     // the server's disk work (the transcript write).
@@ -3642,42 +3803,91 @@ export const useProjectStore = defineStore('projects', () => {
     pendingArchived.value.add(chatId)
     nativeHaptic('success')
     if (chatBefore) chatBefore.archived = true
-    if (wasActive && options.next && options.next !== chatId) {
-      void switchChat(options.next)
+    const next = wasActive && options.next !== chatId ? options.next : undefined
+    if (next) {
+      void switchChat(next, { shouldOpen: () => activeChatId.value === chatId && !!chatById(chatId)?.archived })
     } else if (wasActive) {
       activeChatId.value = null
       persistState()
       // Keep the URL in sync with the optimistically closed pane. Fire-and-
       // forget so the POST is not blocked on a router import.
       import('../router').then(({ router }) => {
-        if (router.currentRoute.value.params.chatId === chatId) router.push('/')
+        if (!activeChatId.value && router.currentRoute.value.params.chatId === chatId) router.push('/')
       }).catch(() => {})
     }
     disconnectWs(chatId)
     dropBesideChat(chatId)
 
-    let res: ArchiveChatResponse
+    async function rollback(undo = false) {
+      delete archivingChats.value[chatId]
+      if (confirmedArchives.delete(chatId)) return
+      const c = chatById(chatId)
+      if (!pendingArchived.value.delete(chatId) || !c) return
+      c.archived = prevArchived
+      if (workspace !== activeWorkspace.value) return
+      if (next && activeChatId.value === chatId && hadSocket) connectWs(chatId)
+      if (undo && next && activeChatId.value === next) {
+        const { router } = await import('../router')
+        await switchChat(chatId, {
+          shouldOpen: () => workspace === activeWorkspace.value && activeChatId.value === next
+            && router.currentRoute.value.params.chatId === next && chatById(chatId)?.archived === false,
+        })
+      }
+      if (wasBeside && !besideChatId.value && activeChatId.value) void attachBesideChat(chatId)
+      if (wasActive && activeChatId.value === null) {
+        await import('../router').then(({ router }) => {
+          const path = router.currentRoute.value.path
+          if (workspace !== activeWorkspace.value || activeChatId.value || !chatById(chatId)
+            || chatById(chatId)?.archived || (path !== '/' && path !== `/chat/${chatId}`)) return
+          activeChatId.value = chatId
+          persistState()
+          if (hadSocket) connectWs(chatId)
+          if (path === '/') router.push(`/chat/${chatId}`)
+        }).catch(() => {})
+      }
+    }
+
+    return {
+      undo() {
+        if (settled) return
+        settled = true
+        return rollback(true)
+      },
+      async commit() {
+        if (settled) return
+        settled = true
+        if (confirmedArchives.delete(chatId) || !pendingArchived.value.has(chatId)) {
+          delete archivingChats.value[chatId]
+          return
+        }
+        await submitArchive(chatId, options, archiveWorkspace, rollback)
+      },
+    }
+  }
+
+  async function postArchive(chatId: string, options: ArchiveOptions): Promise<ArchiveChatResponse> {
+    const url = `/api/chats/${chatId}/archive`
     try {
-      const url = `/api/chats/${chatId}/archive`
-      res = options.archive_if_unchanged
+      return options.archive_if_unchanged
         ? await api.post<ArchiveChatResponse>(url, { archive_if_unchanged: options.archive_if_unchanged })
         : await api.post<ArchiveChatResponse>(url)
     } catch (e) {
-      // Roll back optimistic mutation: chat reappears in the sidebar / home
-      // active lanes and its socket is put back so streaming resumes.
-      const c = chats.value.find(ch => ch.chat_id === chatId)
-      if (c) c.archived = prevArchived
-      delete archivingChats.value[chatId]
-      pendingArchived.value.delete(chatId)
-      if (hadSocket) connectWs(chatId)
-      if (wasBeside) void attachBesideChat(chatId)
-      if (wasActive && activeChatId.value === null) {
-        activeChatId.value = chatId
-        persistState()
-        import('../router').then(({ router }) => {
-          if (!router.currentRoute.value.params.chatId) router.push(`/chat/${chatId}`)
-        }).catch(() => {})
-      }
+      // A phone sends this as it goes to the background and can lose the
+      // response while suspended. Ask before reporting a failure.
+      if ((e as { status?: number })?.status !== undefined) throw e
+      const current = await api.get<ChatInfo>(`/api/chats/${encodeURIComponent(chatId)}`).catch(() => null)
+      if (!current?.archived) throw e
+      return { postprocess: current.postprocess }
+    }
+  }
+
+  async function submitArchive(chatId: string, options: ArchiveOptions, archiveWorkspace: string | undefined, rollback: () => Promise<void>) {
+    let res: ArchiveChatResponse
+    try {
+      res = await postArchive(chatId, options)
+    } catch (e) {
+      await rollback()
+      const c = chatById(chatId)
       pushErrorToast(t('Could not archive chat'), `${errorMessage(e)}`, { source: { chatId } })
       if (options.archive_if_unchanged && (e as { status?: number })?.status === 409) {
         rejectedArchiveVersions.value.set(chatId, options.archive_if_unchanged)
@@ -3693,6 +3903,7 @@ export const useProjectStore = defineStore('projects', () => {
     }
 
     lastArchivedChatId.value = chatId
+    confirmedArchives.delete(chatId)
     if (archiveWorkspace && !chatIsMemoryPass(chatId)) acknowledgeArchive(archiveWorkspace)
     if (res?.postprocess) {
       const c = chats.value.find(ch => ch.chat_id === chatId)
@@ -3715,10 +3926,7 @@ export const useProjectStore = defineStore('projects', () => {
   async function continueArchivedChat(chatId: string) {
     const readStart = chatReadStart()
     const c = await api.post<ChatInfo>(`/api/chats/${chatId}/continue`)
-    chats.value.push(c)
-    // A continued chat starts with no needs-you actions: they belonged to the
-    // archived conversation, and are not copied into the new one.
-    applyChatActionsFromChatInfo(c, readStart)
+    replaceChat(c, readStart)
     messages.value[c.chat_id] = []
     switchChat(c.chat_id)
     return c
@@ -3912,10 +4120,14 @@ export const useProjectStore = defineStore('projects', () => {
   }
 
   function replaceChat(incoming: ChatInfo, readStartedAt: number = chatReadClock) {
-    const chat = keepLivePendingQuestion(incoming, readStartedAt)
+    const live = keepLivePendingQuestion(incoming, readStartedAt)
+    const chat = isArchiving(live.chat_id) && !live.archived ? { ...live, archived: true } : live
     const idx = chats.value.findIndex(x => x.chat_id === chat.chat_id)
     if (idx >= 0) chats.value[idx] = chat
-    else chats.value.push(chat)
+    else {
+      chatAddedClock.set(chat.chat_id, nextChatReadClock())
+      chats.value.push(chat)
+    }
     applyChatPinFromChatInfo(chat)
     applyChatActionsFromChatInfo(chat, readStartedAt)
     hydrateParkedQueues([chat])
@@ -4033,9 +4245,11 @@ export const useProjectStore = defineStore('projects', () => {
         confirmedEmptyHistory.value.add(chatId)
       }
       if (opts?.waitForSettledReply && messageLoadGenerations.get(chatId) === generation) {
-        // The current read has replaced the stale cache. If a stream starts
-        // during the wait, ChatPanel can now show its live turn immediately.
-        if (applied) delete staleHistoryHidden.value[chatId]
+        // Show what this read brought (or the cache, if it failed) now. The
+        // waits below only look for a late reply, which appends when it lands:
+        // a chat whose last turn ended without one must not hide its text.
+        delete staleHistoryHidden.value[chatId]
+        delete loadingMessages.value[chatId]
         if (isChatStreaming(chatId) || hasSettledHistory(chatId)) return
         // A direct chat link starts history and metadata in parallel. Wait for
         // the small catalog/detail response before deciding whether a missing
@@ -4970,6 +5184,7 @@ export const useProjectStore = defineStore('projects', () => {
         openChats.value.delete(chatId)
         releaseFrames(chatId)
         delete sockets.value[chatId]
+        livePermissionIds.delete(chatId)
         delete lastChatFrameAt[chatId]
         // The answer may have reached the server just before the socket died.
         // Keep the complete frame so onopen can retry it instead of silently
@@ -5152,6 +5367,7 @@ export const useProjectStore = defineStore('projects', () => {
     listen(document, 'visibilitychange', () => {
       documentVisible.value = document.visibilityState === 'visible'
       if (document.visibilityState === 'visible') {
+        dismissOverdueToasts()
         // iOS Safari / WKWebView suspends JS and sockets when the PWA
         // is backgrounded (screen lock, home button). On resume the
         // WebSockets can be silently dead — `readyState` may still
@@ -5168,16 +5384,25 @@ export const useProjectStore = defineStore('projects', () => {
         })()
         if (chatId) void openChatFromDeepLink(chatId)
       } else {
-        // Visibility → hidden: just notify the server of focus state.
+        // Phones and tablets can kill a hidden page without `pagehide`. A
+        // hidden desktop tab keeps its timers, and so its Undo.
+        if (isMobileDevice()) commitDeferredToasts()
+        // Notify the server of focus state.
         for (const id of viewedChatIds()) sendFocus(id)
       }
     })
+
+    listen(window, 'pagehide', commitDeferredToasts)
+    // Safari closes a tab without firing `pagehide` unless the page listens
+    // for `beforeunload`. Nothing is sent here: the close can still be refused.
+    listen(window, 'beforeunload', () => {})
 
     // pageshow fires when the PWA is restored from the bfcache (iOS
     // home→back pattern). visibilitychange often doesn't fire in that
     // case, so force-refresh here too.
     listen(window, 'pageshow', ((ev: Event) => {
       if ((ev as PageTransitionEvent).persisted || document.visibilityState === 'visible') {
+        dismissOverdueToasts()
         resumeActiveChat()
         checkPendingTarget()
       }
@@ -5259,12 +5484,11 @@ export const useProjectStore = defineStore('projects', () => {
     const ws = toRaw(sockets.value[chatId])
     if (ws) {
       openChats.value.delete(chatId)
-      const submission = questionSubmissions.value[chatId]
-      if (submission?.home && submission.pending) unconfirmedHomeAnswer(chatId, submission)
       releaseFrames(chatId)
       intentionalCloses.add(ws)
       ws.close()
       delete sockets.value[chatId]
+      livePermissionIds.delete(chatId)
     }
   }
 
@@ -5275,7 +5499,9 @@ export const useProjectStore = defineStore('projects', () => {
   // left behind would hard-reload every tab at the end of its timeout.
   let restartReloadAbort: AbortController | null = null
 
-  function beginServerRestart(message?: string) {
+  let requestedHere = false
+  function beginServerRestart(message?: string, fromSettings = false) {
+    requestedHere ||= fromSettings
     if (serverRestarting.value) return
     serverRestarting.value = true
     serverRestartMessage.value = restartMessageForDisplay(message)
@@ -5283,10 +5509,18 @@ export const useProjectStore = defineStore('projects', () => {
     // must not leave the previous loop's reload pending.
     restartReloadAbort?.abort()
     restartReloadAbort = new AbortController()
-    void reloadWhenServerReady(undefined, restartReloadAbort.signal)
+    void reloadWhenServerReady(undefined, restartReloadAbort.signal, () => {
+      // Only the Settings window that requested this restart needs a forced
+      // reload. Other devices may have a recording or a draft in progress.
+      if (requestedHere) return location.reload()
+      cancelServerRestart()
+      if (!document.hidden) reconnectNow()
+      window.dispatchEvent(new Event('ciao:server-ready'))
+    })
   }
 
   function cancelServerRestart() {
+    requestedHere = false
     serverRestarting.value = false
     serverRestartMessage.value = ''
     restartReloadAbort?.abort()
@@ -5348,6 +5582,7 @@ export const useProjectStore = defineStore('projects', () => {
       lastEventsFrameAt = nowMs()
       // The engine accepted the socket: it is up and serving.
       lastEngineAliveAt = nowMs()
+      window.dispatchEvent(new Event('ciao:events-connected'))
     }
 
     ws.onmessage = (ev) => {
@@ -5476,9 +5711,7 @@ export const useProjectStore = defineStore('projects', () => {
           })
         }
         if (msg.appearance) applyAppearanceSettings(msg.appearance)
-        // Reset broker-streaming state to match server truth. Keep the viewed
-        // chats that were streaming before the reset, so a stream that ended
-        // while the events socket was down still reconciles below.
+        // Keep viewed streams for history recovery if we missed their completion.
         const wasStreaming = new Set(viewedChatIds().filter(id => projectStreaming.value[id]))
         projectStreaming.value = {}
         wakeStreaming.value = {}
@@ -5501,6 +5734,15 @@ export const useProjectStore = defineStore('projects', () => {
         if (msg.restarting) {
           beginServerRestart()
         }
+        // Inactive chats have no chat socket to clear their local Working flag.
+        // As on chat_streaming_done, leave history fetching until next open.
+        for (const [id, active] of Object.entries(streaming.value)) {
+          if (!active || isViewedChat(id) || projectStreaming.value[id]) continue
+          // A fresh send can still be on the wire when the snapshot was taken.
+          const owner = optimisticStreamOwner[id]
+          if (owner && (unackedSends[id]?.id === owner || deferredStart(id))) continue
+          clearStreamingState(id)
+        }
         // Recovery: if a viewed chat was streaming (locally, or before this
         // snapshot) but the snapshot shows no stream running for it, the turn
         // ended server-side while our events socket was disconnected (and the
@@ -5508,7 +5750,7 @@ export const useProjectStore = defineStore('projects', () => {
         // so the UI doesn't stay stuck on the prior turn / "Working..."
         // until a manual reload.
         for (const viewed of viewedChatIds()) {
-          if (projectStreaming.value[viewed] || !(streaming.value[viewed] || wasStreaming.has(viewed))) continue
+          if (projectStreaming.value[viewed] || deferredStart(viewed) || !(streaming.value[viewed] || wasStreaming.has(viewed))) continue
           // If the reply is already visible, an idle snapshot can clear the
           // stale trace now. History can still refresh independently.
           const last = messages.value[viewed]?.at(-1)
@@ -5742,6 +5984,7 @@ export const useProjectStore = defineStore('projects', () => {
         break
       }
       case 'chat_archived': {
+        if (isArchiving(msg.chat_id)) confirmedArchives.add(msg.chat_id)
         lastArchivedChatId.value = msg.chat_id
         disconnectWs(msg.chat_id)
         dropBesideChat(msg.chat_id)
@@ -5930,8 +6173,12 @@ export const useProjectStore = defineStore('projects', () => {
   // recognises the promoted bubble as this send instead of pushing a second
   // copy of the same turn.
   type PendingUserMessage = ChatMessage & { pendingSend?: true }
-  interface DeferredSend { composed: string; images?: string[]; origin?: 'retry' }
+  interface DeferredSend { composed: string; images?: string[]; origin?: 'retry'; sendId?: string }
   const deferredSends: Record<string, DeferredSend[]> = {}
+
+  function deferredStart(chatId: string) {
+    return deferredSends[chatId]?.find(entry => entry.sendId === optimisticStreamOwner[chatId])
+  }
 
   function sameDeferredPayload(a: DeferredSend, b: DeferredSend): boolean {
     if (a.composed !== b.composed) return false
@@ -6052,8 +6299,9 @@ export const useProjectStore = defineStore('projects', () => {
     text: string,
     prepared?: PreparedMessage,
     onSent?: () => void,
-    corrections?: LiveDictation['corrections'],
+    corrections?: VoiceCorrection[],
     spoken = false,
+    interaction?: SuggestionSelection | 'typed' | 'edited',
     _deferredAttempt = 0,
   ): boolean {
     if (needsImageReview(chatId)) return false
@@ -6085,7 +6333,13 @@ export const useProjectStore = defineStore('projects', () => {
     // Only a retry can own an optimistic pending bubble / registry entry: the
     // first call either sends straight away or creates them below.
     const wasDeferred = _deferredAttempt > 0
+    // A stopped or abandoned deferred send must not revive on its next timer.
     const deferredEntry: DeferredSend = { composed, images: imageRefs, origin }
+    // One send id per logical send. A deferred send mints it on the first
+    // call so its optimistic start and promotion share it; a recovery resend
+    // reuses the id it already has.
+    const sendId = message.sendId ?? newSendId()
+    deferredEntry.sendId = sendId
     const ws = sockets.value[chatId]
     if (!ws || ws.readyState !== WebSocket.OPEN) {
       if (!wasDeferred) {
@@ -6105,6 +6359,15 @@ export const useProjectStore = defineStore('projects', () => {
         // Render it now. Nothing appeared here until the socket opened, which
         // is exactly what "I sent the message, nothing happens" meant.
         pushPendingSendBubble(chatId, deferredEntry)
+        // Show the turn starting at once, not only after the socket opens:
+        // Working/Thinking and Stop replace an idle composer beside the
+        // optimistic bubble. The owner keeps promotion from queueing itself.
+        if (!isChatStreaming(chatId)) {
+          streaming.value[chatId] = true
+          optimisticStreamOwner[chatId] = sendId
+          streamStartedAt.value[chatId] = Date.now()
+          persistStreamStartedAt()
+        }
         onSent?.()
       }
       // Retry limit: if the socket stays down, abandon the deferred send and
@@ -6112,6 +6375,7 @@ export const useProjectStore = defineStore('projects', () => {
       // go through.
       if (_deferredAttempt >= DEFERRED_SEND_MAX_RETRIES) {
         dropDeferredSend(chatId, deferredEntry)
+        if (optimisticStreamOwner[chatId] === sendId) delete optimisticStreamOwner[chatId]
         // Keep the user's message in the transcript — the composer was cleared
         // when we accepted it, so this bubble is their only copy, and
         // ChatPanel's error retry resends the user turn above the error — but
@@ -6131,7 +6395,11 @@ export const useProjectStore = defineStore('projects', () => {
       }
       connectWs(chatId)
       scheduleTimer(
-        () => sendMessage(chatId, text, message, onSent, corrections, spoken, _deferredAttempt + 1),
+        () => {
+          if (deferredSends[chatId]?.some(entry => entry.sendId === sendId)) {
+            sendMessage(chatId, text, { ...message, sendId }, onSent, corrections, spoken, interaction, _deferredAttempt + 1)
+          }
+        },
         500,
       )
       // Accepted, not sent: the bubble is on screen and the composer is
@@ -6139,15 +6407,24 @@ export const useProjectStore = defineStore('projects', () => {
       // bubble anywhere, which read as "nothing happened".
       return true
     }
-    const alreadyStreaming = isChatStreaming(chatId)
-    // One send id per logical send. A recovery resend reuses the id it
-    // already has, so the engine can tell it apart from a deliberate repeat.
-    // Two distinct submissions can have identical text and attachments.
+    const ownStart = wasDeferred && optimisticStreamOwner[chatId] === sendId && !projectStreaming.value[chatId]
+    // A real stream (or another send still starting) wins and queues this one;
+    // our own optimistic start must not queue the send that created it.
+    const alreadyStreaming = isChatStreaming(chatId) && !ownStart
+    // A recovery resend reuses the id it already has, so the engine can tell
+    // it apart from a deliberate repeat. Two distinct submissions can have
+    // identical text and attachments.
     const tracked = unackedSends[chatId]
-    const sendId = message.sendId ?? newSendId()
     // Attach spelling hints on the wire only, never to persisted retry frames.
     const pairs = corrections?.length && !origin ? spellingHints(text, corrections) : []
-    const hints = pairs.length ? { voice_corrections: pairs } : undefined
+    // Only explicit, text-only composer sends carry a source. Keep it off
+    // persisted retries; a selected suggestion must retain its revision guard.
+    const selection = typeof interaction === 'object' ? interaction : undefined
+    const hints = {
+      ...(pairs.length && { voice_corrections: pairs }),
+      ...(typeof interaction === 'string' && !origin && !imageRefs?.length && composed === text
+        && { interaction_source: interaction }),
+    }
     if (alreadyStreaming) {
       // Queue: don't push to the main messages list yet. Queued messages live
       // in queuedMessages until the server echoes them.
@@ -6164,7 +6441,7 @@ export const useProjectStore = defineStore('projects', () => {
       const queueId = sendId
       queuedMessages.value[chatId].push({ id: queueId, text: composed, images: imageRefs })
       const payload: SendFrame = {
-        text: composed, mode: 'queue', send_id: sendId,
+        text: composed, mode: 'queue', send_id: sendId, ...selection,
       }
       if (imageRefs) payload.images = imageRefs
       if (origin) payload.origin = origin
@@ -6216,14 +6493,14 @@ export const useProjectStore = defineStore('projects', () => {
     persistStreamStartedAt()
     delete liveUsage.value[chatId]
 
-    const payload: SendFrame = { text: composed, send_id: sendId }
+    const payload: SendFrame = { text: composed, send_id: sendId, ...selection }
     if (spoken) payload.voice = true
     if (imageRefs) payload.images = imageRefs
     // A deliberate retry is tagged on the wire, so the engine records the
     // turn as a retry and echoes the tag back.
     if (origin) payload.origin = origin
     if (tracked && tracked.id !== sendId) retainFrame(chatId, frameForUnacked(tracked))
-    unackedSends[chatId] = { id: sendId, text: composed, images: imageRefs, origin, ...(spoken ? { voice: true } : {}) }
+    unackedSends[chatId] = { id: sendId, text: composed, images: imageRefs, origin, ...selection, ...(spoken ? { voice: true } : {}) }
     persistUnackedSends()
     ws.send(JSON.stringify(runInput(chatId, { ...payload, ...hints })))
     onSent?.()
@@ -6278,8 +6555,11 @@ export const useProjectStore = defineStore('projects', () => {
       ? list.findIndex(q => q.id === entryId)
       : list.findIndex(q => q.text.trim() === text.trim())
     if (idx === -1) return
-    list.splice(idx, 1)
+    const [removed] = list.splice(idx, 1)
     replaceQueue(chatId, list)
+    // A manual Send now may echo without an id. With matching duplicates
+    // there is no way to identify the source row for a visual handoff.
+    if (entryId || !list.some(q => q.text.trim() === text.trim())) return removed.id
   }
 
   function canReorderQueued(chatId: string, fromIndex: number, toIndex: number): boolean {
@@ -6365,6 +6645,14 @@ export const useProjectStore = defineStore('projects', () => {
   }
 
   function stopChat(chatId: string) {
+    const starting = deferredStart(chatId)
+    if (starting && !projectStreaming.value[chatId]) {
+      // Cancel only the unsent turn that owns Stop. Later messages are separate.
+      dropDeferredSend(chatId, starting)
+      dropPendingSendBubble(chatId, starting)
+      clearStreamingState(chatId)
+      return
+    }
     const ws = sockets.value[chatId]
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify({ type: 'stop' }))
@@ -6550,17 +6838,7 @@ export const useProjectStore = defineStore('projects', () => {
     })
   }
 
-  // A missing receipt can mean the answer arrived. Home never replays it.
-  function unconfirmedHomeAnswer(chatId: string, response: QuestionResponse) {
-    clearQuestionSubmissionTimer(chatId, response.requestId, response.sessionId)
-    questionSubmissions.value[chatId] = {
-      ...response, pending: false, queued: false, retryable: false,
-      error: t('Answer not confirmed. Check the chat before trying again.'),
-    }
-  }
-
   function queueQuestionResponse(chatId: string, response: QuestionResponse) {
-    if (response.home) return unconfirmedHomeAnswer(chatId, response)
     queuedQuestionResponses.set(
       responseKey(chatId, response.requestId, response.sessionId),
       response,
@@ -6655,32 +6933,13 @@ export const useProjectStore = defineStore('projects', () => {
     }
   }
 
-  // The replay queue can outlive the card after an acknowledgement timeout.
-  // An ordinary answer still owns this request until replay or resolution.
-  function chatAnswerQueued(chatId: string) {
-    const questions = activeQuestions.value[chatId]
-    if (!questions?.length) return false
-    for (const [key, frame] of queuedQuestionResponses) {
-      if (key.startsWith(`${chatId}\u0000`) && questions.some(q => q.requestId === frame.requestId
-        && (!q.sessionId || !frame.sessionId || q.sessionId === frame.sessionId))) return true
-    }
-    return false
-  }
-
-  function canAnswerHere(chatId: string) {
-    return openChats.value.has(chatId) && sockets.value[chatId]?.readyState === WebSocket.OPEN && !nativeQuestionIsDead(chatId)
-      && !chatById(chatId)?.pending_permission && !pendingPermissions.value[chatId]?.length && !chatAnswerQueued(chatId)
-  }
-
   function respondQuestion(
     chatId: string,
     requestId: string,
     answers: Record<string, string[]>,
     action: 'reply' | 'cancel' = 'reply',
     sessionId = '',
-    source: 'chat' | 'home' = 'chat',
   ) {
-    if (source === 'home' && !canAnswerHere(chatId)) return false
     const question = activeQuestions.value[chatId]?.find(candidate => (
       candidate.requestId === requestId
       && (!sessionId || !candidate.sessionId || candidate.sessionId === sessionId)
@@ -6693,7 +6952,6 @@ export const useProjectStore = defineStore('projects', () => {
       && current.pending
     ) return true
     return sendQuestionResponse(chatId, {
-      ...(source === 'home' ? { home: true } : {}),
       requestId,
       sessionId: question.sessionId || '',
       action,
@@ -6803,10 +7061,12 @@ export const useProjectStore = defineStore('projects', () => {
    *  touches localStorage (unlike deleteChat, whose clearChatDraft rewrites
    *  ciao-chat-drafts); drops the chat from `chats` only when the server deleted it. */
   async function discardEmptyChat(chatId: string): Promise<void> {
+    discardingUploads.add(chatId)
     try {
       const r = await api.del<{ deleted?: boolean }>(`/api/chats/${encodeURIComponent(chatId)}?only_if_empty=1`)
       if (r?.deleted) chats.value = chats.value.filter(c => c.chat_id !== chatId)
     } catch { /* best effort */ }
+    finally { discardingUploads.delete(chatId) }
   }
 
   function pushUploadNotice(notice: UploadNotice): InAppToast {
@@ -7027,7 +7287,10 @@ export const useProjectStore = defineStore('projects', () => {
             // the server's queue. It hasn't started and owns no foreground state.
             if (event.duplicate && event.turn_index == null && event.send_id) break
             if (!event.duplicate) noteStreamStart(chatId)
-            removeEchoedQueued(chatId, event.entry_id || held?.entry_id || event.send_id, trimmed)
+            const entryId = removeEchoedQueued(chatId, event.entry_id || held?.entry_id || event.send_id, trimmed)
+            if (!event.duplicate && entryId && event.turn_index != null) {
+              lastQueueStart.value = { chatId, entryId, turnIndex: event.turn_index }
+            }
             if (event.duplicate) {
               // A resent queue frame was already accepted. Its acknowledgement
               // does not own the live transcript or the foreground stream.
@@ -7253,7 +7516,11 @@ export const useProjectStore = defineStore('projects', () => {
             const submission = permissionSubmissions.value[chatId]
             const matches = submission?.requestId === event.request_id
               && (!event.session_id || !submission.sessionId || submission.sessionId === event.session_id)
-            if (!matches || !submission) break
+            if (!matches || !submission) {
+              // Two cards answered in a row: the tracked submission is the other one's.
+              if (event.ok) clearPermission(chatId, event.request_id, event.session_id)
+              break
+            }
             const responseSession = event.session_id || submission.sessionId
             queuedPermissionResponses.delete(
               responseKey(chatId, event.request_id, responseSession),
@@ -7302,6 +7569,11 @@ export const useProjectStore = defineStore('projects', () => {
             break
           }
 
+          case 'ciao.permission_state': {
+            applyPermissionState(chatId, frame.value.requests, frame.value.pending_permission)
+            break
+          }
+
           case 'ciao.permission_request': {
             const event = frame.value
             const list = pendingPermissions.value[chatId] || []
@@ -7309,25 +7581,18 @@ export const useProjectStore = defineStore('projects', () => {
               permission.request_id === event.request_id
               && (!event.session_id || !permission.session_id || permission.session_id === event.session_id),
             )
-            if (existing) break
+            // The state frame can draw the card first; the line and the nudge still belong to this one.
+            const announcement = responseKey(chatId, event.request_id, event.session_id || '')
+            if (existing && announcedPermissions.has(announcement)) break
+            announcedPermissions.add(announcement)
+            // Once the list has arrived it alone says what is live: a delayed event can be for a settled request.
+            if (!livePermissionIds.has(chatId)) livePermissionIds.set(chatId, new Set([event.request_id]))
             // Auto mode classifier escalated: model wants to run a tool, pop the
             // Approve/Deny bubble. Keep a visible timeline line too so the user
             // sees the context even if they dismiss the buttons by scrolling.
             _commitStreamingTextToTimeline(chatId)
             _pushToolLine(chatId, permissionActivityLine(event.tool_name, event.message))
-            pendingPermissions.value[chatId] = [
-              ...list,
-              {
-                request_id: event.request_id,
-                session_id: event.session_id,
-                tool_name: event.tool_name,
-                tool_input: event.tool_input || '',
-                shell_command: event.shell_command === true,
-                shell_cwd: event.shell_cwd,
-                message: event.message,
-                received_at: Date.now(),
-              },
-            ]
+            if (!existing) pendingPermissions.value[chatId] = [...list, pendingPermissionCard(event)]
             // If the window is backgrounded, nudge the user via an in-app toast.
             // The server ships a push notification too (routed separately through
             // the service-worker); this toast covers the tab-visible case. A memory
@@ -7383,17 +7648,18 @@ export const useProjectStore = defineStore('projects', () => {
     workspaceProviderOptions, claudeTrimOptions, activeWorkspace, activeChatId, besideChatId, bootstrapped, chatsHealth, messages, messageHistoryLoading, unread, lastResultSnippet, lastResultSnippetAt, lastResultSnippetNeedsRebase,
     streaming, streamingText, streamingThinking, pendingImages, pendingComments, pendingChatComments, fileComments, queuedMessages,
     projectStreaming, runningShells, wakeStreaming, isWakeStreaming, toasts, pendingPermissions, permissionSubmissions, activeQuestions, questionSubmissions, activeCapabilityQuestions, creatingChatProjectIds,
-    chatActions, pendingChatModeWrites, canAnswerHere,
+    chatActions, pendingChatModeWrites,
     serverRestarting, serverRestartMessage,
     // Computed
     workspaceProjects, workspaceOptions, activeChat, activeProject, activeMessages,
     isViewedChat, viewedChatIds, chatById, messagesFor, isMessageHistoryLoading, isChatWakeStreaming,
     hasStagedAttachments: annotations.hasStagedAttachments, dismissedArchiveSuggestions, rejectedArchiveVersions,
-    streamingTextFor, narrationFor, liveSubagentActivityFor, streamingThinkingFor, queuedFor, timelineFor,
+    streamingTextFor, isCommentaryFor, liveSubagentActivityFor, streamingThinkingFor, queuedFor, lastQueueStart, timelineFor,
     deniedToolUseIdsFor, streamStartedAtFor, pendingImagesFor, pendingFilesFor, pendingCommentsFor, pendingChatCommentsFor,
     isStreaming, currentStreamingText, currentStreamingThinking, currentQueued, currentActivity, currentTimeline, currentDeniedToolUseIds, currentLiveUsage, currentStreamStartedAt, projectChats,
-    chatUnread, chatNeedsInput, chatFailed, chatNeedsManualRetry, chatNeedsYou, chatPendingQuestion, chatLastSnippet, chatIsAttentionItem, projectNeedsInput, projectUnread, workspaceUnread, workspaceNeedsInput, totalUnread, attentionChatCount, clearUnread, markRead, markUnread, markAllRead,
-    recentChats, activeChatsAll, projectIsStreaming, isChatStreaming, chatIsWorking, chatReplyPending, chatIsRunning, chatRunningShells, chatRunningAgents, runningAgents, stalledTurns, chatStalled, workspaceIsStreaming, projectFor,
+    chatUnread, chatNeedsInput, chatFailed, chatNeedsManualRetry, chatNeedsYou, chatPendingQuestion, chatLastSnippet, chatIsAttentionItem, projectNeedsInput, projectUnread, workspaceUnread, workspaceNeedsInput, totalUnread, attentionChatCount, clearUnread, markRead, markUnread, markAllRead, changeChatRead,
+    trackHomeUpload, isHomeUpload,
+    recentChats, activeChatsAll, notificationChats, projectIsStreaming, isChatStreaming, chatIsWorking, chatReplyPending, chatIsRunning, chatRunningShells, chatRunningAgents, runningAgents, stalledTurns, chatStalled, workspaceIsStreaming, projectFor,
     chatPostprocess,
     memoryPassNeedsAttention, memoryInsightRows,
     archivingChats, isArchiving, recentArchiveCount,
@@ -7406,15 +7672,13 @@ export const useProjectStore = defineStore('projects', () => {
     createProject, updateProject, reorderProjects, reorderableProjects, projectOrderEpoch, deleteProject, completeProject,
     fetchCompletedProjects, restoreProject,
     generalProject,
-    createChat, recoverDiscussionDraft, newChatInGeneral, newChatInProject, renameChat, updateChat, handoverChat, forkChat, moveChat, deleteChat, discardEmptyChat, closeChat, clearActiveChatView, archiveChat, continueArchivedChat, newSession,
+    createChat, recoverDiscussionDraft, newChatInGeneral, newChatInProject, renameChat, updateChat, handoverChat, forkChat, moveChat, deleteChat, discardEmptyChat, closeChat, clearActiveChatView, beginArchive, archiveChat, continueArchivedChat, newSession,
     setChatRetry, stopChatRetry, stopRecovery, tryChatRetryNow, continueRecovery, resendFailedTurn, checkRecoveryStatus, acknowledgeRecoveryReconciled, unknownRecoveryOutcomes, recoveryInFlight, recoveryOutcomeStorageUnavailable,
     switchChat, attachBesideChat, ensureChatInfo, switchWorkspace, setWorkspaceSwitchGuard, clearWorkspaceSwitchGuard, registerWorkspaceSwitchGuard, registerHomeDraftGuard, hasHomeDraft, registerMountedChat, openChatFromDeepLink, ensureWorkspaceForChat,
     syncLatest, reconcileChatList,
     sendMessage, stopChat, compactChat, compactRequests, compactState, contextReports, respondPermission, respondQuestion, respondCapability, markResolvedQuestion, uploadImagesUnstaged, stageImageUpload, submitPrompt, uploadImageRefs, pushUploadNotice, addPendingImageRefs, removePendingImage, clearPendingImages, addPendingFiles, removePendingFile,
     addPendingComment, removePendingComment, clearPendingComments,
     addPendingChatComment, removePendingChatComment, clearPendingChatComments, updatePendingChatComment,
-    addPendingChatCommentImage, removePendingChatCommentImage,
-    addFileCommentImage, removeFileCommentImage,
     fileCommentsFor, removeFileComment, updateFileComment,
     pinFile, unpinFile, pinnedFileFor, chatPinRevision, applyChatPinState, applyChatPinsSnapshot, dropChatPinState, pruneChatPins, isChatPinPending,
     chatReadStart,
@@ -7424,7 +7688,7 @@ export const useProjectStore = defineStore('projects', () => {
     loadOlderMessages, expandMessagePart,
     connectWs, disconnectWs, connectEventsWs, reconnectNow, observeChatEvents, chatSocketReady,
     engineSeenAliveWithin,
-    beginServerRestart, restoreState,
+    beginServerRestart: (message?: string) => beginServerRestart(message, true), restoreState,
     pushToast, presentForegroundPush, pushErrorToast, dismissToast, fixError, restoreDraft,
     packageStatus, checkPackageStatus,
   }

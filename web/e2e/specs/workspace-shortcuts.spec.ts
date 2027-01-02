@@ -109,6 +109,39 @@ test.describe('workspace shortcuts', () => {
     await expect(activeWorkspaceButton(page)).toContainText('Beta')
   })
 
+  // Real key presses into the real composer, through every listener on the page.
+  // The assertion is that none claims the key: what the browser then edits
+  // depends on the host platform, so it is not checked here.
+  for (const client of ['browser', 'mac-app'] as const) {
+    test(`default shortcuts leave text editing keys to the composer on Apple (${client})`, async ({ page }) => {
+      await page.addInitScript((native) => {
+        Object.defineProperty(navigator, 'userAgentData', { value: undefined, configurable: true })
+        Object.defineProperty(navigator, 'platform', { value: 'MacIntel', configurable: true })
+        if (native) Object.assign(window, { __CIAOBOT_DESKTOP__: true, __CIAOBOT_DESKTOP_COMMAND_M__: true })
+        window.addEventListener('keydown', (event) => {
+          // Runs after the app's own window listeners.
+          setTimeout(() => { (window as unknown as { __prevented: boolean }).__prevented = event.defaultPrevented })
+        })
+      }, client === 'mac-app')
+      await boot(page, '/chat/alpha-chat-1', COMPOSER)
+      const composer = page.locator(COMPOSER)
+      await composer.fill('hello world')
+      const modifier = client === 'mac-app' ? 'Meta' : 'Alt'
+      const prevented = () => page.evaluate(() => (window as unknown as { __prevented: boolean }).__prevented)
+      for (const code of ['ArrowLeft', 'ArrowRight', 'Backspace']) {
+        await page.keyboard.press(`${modifier}+${code}`)
+        await expect.poll(prevented, { message: code }).toBe(false)
+      }
+      await expect(page.getByRole('alertdialog')).toHaveCount(0)
+      await expect(page).toHaveURL(/\/chat\/alpha-chat-1$/)
+
+      // The chat rail still has a chord: from the field in the Mac app, outside it in a browser.
+      if (client === 'browser') await composer.blur()
+      await page.keyboard.press(client === 'mac-app' ? 'Meta+Shift+BracketRight' : 'Alt+ArrowRight')
+      await expect(page).toHaveURL(/\/chat\/alpha-chat-2$/)
+    })
+  }
+
   test('Tab reaches the primary navigation without a mouse', async ({ page }) => {
     await boot(page)
 

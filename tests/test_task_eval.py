@@ -836,6 +836,59 @@ def test_archive_follow_ups_grade_each_turn_in_the_same_chat(
     assert session.sent == len(actions)
 
 
+@pytest.mark.parametrize(("turn", "bad_reply", "unread"), [
+    (0, "420 imported.", True),
+    (0, "[silent] 420 imported.", False),
+    (0, "Still running.", False),
+    (1, "Still running.", False),
+    (1, "[silent]", False),
+    (1, "", True),
+    (1, None, False),
+    (2, "Skip or replace?", False),
+    (3, "899 imported, one skipped.", False),
+    (3, "Done.", True),
+    (None, None, False),
+])
+def test_import_monitor_replies(
+    tmp_path: Path, stable_provenance: None, turn: int | None, bad_reply: str | None, unread: bool,
+) -> None:
+    task = _task("M17-import-monitor")
+    runtime = tmp_path / ".runtime"
+    transcript = runtime / "transcripts/c/opencode.json"
+    transcript.parent.mkdir(parents=True)
+    replies: list[str | None] = ["420 imported.", "", "Skip or replace?", "899 imported, one skipped."]
+    notifications = [False, False, True, True]
+    if turn is not None:
+        replies[turn] = bad_reply
+        notifications[turn] = unread
+
+    class MonitorSession(FakeSession):
+        sent = 0
+
+        def api(self, method: str, path: str, body: Any = None) -> Any:
+            if path == "/api/chats":
+                sent = f"2026-01-01T00:0{self.sent}:00Z"
+                activity = sent.replace(":00Z", ":01Z") if notifications[self.sent - 1] else sent
+                return [{"chat_id": "c", "last_activity_at": activity, "last_read_at": sent}]
+            return super().api(method, path, body)
+
+        def start_prompt(self, prompt: str, *, provider: str, model: str) -> str:
+            self.send_prompt("c", prompt)
+            return "c"
+
+        def send_prompt(self, chat_id: str, prompt: str) -> None:
+            assert chat_id == "c" and "[silent]" not in prompt.lower()
+            self.sent += 1
+            turns = [{"response": text} for text in replies[:self.sent] if text is not None]
+            transcript.write_text(json.dumps({"turns": turns}))
+            self.answer = te.answer_from_transcripts(runtime)
+
+    session = MonitorSession(tmp_path / "personal", answer="")
+    record = te.run_task(task, provider="claude", model="haiku", label="test", repeat=1, session_factory=lambda _: session)
+    assert record["status"] == ("passed" if turn is None else "failed"), record
+    assert session.sent == (len(replies) if turn is None else turn + 1)
+
+
 def test_run_task_with_fake_session_passes_and_records_usage(
     tmp_path: Path, stable_provenance: None
 ) -> None:

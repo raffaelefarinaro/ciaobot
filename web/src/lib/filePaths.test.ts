@@ -68,6 +68,15 @@ describe('linkifyText', () => {
 })
 
 describe('linkifyHtml', () => {
+  it('preserves explicit links and buttons after prose while linking surrounding paths', () => {
+    const link = '<a href="https://example.org">@vault/Other.md</a>'
+    const button = '<button type="button">vault/Preview.md</button>'
+    const html = linkifyHtml(`<p>Read docs/before.md then ${link} or ${button} and docs/after.md</p>`)
+    expect(html).toContain(`then ${link} or ${button} and`)
+    expect(html).toContain('data-file-path="docs/before.md"')
+    expect(html).toContain('data-file-path="docs/after.md"')
+  })
+
   it('linkifies paths inside markdown code spans', () => {
     const html = linkifyHtml('<p>Moved to <code>memory-vault/work/foo/slide.pptx</code></p>')
     expect(html).toContain('class="file-link"')
@@ -220,5 +229,14 @@ describe('looksLikeFolderPath', () => {
     for (const path of ['notes/a.md', '.gitignore', 'a.md:12', 'Makefile', 'docs/README', './', '../', '.', '']) {
       expect(looksLikeFolderPath(path), path).toBe(false)
     }
+  })
+})
+
+describe('full paths outside the workspace', () => {
+  it('are candidates in code and prose, so the engine can confirm them', () => {
+    const path = '/Users/sam/repos/app-wt/shots-12/desktop-setup-status.png'
+    expect(findFileMentionSpans(path, true).map(span => span.input)).toEqual([path])
+    expect(findFileMentionSpans(`Open ${path}, then reply.`).map(span => span.input)).toEqual([path])
+    expect(findFileMentionSpans('~/Desktop/notes.md', true).map(span => span.input)).toEqual(['~/Desktop/notes.md'])
   })
 })

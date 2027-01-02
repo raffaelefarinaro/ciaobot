@@ -5,6 +5,18 @@ import { isDesktopClient } from './lib/pwaPlatform'
 
 export const routes: RouteRecordRaw[] = [
   {
+    path: '/memory/queue',
+    redirect: to => {
+      const { section, ...query } = to.query
+      // Old captured-activity bookmarks may also carry a specific review target.
+      const activity = section === 'managed' && query.proposal === undefined && query.question === undefined
+      return {
+        name: 'memory', params: { section: activity ? 'activity' : 'queue' },
+        query: section === 'managed' ? query : to.query, hash: to.hash,
+      }
+    },
+  },
+  {
     path: '/proposals',
     redirect: to => ({ path: '/memory/queue', query: { ...to.query, section: 'skills' }, hash: to.hash }),
   },
@@ -82,7 +94,7 @@ export const routes: RouteRecordRaw[] = [
   {
     // One route per memory section, listed in the sidebar like Settings'
     // tabs. Bare /memory lands on the last section visited (MemoryMapView).
-    path: '/memory/:section(map|categories|queue|changes|care|review)?',
+    path: '/memory/:section(map|categories|queue|activity|changes|care|review)?',
     name: 'memory',
     component: () => import('./components/ChatLayout.vue'),
     meta: { requiresAuth: true },
@@ -101,6 +113,15 @@ export const routes: RouteRecordRaw[] = [
     redirect: to => typeof to.query.workspace === 'string' && to.query.workspace
       ? { name: to.params.taskId ? 'task-detail' : 'tasks', params: to.params.taskId ? { taskId: to.params.taskId } : {}, query: to.query }
       : { name: 'widget-workspace-unavailable' },
+  },
+  // Without a workspace, the empty one ends at widgetWorkspaceGuard's notice.
+  {
+    path: '/widget/usage',
+    redirect: to => ({ name: 'stats', query: { workspace: to.query.workspace ?? '', range: 'today' } }),
+  },
+  {
+    path: '/widget/usage/settings',
+    redirect: to => ({ name: 'settings', query: { workspace: to.query.workspace ?? '' }, hash: '#home-usage' }),
   },
   {
     path: '/widget/workspace-unavailable',
@@ -269,10 +290,11 @@ export const settingsSectionGuard: NavigationGuard = to => {
 router.beforeEach(settingsSectionGuard)
 router.beforeEach(authGuard)
 router.beforeEach(onboardingEntryGuard)
-// Widget task links carry the board they came from. Never open a same-ID task
-// on the previously selected board if switching is refused or the board is gone.
-router.beforeEach(async to => {
-  if ((to.name !== 'tasks' && to.name !== 'task-detail') || to.query.workspace === undefined) return
+const workspaceRoutes: unknown[] = ['tasks', 'task-detail', 'stats', 'settings']
+// Widget links carry the workspace they came from. Never open a same-ID task or
+// another workspace's usage if switching is refused or the workspace is gone.
+export const widgetWorkspaceGuard: NavigationGuard = async to => {
+  if (!workspaceRoutes.includes(to.name) || to.query.workspace === undefined) return
   const workspace = to.query.workspace
   if (typeof workspace !== 'string' || !workspace) return { name: 'widget-workspace-unavailable' }
   const { useProjectStore } = await import('./stores/projects')
@@ -288,5 +310,6 @@ router.beforeEach(async to => {
   }
   if (!await store.switchWorkspace(workspace, { transition: false })) return false
   const { workspace: _scope, ...query } = to.query
-  return { name: to.name, params: to.params, query, replace: true }
-})
+  return { name: to.name!, params: to.params, query, hash: to.hash, replace: true }
+}
+router.beforeEach(widgetWorkspaceGuard)

@@ -202,7 +202,7 @@ describe('TaskOriginNote', () => {
     const wrapper = mountAttached([reviewed])
     apiPost.mockResolvedValue({ task: { ...reviewed, status: 'done' } })
     await wrapper.get('button').trigger('click')
-    await vi.waitFor(() => expect(wrapper.find('[aria-label="Dictate"]').exists()).toBe(true))
+    await vi.dynamicImportSettled()
     await wrapper.get('[aria-label="Dictate"]').trigger('click')
     const { id } = postMessage.mock.calls.find(([m]) => m.op === 'listen')![0]
     window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id, type: 'partial', text: 'Review' } }))
@@ -358,6 +358,38 @@ describe('TaskOriginNote', () => {
   it('renders nothing for an ordinary chat', () => {
     const wrapper = mountNote([task({ chat_id: 'other' })], { chat_id: 'chat-1' })
     expect(wrapper.find('.task-origin').exists()).toBe(false)
+  })
+
+  it('shows delegation and review in an existing chat as the board updates, before chat metadata catches up', async () => {
+    const wrapper = mountNote([], { chat_id: 'chat-1' })
+    const signals = useTaskSignalsStore()
+    signals.tasks = [task({ attempt_state: 'needs_you' })]
+    await nextTick()
+    expect(wrapper.get('.task-origin-detail').text()).toBe('Delegated task · Needs you')
+    signals.tasks = [task({ status: 'in_review', attempt_state: 'ready_for_review', attempt_outcome: 'done' })]
+    await nextTick()
+    expect(wrapper.findAll('.task-origin-title')).toHaveLength(1)
+    expect(wrapper.get('button').text()).toBe('Approve Done')
+    expect(apiPost).not.toHaveBeenCalled()
+    await wrapper.get('button').trigger('click')
+    expect(wrapper.get('.task-origin-conseq').text()).toContain('keeps this chat open')
+  })
+
+  it('completes a task in an existing chat without asking the parent to archive it', async () => {
+    const wrapper = mountNote([task({ attempt_state: 'needs_you' })], {
+      chat_id: 'chat-1',
+      helper: { kind: 'task_delegation', task_id: 'ship', task_revision: REVISION, attempt_id: 'att-1', existing_chat: true },
+    })
+    apiPost.mockResolvedValue({ task: { revision: REVISION } })
+    expect(wrapper.get('button').attributes('aria-label')).toBe('Mark Ship the board done')
+    await wrapper.get('button').trigger('click')
+    expect(wrapper.get('.task-origin-conseq').text()).toContain('keeps this chat open')
+    await wrapper.get('.btn-primary').trigger('click')
+    await flushPromises()
+    expect(apiPost.mock.calls.map(call => call[0])).toEqual([
+      '/api/tasks/ship/attempt/att-1/detach', '/api/tasks/ship/complete',
+    ])
+    expect(wrapper.emitted('marked-done')).toBeUndefined()
   })
 
   it('names a task the chat is linked to, and opens its peek', async () => {

@@ -198,6 +198,7 @@ test.each([true, false])('Listen beside Fork requires a native bridge (native: %
 describe('native composer dictation', () => {
   const postMessage = vi.fn()
   beforeEach(() => {
+    vi.stubGlobal('ciaoManualVoice', true)
     vi.stubGlobal('webkit', { messageHandlers: { ciaoVoice: { postMessage } } })
   })
 
@@ -369,28 +370,15 @@ describe('native composer dictation', () => {
     wrapper.unmount()
   })
 
-  test('pagehide recovers a voice edit without sending or reopening capture', async () => {
-    const { wrapper, store } = await mountLayout()
+  test('pagehide keeps a typed dictation draft without sending or reopening capture', async () => {
+    const { wrapper, store, editor, id } = await dictating()
     const send = vi.spyOn(store, 'sendMessage')
-    await wrapper.get('[aria-label="Start voice mode"]').trigger('click')
-    const { id } = postMessage.mock.calls.at(-1)![0]
-    const result = (type: string) => window.dispatchEvent(new CustomEvent('ciao-voice', {
-      detail: { type, id, text: 'unrevised' },
-    }))
-    result('partial')
-    await nextTick()
-    await vi.dynamicImportSettled()
-    await wrapper.get('[aria-label="Voice settings"]').trigger('click')
-    await flushPromises()
-    document.querySelector<HTMLButtonElement>('[aria-label="Edit transcript"]')!.click()
-    await flushPromises()
-    await wrapper.get('textarea[aria-label="Transcript"]').setValue('revised')
+    await editor.setValue('revised')
     window.dispatchEvent(new Event('pagehide'))
-    result('final')
+    window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { type: 'final', id, text: 'unrevised' } }))
     await flushPromises()
     expect(readChatDraft(CHAT_ID)).toBe('revised')
     expect(send).not.toHaveBeenCalled()
-    expect(wrapper.find('.voice-dock').exists()).toBe(false)
     wrapper.unmount()
   })
 
@@ -641,11 +629,11 @@ describe('composer focus on opening a chat', () => {
   test.each(['pointerdown', 'keydown', 'focusin'])('startup focus yields to %s while assets load', async (event) => {
     let release!: () => void
     const assets = new Promise<void>(resolve => { release = resolve })
-    apiGet.mockImplementation(path => path === '/api/agent-assets'
+    apiGet.mockImplementation(path => path === '/api/agent-assets?workspace=personal'
       ? assets.then(() => ({ subagents: [] }))
       : Promise.reject(new Error('no server')))
     const { wrapper } = await mountLayout()
-    expect(apiGet).toHaveBeenCalledWith('/api/agent-assets')
+    expect(apiGet).toHaveBeenCalledWith('/api/agent-assets?workspace=personal')
     const other = document.createElement('button')
     document.body.append(other)
     if (event === 'focusin') other.focus()
@@ -667,7 +655,7 @@ describe('composer focus on opening a chat', () => {
   test('temporary landing landmark focus does not cancel the pending composer focus', async () => {
     let release!: () => void
     const assets = new Promise<void>(resolve => { release = resolve })
-    apiGet.mockImplementation(path => path === '/api/agent-assets'
+    apiGet.mockImplementation(path => path === '/api/agent-assets?workspace=personal'
       ? assets.then(() => ({ subagents: [] }))
       : Promise.reject(new Error('no server')))
     const { wrapper } = await mountLayout()
@@ -684,7 +672,7 @@ describe('composer focus on opening a chat', () => {
   test('a later user focus still cancels pending focus after the landing landmark', async () => {
     let release!: () => void
     const assets = new Promise<void>(resolve => { release = resolve })
-    apiGet.mockImplementation(path => path === '/api/agent-assets'
+    apiGet.mockImplementation(path => path === '/api/agent-assets?workspace=personal'
       ? assets.then(() => ({ subagents: [] }))
       : Promise.reject(new Error('no server')))
     const { wrapper } = await mountLayout()
@@ -699,32 +687,40 @@ describe('composer focus on opening a chat', () => {
     wrapper.unmount()
   })
 
-  test('gives an empty chat a useful first-action state', async () => {
+  test('the mention picker offers only chats and projects from this workspace', async () => {
     const { wrapper } = await mountLayout()
-
-    const empty = wrapper.get('.chat-empty-state')
-    expect(empty.text()).toContain('Start with a request')
-    expect(empty.text()).toContain('General')
-
-    const starter = empty.get('.chat-empty-starters .chat-empty-starter')
-    await starter.trigger('click')
-    await nextTick()
-    expect(wrapper.get<HTMLTextAreaElement>('textarea.chat-input').element.value).toContain('Review the latest project notes')
+    const store = useProjectStore()
+    store.projects.push({ ...store.projects[0]!, project_id: 'other', name: 'Private project', workspace: 'work' })
+    store.chats.push({ ...store.chats[0]!, chat_id: 'chat-aaaa1111', title: 'Private thread', project_id: 'other' })
+    await wrapper.get('textarea.chat-input').setValue('@')
+    await flushPromises()
+    const picker = wrapper.get('.mention-picker')
+    expect(picker.text()).toContain('General')
+    expect(picker.text()).not.toContain('Private')
     wrapper.unmount()
   })
 
-  test('localizes chat controls while preserving starters, drafts and message content', async () => {
+  test('shows only a static hint before typing', async () => {
+    const { wrapper } = await mountLayout()
+
+    const empty = wrapper.get('.chat-empty-state')
+    expect(empty.text()).toBe('Start with a request')
+    expect(empty.find('button, a, [role="button"], [tabindex]').exists()).toBe(false)
+    await wrapper.get('textarea.chat-input').setValue('My request')
+    expect(wrapper.find('.chat-empty-state').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  test('localizes chat controls while preserving drafts and message content', async () => {
     const translate = vi.spyOn(i18n, 't')
     const { wrapper, store } = await mountLayout()
     const previous = i18n.languagePreference.value
     try {
       i18n.languagePreference.value = 'it'
-      await vi.waitFor(() => expect(wrapper.get('.chat-empty-state h2').text()).toBe('Inizia con una richiesta'))
-      const prompt = 'Review the latest project notes and flag what needs a decision'
-      const starter = wrapper.get('.chat-empty-starter')
-      expect(starter.text()).toBe(prompt)
-      await starter.trigger('click')
+      await vi.waitFor(() => expect(wrapper.get('.chat-empty-state').text()).toBe('Inizia con una richiesta'))
+      const prompt = 'My draft'
       const draft = wrapper.get<HTMLTextAreaElement>('textarea.chat-input')
+      await draft.setValue(prompt)
       expect(draft.element.value).toBe(prompt)
       expect(translate).not.toHaveBeenCalledWith(prompt)
 
@@ -744,20 +740,7 @@ describe('composer focus on opening a chat', () => {
     }
   })
 
-  test('opens the project knowledge context from an empty chat', async () => {
-    const { wrapper } = await mountLayout()
-
-    await wrapper.get('.chat-empty-knowledge').trigger('click')
-    await nextTick()
-    await vi.dynamicImportSettled()
-    const context = wrapper.get('#chat-work-rail .chat-rail-agent-context')
-    expect(context.text()).toContain('Always loaded')
-    expect(document.activeElement).toBe(context.element)
-    // General with no description or doc sends no brief, so there is no row.
-    expect(context.text()).not.toContain('Project brief')
-    wrapper.unmount()
-  })
-  test('keeps a persisted unsent draft instead of offering starter prompts', async () => {
+  test('keeps a persisted unsent draft without showing the empty hint', async () => {
     writeChatDraft(CHAT_ID, 'Keep this unsent request', undefined, {
       projectId: 'project-1',
       workspace: 'personal',
@@ -785,7 +768,7 @@ describe('composer focus on opening a chat', () => {
     expect(drawer.find('[role="tab"]').exists()).toBe(false)
     expect(drawer.get('.context-info').text()).toBe('Context')
     expect(drawer.text()).not.toContain('Always loaded')
-    expect(drawer.text()).toContain('Files')
+    expect(drawer.find('.chat-rail-files').exists()).toBe(false)
 
     pressKey('Escape')
     await flushPromises()

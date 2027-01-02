@@ -1,6 +1,93 @@
 import { sentRun, snapshot, toolCall } from '../../src/test/agUiFixtures'
 import { devices, expect, test, type Locator, type Page } from '@playwright/test'
-import { boot, COMPOSER, isolate } from '../support/app'
+import { attachComposerFile, boot, COMPOSER, isolate } from '../support/app'
+
+test.describe('phone keyboard', () => {
+  test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
+  test('a single Send tap activates before the keyboard can dismiss', async ({ page }, info) => {
+    await isolate(page, `keyboard-send-${info.testId}`)
+    await boot(page, '/chat/alpha-chat-1', COMPOSER)
+    const editor = page.locator(COMPOSER)
+    await editor.tap()
+    await editor.fill('Take the early train')
+    const events = await editor.evaluateHandle(input => {
+      const order: string[] = []
+      input.addEventListener('blur', () => order.push('blur'), { once: true })
+      document.querySelector('.chat-panel .send-btn')!.addEventListener('click', () => order.push('send'), { capture: true })
+      return order
+    })
+    await page.locator('.chat-panel .send-btn').tap()
+    await expect(page.locator('.messages .message.user').last()).toContainText('Take the early train')
+    expect((await events.jsonValue())[0]).toBe('send')
+    await expect(page.locator('.chat-panel .composer-bar')).not.toBeFocused()
+  })
+})
+
+for (const scenario of ['reduced motion', 'clipped tray', 'normal', 'reader scroll']) {
+  test(`direct send lifts only visible drafts: ${scenario}`, async ({ page }, info) => {
+    await isolate(page, `lift-${info.testId}`)
+    await page.emulateMedia({ reducedMotion: scenario === 'reduced motion' ? 'reduce' : 'no-preference' })
+    await page.setViewportSize({ width: 390, height: 844 })
+    // Document uploads require a project folder, even with a mocked upload.
+    await page.route('**/api/projects', async route => {
+      const response = await route.fetch()
+      const projects = await response.json()
+      await route.fulfill({ response, json: projects.map((p: object) => ({ ...p, vault_folder: 'projects/active/trip' })) })
+    })
+    await page.route('**/api/chats/alpha-chat-1/images', route => route.fulfill({ json: [{ ref: 'upload-sample.png' }] }))
+    await page.route('**/api/chats/alpha-chat-1/attachments?*', route => route.fulfill({
+      json: { file_refs: [{ ref: `drop_${'a'.repeat(32)}`, name: 'Ticket.pdf' }] },
+    }))
+    await boot(page, '/chat/alpha-chat-1', COMPOSER)
+    await attachComposerFile(page, { name: 'trip.png', mimeType: 'image/png',
+      buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64') })
+    await attachComposerFile(page, { name: 'Ticket.pdf', mimeType: 'application/pdf', buffer: Buffer.from('sample') })
+    await expect(page.locator('.pending-attachments .comment-chip')).toHaveCount(2)
+    await page.locator(COMPOSER).fill('Take the early train')
+    if (scenario === 'clipped tray') await page.addStyleTag({ content: '.pending-attachments { max-height: 12px !important }' })
+    // Record at insertion, even if the entire transition fits between assertions.
+    const lifts = await page.locator('.chat-panel').evaluateHandle((panel, scroll) => {
+      const flights: { part: string; start: number; end: number; target: number }[][] = []
+      new MutationObserver(records => {
+        for (const record of records) for (const node of record.addedNodes) {
+          if (node instanceof HTMLElement && node.matches('.send-lift')) {
+            flights.push(Array.from(node.querySelectorAll<HTMLElement>('.message-image-link,.message-file,.message-body'), el => {
+              const motion = el.getAnimations().find(a => a.effect?.getTiming().duration === 230)!
+              const target = panel.querySelectorAll(`.messages .user .${el.className}`)
+              motion.currentTime = 0
+              const start = el.getBoundingClientRect().top
+              motion.currentTime = 229
+              const end = el.getBoundingClientRect().top
+              motion.currentTime = 0
+              return { part: el.className, start, end, target: target[target.length - 1].getBoundingClientRect().top }
+            }))
+            if (scroll) {
+              // Keep the animation running long enough to prove movement,
+              // rather than normal completion, releases the real bubble.
+              node.getAnimations().forEach(a => { a.playbackRate = .01 })
+              const transcript = panel.querySelector<HTMLElement>('.messages')!
+              transcript.style.height = '240px'
+              transcript.style.flex = 'none'
+              transcript.scrollTop = 0
+            }
+          }
+        }
+      }).observe(panel, { childList: true })
+      return flights
+    }, scenario === 'reader scroll')
+    await page.locator('.chat-panel .send-btn').click()
+    await expect(page.locator('.messages .message.user').last()).toContainText('Take the early train')
+    await expect(page.locator(COMPOSER)).toHaveValue('')
+    await expect(page.locator('.send-lift')).toHaveCount(0)
+    const paths = await lifts.jsonValue()
+    const skipped = scenario === 'reduced motion' || scenario === 'clipped tray'
+    expect(paths.map(parts => parts.map(p => p.part))).toEqual(skipped ? [] : [['message-image-link', 'message-file', 'message-body']])
+    for (const part of paths.flat()) {
+      expect(part.start).toBeGreaterThan(part.end + 20)
+      expect(Math.abs(part.end - part.target)).toBeLessThan(2)
+    }
+  })
+}
 
 test('a short cold open lands on the latest reply and pages back without gaps', async ({ page }, info) => {
   await isolate(page, `short-open-${info.testId}`)
@@ -572,6 +659,35 @@ test('a phone reconnect lands on the answer below a prompt older than the latest
   await expect(transcript.getByText(prompt)).toHaveCount(1)
   await expect(transcript.locator('.message').last()).toContainText(answer)
   await page.screenshot({ path: info.outputPath('phone-reply-order.png') })
+})
+
+test('keeps the reader’s place when a shared file pin changes', async ({ page }, info) => {
+  await isolate(page, `reader-pin-${info.testId}`)
+  await page.setViewportSize({ width: 1600, height: 900 })
+  const chat_id = 'alpha-chat-1'
+  const path = 'notes/plan.md'
+  const changePin = (path: string, revision: number) => page.request.post('/__fixture__/inbox', { data: {
+    events: [{ type: 'chat_pin_changed', chat_id, path, revision, dismissed_paths: [] }],
+  } })
+  const rows = Array.from({ length: 40 }, (_, i) => ({
+    role: i % 2 ? 'assistant' : 'user', content: `Transcript row ${i}`, turn_index: Math.floor(i / 2),
+  }))
+  await page.route(`**/api/chats/${chat_id}/messages*`, route => route.fulfill({ json: snapshot(rows) }))
+  await boot(page, `/chat/${chat_id}`, COMPOSER)
+  const side = page.locator('.chat-split-side')
+  await changePin(path, 1)
+  await expect(side).toBeVisible()
+  const transcript = page.locator('.chat-panel .messages')
+  await expect(transcript.getByText('Transcript row 39')).toBeInViewport()
+  await scrollUp(page, transcript, 350)
+  const position = () => transcript.evaluate(el => el.scrollTop)
+  const before = await position()
+  await changePin('', 2)
+  await expect(side).toBeHidden()
+  await expect.poll(position).toBe(before)
+  await changePin(path, 3)
+  await expect(side).toBeVisible()
+  await expect.poll(position).toBe(before)
 })
 
 test('keeps the reader’s place while a lost connection recovers', async ({ page }, testInfo) => {

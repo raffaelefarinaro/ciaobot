@@ -10,6 +10,36 @@ const events = snapshot([
   { role: 'system', content: warning, i: 2 },
 ])
 
+test.describe('phone model switch', () => {
+  test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
+  test('shows a live provider warning without a retry action', async ({ page }, info) => {
+    await isolate(page, `model-switch-${info.project.name}`)
+    const chat = 'alpha-chat-1'
+    const status = 'opencode could not set model.'
+    await page.route(`**/api/chats/${chat}/messages*`, route => route.fulfill({ json: {
+      events: snapshot([
+        { role: 'user', content: 'Summarize the release notes.', turn_index: 0, i: 0 },
+      ]),
+      total: 1, offset: 0, limit: 50, hasMore: false, nextOffset: null,
+    } }))
+    await boot(page, `/chat/${chat}`, COMPOSER)
+    await page.request.post('/__fixture__/streams', { data: { chat_ids: [chat] } })
+    await page.request.post('/__fixture__/chat-frame', { data: { chat_id: chat, frames: [
+      { type: 'RUN_STARTED', threadId: chat, runId: 'model-switch' },
+      { type: 'CUSTOM', name: 'ciao.status', value: { message: status } },
+    ] } })
+    const notice = page.locator('details.reply-warning')
+    await expect(notice.locator('summary')).toContainText('Could not switch model')
+    await expect(notice.locator('summary')).toContainText('OpenCode')
+    await expect(page.locator('.trace-block.live')).toBeVisible()
+    await expect(page.locator('.retry-btn')).toHaveCount(0)
+    await notice.locator('summary').tap()
+    await expect(notice.getByText(status, { exact: true })).toBeVisible()
+    await expect(notice).toBeInViewport({ ratio: 1 })
+    await page.screenshot({ path: info.outputPath('model-switch.png') })
+  })
+})
+
 for (const [layout, width, height] of [
   ['split', 970, 840], // 340px sidebar and two 315px panes
   ['phone', 390, 844],

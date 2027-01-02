@@ -26,9 +26,27 @@
             </div>
           </dd>
         </div>
+        <div v-if="draft.action === 'brain_create' || draft.action === 'brain_link'" class="review-row">
+          <dt>{{ t('Audience') }}</dt><dd>{{ draft.audience || t('Not set') }}</dd>
+        </div>
+        <template v-if="draft.action === 'brain_create'">
+          <div class="review-row"><dt>{{ t('Public purpose') }}</dt><dd>{{ draft.purpose }}</dd></div>
+          <div v-if="draft.conventions.length" class="review-row">
+            <dt>{{ t('Conventions') }}</dt><dd><div v-for="line in draft.conventions" :key="line">{{ line }}</div></dd>
+          </div>
+          <div v-if="draft.examples.length" class="review-row">
+            <dt>{{ t('Examples') }}</dt><dd><div v-for="line in draft.examples" :key="line">{{ line }}</div></dd>
+          </div>
+        </template>
       </dl>
       <p v-if="draft.action === 'brain_create'" class="hint">
         {{ t('Add the README, index, folders and templates. After an interruption, only missing items are added. Existing files must match the originals.') }}
+      </p>
+      <p v-if="draft.action === 'brain_create'" class="hint">
+        {{ t('The README shares the public purpose, conventions and examples. The audience stays private.') }}
+      </p>
+      <p v-if="draft.action === 'brain_link'" class="hint">
+        {{ t('Linking adds no files. Afterwards, check the setup status and next step in Shared brains.') }}
       </p>
       <p v-if="draft.action === 'brain_unlink'" class="hint">
         {{ t('Remove the link for all projects. Files stay in the folder.') }}
@@ -69,6 +87,11 @@ interface Review {
   path: string
   enabled: boolean
   project_ids: string[]
+  /** Private routing for the new link. The next three are written to the shared README. */
+  audience: string
+  purpose: string
+  conventions: string[]
+  examples: string[]
   confirmation: string
 }
 const props = defineProps<{ workspace: string; reviewId: string }>()

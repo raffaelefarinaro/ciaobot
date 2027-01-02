@@ -1,7 +1,7 @@
 import { formatLocale, t } from '../i18n'
 
-import { DASH, formatCount, normalizeToday, num, obj, pickCounts, usagePayload, type UsageToday } from './usageToday'
-export { formatCount } from './usageToday'
+import { formatCount, normalizeToday, num, obj, pickCounts, usagePayload, type UsageToday } from './usageToday'
+export { formatCompact, formatCount } from './usageToday'
 import { modelDisplayName } from './modelLabels'
 
 import type { StatsRange } from './usageRanges'
@@ -12,6 +12,7 @@ export interface UsageCounts {
   messages_sent: number | null
   chats_archived: number | null
   tasks_completed: number | null
+  tasks_created: number | null
   projects_worked_on: number | null
   automation_runs: number | null
   tokens: number | null
@@ -34,7 +35,7 @@ export interface UsageStats {
   managed_note_count: number | null
 }
 
-const COUNT_KEYS = ['chats_opened', 'messages_sent', 'chats_archived', 'tasks_completed', 'projects_worked_on', 'automation_runs', 'tokens'] as const
+const COUNT_KEYS = ['chats_opened', 'messages_sent', 'chats_archived', 'tasks_completed', 'projects_worked_on', 'automation_runs', 'tokens', 'tasks_created'] as const
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
 
 function str(v: unknown): string { return typeof v === 'string' ? v : '' }
@@ -65,20 +66,6 @@ export function normalizeUsageStats(raw: unknown, range: StatsRange): UsageStats
 
 export async function fetchUsageStats(workspace: string, range: StatsRange): Promise<UsageStats> {
   return normalizeUsageStats(await usagePayload(workspace, range), range)
-}
-
-export function formatCompact(v: number | null): string {
-  if (v === null) return DASH
-  if (!formatLocale.value.startsWith('en')) {
-    return v.toLocaleString(formatLocale.value, { notation: 'compact', maximumFractionDigits: 1 })
-  }
-  for (const [size, suffix] of [[1e9, 'B'], [1e6, 'M'], [1e3, 'K']] as const) {
-    if (Math.abs(v) >= size) {
-      const scaled = v / size
-      return `${scaled >= 100 ? Math.round(scaled) : scaled.toFixed(1).replace(/\.0$/, '')}${suffix}`
-    }
-  }
-  return formatCount(v)
 }
 
 export function formatDelta(current: number | null, previous: number | null): string | null {

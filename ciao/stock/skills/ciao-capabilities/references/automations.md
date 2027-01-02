@@ -2,6 +2,10 @@
 
 ## Automations
 
+- **Auto-archive notifications:** Ciaobot waits for the archive decision before announcing a successful run or retry. Archived results stay quiet. If the chat stays open and unread, you still get the result. Questions, approval requests and failures can alert you immediately.
+
+- **Managing a routine:** swipe right to pause or resume, or left to delete a removable routine. You can also open its **…** menu. **Undo** is available for five seconds. Deletion waits until the notification expires or you dismiss it, so a due run can still start during that time. System routines cannot be deleted.
+
 - For scheduled work to start on time, the computer running the engine must be awake. In Ciaobot for Mac, open **Settings → This Mac** under **Preferences** and turn on **Keep this Mac awake** to prevent idle sleep while the app runs. For a standalone engine or a remote host, check the power settings on the computer running the engine.
 - **When a chat suggests a routine.** After the requested work, a direct conversation can include one brief offer across automation and learning. Skip unattended runs, isolated chores without a deadline, vague timing, and work that needs unavailable permissions. Check `schedule {action:'list'}` for equivalent coverage (including paused routines). Check known drafts and `ciao learning-digest` feedback for the same purpose and project. Skip incomplete checks, open proposals and dismissed or unanswered ideas.
 - Explain what keeps happening, what the person could act on and when, the target project, access needed and when checks end. For example: “You've checked RSVPs manually three Fridays running. Want a read-only draft to flag missing replies in the party project next Friday at 09:00 Zurich time, once before the catering cutoff?” Check once after a dated dependency is due and before the person needs to act. State how to stop an ongoing routine; a prompt instruction alone cannot disable a schedule.

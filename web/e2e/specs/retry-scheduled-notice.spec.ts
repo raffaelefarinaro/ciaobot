@@ -59,7 +59,7 @@ test('an empty automation run shows its failure and links to the routine', async
   await expect(page.getByText(error, { exact: true })).toBeVisible()
   const automation = page.getByRole('link', { name: 'Open automation' })
   await expect(automation).toHaveAttribute('href', `/schedules/${scheduleId}`)
-  await expect(page.getByRole('heading', { name: 'Start with a request' })).toHaveCount(0)
+  await expect(page.locator('.chat-empty-hint')).toHaveCount(0)
 })
 
 for (const size of ['desktop', 'phone'] as const) {

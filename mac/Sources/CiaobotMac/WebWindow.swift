@@ -1231,11 +1231,10 @@ struct WebWindow: NSViewRepresentable {
             MainActor.assumeIsolated { voiceBridge.reset() }
         }
 
-        /// Ends this view's voice session and tells its page (the New Chat
-        /// panel is hiding).
         @MainActor
-        func stopVoice(_ text: String) {
-            voiceBridge?.stop(text)
+        func hidePanelVoice(lostFocus: Bool) {
+            if lostFocus { voiceBridge?.covered() }
+            else { voiceBridge?.stop(VoiceBridge.panelClosedText) }
         }
 
         /// Whether the main-frame document's URL is on the selected origin.

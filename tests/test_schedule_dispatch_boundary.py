@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import os
 import threading
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -87,7 +89,12 @@ class _ScheduleHost:
     def chat_stream_active(self, chat_id: str) -> bool:
         return False
 
+    def _spawn_detached(self, coro, name: str) -> None:
+        coro.close()
+        self.detached.append(name)
+
     def __init__(self, tmp_path: Path, events: list[dict[str, object]]) -> None:
+        self.detached: list[str] = []
         self.loop_dispatches: list[tuple[str, str]] = []
         self.vault_root_calls: list[str | None] = []
         self._config = cast(
@@ -188,6 +195,7 @@ class _ScheduleHost:
         model: str | None = None,
         mode: str | None = None,
         provider: str | None = None,
+        _schedule_stamp=None,
     ) -> ChatInfo:
         chat = ChatInfo(
             chat_id="chat-new",
@@ -197,6 +205,8 @@ class _ScheduleHost:
             mode=cast(BridgeMode, mode or "auto"),
             provider=provider or "claude",
         )
+        if _schedule_stamp is not None:
+            _schedule_stamp(chat)
         self._chats[chat.chat_id] = chat
         return chat
 
@@ -266,6 +276,12 @@ class _ScheduleHost:
         # The run is still in flight when its outcome is announced.
         assert chat_id in self.care_in_flight
         self.run_end_notices.append((chat_id, text))
+
+    def _begin_archive_decision(self, chat_id: str) -> object:
+        return object()
+
+    def _end_archive_decision(self, chat_id: str, token: object) -> None:
+        pass
 
     def begin_care_run(self, chat_id: str) -> None:
         self.care_in_flight.add(chat_id)
@@ -1553,6 +1569,10 @@ async def test_project_health_on_care_page_preserves_report(tmp_path, monkeypatc
 
     def start(*args, **kwargs):
         report.write_text(text)
+        # A fast fixture write can get a filesystem timestamp before dispatch.
+        # Stamp the completed report explicitly from the same wall clock.
+        now = time.time_ns()
+        os.utime(report, ns=(now, now))
         return original(*args, **kwargs)
 
     monkeypatch.setattr(host, "start_stream", start)
@@ -1579,7 +1599,7 @@ async def test_project_health_on_care_page_preserves_report(tmp_path, monkeypatc
         return
     assert result["status"] == "ok"
     assert "Shared brains checked: 1. Notes sampled: 1." in body["notes"]
-    assert any("Stale (1)" in line for line in body["notes"])
+    assert {"text": "Verify notes aged 30+ days with their owner before updating them.", "count": 1} in body["shared_suggestions"]
     assert not any("Queue" in line for line in body["notes"])
     record, = directory.glob("*.json")
     for secret in ("secret-root", "restricted-brain", "secret-project", "Restricted.md", "Secret title", "Confidential"):
@@ -1591,7 +1611,8 @@ async def test_project_health_on_care_page_preserves_report(tmp_path, monkeypatc
     publish_shared_health(config, workspace, started, stamp, rows[0].extra)
     assert record.stat().st_ino == before and client.get(url).json()["notes"] == body["notes"]
     report.write_text("Nothing due\n")
-    assert client.get(url).json()["notes"] == []
+    replaced = client.get(url).json()
+    assert replaced["notes"] == [] and replaced["shared_suggestions"] == []
 
 
 @pytest.mark.asyncio
@@ -1719,6 +1740,7 @@ async def test_managed_queue_review_is_scoped_to_clean_workspace_care(
         assert proposal.care_review is None
         assert "managed_queue_review" not in records[0].extra
         assert not external_checks
+    assert host.detached == (["memory-drafting"] if mode in {"clean", "follow-up"} else [])
     other_store, other_source = queues["work"]
     assert other_store.get(other_source.capture_id).proposals[0].care_review is None
 

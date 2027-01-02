@@ -46,7 +46,7 @@ CONTRACT_KEYS = {
 }
 TOTAL_KEYS = {
     "chats_opened", "messages_sent", "chats_archived",
-    "tasks_completed", "projects_worked_on", "automation_runs", "tokens",
+    "tasks_created", "tasks_completed", "projects_worked_on", "automation_runs", "tokens",
 }
 
 
@@ -205,10 +205,12 @@ def test_build_response_shape_and_windows() -> None:
 def test_build_response_today_averages_use_the_30_days_before_today() -> None:
     buckets = {TODAY - timedelta(days=offset): _bucket(chats_opened=1, messages_sent=2)
                for offset in range(1, 31)}
-    buckets[TODAY - timedelta(days=1)] = _bucket(chats_opened=4, messages_sent=2)
-    buckets[TODAY - timedelta(days=31)] = _bucket(chats_opened=100, messages_sent=100)
-    buckets[TODAY] = _bucket(chats_opened=7)
+    buckets[TODAY - timedelta(days=1)] = _bucket(chats_opened=4, messages_sent=2, tokens=317)
+    buckets[TODAY - timedelta(days=31)] = _bucket(chats_opened=100, messages_sent=100, tokens=999)
+    buckets[TODAY] = _bucket(chats_opened=7, tokens=1234600)
     today = _build(buckets)["today"]
+    assert today["tokens"] == 1234600
+    assert today["avg_tokens_30d"] == 10.6
     assert today["chats_opened"] == 7
     assert today["avg_chats_opened_30d"] == 1.1
     assert today["avg_messages_sent_30d"] == 2.0
@@ -220,6 +222,7 @@ def test_build_response_today_averages_every_row() -> None:
     ) for offset in range(1, 31)}
     buckets[TODAY - timedelta(days=1)] = _bucket()
     today = _build(buckets)["today"]
+    assert today["tokens"] == today["avg_tokens_30d"] == 0
     assert today["avg_chats_archived_30d"] == 1.0
     assert today["avg_tasks_completed_30d"] == 2.9
     # Distinct projects per day, averaged (58/30); the month's distinct count would be 2.
@@ -287,6 +290,51 @@ def test_collect_turn_and_archive_events_from_transcripts(
     assert turns == [("claude-opus-4", 120), ("claude-sonnet-4", 10)]
     archived = [e for e in events if e.kind == "chat_archived"]
     assert [e.at for e in archived] == [datetime(2026, 11, 5, 10, tzinfo=UTC)]
+
+
+@pytest.mark.parametrize(("selection", "current", "previous"), [
+    ("today", 4, 2), ("yesterday", 2, 1), (7, 7, 3), (30, 10, 5), (90, 15, 6), (365, 21, 7),
+])
+def test_task_creation_windows_and_average(selection: int | str, current: int, previous: int) -> None:
+    buckets = {
+        TODAY - timedelta(days=ago): DayBucket(tasks_created=count)
+        for ago, count in [(0, 4), (1, 2), (2, 1), (7, 3), (30, 5), (90, 6), (365, 7)]
+    }
+    out = build_response(buckets, workspace="work", today=TODAY, range_days=selection,
+                         generated_at=NOW, project_names={})
+    assert out["today"]["tasks_created"] == 4
+    assert out["today"]["avg_tasks_created_30d"] == 0.4  # 11 / 30
+    assert out["totals"]["tasks_created"] == current
+    assert out["previous"]["tasks_created"] == previous
+
+
+def test_task_creation_uses_local_midnight_and_valid_workspace_records(tmp_path: Path) -> None:
+    sources = _sources(tmp_path)
+    midnight = datetime(2026, 11, 8, 23, tzinfo=UTC)  # Nov 9 in Zurich
+    clock = SimpleNamespace(now=midnight - timedelta(seconds=1))
+    store = TaskBoardStore(workspace="work", vault_root=sources.vault_root,
+                           runtime_dir=sources.runtime_dir, clock=lambda: clock.now)
+    task = store.create(title="Recurring review")
+    clock.now = midnight
+    store.create(title="Open", created_by="agent")
+    store.create(title="Another open task")
+    for status in ("done", "backlog", "done"):
+        clock.now += timedelta(minutes=1)
+        task = store.update(task.record.id, expected_revision=task.revision,
+                            changes={"status": status}, actor="user")
+    invalid = store.create(title="Missing timestamp")
+    (sources.vault_root / invalid.relative_path).write_bytes(
+        b"".join(line for line in invalid.raw.splitlines(keepends=True) if not line.startswith(b"created_at:"))
+    )
+    tz = ZoneInfo("Europe/Zurich")
+    out = compute_usage_stats(sources, "today", now=NOW, tz=tz)
+    assert out["previous"]["tasks_created"] == 1
+    assert out["today"]["tasks_created"] == out["totals"]["tasks_created"] == 2
+    assert out["today"]["tasks_completed"] == 2
+    other = tmp_path / "other"
+    other.mkdir()
+    home = compute_usage_stats(_sources(other, workspace="home"), 7, now=NOW, tz=tz)
+    assert home["totals"]["tasks_created"] == 0
 
 
 def test_collect_task_completion_events(tmp_path: Path) -> None:
@@ -518,6 +566,7 @@ def test_stats_route_returns_the_contract(tmp_path: Path) -> None:
     assert data["totals"]["messages_sent"] == 1
     assert data["totals"]["chats_opened"] == 1
     assert data["today"]["messages_sent"] == 1
+    assert data["today"]["tasks_created"] == data["today"]["avg_tasks_created_30d"] == 0
     assert len(data["daily_messages"]) == 364 and len(data["hours"]) == 24
     assert client.get("/api/stats?workspace=work", cookies=cookies).json()["range_days"] == 30
 
@@ -537,6 +586,8 @@ async def test_plane_usage_stats_is_scoped_to_the_callers_workspace(tmp_path: Pa
     home = await plane.usage_stats(_principal("home", home_chat.chat_id, home_project.project_id), range_days=7)
     assert work["ok"] is True and work["data"]["totals"]["messages_sent"] == 1
     assert home["ok"] is True and home["data"]["totals"]["messages_sent"] == 0
+    # An agent gets the days it asked for, not the heatmap's year.
+    assert [day["count"] for day in work["data"]["daily_messages"]] == [0] * 6 + [1]
     with pytest.raises(ControlPlaneError):
         await plane.usage_stats(_principal("work", work_chat.chat_id, work_project.project_id), range_days=14)
 

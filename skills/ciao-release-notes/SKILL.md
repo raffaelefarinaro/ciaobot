@@ -25,6 +25,11 @@ to the full notes.
 
 ## Pick the demonstrations
 
+Use the [shared release coverage table](../ciao-upkeep/SKILL.md#release-coverage)
+to reconcile the full change list with the drafts. Return the notes and website
+decisions for each row to `/ciao-release`, including the reason for any omission
+and the iOS changes that need localized App Store copy.
+
 For every cut and refresh, compare the range with `site/features.html` and
 `site/releases.html`. When changes land after the cut, revise the current
 section in place. Check the existing clips against the new steps and include
@@ -136,7 +141,8 @@ the first to carry a Mac app to some 1.x group:
 - **Mac: install the 2.0 app once by hand.** Download `Ciaobot-<version>.dmg` from this release, open it and drag Ciaobot to Applications. A 1.x install does not update itself to the 2.0 app; after this one manual install, the app updates itself.
 ```
 
-The DMG is attached by the operator before the release is promoted to latest
+Direct readers to `Ciaobot-<version>.dmg` only. Reserve `Sparkle-<version>.dmg`
+for the update feed. Both are attached by the operator before the release is promoted to latest
 (`skills/release-mac/SKILL.md` section 6), so the link in the note works the
 moment the page is public. Never describe the app as available in notes for a
 release whose DMG is not attached.

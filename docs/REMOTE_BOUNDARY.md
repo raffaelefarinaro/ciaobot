@@ -24,7 +24,7 @@ carried by the session.
 - After a configured, password-protected engine binds its network listener, it can serve its existing origin privately over Tailscale HTTPS. It reuses a private root proxy or starts a foreground Serve session on an unused port. It never enables Funnel. Bootstrap and loopback-only engines do not provision routes. Proxy requests still pass the session and actual-peer guards below.
 - `ciao/web/auth.py` is the whole boundary. `/api/*` requires the signed
   `ciao_session` cookie, minus a small public allowlist (`/api/auth`,
-  `/api/auth/check`, `/api/startup-status`,
+  `/api/auth/check`, `/api/auth/biometric/login`, `/api/auth/biometric/revoke`, `/api/startup-status`,
   `/api/setup-status`, `/api/setup/finish`, `/api/setup/list-dirs`,
   `/api/setup/inspect-folder`, `/api/setup/mkdir`). The setup routes answer only in first-run bootstrap
   mode and only to a loopback TCP peer (`is_loopback_client`) whose `Host`
@@ -199,6 +199,13 @@ carried by the session.
   terminals. The body carries an action id or a chat/project id, never a command
   or a path. `GET` reports `not_on_host` (200) to a signed-in remote browser so it
   can hide the buttons; `POST` answers 403.
+- Native biometric registration requires both the signed session and the current
+  password, including on the host. Login and revocation each require their own
+  random bearer and enforce the usual origin checks without a session. All three
+  require HTTPS except direct loopback with a local Host. The native client
+  enforces biometric access; the engine verifies possession only. Login issues
+  the ordinary session. Revocation disables future logins with this credential
+  and leaves issued sessions alone. Settings password changes clear all records.
 - `POST /api/auth/settings` (change the PWA password) needs the session and,
   from anywhere but the host, the current password. A browser on the host
   (`host_browser_request`: loopback peer with no proxy headers, local `Host`,
@@ -326,8 +333,14 @@ carried by the session.
   `GET /api/workspace-move` is session-only and reports `local: false` for a
   non-host browser;
   `/api/workspace-open`, starting a `system_setting` needs-you card (which runs `open` on a constant System Settings URL), and `POST /api/desktop-drop` with `mode: "in_place"` (the Mac app's *Use in place*, whose reply carries real paths; the grant itself can only be written on this machine) check the loopback peer only. Each refuses a non-host
-  peer; Connect answers a remote browser 403 `not_on_host` with the sign-in
-  `command` to run on the host.
+  peer. Remote Connect returns a device authorization command for Codex
+  (202) or 403 `not_on_host` with a sign-in command. The existing in-app
+  terminal runs server-built sign-in, install and repair commands on request.
+  Ciaobot does not proxy OAuth callbacks or collect device codes.
+- Signed-in clients may request sleep prevention, login registration and
+  Sparkle changes through `/api/mac/management`. Only the host companion
+  may report results via `/api/mac/management/native` (session and host
+  browser checks). macOS approval remains local.
 - **Usage statistics are session-gated and workspace-checked.** `GET /api/stats` is an ordinary session-gated route, not loopback-only; its `workspace` query value is checked against the registry. The `context {action:'usage'}` agent operation is principal-scoped and takes no workspace argument. Both return aggregates, project names and ids only, never transcript text.
 
 

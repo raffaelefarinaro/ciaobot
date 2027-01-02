@@ -1,5 +1,25 @@
 import Foundation
 
+#if os(macOS)
+/// Rewriting the App Group file does not move the expiry entry in a
+/// timeline WidgetKit has already loaded. One reload covers every server.
+public struct WidgetTimelineRenewal {
+    private var lastRequest: Date?
+
+    public init() {}
+
+    public mutating func shouldReload(changed: Bool, at now: Date) -> Bool {
+        if !changed, let lastRequest {
+            let elapsed = now.timeIntervalSince(lastRequest)
+            if elapsed >= 0, elapsed < WidgetSnapshot.lifetime / 2 { return false }
+        }
+        lastRequest = now
+        return true
+    }
+}
+
+#endif
+
 /// Collects widget reload requests and passes them to WidgetKit at most once
 /// per `window`, naming every kind asked for meanwhile. A burst of events (a
 /// turn ending, its feed refresh and a task write land within a second) then

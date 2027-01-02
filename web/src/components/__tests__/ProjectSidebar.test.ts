@@ -32,17 +32,17 @@ function delegatedTask(overrides: Partial<Task> = {}): Task {
   } as Task
 }
 
-async function mountSidebar() {
+async function mountSidebar(realTransitions = false, path = '/') {
   const router = createRouter({
     history: createMemoryHistory(),
-    routes: [{ path: '/', component: { template: '<div />' } }],
+    routes: [{ path: '/', component: { template: '<div />' } }, { path: '/chat/:chatId', component: { template: '<div />' } }],
   })
-  await router.push('/')
+  await router.push(path)
   await router.isReady()
   return mount(ProjectSidebar, {
     attachTo: document.body,
     props: { collapsed: false, mode: 'chat' },
-    global: { plugins: [router] },
+    global: { plugins: [router], stubs: realTransitions ? { TransitionGroup: false } : {} },
   })
 }
 
@@ -82,7 +82,75 @@ describe('ProjectSidebar chat actions', () => {
   afterEach(() => {
     document.body.innerHTML = ''
     vi.restoreAllMocks()
+    vi.unstubAllGlobals()
   })
+
+  it('lets an opening chat load its messages before the sidebar counts', async () => {
+    const reads: string[] = []
+    vi.spyOn(api, 'get').mockImplementation(async (path: string) => { reads.push(path); return {} as never })
+    const side = () => reads.filter(path => /memory\/|housekeeping|workspace-health/.test(path))
+    const store = useProjectStore()
+    store.activeWorkspace = 'personal'
+    store.activeChatId = chatId
+    let answer!: (value: unknown) => void
+    vi.mocked(api.get).mockImplementationOnce(() => new Promise(resolve => { answer = resolve }) as never)
+    const opening = store.loadMessages(chatId)
+    const wrapper = await mountSidebar(false, `/chat/${chatId}`)
+    store.bootstrapped = true
+    await flushPromises()
+    expect(side()).toEqual([])
+    answer([])
+    await opening
+    await flushPromises()
+    expect(side().some(path => path.includes('/memory/unsure'))).toBe(true)
+    expect(side()).toContain('/api/housekeeping')
+    wrapper.unmount()
+  })
+
+  it.each(['archive', 'rollback', 'reduced', 'move', 'delete'] as const)(
+    'reserves the collapsing row only for archive motion: %s',
+    async scenario => {
+      const store = useProjectStore()
+      store.chats.push({ ...store.chats[0], chat_id: 'following', title: 'Following' })
+      const wrapper = await mountSidebar(true)
+      const row = wrapper.get<HTMLElement>(`[data-chat-id="${chatId}"]`).element
+      const following = wrapper.get('[data-chat-id="following"]').element
+      let finish!: () => void
+      const finished = new Promise<void>(resolve => { finish = resolve })
+      const animate = vi.fn(() => ({ finished }))
+      Object.defineProperty(row, 'animate', { value: animate })
+      Object.defineProperty(row, 'offsetHeight', { value: 36 })
+      vi.stubGlobal('matchMedia', () => ({ matches: scenario === 'reduced' }))
+
+      if (scenario === 'delete') store.chats.shift()
+      else if (scenario === 'move') store.chats[0].project_id = 'other'
+      else store.chats[0].archived = true
+      await nextTick()
+
+      if (scenario === 'archive' || scenario === 'rollback') {
+        expect(row.inert).toBe(true)
+        expect(row.nextElementSibling).toBe(following)
+        expect(animate).toHaveBeenCalledWith([
+          expect.objectContaining({ height: '36px', opacity: 1 }),
+          expect.objectContaining({ height: '36px', opacity: .15 }),
+          expect.objectContaining({ height: '0px', opacity: 0, transform: 'translateX(-10px)' }),
+        ], expect.objectContaining({ duration: 210 }))
+        if (scenario === 'rollback') {
+          store.chats[0].archived = false
+          await nextTick()
+          expect(wrapper.findAll(`[data-chat-id="${chatId}"]`)).toHaveLength(1)
+        }
+        finish()
+        await flushPromises()
+      } else {
+        expect(animate).not.toHaveBeenCalled()
+      }
+      expect(row.isConnected).toBe(false)
+      expect(following.isConnected).toBe(true)
+      expect(wrapper.find(`[data-chat-id="${chatId}"]`).exists()).toBe(scenario === 'rollback')
+      wrapper.unmount()
+    },
+  )
 
   it('uses the workspace accent for Delete chat while still requiring confirmation', async () => {
     const store = useProjectStore()
@@ -203,6 +271,10 @@ describe('ProjectSidebar chat actions', () => {
     // A subtle number from a data attribute, not a dot or a pill.
     expect(chatsLink.attributes('data-count')).toBe('1')
     expect(chatsLink.attributes('aria-label')).toBe('Home — 1 chat needs attention')
+    store.chats[0].schedule_id = 'system-memory-curation@personal'
+    store.chats[0].last_error = 'Care failed'
+    await nextTick()
+    expect(chatsLink.attributes('data-count')).toBeUndefined()
 
     wrapper.unmount()
   })
@@ -227,25 +299,59 @@ describe('ProjectSidebar chat actions', () => {
     wrapper.unmount()
   })
 
-  it('groups chat search, new project and archive as labelled icons beside Projects', async () => {
+  it('puts Search above navigation and keeps project actions beside Projects', async () => {
     const wrapper = await mountSidebar()
     const heading = wrapper.get('.project-list-heading')
     expect(heading.text()).toBe('Projects')
     const buttons = heading.findAll('button')
     expect(buttons.map(button => button.attributes('aria-label'))).toEqual([
-      'Search chats', 'New project', 'Completed projects',
+      'New project', 'Completed projects',
     ])
     for (const button of buttons) {
       expect(button.attributes('title')).toBe(button.attributes('aria-label'))
       expect(button.get('svg').attributes('aria-hidden')).toBe('true')
     }
-    expect(wrapper.findAll('button.sidebar-search-item')).toHaveLength(1)
+    expect(wrapper.findAll('input.sidebar-search-item')).toHaveLength(1)
     expect(wrapper.findComponent({ name: 'ChatSearchDialog' }).exists()).toBe(false)
-    await buttons[0]!.trigger('click')
+    const launch = wrapper.get('.sidebar-search-item')
+    expect(launch.attributes('aria-label')).toBe('Search')
+    expect(launch.attributes('placeholder')).toBe('Search')
+    expect(wrapper.get('.sidebar-search-item + kbd').text()).toBe('Ctrl+K')
+    expect(launch.element.compareDocumentPosition(wrapper.get('.nav-links').element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    await launch.trigger('click')
     await vi.dynamicImportSettled()
     await flushPromises()
     await vi.waitFor(() => expect(wrapper.findComponent({ name: 'ChatSearchDialog' }).exists()).toBe(true))
-    expect(wrapper.getComponent({ name: 'ChatSearchDialog' }).props('open')).toBe(true)
+    const dialog = wrapper.getComponent({ name: 'ChatSearchDialog' })
+    expect(dialog.props('open')).toBe(true)
+    expect(dialog.props('initialScope')).toBe('all')
+    expect(dialog.props('recentChats')).toEqual(useProjectStore().recentChats)
+    wrapper.unmount()
+  })
+
+  it('resets a scoped search before the next keyboard open', async () => {
+    const { useEventBus } = await import('@vueuse/core')
+    const { openListSearch } = await import('../../lib/listSearch')
+    const wrapper = await mountSidebar()
+    useEventBus(openListSearch).emit('artifacts')
+    await vi.waitFor(() => expect(wrapper.getComponent({ name: 'ChatSearchDialog' }).props('initialScope')).toBe('artifacts'))
+    const dialog = wrapper.getComponent({ name: 'ChatSearchDialog' })
+    dialog.vm.$emit('close')
+    await nextTick()
+    await wrapper.setProps({ quickOpen: true })
+    expect(dialog.props('open')).toBe(true)
+    expect(dialog.props('initialScope')).toBe('all')
+    wrapper.unmount()
+  })
+
+  it.each([
+    ['settings', 'settings'], ['artifacts', 'artifacts'], ['schedules', 'automations'], ['memory', 'memory'], ['tasks', 'all'],
+  ] as const)('opens search from %s on the %s tab', async (mode, scope) => {
+    const wrapper = await mountSidebar()
+    await wrapper.setProps({ mode })
+    await wrapper.setProps({ quickOpen: true })
+    await vi.waitFor(() => expect(wrapper.findComponent({ name: 'ChatSearchDialog' }).exists()).toBe(true))
+    expect(wrapper.getComponent({ name: 'ChatSearchDialog' }).props()).toMatchObject({ initialScope: scope, project: undefined })
     wrapper.unmount()
   })
 
@@ -253,8 +359,10 @@ describe('ProjectSidebar chat actions', () => {
     const wrapper = await mountSidebar()
     await wrapper.setProps({ collapsed: true })
     expect(wrapper.find('.project-list-heading').exists()).toBe(false)
-    expect(wrapper.findAll('button[aria-label="Search chats"]')).toHaveLength(1)
-    await wrapper.get('button[aria-label="Search chats"]').trigger('click')
+    expect(wrapper.findAll('button[aria-label="Search"]')).toHaveLength(1)
+    const rail = wrapper.get('button[aria-label="Search"]')
+    expect(rail.attributes('title')).toBe('Search · Ctrl+K')
+    await rail.trigger('click')
     await vi.waitFor(() => expect(wrapper.getComponent({ name: 'ChatSearchDialog' }).props('open')).toBe(true))
     wrapper.unmount()
   })
@@ -264,7 +372,7 @@ describe('ProjectSidebar chat actions', () => {
     store.activeWorkspace = 'personal'
     const create = vi.spyOn(store, 'createChat').mockResolvedValue({ chat_id: 'search-chat' } as never)
     const wrapper = await mountSidebar()
-    await wrapper.get('button.sidebar-search-item').trigger('click')
+    await wrapper.get('input.sidebar-search-item').trigger('click')
     await flushPromises()
     await vi.waitFor(() => expect(wrapper.findComponent({ name: 'ChatSearchDialog' }).exists()).toBe(true))
     wrapper.getComponent({ name: 'ChatSearchDialog' }).vm.$emit('ask', 'launch "notes"', 'personal')
@@ -284,7 +392,7 @@ describe('ProjectSidebar chat actions', () => {
     let finish!: (value: never) => void
     const create = vi.spyOn(store, 'createChat').mockImplementation(() => new Promise(resolve => { finish = resolve }))
     const wrapper = await mountSidebar()
-    await wrapper.get('button.sidebar-search-item').trigger('click')
+    await wrapper.get('input.sidebar-search-item').trigger('click')
     await flushPromises()
     await vi.waitFor(() => expect(wrapper.findComponent({ name: 'ChatSearchDialog' }).exists()).toBe(true))
     wrapper.getComponent({ name: 'ChatSearchDialog' }).vm.$emit('ask', 'launch', 'personal')
@@ -304,7 +412,7 @@ describe('ProjectSidebar chat actions', () => {
     store.activeWorkspace = 'personal'
     vi.spyOn(store, 'createChat').mockRejectedValue(new Error('offline'))
     const wrapper = await mountSidebar()
-    await wrapper.get('button.sidebar-search-item').trigger('click')
+    await wrapper.get('input.sidebar-search-item').trigger('click')
     await flushPromises()
     await vi.waitFor(() => expect(wrapper.findComponent({ name: 'ChatSearchDialog' }).exists()).toBe(true))
     wrapper.getComponent({ name: 'ChatSearchDialog' }).vm.$emit('ask', 'launch', 'personal')
@@ -321,7 +429,7 @@ describe('ProjectSidebar chat actions', () => {
     const unregister = store.registerHomeDraftGuard(() => true)
     const create = vi.spyOn(store, 'createChat').mockResolvedValue({ chat_id: 'search-chat' } as never)
     const wrapper = await mountSidebar()
-    await wrapper.get('button.sidebar-search-item').trigger('click')
+    await wrapper.get('input.sidebar-search-item').trigger('click')
     await flushPromises()
     await vi.waitFor(() => expect(wrapper.findComponent({ name: 'ChatSearchDialog' }).exists()).toBe(true))
     wrapper.getComponent({ name: 'ChatSearchDialog' }).vm.$emit('ask', 'launch', 'personal')
@@ -1575,7 +1683,10 @@ describe('ProjectSidebar accessible context menus', () => {
       await flushPromises()
       Array.from(document.body.querySelectorAll<HTMLButtonElement>('[data-reka-menu-content] button'))
         .find(button => button.textContent?.trim() === 'Rename')!.click()
-      await vi.waitFor(() => expect(wrapper.find('.edit-input ~ .field-mic button').exists()).toBe(true))
+      // FieldMicrophone is a lazy component; wait for its module, including on a cold build.
+      await flushPromises()
+      await vi.dynamicImportSettled()
+      expect(wrapper.find('.edit-input ~ .field-mic button').exists()).toBe(true)
       const input = wrapper.get<HTMLInputElement>('.edit-input')
       input.element.focus()
       input.element.select()

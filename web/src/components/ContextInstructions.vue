@@ -106,7 +106,7 @@ import AppIcon from './AppIcon.vue'
 import { fetchSystemPrompt } from '../lib/systemPrompt'
 import { fetchWorkspaceGuide, formatTokens, tokensFor, type WorkspaceGuide } from '../lib/workspaceGuide'
 
-const props = defineProps<{ project: ProjectInfo | null | undefined; revealKey: number }>()
+const props = defineProps<{ project: ProjectInfo | null | undefined }>()
 const emit = defineEmits<{ 'open-file': [path: string]; close: [] }>()
 function closeInfo() { emit('close') }
 function openFile(path: string) { emit('open-file', path) }
@@ -198,12 +198,6 @@ function onLoadedToggle(event: Event) {
   loadedOpen.value = (event.target as HTMLDetailsElement).open
   try { localStorage.setItem(LOADED_OPEN_KEY, loadedOpen.value ? '1' : '0') } catch { /* private mode */ }
 }
-watch(() => props.revealKey, (key) => {
-  if (key) {
-    loadedOpen.value = true
-  }
-}, { immediate: true })
-
 // Ciaobot's own prompt is static per engine. A failed read shows an error row
 // and retries; it is not treated as "no prompt".
 const systemPrompt = ref('')

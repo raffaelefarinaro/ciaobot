@@ -1,5 +1,7 @@
 import { t } from '../i18n'
 import type { AppIconName } from '../components/AppIcon.vue'
+import { isDesktopClient, isPhone } from './pwaPlatform'
+import { dictationHandler, hasVoiceModels } from './voiceModelBridge'
 
 type Scope = 'device' | 'install' | 'workspace' | 'providers' | 'host' | 'all' | 'about'
 
@@ -43,6 +45,19 @@ export const SETTINGS_NAV_GROUPS = [
   ] },
 ]
 
+/** The groups and sections this device offers, with the workspace named in its group. */
+export function visibleSettingsGroups(workspace: string) {
+  return SETTINGS_NAV_GROUPS.map(group => ({
+    id: group.id,
+    title: group.id === 'workspace' && workspace ? `${group.label} · ${workspace}` : group.label,
+    items: group.items.filter(({ id }) => {
+      if (id === 'mac') return isDesktopClient()
+      if (id === 'keyboard') return !isPhone()
+      return id !== 'voice' || hasVoiceModels() || !!dictationHandler()
+    }),
+  }))
+}
+
 export const SETTINGS_NAV = SETTINGS_NAV_GROUPS.flatMap(group => group.items)
 
 // Keep bookmarked hashes and query strings intact. Bare parent paths select
@@ -51,7 +66,8 @@ export function settingsSection(path: string, hash = '') {
   const base = path === '/settings/home' ? '/settings' : path
   const alias: Record<string, string> = {
     '#new-workspace': 'workspaces', '#settings-what-can-ciaobot-do': 'about',
-    '#install-app': 'devices', '#interface-language': 'appearance', '#settings-this-mac': 'mac', '#settings-start-at-sign-in': 'advanced',
+    '#install-app': 'devices', '#interface-language': 'appearance', '#home-usage': 'appearance',
+    '#settings-this-mac': 'mac', '#settings-start-at-sign-in': 'advanced',
   }
   return SETTINGS_NAV.find(entry => entry.to === base + hash || entry.id === alias[hash])
     ?? SETTINGS_NAV.find(entry => entry.to === base)
@@ -65,11 +81,10 @@ export const EXTENSION_SECTIONS = [
   { id: 'commands', get label() { return t('Commands') } },
   { id: 'mcp', get label() { return t('MCP servers') } },
 ] as const
-export type ExtensionSectionId = typeof EXTENSION_SECTIONS[number]['id']
 
 // Settings scrolling and in-app Markdown navigation share these destinations.
 export const TAB_ANCHORS: Record<string, string[]> = {
-  home: ['#interface-language', '#settings-what-can-ciaobot-do', '#install-app', '#updates', '#appearance', '#settings-keyboard-shortcuts'],
+  home: ['#interface-language', '#home-usage', '#settings-what-can-ciaobot-do', '#install-app', '#updates', '#appearance', '#settings-keyboard-shortcuts'],
   devices: ['#other-devices', '#password'],
   advanced: ['#settings-start-at-sign-in', '#settings-this-mac', '#restart-host', '#voice-models', '#settings-source-checkout'],
   workspace: ['#workspace-health', '#settings-memory-backup'],

@@ -62,7 +62,7 @@ function seedUnread(count: number) {
 
 let wrapper: VueWrapper | null = null
 
-async function mountMenu(opts: { unread?: number } = {}) {
+async function mountMenu(opts: { unread?: number; row?: boolean } = {}) {
   setActivePinia(createPinia())
   seedUnread(opts.unread ?? 0)
   const router = createRouter({
@@ -73,7 +73,7 @@ async function mountMenu(opts: { unread?: number } = {}) {
   // The host's item action, as a DropdownMenuItem, like the automation and task headers.
   const slot = () => h(DropdownMenuItem, { asChild: true }, () => h('button', { type: 'button' }, 'Run now'))
   wrapper = mount(ItemHeaderMenu, {
-    props: { label: 'More automation actions' },
+    props: { label: 'More automation actions', row: opts.row },
     slots: { default: slot },
     attachTo: document.body,
     global: { plugins: [router] },
@@ -100,6 +100,15 @@ describe('ItemHeaderMenu', () => {
     wrapper?.unmount()
     wrapper = null
     document.body.innerHTML = ''
+  })
+
+  it('keeps header navigation and unread badges out of list rows', async () => {
+    nav.canBack.value = true
+    await mountMenu({ unread: 2, row: true })
+    expect(trigger().getAttribute('aria-label')).toBe('More automation actions')
+    expect(wrapper!.find('.item-menu-dot').exists()).toBe(false)
+    await openMenu()
+    expect(items().map(el => el.textContent?.trim())).toEqual(['Run now'])
   })
 
   it('lists the host item and Notifications; Back only with history', async () => {

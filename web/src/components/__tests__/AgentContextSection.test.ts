@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import AgentContextSection from '../AgentContextSection.vue'
+import { latestContextUsage } from '../../lib/contextUsage'
 import { writeClipboard } from '../../lib/codeCopy'
 import type { ProjectInfo } from '../../lib/types'
 
@@ -154,7 +155,7 @@ describe('AgentContextSection', () => {
     expect(summary.classes()).toContain('cd-row')
   })
 
-  it('remembers an opened Always loaded and opens when pointed at', async () => {
+  it('remembers an opened Always loaded', async () => {
     localStorage.removeItem('ciao.chatDetails.alwaysLoadedOpen')
     const wrapper = await mountSection()
     const details = wrapper.get('details.agent-context-loaded')
@@ -164,8 +165,6 @@ describe('AgentContextSection', () => {
     localStorage.setItem('ciao.chatDetails.alwaysLoadedOpen', '0')
     const closed = await mountSection()
     expect(closed.get('details.agent-context-loaded').attributes('open')).toBeUndefined()
-    await closed.setProps({ revealKey: 1 })
-    expect(closed.get('details.agent-context-loaded').attributes('open')).toBeDefined()
   })
 
   it('puts the meter and Always loaded under one Context heading', async () => {
@@ -253,6 +252,17 @@ describe('AgentContextSection', () => {
     expect(meter.text()).toBe('2.5% used')
     expect(meter.attributes('title')).toBe('25k of 1M tokens')
     expect(meter.attributes('aria-valuetext')).toBe('2.5%, 25k of 1M tokens')
+    expect(wrapper.get('.agent-context-compact').text()).toBe('Compact')
+  })
+
+  it('does not report impossible context occupancy', async () => {
+    const { pct } = latestContextUsage([{ role: 'assistant', usage: {
+      context_pct: '172.0%', context_used: '172000', context_size: '100000',
+    } }])
+    const wrapper = await mountSection({ contextPct: pct, hasSession: true })
+    expect(wrapper.text()).not.toContain('172% used')
+    expect(wrapper.find('[role="meter"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('Usage not reported yet.')
     expect(wrapper.get('.agent-context-compact').text()).toBe('Compact')
   })
 

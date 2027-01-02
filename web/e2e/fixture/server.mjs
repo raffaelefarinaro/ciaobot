@@ -301,6 +301,13 @@ const HANDOVER_TRANSCRIPT = [
   { role: 'assistant', content: 'Picking up from the handover.', sent_at: '2026-01-01T09:52:10Z', turn_index: 1 },
 ]
 
+/** A handover right after a failed turn: the new agent has not run the request yet. */
+const HANDOVER_FAILED_TRANSCRIPT = [
+  HANDOVER_TRANSCRIPT[0],
+  { ...HANDOVER_TRANSCRIPT[1], content: 'opencode could not complete the turn. Provider authentication failed.', is_error: true },
+  HANDOVER_TRANSCRIPT[2],
+].map((row, i) => ({ ...row, i }))
+
 /**
  * A settled reply followed by the user's comment-reference turn: the sent
  * `<user-comment-reference>` card (see lib/commentContext.ts) sits immediately
@@ -547,11 +554,12 @@ function sharedBrainStates(state, name) {
         ...routing, name: brain, kind, enabled: enabled !== false, identity, path,
         origin_changed: false, missing: false,
         problem: path === '/synthetic/unavailable-folder' ? 'inaccessible' : '',
+        setup: path === '/synthetic/unavailable-folder' ? '' : path === '/synthetic/Reading Notes' ? 'empty' : 'existing',
         branch: '', head: '', head_date: '', dirty: false, upstream: false,
         fetched_at: null, last_update: null,
       }
     }
-    const base = { ...routing, push_origin: sharedBrainOrigin(identity), name: brain, kind: 'git', enabled: enabled !== false, identity, path, origin_changed: false, missing: false, problem: '', branch: 'main', head: 'abc1234', head_date: '2026-11-20', dirty: false, upstream: true, fetched_at: '2026-11-22T10:00:00Z' }
+    const base = { ...routing, push_origin: sharedBrainOrigin(identity), name: brain, kind: 'git', enabled: enabled !== false, identity, path, origin_changed: false, missing: false, problem: '', setup: 'existing', branch: 'main', head: 'abc1234', head_date: '2026-11-20', dirty: false, upstream: true, fetched_at: '2026-11-22T10:00:00Z' }
     const at = '2026-11-22T10:00:00Z'
     if (path === '/synthetic/team-notes-dirty') return { ...base, dirty: true, last_update: { outcome: 'skipped', reason: 'local_changes', detail: '', at } }
     return { ...base, last_update: { outcome: 'up_to_date', reason: '', detail: '', at } }
@@ -885,11 +893,11 @@ const GET_ROUTES = {
   },
   '/api/memory/managed-queue': (_req, url) => ({
     workspace: url.searchParams.get('workspace') || WORKSPACES[0].name,
-    questions: [], next_questions_after: null, captures: [], proposals: [], next_after: null,
+    questions: [], next_questions_after: null, captures: [], proposals: [], next_after: null, note_creation_on_host: false,
   }),
   '/api/memory/proposals': (req, url) => {
     const workspace = url.searchParams.get('workspace') || WORKSPACES[0].name
-    return { workspace, found: true, items: [], counts: { waiting: 0 }, skipped: 0, truncated: false }
+    return { workspace, found: true, folder_state: 'available', items: [], counts: { waiting: 0 }, skipped: 0, truncated: false }
   },
   '/api/models': () => ({
     // A realistic picker needs enough options to exercise its own scroll
@@ -960,7 +968,11 @@ const GET_ROUTES = {
   '/api/status': () => ({ active_model: 'synthetic-model', mode: 'auto', cost: 0 }),
   '/api/workspace-health': () => ({ status: 'ok', checks: [] }),
   '/api/runtime-issues': () => ({ workspace: 'alpha', count: 0 }),
-  '/api/stats': (req, url) => usageStats(Number(url.searchParams.get('range'))),
+  '/api/stats': (req, url) => usageStats(url.searchParams.get('range')),
+  '/api/openusage': () => ({
+    supported: false, installed: false, connected: false, today: true,
+    home: false, dismissed: false, selected: null,
+  }),
   '/api/artifacts': () => ({ artifacts: [] }),
   '/api/package/status': () => ({
     current_version: '0.0.0-e2e',
@@ -1276,6 +1288,8 @@ const server = http.createServer(async (req, res) => {
                   ? NATIVE_BACKGROUND_TRANSCRIPT
                   : body?.shape === 'monitor-progress'
                     ? MONITOR_PROGRESS_TRANSCRIPT
+                  : body?.shape === 'handover-failed'
+                    ? HANDOVER_FAILED_TRANSCRIPT
                   : body?.shape === 'handover'
                     ? HANDOVER_TRANSCRIPT
                     : body?.shape === 'task-handover'
@@ -1417,13 +1431,44 @@ const server = http.createServer(async (req, res) => {
         || GET_PATTERNS.find(([pattern]) => pattern.test(pathname))?.[1]
       return sendJson(res, handler ? handler(req, url) : {})
     }
-    const body = await readBody(req)
+    // A page that closes mid-request never sent this write.
+    const body = await readBody(req).catch(() => null)
+    if (!body) return
     const writer = sessionOf(req)
+    if (req.method === 'POST' && pathname === '/api/chats/search') {
+      const projects = new Map((writer.projects || PROJECTS)
+        .filter(project => project.workspace === body.workspace && project.kind !== 'memory')
+        .map(project => [project.project_id, project.name]))
+      const query = String(body.q || '').trim().toLowerCase()
+      const items = liveChats(writer)
+        .filter(chat => projects.has(chat.project_id) && chat.title?.toLowerCase().includes(query))
+        .map(({ chat_id, title, project_id, archived }) => ({
+          chat_id, title, project_title: projects.get(project_id), archived: !!archived, snippet: '',
+        }))
+      return sendJson(res, { items, next_cursor: null, skipped_large_transcripts: false })
+    }
     writer.writes.push({ method: req.method, path: pathname })
-    // Stopping a loop deletes its schedule for this session (DELETE /api/schedules/:id).
+    const toggle = req.method === 'PATCH' && typeof body?.enabled === 'boolean'
+      ? /^\/api\/schedules\/([^/]+)$/.exec(pathname) : null
+    if (toggle) {
+      const id = decodeURIComponent(toggle[1])
+      const row = liveSchedules(writer).find(s => s.schedule_id === id)
+      if (!row) return sendJson(res, { error: 'Missing schedule' }, 404)
+      if (body.revision !== row.revision) return sendJson(res, { error: 'Schedule changed' }, 409)
+      const patch = { enabled: body.enabled, revision: `toggle-${writer.writes.length}` }
+      writer.schedulePatches.set(id, { ...writer.schedulePatches.get(id), ...patch })
+      return sendJson(res, { ...row, ...patch })
+    }
+    // Stopping a loop or committing a deferred deletion removes its schedule for this session.
     const scheduleDelete = req.method === 'DELETE' ? /^\/api\/schedules\/([^/]+)$/.exec(pathname) : null
     if (scheduleDelete) {
       writer.removedSchedules.add(decodeURIComponent(scheduleDelete[1]))
+      return sendJson(res, { ok: true })
+    }
+    const archiveMatch = req.method === 'POST' ? /^\/api\/chats\/([^/]+)\/archive$/.exec(pathname) : null
+    if (archiveMatch) {
+      const chatId = decodeURIComponent(archiveMatch[1])
+      writer.chatPatches.set(chatId, { ...writer.chatPatches.get(chatId), archived: true })
       return sendJson(res, { ok: true })
     }
     // Reading a chat: stamp it read and tell every device of the install.

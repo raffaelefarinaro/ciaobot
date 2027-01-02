@@ -3,7 +3,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { mount } from '@vue/test-utils'
+import { useEventBus } from '@vueuse/core'
 import { nextTick } from 'vue'
+import { openListSearch } from '../../lib/listSearch'
 import { useProjectStore } from '../../stores/projects'
 import { useTaskStore } from '../../stores/tasks'
 import { useFileViewerStore } from '../../stores/fileViewer'
@@ -145,35 +147,18 @@ describe('ProjectView archived chats', () => {
     wrapper.unmount()
   })
 
-  it('searches active titles and the entire project archive, reusing loaded pages while typing', async () => {
-    const store = seed()
-    store.chats = [{ chat_id: 'active', title: 'Another plan', project_id: 'project-1', created_at: '2026-12-01' }] as typeof store.chats
-    const items = Array.from({ length: 101 }, (_, i) => ({
-      chat_id: `old-${i}`, title: i === 100 ? 'Previous plan' : `Report ${i}`, created_at: '2026-10-01',
-    }))
-    apiGet.mockImplementation(async (path: string) => {
-      const url = new URL(path, 'https://example.test')
-      const offset = Number(url.searchParams.get('offset'))
-      const limit = Number(url.searchParams.get('limit'))
-      return { items: items.slice(offset, offset + limit), total: items.length, offset, limit }
-    })
+  it('opens the general search on Chats instead of filtering the lists', async () => {
+    seed()
     const { default: ProjectView } = await import('../ProjectView.vue')
     const wrapper = mount(ProjectView, { props: { projectId: 'project-1' }, global: { stubs: { PaneHeader: true } } })
-    expect(apiGet).not.toHaveBeenCalled()
     await wrapper.get('[data-tab="chats"]').trigger('click')
     await flush()
-    expect(wrapper.findAll('.archived')).toHaveLength(10)
-    const input = wrapper.get('input[type="search"]')
-    await input.setValue(' PLAN ')
-    await flush()
-    expect(wrapper.findAll('.chat-name').map(row => row.text())).toEqual(['Another plan', 'Previous plan'])
-    expect(apiGet).toHaveBeenLastCalledWith('/api/projects/project-1/chats?archived=1&limit=100&offset=100')
-    await input.setValue('previous')
-    expect(apiGet).toHaveBeenCalledTimes(3)
-    expect(wrapper.findAll('.chat-name').map(row => row.text())).toEqual(['Previous plan'])
-    await input.setValue('')
-    await flush()
-    expect(wrapper.findAll('.archived')).toHaveLength(10)
+    const asked: string[] = []
+    const stop = useEventBus(openListSearch).on(scope => { asked.push(scope) })
+    await wrapper.get('[aria-label="Search chats and archive"]').trigger('click')
+    stop()
+    expect(asked).toEqual(['chats'])
+    expect(wrapper.find('input[type="search"]').exists()).toBe(false)
     wrapper.unmount()
   })
 })

@@ -273,6 +273,24 @@ def test_chat_file_fuzzy_same_suffix_in_other_folder_resolves(tmp_path, monkeypa
     assert response.json() == {"path": (roots["work"] / "notes" / "report.md").as_posix()}
 
 
+def test_chat_file_fuzzy_directory_mismatch_is_404(tmp_path, monkeypatch):
+    """A prefixed/missing artifact path must not fuzzy-open another artifact's index.html."""
+    manager = _make_manager(tmp_path)
+    chat = _one_chat(manager)
+    roots = _route_workspaces(manager, monkeypatch, tmp_path)
+    for artifact_id in ("0760858bb75450265319288376c9f4ae", "76fbd09fa0583586bc7d8f6dbf3b465e"):
+        folder = roots["work"] / "vault" / "Artifacts" / "active" / artifact_id
+        folder.mkdir(parents=True)
+        (folder / "index.html").write_text(artifact_id)
+    client = _make_client(manager)
+    url = f"/api/chats/{chat.chat_id}/file-path"
+    ok = client.get(url, params={"path": "Artifacts/active/76fbd09fa0583586bc7d8f6dbf3b465e/index.html"})
+    assert ok.status_code == 200
+    assert ok.json() == {"path": (roots["work"] / "vault" / "Artifacts" / "active" / "76fbd09fa0583586bc7d8f6dbf3b465e" / "index.html").as_posix()}
+    bad = client.get(url, params={"path": "work/vault/Artifacts/active/missing/index.html"})
+    assert bad.status_code == 404
+
+
 def test_chat_file_fuzzy_walks_nested_vault_once(tmp_path, monkeypatch):
     """The vault sits under the agent root, so only the agent root is searched."""
     import ciao.web.routes_helpers as helpers
@@ -1300,3 +1318,23 @@ def test_chat_pin_states_lists_every_persisted_chat(tmp_path: Path) -> None:
     }
     for other in restored.list_chats():
         assert other.chat_id in states
+
+
+def test_file_surface_accepts_an_absolute_path_only_inside_the_workspace(tmp_path: Path) -> None:
+    """Agents hold absolute paths from their own file tools; containment is the check."""
+    manager = _make_manager(tmp_path)
+    chat = _one_chat(manager)
+    inside = tmp_path / "personal" / "report.md"
+    inside.write_text("1", encoding="utf-8")
+    outside = tmp_path / "secret.md"
+    outside.write_text("2", encoding="utf-8")
+    (tmp_path / "personal" / "link.md").symlink_to(outside)
+    plane = _control_plane(manager)
+
+    result = plane.file_surface(_principal(chat.chat_id), str(inside))
+    assert result["data"]["path"] == "report.md" and result["data"]["pinned"]
+
+    for path in (str(outside), "../secret.md", str(tmp_path / "personal" / "link.md"), "link.md", "/etc/hosts"):
+        with pytest.raises(ControlPlaneError) as info:
+            plane.file_surface(_principal(chat.chat_id), path)
+        assert info.value.code == "path_forbidden"

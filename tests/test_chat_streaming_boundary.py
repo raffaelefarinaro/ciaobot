@@ -8,7 +8,7 @@ from contextlib import suppress
 from collections.abc import AsyncGenerator, Coroutine
 from pathlib import Path
 from types import SimpleNamespace
-from typing import cast
+from typing import Any, cast
 
 import pytest
 
@@ -300,6 +300,9 @@ class _DriveHost:
         del reason
         self.saves += 1
 
+    def _drop_cancelled_permission(self, chat_id: str) -> None:
+        del chat_id
+
     def _notify_permission(self, chat_id: str, event: PermissionRequestEvent) -> None:
         del chat_id
         self.chat.pending_permission = json.dumps({
@@ -405,6 +408,9 @@ class _DriveHost:
 
     def note_unattended_denial(self, chat_id: str) -> None:
         self.denials.append(chat_id)
+
+    def loop_finished(self, loop_id: str) -> bool:
+        return False
 
     def notify_loop_run_end(self, chat_id: str) -> None:
         self.loop_run_ends.append(chat_id)
@@ -590,6 +596,28 @@ async def test_refused_replacement_clears_registry_replay_and_live_card(
 _INTERIM = "Interim **working** narration."
 _FINAL = "Final **answer** in `file.md`."
 _WHOLE_TURN = f"{_INTERIM}\n\n{_FINAL}"
+
+
+@pytest.mark.asyncio
+async def test_home_preview_uses_last_acp_message(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    from ciao.providers.acp.normalize import TurnText, UpdateNormalizer, result_event
+
+    normalizer = UpdateNormalizer(SimpleNamespace(model_config_id="model"), "s")
+    turn = TurnText()
+    events = []
+    for mid, chunk in [("1", _INTERIM), ("2", "Final "), ("2", "**answer** in `file.md`.")]:
+        for event in normalizer.feed({
+            "sessionUpdate": "agent_message_chunk", "messageId": mid,
+            "content": {"type": "text", "text": chunk},
+        }):
+            events.extend(turn.feed(event))
+    events.append(result_event("end_turn", text=turn, session_id="s", model="m", usage={}))
+    host = _DriveHost(events, tmp_path)
+    await _drive_with(host, ChatStream(prompt_text="practice"))
+    assert host.chat.last_snippet == "Final answer in file.md."
+    assert host.chat.last_response == _WHOLE_TURN
 
 
 async def _drive_with(host: _DriveHost, stream: ChatStream) -> None:
@@ -1102,6 +1130,63 @@ async def test_a_call_streamed_twice_and_its_result_are_one_tool_row() -> None:
             "error": True,
         }
     ]
+    # Telemetry too: one named row, from the event whose input names the surface.
+    assert [(e.tool_name, e.input_chars) for e in host.tool_events] == [("Bash", 30)]
+
+
+@pytest.mark.asyncio
+async def test_telemetry_names_a_call_that_settles_without_input_and_skips_nameless_ones() -> None:
+    host = _PassHost(
+        _Provider(
+            [
+                ToolUseEvent(type="tool_use", tool_name="Read", tool_use_id="t1"),
+                ToolUseEvent(type="tool_result", tool_use_id="t1"),
+                ToolUseEvent(type="tool_result", tool_use_id="t1"),
+                ToolUseEvent(type="tool_result", tool_use_id="orphan"),
+                ResultEvent(type="result", result="done", session_id="s1", effective_model="sonnet", is_error=False),
+            ]
+        )
+    )
+    streaming = ChatStreaming(cast(ChatStreamingHost, host))
+    request = AgentRequest(prompt="hello", model="opus", mode="auto")
+    _ = [
+        event
+        async for event in streaming.drive_stream(chat_id="chat-1", request=request, outcome=StreamOutcome())
+    ]
+    assert [(e.tool_name, e.tool_use_id) for e in host.tool_events] == [("Read", "t1")]
+
+
+@pytest.mark.asyncio
+async def test_telemetry_keeps_the_surface_and_name_a_call_was_seen_with() -> None:
+    def use(call: str, name: str, **facts: Any) -> ToolUseEvent:
+        return ToolUseEvent(type="tool_use", tool_name=name, tool_use_id=call, **facts)
+
+    host = _PassHost(
+        _Provider(
+            [
+                use("late", "mcp__ciaobot__artifact", control_surface="mcp"),
+                ToolUseEvent(type="tool_result", tool_use_id="late"),
+                use("renamed", "Tool"),
+                use("renamed", "mcp__ciaobot__task", telemetry_name="mcp__ciaobot__task",
+                    control_surface="mcp", input_chars=9),
+                use("shell", "cat private.txt", telemetry_name="Bash"),
+                use("shell", "cat private.txt", telemetry_name="Bash", input_chars=9),
+                use("cut", "Read"),
+                ResultEvent(type="result", result="done", session_id="s1", effective_model="sonnet", is_error=False),
+            ]
+        )
+    )
+    streaming = ChatStreaming(cast(ChatStreamingHost, host))
+    request = AgentRequest(prompt="hello", model="opus", mode="auto")
+    outcome = StreamOutcome()
+    _ = [event async for event in streaming.drive_stream(chat_id="chat-1", request=request, outcome=outcome)]
+    rows = [(e.tool_name, e.control_surface) for e in host.tool_events]
+    assert rows == [("mcp__ciaobot__artifact", "mcp"), ("mcp__ciaobot__task", "mcp"), ("Bash", "")]
+
+    # A call cut off before its input or result is written once, when the pass ends.
+    for _pass in range(2):
+        streaming.flush_tool_calls(cast(Any, None), request, outcome)
+    assert [e.tool_name for e in host.tool_events][3:] == ["Read"]
 
 
 class _RefreshHost(_DriveHost):
@@ -2049,6 +2134,35 @@ async def test_a_drain_under_a_foreground_owner_has_no_side_effects_unless_cance
         await asyncio.wait_for(drain_task, 5)
         _assert_drain_left_no_trace(manager, chat, seen)
         assert manager._broker.get(chat.chat_id) is foreground
+    finally:
+        manager._broker.clear(chat.chat_id, foreground)
+        await _join(drain_task)
+
+
+async def test_a_superseded_drain_hands_an_approval_to_the_foreground_turn(admission_case, monkeypatch):
+    manager, chat, _ = admission_case
+
+    async def script(release):
+        await release.wait()
+        yield PermissionRequestEvent(
+            type="permission_request", message="Bash", tool_name="Bash", tool_input="make",
+            shell_command=True, request_id="req-1", session_id="sess-drain",
+        )
+
+    service, release, seen = _drain_case(manager, chat, monkeypatch, script)
+    service.provider = SimpleNamespace(  # The agent still waits.
+        has_permission_request=lambda *_a: True, pending_permission_requests=lambda: [], current_session_id="sess-drain")
+    manager._streaming.start_between_turns_drain(chat.chat_id, chat.project_id)
+    drain_task = manager._between_turn_drains[chat.chat_id]
+    await _ticks()
+    foreground = ChatStream(prompt_text="live")
+    manager._broker.register(chat.chat_id, foreground)
+    try:
+        release.set()
+        await asyncio.wait_for(drain_task, 5)
+        assert manager._broker.get(chat.chat_id) is foreground
+        assert "req-1" in chat.pending_permission
+        assert [e["request_id"] for e in foreground.buffered_events() if e.get("type") == "permission_request"] == ["req-1"]
     finally:
         manager._broker.clear(chat.chat_id, foreground)
         await _join(drain_task)

@@ -148,10 +148,10 @@ describe('PaneHeader page tag, title and controls', () => {
     wrapper.unmount()
   })
 
-  it('opens the current iOS picker from Home alone without legacy server metadata', async () => {
+  it.each(['ios', 'android'])('opens the %s picker from Home alone without server metadata', async platform => {
     const switchServer = vi.fn()
     const serverLabel = vi.fn().mockResolvedValue('Studio')
-    vi.stubGlobal('ciaobotNative', { platform: 'ios', switchServer, serverLabel })
+    vi.stubGlobal('ciaobotNative', { platform, switchServer, serverLabel })
     try {
       const home = mount(PaneHeader, { props: { pageTag: 'Inizio', compactDesktop: true, homeServerSwitcher: true } })
       await vi.waitFor(() => expect(home.get('.header-center .server-name').text()).toBe('Studio'))
@@ -168,6 +168,28 @@ describe('PaneHeader page tag, title and controls', () => {
       expect(settings.classes()).not.toContain('pane-header--native')
       settings.unmount()
     } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('keeps the Android switcher on Home alone even with live server metadata', async () => {
+    const switchServer = vi.fn()
+    vi.stubGlobal('ciaobotNative', { platform: 'android', switchServer })
+    vi.stubGlobal('__ciaobotServer', { label: 'Studio', status: 'live', serverCount: 2 })
+    const home = mount(PaneHeader, { props: { pageTag: 'Home', homeServerSwitcher: true } })
+    const chat = mount(PaneHeader, { slots: { title: '<span>Chat</span>' } })
+    const settings = mount(PaneHeader, { props: { pageTag: 'Settings' } })
+    try {
+      await vi.waitFor(() => expect(home.get('.header-center .server-name').text()).toBe('Studio'))
+      await home.get('.server-chip').trigger('click')
+      expect(switchServer).toHaveBeenCalledOnce()
+      for (const page of [chat, settings]) {
+        expect(page.find('.server-chip').exists()).toBe(false)
+        expect(page.classes()).not.toContain('pane-header--native')
+        expect(page.find('.header-hamburger').exists()).toBe(true)
+      }
+    } finally {
+      for (const wrapper of [home, chat, settings]) wrapper.unmount()
       vi.unstubAllGlobals()
     }
   })

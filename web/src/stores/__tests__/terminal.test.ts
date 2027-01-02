@@ -175,6 +175,11 @@ function b64(text: string): string {
   return encodeTerminalBytes(new TextEncoder().encode(text))
 }
 
+function listExistingSession() {
+  apiGet.mockImplementation(async (path: string) =>
+    path.endsWith('/status') ? statusPayload() : { sessions: [sessionPayload('s1')] })
+}
+
 function deferred<T>(): {
   promise: Promise<T>
   resolve: (value: T) => void
@@ -1155,6 +1160,7 @@ describe('primary review regressions', () => {
     fakeSockets.at(-1)!.receive({ type: 'output', start: 0, end: 5, data: b64('hello') })
     fakeSockets.at(-1)!.receive({ type: 'output', start: 5, end: 10, data: b64('world') })
     store.hide()
+    listExistingSession()
     await store.open({ chatId: 'chat-1' })
     const resumed = fakeSockets.at(-1)!
     expect(resumed.ofType('attach')[0]?.offset).toBe(0)
@@ -1185,6 +1191,7 @@ describe('primary review regressions', () => {
     store.hide()
     view.settle()
     await vi.advanceTimersByTimeAsync(0)
+    listExistingSession()
     await store.open({ chatId: 'chat-1' })
     const resumed = fakeSockets.at(-1)!
     expect(resumed.ofType('attach')[0]?.offset).toBe(chunk.length)
@@ -1248,6 +1255,7 @@ describe('primary review regressions', () => {
     store.hide()
     view.settle()
     await vi.advanceTimersByTimeAsync(0)
+    listExistingSession()
     await store.open({ chatId: 'chat-1' })
     const resumed = fakeSockets.at(-1)!
     expect(resumed.ofType('attach')[0]?.offset).toBe(5)
@@ -3801,12 +3809,132 @@ describe('terminal store close codes', () => {
     expect(store.error).toContain('origin')
   })
 
-  it('reports a gone session as ended', async () => {
+  it('drops a gone session and stale output state, refreshes folders and waits for an explicit launch', async () => {
     const { store, socket } = await connected()
-
+    const locations = [{ location: 'workspace', folder: '/work' }]
+    socket.ready('s1', { seq: 5, replay_start: 5, truncated: true })
+    socket.receive({ type: 'replay_end', seq: 5, truncated: true })
+    socket.receive({ type: 'output', start: 5, end: 6, data: b64('x') })
+    expect(store.liveOutputSeq).toBe(1)
+    expect(store.warning).toBeTruthy()
+    apiGet.mockResolvedValueOnce({ sessions: [sessionPayload('s1')], locations })
+    apiPost.mockClear()
     socket.close(4404)
+    expect(store.activeSession).toBeNull()
+    expect(store.sessionMissing).toBe(true)
+    expect(await store.reconnect()).toBe(false)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(apiGet).toHaveBeenLastCalledWith('/api/terminal/sessions?chat_id=chat-1')
+    expect(store.sessions).toEqual([])
+    expect(store.locations).toEqual(locations)
+    expect(store.phase).toBe('ready')
+    expect(store.error).toBe('')
+    expect(store.warning).toBe('')
+    expect(store.truncated).toBe(false)
+    expect(store.liveOutputSeq).toBe(0)
+    store.hide()
+    await store.openChatTerminal('chat-1')
+    expect(store.sessionMissing).toBe(true)
+    expect(apiPost).not.toHaveBeenCalled()
+    expect(fakeSockets).toHaveLength(1)
+    apiPost.mockResolvedValueOnce({ session: sessionPayload('new') })
+    expect(await store.createSession()).toBe(true)
+    expect(store.sessionMissing).toBe(false)
+  })
 
-    expect(store.phase).toBe('ended')
+  it('reconciles a missing selection on reopen without auto-creating a single-folder shell', async () => {
+    const { store } = await connected()
+    store.hide()
+    apiPost.mockClear()
+    await store.openChatTerminal('chat-1')
+    expect(store.sessionMissing).toBe(true)
+    expect(store.activeSession).toBeNull()
+    expect(apiPost).not.toHaveBeenCalled()
+    await store.open({ projectId: 'other' })
+    expect(store.sessionMissing).toBe(false)
+  })
+
+  it.each([true, false])('keeps remaining tabs after 4404 (live shell present: %s)', async (live) => {
+    const { store, socket } = await connected()
+    const sessions = [sessionPayload('old', { exited: true })]
+    if (live) sessions.push(sessionPayload('other'))
+    apiGet.mockResolvedValueOnce({ sessions })
+    socket.close(4404)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(store.sessions).toEqual(sessions)
+    expect(store.activeSession?.session_id).toBe(live ? 'other' : 'old')
+    expect(store.sessionMissing).toBe(false)
+    expect(store.phase).toBe(live ? 'ready' : 'ended')
+  })
+
+  it('keeps cached tabs on list failure and rejects a stale list after a new choice', async () => {
+    const { store, socket } = await connected()
+    apiGet.mockResolvedValueOnce({ sessions: [sessionPayload('s1'), sessionPayload('other')] })
+    await store.refreshSessions()
+    const stale = deferred<unknown>()
+    apiGet.mockReturnValueOnce(stale.promise).mockRejectedValueOnce(new Error('offline'))
+    const refresh = store.refreshSessions()
+    socket.close(4404)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(store.sessions.map(row => row.session_id)).toEqual(['other'])
+    expect(store.selectSession('other')).toBe(true)
+    stale.resolve({ sessions: [sessionPayload('s1')] })
+    expect(await refresh).toBe(false)
+    expect(store.sessionMissing).toBe(false)
+    expect(store.error).toBe('')
+    expect(store.activeSession?.session_id).toBe('other')
+  })
+
+  it('requires a valid list to confirm disappearance after a refused WebSocket handshake', async () => {
+    FakeWebSocket.autoOpen = false
+    const { store, socket } = await connected()
+    apiGet.mockResolvedValueOnce(statusPayload()).mockRejectedValueOnce(new Error('offline'))
+    socket.close(1006)
+    await vi.advanceTimersByTimeAsync(250)
+    expect(store.sessionMissing).toBe(false)
+    expect(store.activeSession?.session_id).toBe('s1')
+    expect(fakeSockets).toHaveLength(2)
+    fakeSockets[1].close(1006)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(store.sessionMissing).toBe(true)
+    expect(fakeSockets).toHaveLength(2)
+  })
+
+  it('does not let a late gone reconciliation replace a newly created session', async () => {
+    const { store, socket } = await connected()
+    const list = deferred<unknown>()
+    apiGet.mockReturnValueOnce(list.promise)
+    socket.close(4404)
+    apiPost.mockResolvedValueOnce({ session: sessionPayload('new') })
+    await store.createSession()
+    list.resolve({ sessions: [sessionPayload('s1')] })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(store.activeSession?.session_id).toBe('new')
+    expect(store.sessions.map(row => row.session_id)).toEqual(['new'])
+    expect(store.sessionMissing).toBe(false)
+  })
+
+  it.each([1006, 4413])('retries from the acknowledged offset without sending input or taking over (%i)', async (code) => {
+    const { store, socket } = await connected()
+    socket.ready()
+    socket.receive({ type: 'output', start: 0, end: 5, data: b64('hello') })
+    await vi.advanceTimersByTimeAsync(0)
+    apiPost.mockClear()
+    socket.close(code)
+    expect(store.canRetry).toBe(true)
+    expect(store.sendInput(new Uint8Array([13]))).toBe(false)
+    expect(await store.reconnect()).toBe(true)
+    expect(store.canRetry).toBe(false)
+    expect(store.error).toBe('')
+    expect(fakeSockets[1].url).toBe(socket.url)
+    expect(fakeSockets[1].frames()).toEqual([{ type: 'attach', offset: 5, takeover: false }])
+    expect(apiPost).not.toHaveBeenCalled()
+    fakeSockets[1].ready('s1', { seq: 5 })
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(fakeSockets).toHaveLength(2)
+    fakeSockets[1].receive({ type: 'exit', code: 0 })
+    expect(store.sessionMissing).toBe(false)
+    expect(await store.reconnect()).toBe(false)
   })
 
   it('reports a slow consumer as an error', async () => {
@@ -3929,6 +4057,7 @@ describe('terminal store retries', () => {
     apiPost.mockResolvedValue({ session: sessionPayload('s1') })
     await store.createSession()
     store.attachRenderer(makeRenderer('s1').renderer)
+    listExistingSession()
 
     for (let i = 0; i < 12; i += 1) {
       const last = fakeSockets[fakeSockets.length - 1]
@@ -3940,6 +4069,10 @@ describe('terminal store retries', () => {
     expect(fakeSockets).toHaveLength(9)
     expect(store.phase).toBe('error')
     expect(store.error).toContain('could not be re-established')
+    expect(store.canRetry).toBe(true)
+    expect(await store.reconnect()).toBe(true)
+    expect(store.error).toBe('')
+    expect(fakeSockets.at(-1)?.url).toBe(fakeSockets[0].url)
   })
 })
 

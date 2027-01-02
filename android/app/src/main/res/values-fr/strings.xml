@@ -1,0 +1,17 @@
+<resources>
+    <string name="tasks">Tâches</string>
+    <string name="servers">Serveurs</string>
+    <string name="new_chat">Nouvelle discussion</string>
+    <string name="voice">Voix</string>
+    <string name="dictate">Dicter</string>
+    <string name="chats_widget">Discussions Ciaobot</string>
+    <string name="tasks_widget">Tâches Ciaobot</string>
+    <string name="usage_widget">Utilisation de Ciaobot</string>
+    <string name="remaining_widget">Quota restant</string>
+    <string name="quick_widget">Actions rapides</string>
+    <string name="chats_description">Ce qui vous attend, ce qui est en cours et où vous en étiez, avec le projet de chaque discussion.</string>
+    <string name="tasks_description">D’abord les révisions, puis la prochaine tâche du tableau.</string>
+    <string name="usage_description">L’activité du jour dans un espace de travail.</string>
+    <string name="remaining_description">Quota d’IA restant dans vos comptes OpenUsage.</string>
+    <string name="quick_description">Démarrez une discussion, parlez à Ciaobot ou dictez un brouillon.</string>
+</resources>

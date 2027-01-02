@@ -29,10 +29,10 @@ const MAIN_SURFACES: Array<[string, string]> = [
   ['/automations', '.schedule-panel .page-tag'],
   ['/automations/loops', '.schedule-panel #ov-loops-title'],
   ['/automations/webhooks', '.schedule-panel #wh-section-title'],
-  ['/memory/map', '.mm-toolbar-stale'],
+  ['/memory/map', '.mm-toolbar'],
   ['/memory/categories', '.cat-h'],
-  ['/memory/unsure', '.rq-link'],
-  ['/memory/skills', '[data-skills-empty]'],
+  ['/memory/queue', '.mq-list .rq-list-empty'],
+  ['/memory/activity', '.managed-queue[aria-busy="false"]'],
   ['/memory/changes', '.mch-empty'],
   ['/project/alpha-general', '.project-view .chat-list .chat-row'],
   ['/schedules/alpha-daily-brief', '.text-link'],
@@ -360,10 +360,8 @@ async function checkPopupSurface(
 
 /**
  * Open the terminal on alpha-chat-1 and measure the pane and its key row.
- * The row is display:none under a fine pointer, and on macOS CI the emulated
- * pointer has read fine at this point (run 42428047964). So the session's
- * readiness is awaited in the DOM (includeHidden), and the pointer is left to
- * measure(), which repairs it and retries.
+ * Phone-width panes show keys even if the emulated pointer flips to fine.
+ * measure() restores the coarse pointer before checking target sizes.
  */
 async function checkTerminalPane(page: Page, afterOpen?: () => Promise<void>): Promise<void> {
   await boot(page, '/chat/alpha-chat-1', COMPOSER)
@@ -373,23 +371,23 @@ async function checkTerminalPane(page: Page, afterOpen?: () => Promise<void>): P
   const pane = page.locator('.terminal-pane')
   await expect(pane).toBeVisible()
   await afterOpen?.()
-  // Rendered once the shell's screen exists; Enter is enabled once the session is live.
-  const keys = pane.getByRole('toolbar', { name: 'Terminal keys', includeHidden: true })
-  await expect(keys).toBeAttached()
-  await expect(keys.getByRole('button', { name: 'Enter', includeHidden: true })).toBeEnabled()
+  const keys = pane.getByRole('toolbar', { name: 'Terminal keys' })
+  await expect(keys).toBeVisible()
+  await expect(keys.getByRole('button', { name: 'Enter' })).toBeEnabled()
 
-  // The row is measured on its own: all nine keys are there, so the check
-  // cannot pass on a zero-sized row.
   const row = await measure(page, '.terminal-pane .tp-keys')
-  expect(row.total, 'the key row has ten buttons').toBe(10)
+  expect(row.total, 'six frequent keys and More keys').toBe(7)
   expect(row.bad, `keys under ${TOUCH_MIN}px:\n${row.bad.join('\n')}`).toEqual([])
 
   const pair = await measure(page, '.terminal-pane')
-  expect(pair.total, 'the pane has more controls than the row').toBeGreaterThan(9)
+  expect(pair.total, 'the pane has more controls than the row').toBeGreaterThan(row.total)
   expect(pair.bad, `pane controls under ${TOUCH_MIN}px:\n${pair.bad.join('\n')}`).toEqual([])
 
-  // measure() proved a coarse pointer at its read; the row is shown there.
-  await expect(pane.getByRole('toolbar', { name: 'Terminal keys' })).toBeVisible()
+  await keys.getByRole('button', { name: 'More keys' }).click()
+  await expect(keys.getByRole('button', { name: 'Control D' })).toBeVisible()
+  const more = await measure(page, '.terminal-pane .tp-keys')
+  expect(more.total, 'five additional controls and Back').toBe(6)
+  expect(more.bad, `keys under ${TOUCH_MIN}px:\n${more.bad.join('\n')}`).toEqual([])
 }
 
 test.use({ ...devices['iPhone 13'], defaultBrowserType: undefined })
@@ -462,6 +460,11 @@ test.describe('touch targets', () => {
       const found = await measure(page)
       expect(found.total, `no controls measured on ${route}`).toBeGreaterThan(0)
       for (const f of found.bad) small.push(`${route}: ${f}`)
+      if (route === '/memory/map') {
+        await page.getByRole('button', { name: 'Graph', exact: true }).click()
+        await expect(page.locator('.mm-toolbar-stale')).toBeVisible()
+        for (const f of (await measure(page)).bad) small.push(`${route} Graph: ${f}`)
+      }
     }
     expect(small, `controls under ${TOUCH_MIN}px:\n${small.join('\n')}`).toEqual([])
   })
@@ -469,7 +472,7 @@ test.describe('touch targets', () => {
   test('every control in the empty chat view is at least 44×44 on touch', async ({ page }) => {
     await boot(page)
     await page.click(BOOTED)
-    await expect(page.locator('.chat-empty-knowledge')).toBeVisible()
+    await expect(page.locator('.chat-empty-hint')).toBeVisible()
     const found = await measure(page)
     expect(found.total, 'no controls measured in chat').toBeGreaterThan(0)
     expect(found.bad, `controls under ${TOUCH_MIN}px:\n${found.bad.join('\n')}`).toEqual([])

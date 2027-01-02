@@ -8,8 +8,7 @@
     :aria-label="`${groupLabel}, ${t('{n} of {total}').replace('{n}', String(neighbours.index + 1)).replace('{total}', String(items.length))}`"
     @pointerdown="onPointerDown"
     @pointermove="onPointerMove"
-    @pointerup="onPointerUp"
-    @pointercancel="onPointerCancel"
+    @lostpointercapture.self="onPointerCancel"
   >
     <!-- One item fills the strip; the neighbours sit off-screen and only slide in
          while a swipe or a step is under way, so the title keeps its place. -->
@@ -26,10 +25,13 @@
           :is="$slots.recent && entry.id === currentId ? PopoverTrigger : 'button'"
           type="button"
           class="title-rail-item"
-          :class="{ 'title-rail-item--recent': $slots.recent && entry.id === currentId }"
+          :class="{
+            'title-rail-item--recent': $slots.recent && entry.id === currentId,
+            'title-rail-item--activity': activity?.length && entry.id === currentId,
+          }"
           :aria-label="entry.label"
           :aria-current="entry.id === currentId ? 'page' : undefined"
-          :aria-description="$slots.recent && entry.id === currentId ? t('Recently opened chats') : undefined"
+          :aria-description="$slots.recent && entry.id === currentId ? recentDescription : undefined"
           :tabindex="entry.id === currentId ? 0 : -1"
           @click.capture="preventDragClick"
           @dblclick="onItemDblclick(entry.id)"
@@ -48,7 +50,16 @@
             </template>
             <AppIcon v-if="$slots.recent && entry.id === currentId" name="chevron" :size="14" class="title-rail-disclosure" />
           </span>
-          <span class="title-rail-project">{{ entry.subtitle }}</span>
+          <span v-if="activity?.length && entry.id === currentId" class="title-rail-subline">
+            <span class="title-rail-project">{{ entry.subtitle }}</span>
+            <span
+              v-for="badge in activity"
+              :key="badge.kind"
+              class="title-rail-count"
+              :title="`${badge.label}: ${badge.count}`"
+            ><ActivityGlyph :kind="badge.kind" />{{ badge.count }}</span>
+          </span>
+          <span v-else class="title-rail-project">{{ entry.subtitle }}</span>
         </component>
       </div>
       <PopoverPortal v-if="$slots.recent">
@@ -58,6 +69,7 @@
           :side-offset="8"
           :collision-padding="8"
           position-strategy="fixed"
+          @open-auto-focus="focusFirstRecent"
           @close-auto-focus="finishTabExit"
         >
           <div
@@ -77,7 +89,7 @@
     <!-- One segment per item on the header's bottom edge, under the title. The bright
          one follows the strip's scroll, so it moves with a finger mid-swipe. -->
     <div
-      v-if="items.length > 1"
+      v-if="!activity && items.length > 1"
       class="title-rail-track"
       aria-hidden="true"
       :style="{ '--n': items.length, '--pos': position, ...(trackDrop === null ? {} : { bottom: `${-trackDrop}px` }) }"
@@ -106,11 +118,13 @@ import {
 import { prefersReducedMotion } from '../lib/motion'
 import { t } from '../i18n'
 import AppIcon from './AppIcon.vue'
+import ActivityGlyph, { type ActivityGlyphKind } from './ActivityGlyph.vue'
 import CodeMark from './CodeMark.vue'
 
 /**
  * The swipeable title rail of an open item's header: a chat, or an automation.
- * Each track segment shows its item's state with the app's marks in miniature,
+ * Chats supply aggregate activity instead of a track. Each other track segment
+ * shows its item's state with the app's marks in miniature,
  * told apart by shape and motion (DESIGN.md "Activity glyphs"): needs you is the
  * alert triangle, working the chase, unread the news dot; a quiet item is a plain
  * segment.
@@ -119,7 +133,13 @@ import CodeMark from './CodeMark.vue'
  * `data-rail-column`, so the title centres on the column rather than the header;
  * an element that leans or slides with the rail carries `data-rail-lean`.
  */
-const props = defineProps<{ items: RailItem[]; currentId: string; groupLabel: string; busy?: boolean }>()
+const props = defineProps<{
+  items: RailItem[]
+  currentId: string
+  groupLabel: string
+  busy?: boolean
+  activity?: { kind: ActivityGlyphKind; label: string; count: number }[]
+}>()
 
 const emit = defineEmits<{
   select: [id: string]
@@ -138,11 +158,18 @@ const slots = useSlots()
 const recentOpen = ref(false)
 const recentsEl = ref<HTMLElement | null>(null)
 const recentHeadingId = useId()
+const recentDescription = computed(() => props.activity
+  ? [props.groupLabel, ...props.activity.map(badge => `${badge.label}: ${badge.count}`)].join(', ')
+  : t('Recently opened chats'))
 
 function closeRecents(): void { recentOpen.value = false }
 
 function recentRows(): HTMLButtonElement[] {
-  return Array.from(recentsEl.value?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? [])
+  return Array.from(recentsEl.value?.querySelectorAll<HTMLButtonElement>('button:not(:disabled):not([role="tab"])') ?? [])
+}
+
+function focusFirstRecent(event: Event): void {
+  if (focusRecentRow('first')) event.preventDefault()
 }
 
 // Focus a row of the open popover: a step wraps; from outside the rows, +1 is the first.
@@ -165,8 +192,8 @@ function onRecentsKeydown(event: KeyboardEvent): void {
 }
 
 /**
- * The keyboard way into Recently opened: opens the popover (Reka's open
- * auto-focus lands on the first row); while it is open, steps to the next row.
+ * The keyboard way into Recently opened: opens on the first row;
+ * while it is open, steps to the next row.
  */
 function openRecents(): boolean {
   if (!slots.recent) return false
@@ -180,7 +207,7 @@ function openRecents(): boolean {
 let tabbingOut = false
 function tabOutOfRecents(event: KeyboardEvent): void {
   if (event.key !== 'Tab') return
-  const items = (event.currentTarget as HTMLElement).querySelectorAll('button:not(:disabled)')
+  const items = (event.currentTarget as HTMLElement).querySelectorAll('button:not(:disabled):not([tabindex="-1"])')
   const edge = items[event.shiftKey ? 0 : items.length - 1]
   if (edge && event.target !== edge) return
   const trigger = strip.value?.querySelector<HTMLButtonElement>('[aria-current="page"]')
@@ -398,6 +425,13 @@ watch(() => props.busy, (busy, wasBusy) => {
 const PULL_LOCK_PX = 8
 let drag: { id: number; x0: number; y0: number; t0: number; left0: number; axis: 'x' | 'y' | 'none' | null } | null = null
 let didDrag = false
+let dragListeners: AbortController | null = null
+
+function clearDrag(): void {
+  drag = null
+  dragListeners?.abort()
+  dragListeners = null
+}
 
 function preventDragClick(e: MouseEvent): void {
   if (e.detail > 0 && didDrag) e.stopImmediatePropagation()
@@ -407,6 +441,23 @@ function onPointerDown(e: PointerEvent): void {
   if (e.button !== 0 || sliding || props.busy || drag) return
   didDrag = false
   drag = { id: e.pointerId, x0: e.clientX, y0: e.clientY, t0: performance.now(), left0: strip.value?.scrollLeft ?? 0, axis: null }
+  // The release can land outside the rail, or iOS can suspend the view
+  // without sending pointerup. Only listen while this rail owns a drag.
+  dragListeners = new AbortController()
+  const { signal } = dragListeners
+  // A new primary contact of the same type proves the old one ended,
+  // even if WebKit delivered no terminal event at all.
+  const pointerType = e.pointerType
+  window.addEventListener('pointerdown', next => {
+    if (next.isPrimary && next.pointerType === pointerType) cancelDrag()
+  }, { capture: true, signal })
+  window.addEventListener('pointerup', onPointerUp, { capture: true, signal })
+  window.addEventListener('pointercancel', onPointerCancel, { capture: true, signal })
+  window.addEventListener('blur', cancelDrag, { signal })
+  window.addEventListener('pagehide', cancelDrag, { signal })
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) cancelDrag()
+  }, { signal })
 }
 function onPointerMove(e: PointerEvent): void {
   if (!drag || e.pointerId !== drag.id) return
@@ -434,7 +485,7 @@ function onPointerMove(e: PointerEvent): void {
 function onPointerUp(e: PointerEvent): void {
   if (!drag || e.pointerId !== drag.id) return
   const d = drag
-  drag = null
+  clearDrag()
   const dx = e.clientX - d.x0
   const dy = e.clientY - d.y0
   const velocity = (d.axis === 'y' ? dy : Math.abs(dx)) / Math.max(1, performance.now() - d.t0)
@@ -450,9 +501,13 @@ function onPointerUp(e: PointerEvent): void {
 }
 
 function onPointerCancel(e: PointerEvent): void {
-  if (!drag || e.pointerId !== drag.id) return
+  if (drag && e.pointerId === drag.id) cancelDrag()
+}
+
+function cancelDrag(): void {
+  if (!drag) return
   const d = drag
-  drag = null
+  clearDrag()
   gestureSeen = false
   wheelFraction = null
   if (timer) { clearTimeout(timer); timer = null }
@@ -506,6 +561,8 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  if (drag?.axis === 'y') cancelDrag()
+  else clearDrag()
   headerObserver?.disconnect()
   headerObserver = null
   if (sliding) clearTimeout(sliding)
@@ -518,9 +575,7 @@ onBeforeUnmount(() => {
 <style scoped src="./titleShimmer.css"></style>
 
 <style scoped>
-/* The current title is centred in the space between close and the header actions,
-   with its project under it. The position is a segmented track on the header's
-   bottom edge, so nothing but the title and project sits on the text lines. */
+/* The current title is centred between close and the header actions. */
 .title-rail {
   --title-rail-pad-left: var(--pad-l);
   --title-rail-pad-right: var(--pad-r);
@@ -563,6 +618,36 @@ onBeforeUnmount(() => {
    title line. */
 .title-rail-item .chat-title-shimmer { flex: none; width: 10rem; max-width: 100%; height: 12px; margin-block: calc((var(--text-lg) * 1.25 - 12px) / 2); }
 .title-rail-project { flex: none; display: block; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font: var(--text-xs)/1.3 var(--font-mono); color: var(--ink-project, var(--fg3)); }
+.title-rail-subline, .title-rail-count {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+  gap: 6px;
+}
+.title-rail-subline .title-rail-project { flex: 0 1 auto; }
+.title-rail-count {
+  flex: none;
+  gap: 3px;
+  padding: 0 5px;
+  height: 1.45em;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: color-mix(in srgb, var(--accent) 72%, var(--fg));
+  font: 500 var(--text-xs)/1 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+.title-rail-count .activity-glyph { transform: scale(.91); color: currentColor; }
+.title-rail-item--activity { container-type: inline-size; }
+@container (width < 155px) {
+  .title-rail-subline { gap: 3px; }
+  .title-rail-count { padding-inline: 2px; gap: 2px; }
+}
+@container (width < 100px) {
+  .title-rail-subline .title-rail-project { display: none; }
+  .title-rail-count { flex-shrink: 1; padding-inline: 1px; gap: 1px; }
+  .title-rail-count .activity-glyph { flex-shrink: 1; min-width: 0; overflow: hidden; }
+}
 /* A phone header is one row: the menu, this title and the ⋯ control. The title
    steps down to body size there so more of it fits between the two buttons; it
    stays one line, with the project beneath it. Same breakpoint as PaneHeader's

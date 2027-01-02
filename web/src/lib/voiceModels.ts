@@ -4,9 +4,14 @@ export { dictationHandler, hasVoiceModels } from './voiceModelBridge'
 
 export const includedModel = 'phonon-31m-en'
 
-export type DictationOp = 'status' | 'download' | 'cancel' | 'remove' | 'apple' | 'fluid'
+export function hasAndroidPhonon() {
+  const native = (globalThis as { ciaobotNative?: { platform?: string; phonon?: boolean } }).ciaobotNative
+  return native?.platform === 'android' && native.phonon === true
+}
+
+export type DictationOp = 'status' | 'download' | 'cancel' | 'remove' | 'apple' | 'android' | 'fluid'
 export interface DictationStatus {
-  engine?: 'apple' | 'fluid'
+  engine?: 'apple' | 'android' | 'fluid'
   macSource?: boolean
   available?: boolean
   canRemove?: boolean

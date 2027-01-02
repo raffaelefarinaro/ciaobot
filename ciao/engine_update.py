@@ -1524,8 +1524,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="ciao update", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
 
-    status = sub.add_parser("status", help="Print the current update record")
-    status.add_argument("--json", action="store_true", help="print the operation record")
+    status_parser = sub.add_parser("status", help="Print the current update record")
+    status_parser.add_argument("--json", action="store_true", help="print the operation record")
 
     # Hidden: this is what the one-shot updater job runs, not something an
     # operator types. It exits 0 whatever happens, because the record is the
@@ -1543,6 +1543,13 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.command == "status":
+        if sys.platform == "linux":
+            from ciao.linux_update_status import service_root, update_status
+
+            status = update_status(service_root())
+            if status["phase"] != "idle":
+                print(json.dumps(status) if args.json else f"{status['version']}: {status['phase']}")
+                return 0
         retire_staged()
         op = read_operation()
         if op is None:

@@ -7,6 +7,8 @@ import { nextTick } from 'vue'
 import HomeReviewSummary from '../HomeReviewSummary.vue'
 import { useTaskStore } from '../../stores/tasks'
 import { useProjectStore } from '../../stores/projects'
+import { useOpenUsageStore } from '../../stores/openUsage'
+import { usagePayload } from '../../lib/usageToday'
 import { useUnsureStore } from '../../stores/unsure'
 import { useTaskSignalsStore } from '../../stores/taskSignals'
 import { api } from '../../lib/api'
@@ -28,6 +30,7 @@ vi.mock('../../lib/usageToday', async (importOriginal) => ({
 }))
 
 const get = vi.mocked(api.get)
+const defaults = { supported: true, installed: true, connected: false, dismissed: true, today: true, home: false, selected: null }
 
 function mountSummary(options: Parameters<typeof mount>[1] = {}) {
   return mount(HomeReviewSummary, {
@@ -58,10 +61,11 @@ describe('HomeReviewSummary', () => {
     // The rail is docked beside the request column unless a test drops it.
     router.push.mockClear()
     get.mockReset()
-    get.mockImplementation(() => Promise.resolve({}))
+    get.mockImplementation(async path => path.startsWith('/api/openusage?') ? defaults : {})
 
     const projects = useProjectStore()
     projects.activeWorkspace = 'personal'
+    useOpenUsageStore().prefs = { ...defaults }
     projects.chats = []
     projects.projects = [
       { project_id: 'personal-general', name: 'General', workspace: 'personal' },
@@ -73,9 +77,56 @@ describe('HomeReviewSummary', () => {
     tasks.schedules = [schedule('personal-briefing', 'personal')]
   })
 
+  it.each([[true, true], [true, false], [false, true], [false, false]])(
+    'loads only visible sections with Today=%s and limits=%s', async (today, home) => {
+      const prefs = { ...defaults, connected: true, today, home }
+      useOpenUsageStore().prefs = null
+      vi.mocked(usagePayload).mockClear()
+      get.mockImplementation(async path => path.includes('/limits') ? { accounts: [], selected: [] } :
+        path.startsWith('/api/openusage?') ? prefs : {})
+      const wrapper = mountSummary()
+      expect(wrapper.find('.home-today.skeleton').exists()).toBe(true)
+      expect(usagePayload).not.toHaveBeenCalled()
+      await flushPromises()
+      await vi.dynamicImportSettled()
+      expect(wrapper.find('.home-memory').exists()).toBe(true)
+      expect(wrapper.find('.home-today').exists()).toBe(today)
+      expect(vi.mocked(usagePayload).mock.calls.length > 0).toBe(today)
+      expect(wrapper.find('.open-usage').exists()).toBe(home)
+      expect(get.mock.calls.some(([url]) => url.includes('/limits'))).toBe(home)
+      wrapper.unmount()
+    },
+  )
+
+  it('waits for expansion and opens Today from selected accounts including duplicates', async () => {
+    const prefs = { ...defaults, connected: true, home: true }
+    const accounts = ['Claude', 'Claude 2', 'Codex', 'Ollama', 'Ollama 2'].map((label, i) => ({
+      label, key: `id-${i}`, provider: label.split(' ')[0].toLowerCase(),
+      session: i === 2 ? null : { remaining: 0, resets_at: null }, weekly: { remaining: 73.7, resets_at: null },
+      stale: i === 1, fetched_at: new Date(Date.now() - 43 * 60_000).toISOString(),
+    }))
+    get.mockImplementation(async path => path.includes('/limits')
+      ? { accounts, selected: accounts.slice(0, 4).map(a => a.key) }
+      : path.startsWith('/api/openusage?') ? prefs : {})
+    const wrapper = mountSummary()
+    await flushPromises()
+    await vi.dynamicImportSettled()
+    const readings = wrapper.get('.open-usage [role="img"]')
+    expect(readings.findAll('.mark')).toHaveLength(4)
+    expect(readings.findAll('.mini')).toHaveLength(2)
+    expect(readings.findAll('.low')).toHaveLength(3)
+    expect(readings.attributes('aria-label')).toContain('Claude 2: Session: 0% (Low), Weekly: 74%')
+    expect(readings.attributes('aria-label')).toContain('Codex: Session: Not reported')
+    expect(readings.attributes('aria-label')).not.toContain('Ollama 2')
+    expect(wrapper.get('.notice').text()).toContain('Claude 2: Out of date · 43 minutes ago')
+    expect(wrapper.findAllComponents(RouterLinkStub).some(link =>
+      link.text() === 'Details' && link.props('to') === '/stats?range=today')).toBe(true)
+    wrapper.unmount()
+  })
+
   it('counts only the active workspace and refreshes on scope changes', async () => {
     const wrapper = mountSummary()
-    expect(wrapper.get('#home-review-title').text()).toBe('At a glance')
+    expect(wrapper.get('.home-review-summary').attributes('aria-label')).toBe('At a glance')
     // A healthy workspace drops out; only what needs a look is listed.
     let titles = wrapper.findAll('.home-review-title').map(node => node.text())
     expect(titles).toEqual([])
@@ -108,42 +159,16 @@ describe('HomeReviewSummary', () => {
     wrapper.unmount()
   })
 
-  it('keeps Memory and Today in the always-open desktop summary without a collapse toggle', async () => {
+  it('keeps Memory and Today in the always-open summary without a collapse toggle', async () => {
     useTaskStore().schedules = []
     const wrapper = mountSummary()
     const root = wrapper.get('.home-review-summary')
-    const title = root.get('.home-review-head #home-review-title')
-    expect(title.text()).toBe('At a glance')
-    expect(title.classes()).toContain('rail-title')
-    expect(title.find('button').exists()).toBe(false)
-    expect(root.find('.dock-toggle').exists()).toBe(false)
+    expect(root.get('h2').text()).toBe('At a glance')
+    expect(root.find('[aria-expanded]').exists()).toBe(false)
     expect(root.find('.home-memory').exists()).toBe(true)
     expect(root.find('.home-today').exists()).toBe(true)
     const html = wrapper.html()
     expect(html.indexOf('home-memory')).toBeLessThan(html.indexOf('home-today'))
-    wrapper.unmount()
-  })
-
-  it('collapses a stacked summary by default and expands from its chevron', async () => {
-    useTaskStore().schedules = []
-    const wrapper = mountSummary({ props: { collapsible: true } })
-    const root = wrapper.get('.home-review-summary')
-    const toggle = root.get('.home-sidebar-toggle')
-    const body = root.get('.home-review-body')
-    expect(toggle.attributes('aria-expanded')).toBe('false')
-    expect(toggle.attributes('aria-controls')).toBe(body.attributes('id'))
-    expect(body.attributes('hidden')).toBeDefined()
-    expect(root.classes()).toContain('home-review-summary--closed')
-    await toggle.trigger('click')
-    expect(toggle.attributes('aria-expanded')).toBe('true')
-    expect(body.attributes('hidden')).toBeUndefined()
-    expect(root.classes()).not.toContain('home-review-summary--closed')
-    await wrapper.setProps({ collapsible: false })
-    expect(root.find('.home-sidebar-toggle').exists()).toBe(false)
-    expect(body.attributes('hidden')).toBeUndefined()
-    await wrapper.setProps({ collapsible: true })
-    expect(root.get('.home-sidebar-toggle').attributes('aria-expanded')).toBe('false')
-    expect(root.get('.home-review-body').attributes('hidden')).toBeDefined()
     wrapper.unmount()
   })
 
@@ -172,6 +197,7 @@ describe('HomeReviewSummary', () => {
     const wrapper = mountSummary()
     await flushPromises()
     expect(get.mock.calls.map(call => call[0])).toEqual([
+      '/api/openusage?workspace=personal',
       '/api/care-report?workspace=personal',
       '/api/memory/unsure?workspace=personal',
       '/api/memory/changes?workspace=personal',

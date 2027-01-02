@@ -7,11 +7,8 @@
  * The copies had already drifted (only one of them said which workspace was
  * missing a General project), so they live here instead.
  *
- * Except for keyed Workspace care actions, the prompt is a draft: these entry points exist so the
- * user can ask their own question about a file before deciding anything, and
- * an auto-sent message spends the first turn on a question they did not ask.
- * The proposal queue's "talk about it" is deliberately the other shape — it
- * runs in the background and reports back.
+ * File browsing opens a draft. Explicit Queue and Care actions send their
+ * own request after navigation, without including staged viewer comments.
  */
 import { t } from '../i18n'
 import { api } from './api'
@@ -33,6 +30,8 @@ export interface FileDiscussionOptions {
   path: string
   /** Opening message, normally pre-filled into the composer for the user to edit. */
   seed: string
+  /** Send after opening. A guarded review can supply its own navigation. */
+  sendNow?: true | ((id: string) => Promise<boolean>)
   /** Only the creator of this Workspace care discussion sends the first turn. */
   careKey?: string
   /** Chat title. Defaults to `Discuss <filename>`. */
@@ -53,10 +52,44 @@ export interface FileDiscussionOptions {
   deferOpen?: boolean
 }
 
+/** Open an already created chat and send only the request the user chose. */
+export async function sendDiscussionRequest(
+  store: ProjectStore, chat: ChatInfo, workspace: string, seed: string,
+  { stillCurrent, sendNow, identity }: Pick<FileDiscussionOptions, 'stillCurrent' | 'sendNow'> & { identity?: string },
+): Promise<ChatInfo | null> {
+  const id = chat.chat_id
+  if ('discussion_reused' in chat && chat.discussion_reused) {
+    if (stillCurrent && !stillCurrent()) return null
+    await store.switchChat(id, { shouldOpen: stillCurrent })
+    return chat
+  }
+  const untouched = () => !readChatDraft(id) && !store.messages[id]?.some(m => m.role === 'user')
+  let accepted = false
+  try {
+    if (stillCurrent && !stillCurrent()) return null
+    if (identity && !await store.pinFile(id, identity)) return null
+    if (stillCurrent && !stillCurrent()) return null
+    if (typeof sendNow === 'function') {
+      if (!await sendNow(id)) return null
+    } else {
+      await store.switchChat(id, { skipHistory: true, shouldOpen: stillCurrent, awaitNavigation: true })
+    }
+    if (store.activeChatId !== id || store.activeWorkspace !== workspace || !untouched()) return null
+    accepted = store.sendMessage(id, seed, { composed: seed, fileComments: [], chatComments: [] })
+    return accepted ? chat : null
+  } finally {
+    // Never replay a queued send or replace edits made during navigation.
+    if (!accepted && untouched()) {
+      writeChatDraft(id, seed, undefined, { projectId: chat.project_id, workspace })
+      if (readChatDraft(id) !== seed) store.pushErrorToast(t('Question not sent'), t('Could not save the question on this device.'))
+    }
+  }
+}
+
 /** The prepared chat, or null when it could not be prepared (a toast says why). */
 export async function startFileDiscussion(
   store: ProjectStore,
-  { path, seed, title, workspace, stillCurrent, deferOpen, unsureItemId, unsureSection, unsureToken, careKey }: FileDiscussionOptions,
+  { path, seed, title, workspace, stillCurrent, deferOpen, unsureItemId, unsureSection, unsureToken, careKey, sendNow }: FileDiscussionOptions,
 ): Promise<ChatInfo | null> {
   if (!path) return null
   if (stillCurrent && !stillCurrent()) return null
@@ -109,39 +142,16 @@ export async function startFileDiscussion(
   }
   try {
     const chatTitle = title || `Discuss ${path.split('/').pop() || path}`
-    if (careKey) {
-      // A duplicate POST is refused by the engine. Never send a draft, viewer
-      // comments or attachments as part of this one-click request.
+    if (careKey || sendNow || unsureItemId) {
       const chat = await store.createChat(general.project_id, chatTitle, undefined, undefined, {
-        careKey, manualApproval: true, deferOpen: true, shouldOpen: stillCurrent,
+        ...(careKey ? { careKey } : {}),
+        ...(unsureItemId ? { unsureItemId, unsureSection, unsureToken } : {}),
+        deferOpen: true, shouldOpen: stillCurrent,
       })
-      const id = chat.chat_id
-      let accepted = false
-      try {
-        if (identity && !await store.pinFile(id, identity)) return null
-        await store.switchChat(id, { skipHistory: true, shouldOpen: stillCurrent, awaitNavigation: true })
-        if (store.activeChatId !== id || store.activeWorkspace !== target) return null
-        accepted = store.sendMessage(id, seed, { composed: seed, fileComments: [], chatComments: [] })
-        return accepted ? chat : null
-      } finally {
-        // The link already exists. Leave a manual recovery draft only when
-        // the send was never accepted, including by the deferred send queue.
-        if (!accepted && !readChatDraft(id) && !store.messages[id]?.some(m => m.role === 'user')) {
-          writeChatDraft(id, seed, undefined, { projectId: general.project_id, workspace: target })
-          if (readChatDraft(id) !== seed) store.pushErrorToast(t('Question not sent'), t('Could not save the question on this device.'))
-        }
-      }
+      return await sendDiscussionRequest(store, chat, target, seed, { stillCurrent, sendNow, identity })
     }
     const pending = store.fileComments[path] ?? []
     const draft = pending.length ? `${seed}\n\n${formatFileComments(pending)}` : seed
-    if (unsureItemId) {
-      const chat = await store.createChat(general.project_id, chatTitle, draft, undefined, {
-        unsureItemId, unsureSection, unsureToken, deferOpen: true, shouldOpen: stillCurrent,
-      })
-      if (stillCurrent && !stillCurrent()) return null
-      await store.switchChat(chat.chat_id, { shouldOpen: stillCurrent })
-      return chat
-    }
     const chat = stillCurrent || deferOpen
       ? await store.createChat(general.project_id, chatTitle, draft, undefined, { shouldOpen: stillCurrent, deferOpen })
       : await store.createChat(general.project_id, chatTitle, draft)

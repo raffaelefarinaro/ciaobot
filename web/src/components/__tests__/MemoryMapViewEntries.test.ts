@@ -272,6 +272,7 @@ describe('MemoryMapView entry coverage', () => {
   })
 
   it('counts notes holding an overdue fact separately from unchecked notes', async () => {
+    useMemoryMapStore().mapView = 'list'
     const wrapper = await mountView()
     await flushPromises()
     // The two figures are not a subset relation — a note re-stamped last week is

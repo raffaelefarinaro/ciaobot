@@ -19,6 +19,11 @@ enum ChatEvent: Equatable {
     case chatRead(chatID: String)
     /// A task board changed (`tasks_changed`); the workspace's display name.
     case tasksChanged(workspace: String)
+    /// An opt-in server health incident that should become a local
+    /// notification while notifications are enabled. Only validated, sanitized
+    /// payloads are decoded; malformed alerts are ignored like any other event
+    /// this client does not act on.
+    case serverHealthAlert(eventID: String, title: String, body: String)
     case ignored
 }
 
@@ -89,6 +94,14 @@ enum ChatEventDecoder {
             guard let workspace = dictionary["workspace"] as? String, !workspace.isEmpty,
                   workspace.count <= maximumWorkspaceCharacters else { return .ignored }
             return .tasksChanged(workspace: workspace)
+
+        case "server_health_alert":
+            guard let rawID = dictionary["event_id"] as? String,
+                  let rawTitle = dictionary["title"] as? String,
+                  let rawBody = dictionary["body"] as? String,
+                  let alert = ServerHealthAlertRules.payload(eventID: rawID, title: rawTitle, body: rawBody)
+            else { return .ignored }
+            return .serverHealthAlert(eventID: alert.eventID, title: alert.title, body: alert.body)
 
         default:
             return .ignored

@@ -20,7 +20,7 @@ from tests.session import signed_in
 
 def _skill_edits(vault: Path) -> dict:
     """The bounded scanner over open skill-edit proposals only."""
-    return sp._read_proposals(vault, (sp.SKILL_EDIT,))
+    return sp._read_proposals(vault, ("skill-edit",))
 
 def proposal(
     *,
@@ -85,13 +85,15 @@ def test_lists_only_open_skill_edits_newest_first(tmp_path: Path) -> None:
 
 
 def test_general_list_preserves_all_supported_open_kinds_and_withholds_secrets(tmp_path: Path) -> None:
-    for kind in ("skill-edit", "upstream-issue", "guide-edit", "note-retire", "automation"):
+    kinds = {"skill-edit", "upstream-issue", "guide-edit", "note-retire", "automation",
+             "command-edit", "interaction-preference"}
+    for kind in kinds:
         _write(tmp_path, f"{kind}.md", proposal(kind=kind))
     _write(tmp_path, "private.md", proposal(kind="guide-edit", change="'Set password: hunter2-very-secret'"))
     _write(tmp_path, "done.md", proposal(kind="note-retire", status="applied"))
     body = sp.read_proposals(tmp_path)
-    assert {item["type"] for item in body["items"]} == {"skill-edit", "upstream-issue", "guide-edit", "note-retire", "automation"}
-    assert body["counts"]["waiting"] == 6
+    assert {item["type"] for item in body["items"]} == kinds
+    assert body["counts"]["waiting"] == len(kinds) + 1
     private = next(item for item in body["items"] if item["path"].endswith("private.md"))
     assert private["withheld"] is True
     assert "hunter2-very-secret" not in repr(private)
@@ -410,12 +412,13 @@ def test_general_route_is_authenticated_and_workspace_scoped(setup: SimpleNamesp
     assert body["items"][0]["revision"] == hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def test_automation_decision_only_rejects_and_undoes(setup: SimpleNamespace) -> None:
+@pytest.mark.parametrize("kind", ["automation", "command-edit", "interaction-preference", "skill-edit"])
+def test_learning_decision_only_rejects_and_undoes(setup: SimpleNamespace, kind: str) -> None:
     vault = setup.root / "memory-vault" / "personal"
-    original = proposal(kind="automation", status="ready")
+    original = proposal(kind=kind, status="ready")
     path = _write(vault, "weekly.md", original)
     item = setup.client.get("/api/memory/proposals?workspace=personal").json()["items"][0]
-    assert item["type"] == "automation" and not item["problems"]
+    assert item["type"] == kind and not item["problems"]
     request = {"workspace": "personal", "path": item["path"], "kind": item["type"],
                "revision": item["revision"], "identity": item["identity"]}
     url = "/api/memory/proposal-decision"

@@ -4,8 +4,8 @@ import { boot, COMPOSER, isolate, settled } from '../support/app'
 
 // Only the native speech recognizer is simulated. The app owns selection,
 // transcript merging, the painted textarea mirror and the recording controls.
-async function installVoice(page: Page, theme: string, speech: string) {
-  await page.addInitScript(({ theme, speech }) => {
+async function installVoice(page: Page, theme: string, speech: string, partial = speech) {
+  await page.addInitScript(({ theme, speech, partial }) => {
     localStorage.setItem('ciao-theme', theme)
     const postMessage = ({ op, id }: { op: string; id: string }) => {
       const emit = (detail: object) => window.dispatchEvent(new CustomEvent('ciao-voice', {
@@ -13,7 +13,7 @@ async function installVoice(page: Page, theme: string, speech: string) {
       }))
       queueMicrotask(() => {
         if (op === 'listen') {
-          emit({ type: 'partial', text: speech })
+          emit({ type: 'partial', text: partial })
           for (const mic of [0.12, 0.25, 0.4, 0.75, 0.36, 0.24, 0.6, 0.95, 0.52, 0.2, 0.74, 0.3, 0.56, 0.9, 0.47]) {
             emit({ type: 'level', mic })
           }
@@ -23,8 +23,67 @@ async function installVoice(page: Page, theme: string, speech: string) {
       })
     }
     Object.defineProperty(window, 'webkit', { value: { messageHandlers: { ciaoVoice: { postMessage } } } })
-  }, { theme, speech })
+  }, { theme, speech, partial })
 }
+
+test.describe('Send lift', () => {
+  // WebKit can stall on Home if both page routes and the service worker intercept requests.
+  test.use({ serviceWorkers: 'block', reducedMotion: 'no-preference' })
+  for (const width of [390, 1280]) for (const scenario of ['Home typed', 'Home dictation', 'chat dictation']) {
+    test(`${scenario} Send lifts the visible final draft at ${width}px`, async ({ page }, info) => {
+      await isolate(page, `send-lift-${info.testId}`)
+      await page.setViewportSize({ width, height: 844 })
+      const home = scenario.startsWith('Home')
+      const dictate = scenario.endsWith('dictation')
+      const final = 'Book the early train'
+      if (dictate) await installVoice(page, 'light', 'the early train', 'the late')
+      const selector = home ? '#home-intake-prompt' : COMPOSER
+      await boot(page, home ? '/' : '/chat/alpha-chat-1', selector)
+      if (home) {
+        await page.route('**/api/projects/*/chats', route => {
+          if (route.request().method() !== 'POST') return route.fallback()
+          return route.fulfill({ json: {
+            chat_id: 'lift-chat', project_id: new URL(route.request().url()).pathname.split('/')[3],
+            title: 'New Chat', archived: false, created_at: '2026-01-01T00:00:00Z', session_id: '',
+          } })
+        })
+      }
+      const input = page.locator(selector)
+      await input.fill(dictate ? 'Book ' : final)
+      if (dictate) {
+        await page.getByRole('button', { name: 'Dictate', exact: true }).click()
+        await expect(page.locator('.speech-caret')).toBeInViewport()
+        await expect(input).toHaveValue('Book ')
+      }
+      // Home unmounts on send. Observe across the route change and sample the
+      // textarea on animation frames so a transient JS assignment won't pass.
+      const log = await input.evaluateHandle((field: HTMLTextAreaElement, expected) => {
+        const events: string[] = []
+        function sample() {
+          if (!field.isConnected || events.length) return
+          if (field.value === expected && field.offsetWidth) events.push('draft')
+          else requestAnimationFrame(sample)
+        }
+        sample()
+        new MutationObserver(records => {
+          for (const record of records) for (const node of record.addedNodes) {
+            if (!(node instanceof HTMLElement) || !node.matches('.send-lift')) continue
+            const body = node.querySelector('.message-body')!
+            if (body.getAnimations().length) events.push(`lift: ${body.textContent}`)
+          }
+        }).observe(document.body, { childList: true, subtree: true })
+        return events
+      }, final)
+      await page.locator('.composer-bar .send-btn').click()
+      const message = page.locator('.messages .message.user .message-body')
+      await expect(message).toHaveText(final)
+      await expect.poll(() => log.jsonValue()).toEqual(['draft', `lift: ${final}`])
+      await expect(page.locator('.send-lift')).toHaveCount(0)
+      await expect(message).toBeInViewport()
+      await expect(page.locator(COMPOSER)).toHaveValue('')
+    })
+  }
+})
 
 const fields = {
   comment: {
@@ -96,6 +155,64 @@ test('Mac Delegate can cancel a missing final from the field', async ({ page }, 
   await expect(field.getByRole('button', { name: 'Dictate', exact: true })).toBeVisible()
   await expect(field.locator('.live-ink')).toHaveCount(0)
 })
+
+for (const narrow of [false, true]) {
+  test.describe(`Mac paused dictation ${narrow ? 'narrow' : 'desktop'}`, () => {
+    test.use({ hasTouch: narrow, viewport: { width: narrow ? 640 : 1280, height: 800 } })
+    test('keeps Resume and Stop accessible together', async ({ page, browserName }, info) => {
+      await isolate(page, `paused-${info.testId}`)
+      await page.addInitScript(narrow => {
+        localStorage.setItem('ciao-theme', narrow ? 'dark' : 'light')
+        if (narrow) localStorage.setItem('ciao-font-scale', '1.5')
+        Object.assign(window, { ciaoBackgroundVoice: true, webkit: { messageHandlers: { ciaoVoice: {
+          postMessage({ op, id }: { op: string; id: string }) {
+            const emit = (type: string, text = '') => window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id, type, text } }))
+            if (op === 'listen') {
+              emit('recording')
+              window.addEventListener('fixture-pause', () => emit('paused'))
+            }
+            if (op === 'resume') emit('resumed')
+            if (op === 'finish') queueMicrotask(() => emit('final', 'tomorrow'))
+          },
+        } } } })
+      }, narrow)
+      await boot(page, '/chat/alpha-chat-1', COMPOSER)
+      const input = page.locator(COMPOSER)
+      const surface = page.locator('.chat-panel .composer-surface')
+      await input.fill('Call Alex')
+      await surface.getByRole('button', { name: 'Dictate', exact: true }).click()
+      const pause = () => page.evaluate(() => window.dispatchEvent(new Event('fixture-pause')))
+      await pause()
+      if (narrow) await page.setViewportSize({ width: 320, height: 700 })
+      const resume = surface.getByRole('button', { name: 'Resume', exact: true })
+      const stop = surface.getByRole('button', { name: 'Stop dictation' })
+      await expect(surface.locator('.waves, .speech-caret, .recording')).toHaveCount(0)
+      await expect(input).toHaveValue('Call Alex')
+      for (const control of [resume, stop]) {
+        await expect(control).toBeInViewport({ ratio: 1 })
+        await control.click({ trial: true })
+        const rect = await box(control)
+        if (narrow) expect(Math.min(rect.width, rect.height)).toBeGreaterThanOrEqual(44)
+      }
+      expect((await box(resume)).y).toBeCloseTo((await box(stop)).y, 0)
+      await resume.focus()
+      // Safari uses Option+Tab to include buttons in keyboard navigation.
+      const tab = browserName === 'webkit' && process.platform === 'darwin' ? 'Alt+Tab' : 'Tab'
+      await page.keyboard.press(tab)
+      await expect(stop).toBeFocused()
+      expect(await stop.evaluate(el => el.matches(':focus-visible') && getComputedStyle(el).outlineStyle !== 'none')).toBe(true)
+      await surface.screenshot({ path: info.outputPath('paused.png') })
+      await page.keyboard.press(`Shift+${tab}`)
+      await expect(resume).toBeFocused()
+      await page.keyboard.press('Enter')
+      await expect(surface.locator('.speech-caret')).toBeVisible()
+      await pause()
+      await stop.click()
+      await expect(input).toHaveValue('Call Alex tomorrow')
+      await expect(resume).toHaveCount(0)
+    })
+  })
+}
 
 test('Mac Dictate marks the original insertion while typing elsewhere without partials', async ({ page }, info) => {
   await isolate(page, `mac-dictate-${info.testId}`)

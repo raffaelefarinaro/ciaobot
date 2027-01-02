@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { attachComposerFile, boot, COMPOSER, horizontalOverflow, isolate, spillingComposerChips, TOUCH_FLOOR } from '../support/app'
+import { attachComposerFile, boot, COMPOSER, horizontalOverflow, isolate, settled, spillingComposerChips, TOUCH_FLOOR } from '../support/app'
 
 test.describe('native New chat', () => {
   test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
@@ -7,7 +7,7 @@ test.describe('native New chat', () => {
   test.beforeEach(async ({ page }, info) => {
     await isolate(page, `native-new-chat-${info.workerIndex}`)
     await page.addInitScript(() => {
-      Object.assign(window, { webkit: { messageHandlers: { ciaoVoice: { postMessage() {} } } } })
+      Object.assign(window, { ciaoManualVoice: true, webkit: { messageHandlers: { ciaoVoice: { postMessage() {} } } } })
     })
   })
 
@@ -69,7 +69,10 @@ for (const width of [320, 360]) {
       await isolate(page, `chat-composer-chips-${width}`)
       await page.addInitScript(() => {
         const w = window as unknown as { webkit: unknown }
-        w.webkit = { messageHandlers: { ciaoVoice: { postMessage: () => {} } } }
+        Object.assign(w, { ciaoManualVoice: true })
+        w.webkit = { messageHandlers: { ciaoVoice: { postMessage: ({ op, id }: { op: string; id: string }) => {
+          if (op === 'listen') setTimeout(() => window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id, type: 'recording' } })), 0)
+        } } } }
       })
       await boot(page, '/chat/alpha-chat-1', COMPOSER)
       await expect(page.locator('.messages')).toHaveAttribute('aria-busy', 'false')
@@ -88,8 +91,7 @@ for (const width of [320, 360]) {
         await expect.poll(async () => (await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
       }
 
-      // The toolbar's existing controls survive both recording modes. At
-      // these widths, the voice actions also need room to wrap without clipping.
+      // Both recording modes keep secondary actions available in the gear.
       await page.locator(COMPOSER).fill('')
       const model = bar.locator('.composer-model button').first()
       const attach = bar.getByRole('button', { name: /^Attach( files)?$/ })
@@ -97,25 +99,52 @@ for (const width of [320, 360]) {
       const originalAttach = await attach.elementHandle()
       await dictate.click()
       await expect(bar.getByRole('button', { name: 'Stop dictation' })).toBeVisible()
-      await expect(model).toBeVisible()
-      await expect(attach).toBeVisible()
+      await bar.getByRole('button', { name: 'Composer options' }).click()
+      await expect(page.getByRole('menuitem', { name: /Model/ })).toBeVisible()
+      await expect(page.getByRole('menuitem', { name: /Attach files/ })).toBeVisible()
+      await page.keyboard.press('Escape')
+      await expect(page.getByRole('menu')).toBeHidden()
       await bar.getByRole('button', { name: 'Cancel', exact: true }).click()
 
       await bar.getByRole('button', { name: 'Start voice mode' }).click()
-      await expect(page.getByText('Listening…', { exact: true })).toBeVisible()
-      const header = page.locator('.voice-text-target')
-      const dock = page.locator('.voice-dock')
-      expect((await dock.locator('.waves').boundingBox())!.y + (await dock.locator('.waves').boundingBox())!.height)
-        .toBeLessThanOrEqual((await dock.boundingBox())!.y + 1)
-      await expect(header.getByLabel('Voice settings')).toBeVisible()
-      await expect(header.getByLabel('End voice mode')).toBeVisible()
-      await expect(bar.getByLabel('Edit transcript')).toHaveCount(0)
-      await expect(bar.getByLabel('Mute', { exact: true })).toHaveCount(0)
-      await expect(bar.getByLabel('Send', { exact: true })).toBeVisible()
-      await expect(model).toBeVisible()
-      await expect(attach).toBeVisible()
-      expect(await model.evaluate((element, original) => element === original, originalModel)).toBe(true)
-      expect(await attach.evaluate((element, original) => element === original, originalAttach)).toBe(true)
+      const voice = page.locator('.voice-dock .composer-bar--voice')
+      const field = voice.locator('.voice-text .chat-input')
+      await expect(field).toBeVisible()
+      await expect(field.locator('.status')).toHaveText('Listening…')
+      await expect(field).toHaveClass(/chat-input/)
+      const waves = field.locator('svg.waves')
+      const timer = voice.locator('.recording-pill')
+      await expect(timer).toHaveAttribute('data-elapsed', /^\d+:\d\d$/)
+      await expect(page.locator('.voice-dock .waves')).toHaveCount(1)
+      const button = (name: string) => voice.getByRole('button', { name, exact: true })
+      const options = button('Composer options')
+      await settled(voice)
+      const row = (await voice.boundingBox())!
+      let right = row.x
+      await expect(button('Mute')).toHaveCount(0)
+      for (const control of [button('End voice mode'), waves, timer, options, button('Send')]) {
+        await expect(control).toBeInViewport({ ratio: 1 })
+        const box = (await control.boundingBox())!
+        expect(box.x).toBeGreaterThanOrEqual(right - 1)
+        expect(Math.abs(box.y + box.height / 2 - row.y - row.height / 2)).toBeLessThanOrEqual(2)
+        if (control === waves) expect(box.width).toBeGreaterThanOrEqual(16)
+        else if (control !== timer) expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(TOUCH_FLOOR)
+        right = box.x + box.width
+      }
+      expect(right).toBeLessThanOrEqual(row.x + row.width + 1)
+      expect(await originalModel!.evaluate(element => element.isConnected)).toBe(true)
+      expect(await originalAttach!.evaluate(element => element.isConnected)).toBe(true)
+      await options.click()
+      await expect(page.getByRole('menuitem', { name: /Model/ })).toBeVisible()
+      await expect(page.getByRole('menuitem', { name: /Attach files/ })).toBeVisible()
+      await expect(page.getByRole('menuitem', { name: 'Voice settings' })).toHaveCount(0)
+      await page.getByRole('menuitem', { name: /Mute.*Discards this recording/ }).click()
+      await expect(button('Send')).toHaveCount(0)
+      await button('Unmute').click()
+      await expect(waves).toBeVisible()
+      await expect(button('Send')).toBeVisible()
+      await expect(page.getByRole('button', { name: 'Voice settings' })).toHaveCount(0)
+      await expect(page.getByRole('dialog', { name: 'Voice' })).toHaveCount(0)
       for (const control of await bar.locator('button:visible').all()) {
         await expect(control).toBeInViewport({ ratio: 1 })
         expect((await control.boundingBox())!.height).toBeGreaterThanOrEqual(TOUCH_FLOOR)

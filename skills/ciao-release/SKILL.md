@@ -5,7 +5,7 @@ description: How to cut a Ciaobot release — the patch/minor/major convention, 
 
 # Ciaobot Release
 
-> Contributor/project skill — lives in the repo's workspace `skills/` folder, **not** `ciao/stock/skills/`. It is for people working *on* Ciaobot and is deliberately not packaged or shipped to end-user installs. `ciao sync-skills` mirrors it into the runtime-discovered `.claude/skills/` catalog. Don't move it into `ciao/stock/`.
+> Contributor skill. The project picker reads it directly from the linked checkout. Keep it out of stock skills and workspace sync.
 
 Authoritative procedure for cutting a Ciaobot release. `develop` is the source
 line; `main` is publish-only — **merging a release PR into `main` is the
@@ -23,21 +23,31 @@ Canonical companions: `docs/DEVELOPMENT.md` (§ "Branching and releases") and
 `scripts/release.py`. When this skill and the code disagree, the code wins — say
 so and update this skill.
 
-Sibling skills this one calls into, rather than restating:
-**`/ciao-dev-install`** to build and run the candidate on this machine, and
-**`/ciao-upkeep`** for the checks below. Read each at the point it is needed.
+Read **`/ciao-upkeep`** when you reach the upkeep checks below.
 
 ## Every cut and candidate refresh
 
 Run these checks automatically, including when more features land after the
 release PR opens. Keep the same version and update the existing PR in place.
 
-1. Run the check pass in `/ciao-upkeep` before cutting. Record the reviewed
+1. Run the check pass in `/ciao-upkeep` before cutting, starting with its § 0,
+   which updates the checks for what this release added. Include the engine and
+   model checks (§ 1) and the agent behaviour check (§ 8) on every cut, and list newer
+   versions, better alternatives and what is not paying off in the release PR. Merge the skill updates into `develop` first. Record the reviewed
    `develop` SHA, findings, skipped checks and blockers in the release PR.
    On a refresh, compare the last reviewed SHA with the new verified head.
    Repeat affected checks and any incomplete ones. Without a recorded
    baseline, run the full pass. Route fixes and upgrades through separate
    reviewed `develop` PRs. Keep advisory findings visible.
+   Start the mandatory [release coverage table](../ciao-upkeep/SKILL.md#release-coverage)
+   before cutting. Copy it into the release PR and maintain it through publication.
+   Require a row per user-facing change. Before each cut or refresh verify source
+   coverage, translations and draft notes. Before merge require candidate checks,
+   language and layout review, website and demo evidence. Check native builds
+   before their promotion or submission and live links and notes after publication.
+   Mark later checks pending with their due stage. Stop at each stage unless
+   every due check is verified, justified as inapplicable or explicitly deferred
+   by the maintainer. This does not waive required CI or operator approvals.
 2. Run `/ciao-release-notes` over the full version range. Check every new
    user-facing change against `CHANGELOG.md`, `site/releases.html`,
    `site/features.html`, the release PR body and applicable iOS notes.
@@ -54,7 +64,7 @@ release PR opens. Keep the same version and update the existing PR in place.
 
 The Mac app in `mac/` is released separately with **`/release-mac`** (`skills/release-mac/`); this skill never builds, signs or publishes it.
 
-The iOS app in `ios/` ships with **`/ciao-release-ios`** (`skills/ciao-release-ios/`) whenever the release range touches `ios/`; see Step 6 item 5.
+The phone apps are part of the release. When the range touches them, `ios/` ships with **`/ciao-release-ios`** (`skills/ciao-release-ios/`) and `android/` with **`/ciao-release-android`** (`skills/ciao-release-android/`). Their new builds go to testers before the cut is merged and are published with the release; see "Phone app builds" in Step 4 and Step 6 items 5 and 6.
 
 Everything runs in **this checkout, in one session**. There is no worktree, no
 external tree, and no separate reviewer process. If you find yourself wanting a
@@ -233,6 +243,20 @@ machine and the `claude` CLI on PATH, each next to the latest published version.
 maintainer decides: update OpenCode first and re-run the plan, or cut with the
 installed version recorded as tested.
 
+**Phone app builds.** Before the cut, compare each app with its last uploaded
+build, not only with the last tag: a test build can predate later fixes.
+
+```bash
+rtk proxy git diff --stat <last-tag>..origin/develop -- ios/ android/ mac/Localization/ mac/Phonon/
+```
+
+For each app that changed, merge its version bump into `develop`, upload the
+iPhone build to TestFlight (`/ciao-release-ios` steps 1–4) and the Android build
+to Play internal testing (`/ciao-release-android` steps 1–4). Both must be with
+the operator for the Step 5 test. Record version, build and commit in the
+release coverage table. An app that changed without a new build blocks the merge
+unless the maintainer defers it.
+
 **Write the release notes.** The plan's changelog is the raw commit list; users
 read the notes. Run **`/ciao-release-notes`** for the range
 `<last-tag>..origin/develop`, write the body to
@@ -321,10 +345,14 @@ and the `npm` suites prove the parts compile and their tests pass; none of them
 boots an engine against a real workspace with real chats, schedules, MCP servers
 and credentials in it.
 
-**`/ciao-dev-install`** builds the PWA, installs the current checkout over the
-live install preserving the workspace and password, restarts the service and
-watches the logs. Read that skill and follow it; do not improvise. Do it **after
-the final source change** so what you smoke-test is what gets cut.
+**After the final source change**, confirm the clean checkout matches the
+release PR head. Build the PWA in `web/` with `npm ci` and `npm run build`.
+Have the operator deploy that checkout from Settings → Server → Developer
+on a [source install](../../docs/DEVELOPMENT.md#server-install), preserving
+the workspace and password. For a bundled Mac engine, have the operator
+[package and install the candidate](../../mac/docs/reference.md#packaging-a-local-ad-hoc-signed-build)
+and relaunch the app. Wait for startup, check the logs for errors and confirm
+the running version and served PWA match the candidate before proceeding.
 
 Then **drive the running app like a user**, with `browser-use`, following the
 task files in `skills/ciao-release/tasks/`:
@@ -430,10 +458,11 @@ findings land as inline comments.
        `LEGACY_MANIFEST_VERSION` is set: it runs `scripts/legacy-update-gate.py`
        from the tagged checkout against the published assets with the pinned 1.x
        wheel. It stages the release and never applies it.
-4. **The Mac DMG, by hand, then latest.** Once `publish.yml` is green, the
-   operator attaches `Ciaobot-<version>.dmg` to the release, runs
+4. **Both Mac DMGs, by hand, then latest.** Once `publish.yml` is green, the
+   operator attaches `Ciaobot-<version>.dmg` for people and its identical
+   `Sparkle-<version>.dmg` copy for the updater, runs
    `mac/scripts/promote-release.sh --tag v<version>` to publish it as latest
-   (it refuses until `install.sh`, the wheel and the DMG are all attached), and
+   (it refuses until `install.sh`, the wheel and both DMGs are attached), and
    then publishes the update feeds, in the order `skills/release-mac/SKILL.md`
    section 6 gives; its Rollback section undoes it. CI does not sign or
    notarize the app, so 2.0.0 does not wait on CI signing. Release notes for a
@@ -443,8 +472,14 @@ findings land as inline comments.
    `git diff --stat <last-tag>..origin/develop -- ios/`. If it lists files, the
    release also ships the iOS app with **`/ciao-release-ios`**: start it once
    `develop` is final, upload to TestFlight, then submit the App Store version
-   for review. The release is not done until that version is submitted.
-6. A follow-up job merges `main` back into `develop`.
+   for review. The release is not done until that version is submitted. Apple
+   decides when it is approved; release it then (`/ciao-release-ios` step 6).
+6. **The Android app, when the range touches `android/`.** After the engine is
+   GitHub's `latest`, publish the tested build with **`/ciao-release-android`**
+   step 5: closed testing until Google grants production access, then
+   production. The release is not done until Play shows it in review or
+   available.
+7. A follow-up job merges `main` back into `develop`.
 
 After Mac promotion, verify the live demos and availability text against the
 downloadable build. For a platform still in review, include a handoff in the
@@ -452,7 +487,7 @@ release report: on store availability, remove its preview wording on both
 site pages through the next release PR and verify the deployed links.
 
 No manual tag, no `gh release create`, no tap push, no separate desktop release —
-one merge ships the engine and `install.sh`. The DMG is the one artifact attached
+one merge ships the engine and `install.sh`. Both Mac DMGs are attached
 by hand.
 
 End users install it with the release URL, which does not change between
@@ -480,7 +515,7 @@ merge commit, then take the `publish` run newer than it.
 
 After it ships, confirm the tag, the GitHub release (a pre-release until promoted),
 the wheel and `install.sh` (plus the signed manifest and its signature on 2.0.0),
-then attach the DMG and promote it. `pgrep` proves a process
+then attach both DMGs and promote the release. `pgrep` proves a process
 exists, not that the engine runs — the smoke test checks the startup API and the
 installed `ciao`.
 
@@ -543,6 +578,9 @@ Release-cutting traps. Bugs in the code are not here — file them.
   as green this way. Redirect to a file and grep it (Step 4 shows the shape).
   For workflow runs, `gh run watch --exit-status` unpiped, or re-check with
   `gh run view <id> --json conclusion`.
+- **Cut from a clean environment, not from inside a Ciaobot chat.** A chat's
+  shell carries `CIAO_*` and `PWA_*` variables that fail terminal tests. Run the
+  tool through `env -i` with only `HOME`, `PATH`, `TMPDIR` and a UTF-8 locale.
 - **Put Node 22 on PATH in the shell that runs the tool.** `_run_checks` shells
   out to `npm run test` in `web/`, where `scripts/check-node.mjs` hard-fails
   below `^22.22.2 || ^24.15.0 || >=26`. The failure lands *after* the version files
@@ -608,9 +646,8 @@ Release-cutting traps. Bugs in the code are not here — file them.
   works. It does not show that 1.x engines can reach 2.0.0. Only `legacy-update`
   runs the pinned 1.x updater against the published files. If it is red, or
   skipped on 2.0.0, the 1.x path is unproven whatever else is green.
-- **Release-on-main makes the release "latest" before the DMG exists.** Between
-  the merge and the DMG step, the download page points at a release with no
-  DMG. Attach the DMG before anyone is told the release is out.
+- **Release-on-main creates a pre-release.** Attach both DMGs and promote it
+  before announcing the release. Publish the Sparkle feed after promotion.
 - **`publish-release.sh` ignores `--notes` on an existing release.** The release
   already exists after `release-on-main`, so the DMG digest goes into the notes
   by hand: `gh release edit vX.Y.Z --notes-file <file>`.

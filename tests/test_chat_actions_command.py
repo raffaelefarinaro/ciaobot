@@ -419,7 +419,9 @@ async def test_the_handler_never_touches_a_terminal(
 
 
 def test_the_wake_prompt_says_the_exit_is_unknown() -> None:
-    action: Any = SimpleNamespace(params={"command": "ls -la"})
+    action: Any = SimpleNamespace(id="abcd1234", params={"command": "ls -la", "note": "private context"})
     prompt = CommandActionHandler().wake_prompt(action)
+    assert action.id in prompt
+    assert "private context" not in prompt
     assert "exit status unknown" in prompt
     assert "ls -la" not in prompt

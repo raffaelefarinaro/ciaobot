@@ -31,7 +31,8 @@ rtk proxy git diff --stat <last-tag>..origin/develop -- ios/
 
 Empty output: the release ships no iOS update; stop here. Otherwise
 `/ciao-release` is not done until this skill has submitted the version for
-review. Start once `develop` is final for the release, so the build carries
+review. An earlier TestFlight build does not count if `ios/` changed after it:
+upload a new one. Start once `develop` is final for the release, so the build carries
 exactly what the engine release carries.
 
 The iOS version is independent of the engine version.
@@ -74,7 +75,8 @@ In `ios/project.yml`, `settings.base`:
 
 - `CURRENT_PROJECT_VERSION`: one above the highest build number `asc state`
   shows, on **every** upload. Apple refuses a reused build number, so a rejected
-  build needs a new number too.
+  build needs a new number too. Commit the number you upload; TestFlight can be
+  ahead of the repository when a build was numbered on the command line.
 - `MARKETING_VERSION`: once per App Store version. Patch for fixes, minor for
   features, judged on the `ios/` diff alone.
 
@@ -146,13 +148,24 @@ The operator confirms. A defect here stops the submission and becomes an issue.
 
 ## 5. App Store version
 
+Run `python3 scripts/upstream_pins.py` from the repository root. Report newer
+engines, models and libraries in this app, and stop for an advisory that affects it.
+Adopt updates through a separate `develop` PR.
+
+Use the [shared release coverage table](../ciao-upkeep/SKILL.md#release-coverage)
+for the tested build, including app, widgets, Share, Siri and permission prompts.
+Before running `prepare-version`, inspect the enabled App Store locales and
+existing translations in App Store Connect. The helper writes **one text to
+every locale**. Its dry run cannot verify language coverage. If locales need
+different text, skip that command and prepare the version in App Store Connect,
+preserving each translation and completing the same build and review fields.
+
 ```bash
 asc prepare-version <version> <build> \
   --whats-new-file <repo>/ios/AppStore/metadata/en-US/release_notes.txt \
   --review-notes-file <repo>/ios/AppStore/review_notes.txt \
   --release-type MANUAL            # or AFTER_APPROVAL, see step 6
 asc state                          # the version lists the new build
-asc submit <version>
 ```
 
 `prepare-version` creates the version (or renames the one editable version
@@ -161,6 +174,11 @@ sets the release type, and fills the review notes, replacing
 `{{REVIEW_PASSWORD}}` with `IOS_REVIEW_SERVER_PASSWORD` from the environment.
 The contact on a new version's review details is copied from the previous
 version. Run it with `--dry-run` first and read the requests.
+
+Before `asc submit <version>`, read back every locale's What's New in App Store
+Connect and compare it with the reviewed copy. Record locale and result in the
+release table. Stop for missing, overwritten or unreviewed translations unless
+the maintainer explicitly defers the gap. `asc state` alone checks no copy.
 
 `submit` creates a review submission, adds the version and submits it. The
 release is **submitted** when `asc state` shows a submission in

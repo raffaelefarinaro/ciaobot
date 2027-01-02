@@ -2,15 +2,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { flushPromises, mount } from '@vue/test-utils'
-import { createMemoryHistory, createRouter } from 'vue-router'
+import { useEventBus } from '@vueuse/core'
+import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 import { defineComponent, h, nextTick } from 'vue'
 import { api } from '../../lib/api'
+import { openListSearch, searchTarget } from '../../lib/listSearch'
+import { searchSettings, settingsControls } from '../../lib/settingsSearch'
 import { invalidateProviderReads } from '../../lib/providerOperations'
 import { useProjectStore } from '../../stores/projects'
 import SettingsView from '../SettingsView.vue'
+import RouteSkeleton from '../RouteSkeleton.vue'
 
 afterEach(() => {
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
   delete (globalThis as Record<string, unknown>).__CIAOBOT_DESKTOP__
 })
 
@@ -19,12 +24,29 @@ const ROUTINES = { workspace_context: { workspace_root: '/srv/ciao' } }
 function stubGet(routines: unknown = {}) {
   return vi.spyOn(api, 'get').mockImplementation(async (url: string) => {
     if (url === '/api/settings/routines') return routines as never
+    if (url === '/api/server/health') return {
+      platform: 'linux', cpu_percent: 12, uptime_seconds: 43200, version: '2.3.1',
+      memory: null, disk: null, checks: [], events: [], alerts: [],
+    } as never
+    if (url === '/api/server/alerts') return { enabled: false, available: true, web_push: false, latest: null } as never
+    if (url === '/api/mac/management') return { v: 1, host: 'other', available: false, reason: 'not_mac_host' } as never
+    if (url === '/api/local/server-recovery/status') return {
+      supported: true, busy: false, busy_reason: '', restore_root: '/home/demo/Ciaobot Restore',
+      min_password_chars: 12, max_password_chars: 512, max_archive_bytes: 524288000, backup_suffix: '.ciaobak', scope: {},
+    } as never
     if (url === '/api/auth/settings') return { password_configured: true } as never
     if (url === '/api/local/status') return { git_repo: true, branch: 'main', dirty: false } as never
     if (url === '/api/workspace-move') return { workspace_root: '/srv/ciao', operation: null } as never
     if (url === '/api/agent-assets') return { subagents: [], commands: [], health: { status: 'ok', checks: [] } } as never
     return {} as never
   })
+}
+
+/** What the sidebar does when a search result is chosen. */
+async function openSetting(router: Router, path: string, section: string, selector: string) {
+  await router.push(path)
+  searchTarget.value = { kind: 'setting', section, selector }
+  await flushPromises()
 }
 
 async function mountSettings(path: string, routines?: unknown) {
@@ -62,6 +84,21 @@ function calledUrls(get: ReturnType<typeof stubGet>): string[] {
 }
 
 describe('Settings pages', () => {
+  it('reserves the server readings during a cold load and skips them for device settings', async () => {
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/settings/:tab', component: SettingsView }],
+    })
+    await router.push('/settings/advanced')
+    const loading = mount(RouteSkeleton, { props: { page: 'settings' }, global: { plugins: [router] } })
+    try {
+      expect(loading.findAll('.server-readings > div')).toHaveLength(4)
+      await router.push('/settings/advanced#voice-models')
+      expect(loading.find('.server-readings').exists()).toBe(false)
+    } finally {
+      loading.unmount()
+    }
+  })
   it.each(['localhost', '127.0.0.1', 'https://server.invalid', 'abc0123456789abcdef0123456789', ''])('uses a safe server description for %s', async label => {
     vi.stubGlobal('ciaobotNative', { serverLabel: async () => label })
     const { wrapper } = await mountSettings('/settings/advanced')
@@ -75,12 +112,9 @@ describe('Settings pages', () => {
 
   it('opens a nested shortcut result without changing its binding', async () => {
     vi.stubGlobal('innerWidth', 640)
-    const { wrapper } = await mountSettings('/settings')
+    const { wrapper, router } = await mountSettings('/settings')
     try {
-      await wrapper.get('input[type="search"]').setValue('workspace 7')
-      const result = wrapper.get('.settings-nav-item')
-      expect(result.text()).toContain('Preferences › Keyboard shortcuts')
-      await result.trigger('click')
+      await openSetting(router, '/settings#settings-keyboard-shortcuts', 'keyboard', '#shortcut-workspace7')
       await flushPromises()
       const row = wrapper.get('#shortcut-workspace7')
       expect(row.element.closest('details')?.open).toBe(true)
@@ -105,6 +139,50 @@ describe('Settings pages', () => {
     } finally {
       general.wrapper.unmount()
     }
+  })
+
+  it.each([false, true])('hides browser install and Mac voice models in the Android app (Phonon: %s)', async phonon => {
+    vi.stubGlobal('ciaobotNative', { platform: 'android', phonon })
+    vi.stubGlobal('webkit', { messageHandlers: { ciaoVoice: { postMessage: vi.fn() } } })
+    const devices = await mountSettings('/settings/devices')
+    try {
+      expect(devices.wrapper.find('#install-app').exists()).toBe(false)
+      const voice = await mountSettings('/settings/advanced#voice-models')
+      try {
+        expect(voice.wrapper.find('[data-android-voice]').exists()).toBe(!phonon)
+        expect(voice.wrapper.find('#voice-output').exists()).toBe(phonon)
+        expect(voice.wrapper.text()).not.toContain('Download models from your connected Mac')
+      } finally {
+        voice.wrapper.unmount()
+      }
+    } finally {
+      devices.wrapper.unmount()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('downloads Fluid on Android and switches back without removing it', async () => {
+    vi.stubGlobal('ciaobotNative', { platform: 'android', phonon: true })
+    const postMessage = vi.fn(async ({ op }) => ({
+      engine: op === 'download' ? 'fluid' : 'android', state: op === 'status' ? 'absent' : 'installed', progress: 0,
+    }))
+    vi.stubGlobal('webkit', { messageHandlers: { ciaobotDictationModel: { postMessage } } })
+    const { wrapper } = await mountSettings('/settings/advanced#voice-models')
+    try {
+      await flushPromises()
+      expect(wrapper.get('#dictation-picker').text()).toContain('Android')
+      await wrapper.get('#dictation-picker').trigger('click')
+      const download = wrapper.get('[data-dictation-op="download"]')
+      expect(download.text()).toContain('801 MB')
+      await download.trigger('click')
+      await flushPromises()
+      expect(wrapper.get('#dictation-picker').text()).toContain('Fluid Speech Pro')
+      await wrapper.get('#dictation-picker').trigger('click')
+      await wrapper.get('[data-dictation-op="android"]').trigger('click')
+      await flushPromises()
+      expect(postMessage).toHaveBeenLastCalledWith({ op: 'android' })
+      expect(wrapper.get('#voice-models').text()).not.toContain('Apple')
+    } finally { wrapper.unmount() }
   })
 
   it('each page renders only its own cards', async () => {
@@ -174,18 +252,14 @@ describe('Settings pages', () => {
     try {
       const voice = 'a[href="/settings/advanced#voice-models"]'
       expect(wrapper.find(voice).exists()).toBe(dictation || library)
-      const search = wrapper.get('input[type="search"]')
-      await search.setValue('fluid')
-      expect(wrapper.find(voice).exists()).toBe(dictation)
-      await search.setValue('dictation')
-      expect(wrapper.find(voice).exists()).toBe(dictation)
-      if (dictation) await wrapper.get(voice).trigger('click')
-      else await router.push('/settings/advanced#voice-models')
+      const names = searchSettings('fluid', '', settingsControls(null)).map(row => row.label)
+      expect(names).toEqual(dictation ? ['Fluid Speech Pro'] : [])
+      await router.push('/settings/advanced#voice-models')
       await flushPromises()
       expect(router.currentRoute.value.fullPath).toBe('/settings/advanced#voice-models')
       expect(titles(wrapper).includes('Dictation')).toBe(dictation)
       expect(wrapper.find('[data-dictation-upgrade]').exists()).toBe(library && !dictation)
-      expect(titles(wrapper).includes('Voice models')).toBe(library)
+      expect(titles(wrapper).includes('Text-to-speech')).toBe(library)
       if (dictation) expect(wrapper.get('#voice-models').find('#dictation-title').exists()).toBe(true)
       expect(wrapper.findAll('#voice-models')).toHaveLength(dictation || library ? 1 : 0)
       expect(postMessage).toHaveBeenCalledTimes(dictation ? 1 : 0)
@@ -195,26 +269,25 @@ describe('Settings pages', () => {
     }
   })
 
-  it('opens the phone index, remembers search and returns from a single section', async () => {
+  it('offers search on both phone layers and returns to the section it came from', async () => {
     vi.stubGlobal('innerWidth', 390)
     const { wrapper, router } = await mountSettings('/settings')
+    const asked: string[] = []
+    const stop = useEventBus(openListSearch).on(scope => { asked.push(scope) })
     try {
-      const search = wrapper.get('input[type="search"]')
-      await search.setValue('font')
+      await wrapper.get('[aria-label="Search settings"]').trigger('click')
       expect(wrapper.get('.settings-main').isVisible()).toBe(false)
-      const result = wrapper.get('.settings-nav-item')
-      await result.trigger('click')
-      await flushPromises()
-      expect(router.currentRoute.value.hash).toBe('#appearance')
+      await openSetting(router, '/settings#appearance', 'appearance', '#font-size')
       expect(wrapper.get('h1').text()).toBe('Appearance & language')
       expect(document.activeElement).toBe(wrapper.get('#font-size button').element)
-      expect(wrapper.find('.settings-rail').exists()).toBe(false)
+      await wrapper.get('[aria-label="Search settings"]').trigger('click')
+      expect(asked).toEqual(['settings', 'settings'])
       await wrapper.get('.settings-back').trigger('click')
       await flushPromises()
       expect(wrapper.get('nav.settings-nav-list').isVisible()).toBe(true)
-      expect(document.activeElement).toBe(result.element)
-      expect((search.element as HTMLInputElement).value).toBe('font')
+      expect(document.activeElement).toBe(wrapper.get('[data-section="appearance"].settings-nav-item').element)
     } finally {
+      stop()
       wrapper.unmount()
       vi.unstubAllGlobals()
     }
@@ -222,7 +295,7 @@ describe('Settings pages', () => {
 
   it('never takes focus back when a password search finishes after the user moved on', async () => {
     vi.stubGlobal('innerWidth', 390)
-    const { wrapper, get } = await mountSettings('/settings')
+    const { wrapper, router, get } = await mountSettings('/settings')
     try {
       let release!: () => void
       const wait = new Promise<void>(resolve => { release = resolve })
@@ -233,8 +306,7 @@ describe('Settings pages', () => {
         }
         return {} as never
       })
-      await wrapper.get('input[type="search"]').setValue('password')
-      await wrapper.get('.settings-nav-item').trigger('click')
+      await openSetting(router, '/settings/devices', 'devices', '#auth-current-password')
       await flushPromises()
       expect(document.activeElement).toBe(wrapper.get('.settings-heading h1').element)
       const back = wrapper.get('.settings-back').element as HTMLElement
@@ -332,6 +404,11 @@ describe('Settings pages', () => {
     const advanced = await mountSettings('/settings/advanced')
     try {
       const urls = calledUrls(advanced.get)
+      for (const url of ['/api/server/health', '/api/server/alerts', '/api/mac/management', '/api/local/server-recovery/status']) {
+        expect(urls).toContain(url)
+      }
+      expect(advanced.wrapper.get('#server-health-title').text()).toBe('Server health')
+      expect(advanced.wrapper.find('#settings-mac-management').exists()).toBe(false)
       for (const url of ['/api/local/status', '/api/settings/routines', '/api/workspace-move', '/api/workspace-health']) {
         expect(urls).toContain(url)
       }
@@ -431,12 +508,22 @@ describe('Settings pages', () => {
       }
     })
 
+    it('#home-usage opens Appearance & language and scrolls to Home before preferences load', async () => {
+      const { wrapper } = await mountSettings('/settings#home-usage')
+      try {
+        expect(wrapper.get('h1').text()).toBe('Appearance & language')
+        expect(vi.mocked(Element.prototype.scrollIntoView).mock.contexts).toContain(wrapper.get('#home-usage').element)
+      } finally {
+        wrapper.unmount()
+      }
+    })
+
     it.each(['skills', 'subagents', 'commands', 'mcp', 'appearance', 'updates'])('#%s selects the section and keeps its heading in view', async id => {
       const base = ['appearance', 'updates'].includes(id) ? '/settings' : '/settings/extensions'
       const { wrapper } = await mountSettings(`${base}#${id}`)
       try {
         expect(wrapper.find(`#${id}`).exists()).toBe(true)
-        expect(wrapper.findAll('.settings-main > .card')).toHaveLength(1)
+        expect(wrapper.findAll('.settings-main > .card')).toHaveLength(id === 'appearance' ? 2 : 1)
         expect(wrapper.get('.pane-body').element.scrollTop).toBe(0)
       } finally {
         wrapper.unmount()

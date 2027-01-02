@@ -47,32 +47,51 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
 
 ## How it works
 
-- **Apple on-device recognition.** `{op: "listen", id, language}` uses the selected
-  language (`auto` uses the device locale for Apple). Hands-free conversations and
-  playback interruption detection always use Apple, as does dictation by default.
-  On iOS 26+, Apple recognition uses SpeechAnalyzer with an
-  installed language model. Only microphone permission is required. If the
-  model is unavailable, listening reports the affected locale and asks you
-  to choose an installed language. On iOS 18–25, Apple's legacy recognizer
-  requires on-device recognition and Speech Recognition permission, so the
-  app retains `NSSpeechRecognitionUsageDescription` for those versions.
-  Playback never prompts: without permission or a model the reply continues
-  without interruption detection.
+- **On-device recognition.** `{op: "listen", id, language}` requires exactly one of
+  `manual: true` (a voice conversation turn) or `continuous: true` (standalone
+  dictation); requests with neither or both are rejected. It uses the chosen
+  dictation engine (Fluid when available and supported, otherwise Apple) and the
+  selected language (`auto` uses the device locale for Apple). On iOS 26+, Apple
+  recognition uses SpeechAnalyzer with an installed language model. Only
+  microphone permission is required. If the model is unavailable, listening
+  reports the affected locale and asks you to choose an installed language. On
+  iOS 18–25, Apple's legacy recognizer requires on-device recognition and Speech
+  Recognition permission, so the app retains `NSSpeechRecognitionUsageDescription`
+  for those versions. Playback never prompts.
 - **Trusted activation.** Microphone capture requires a genuine gesture in
   the paired main frame (observed in an isolated WebKit content world) or an
   authenticated foreground Voice or Dictate AppIntent. A URL never grants
-  microphone access. The intent grants one matching `listen` on the newly
-  created chat for one second, after the visible composer is ready. Interruption
-  during microphone preparation cancels the widget start. Only a nonempty
-  transcript in an active conversation allows a follow-up for five minutes.
-  Dictation never grants another listen. Ending the conversation, leaving the
-  page or backgrounding the app clears the follow-up.
+  microphone access. Home's trusted **Start voice mode** tap can cross one
+  same-document transition to a paired chat for a manual turn. Navigation
+  does not extend the tap's one-second lifetime. The intent grants one matching `listen` on the newly
+  created chat for one second, after the visible composer is ready. Voice starts
+  a manual voice conversation (`manual: true`); Dictate starts standalone
+  dictation (`continuous: true`). Interruption during microphone preparation
+  cancels the widget start. With `window.ciaoVoiceTurns`, a nonempty final from
+  a manual turn in an active conversation allows one more manual recording
+  within 30 minutes. Dictation never grants another listen. `cancel`, ending the
+  conversation, leaving the page or backgrounding the app clears the follow-up.
+- **App Store reviews.** After replies viewed on three different days, returning
+  from a completed chat to an idle Home screen can trigger a StoreKit request.
+  Allow one attempt per app version, at least 180 days apart. The counts and
+  dates stay on the device. Apple suppresses the prompt in TestFlight.
 - **Foreground voice.** `{op: "conversation", active: true}` keeps the screen
   awake between turns, including while waiting for a reply. Send `active: false`
   on close. Capture and playback (including Listen) also keep the screen awake.
-  Backgrounding, navigating away, or an audio error releases the hold. If the
-  monitored playback engine cannot start, the app retries the first buffer
-  without microphone monitoring. Playback failures report `error` rather than `end`.
+  Backgrounding, navigating away, or an audio error releases the hold. Playback
+  failures report `error` rather than `end`.
+- **Background playback.** With `window.ciaoBackgroundPlayback`, an audible
+  Listen or voice reply can finish while the app is backgrounded or locked.
+  Microphone capture and follow-up grants stop on background.
+  A message that has never started ends without starting audio. Paused playback
+  ends too, except for standalone Listen with system controls. Include the
+  rest of the message in `speak` as `remaining: string[]` (up to 2,000 UTF-16
+  units per chunk), optionally with matching `remainingPhrases: string[][]`.
+  A finalized streaming tail can use `{op: "appendSpeech", id, remaining}`
+  while the same request is playing in the foreground. Each transition emits
+  `chunk`, resets phrase indices, and keeps the original ID. The batch emits
+  one `end`, `stopped` or `error`. Hidden pages receive pending transitions
+  and completion when the same document becomes visible again.
 - **Listen highlighting.** When `window.ciaoVoicePhrases` is true, standalone
   `speak` can include `phrases`, nonempty
   strings joined by one space to reproduce `text` exactly (up to 2,000 UTF-16
@@ -80,9 +99,18 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
   index as each phrase reaches playback. Missing or invalid metadata uses
   whole-text playback without phrase events.
 - **Listen controls.** With `window.ciaoVoicePause` set to true, send
-  `{op: "pause", id}` or `{op: "resume", id}` using the current standalone
-  `speak` ID (omit `monitor`). Pause holds the player and phrase highlights
-  even while audio loads. Stop discards the queue.
+  `{op: "pause", id}` or `{op: "resume", id}` using the current `speak` ID.
+  Pause holds the player and phrase highlights even while audio loads. Stop
+  discards the queue.
+  When `window.ciaoIOSPlaybackControls` is true, add `standalone: true` to
+  `speak` for Listen only, outside a conversation and without `monitor`.
+  Listen then follows chat switches within the paired document. Once playback
+  starts, pausing preserves the queue through screen lock. Lock Screen and
+  Control Center use Now Playing with the title **Ciaobot** and playback rate
+  only. The app handles play, pause, toggle and stop; iOS chooses which
+  buttons to show. `ciao-voice` reports `paused`, `resumed` and `stopped` with
+  the original `id`. Stop never advances the queue. Reloading the document,
+  changing servers or signing out clears playback and its controls.
 - **Standalone dictation.** Add `continuous: true` to `listen` to record across
   pauses and recognition segments without a silence deadline or 60-second cap.
   Wait for `recording` after `preparing` before speaking.
@@ -97,7 +125,7 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
   When the app opens or returns to the foreground, it starts loading the selected,
   verified Fluid model locally. Installing or selecting Fluid also starts a load.
   This uses neither the microphone nor the network. After microphone permission,
-  standalone dictation waits up to two seconds for the Fluid decoder, sharing
+  capture waits up to two seconds for the Fluid decoder, sharing
   any pending load. If it takes longer, that recording uses Apple on-device
   recognition. A late Fluid result cannot start or switch the recording.
   Each recording gets its own decoder. A memory warning drops the
@@ -105,44 +133,44 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
   Fluid needs only microphone permission;
   `auto` detects any of its 25 languages. Audio stays in memory on the device.
   Both engines send microphone levels while recording. Apple keeps its incremental
-  recognition results on device. After Stop the page receives one transcript to
-  insert at the saved caret. If Apple takes longer than eight seconds to finalize
-  standalone dictation, the app cancels any pending Send and keeps your text and
-  manual edits. The eight-second timeout does not apply to Fluid. Finish a Fluid recording
-  before 30 minutes to stay within the audio buffer limit. Unsupported languages,
-  missing models, initialization failures and Simulator use Apple on-device
-  recognition. A failure after capture starts reports an error without replaying audio.
-  A Fluid `recording` event includes `text: "fluid"`. After Stop, switching apps
-  releases microphone access and clears activation. The finished take stays in
-  memory and returns only to the same visible page. If iOS interrupts inference,
-  the app retries locally once on return. Cancel, navigation and server changes
-  discard the take. Force-quitting the app also loses it.
+  recognition results on device; no partial captions are sent to the page. After
+  Stop the page receives one final transcript to insert at the saved caret. If
+  Apple takes longer than eight seconds to finalize, the app reports an error
+  instead of keeping capture open. The eight-second timeout does not apply to
+  Fluid. Finish a Fluid recording before 30 minutes to stay within the audio
+  buffer limit. Unsupported languages, missing models, initialization failures
+  and Simulator use Apple on-device recognition. A failure after capture starts
+  reports an error without replaying audio. A Fluid `recording` event includes
+  `text: "fluid"`. After Stop, switching apps releases microphone access and
+  clears activation. The finished take stays in memory and returns only to the
+  same visible page. If iOS interrupts inference, the app retries locally once on
+  return. Cancel, navigation and server changes discard the take. Force-quitting
+  the app also loses it.
+- **Send automatically (experimental).** The app bundles the same pinned Silero
+  and Smart Turn Core ML models as the Mac via `mac/scripts/voice-endpoint.sh`.
+  With `window.ciaoVoiceAutoSend` and the preference enabled, `manual: true`
+  plus `autoSend: true` requests foreground detection on the existing audio tap.
+  `endpoint` starts a short grace period in the page. `endpointConfirmed`
+  requires 1.28 seconds of further quiet. `continued` or **Keep listening**
+  cancels the send. `endpointFailed` restores manual control.
+  Apple can emit `hypothesis` text to guard against
+  incomplete phrases; Fluid supplies only final text. The page still requests
+  `finish` and checks the final transcript before sending. Playback never
+  monitors the microphone. Phonon shortens trailing silence per synthesis prompt.
 - **Manual conversation turns.** The page sees `window.ciaoManualVoice = true` and
-  voice mode adds `manual: true` to `listen` by default. The turn uses the dictation
-  model (Fluid or Apple), sends no partial words or `silence` events and has no
-  60-second cap. It ends on `finish`. With `window.ciaoVoiceTurns`, a
+  voice mode adds `manual: true` to `listen` by default. The turn uses the chosen
+  dictation engine (Fluid or Apple), sends no partial captions or deadlines and
+  has no 60-second cap. It waits for `finish` and returns only `final` or `error`.
+  With `window.ciaoVoiceTurns`, a
   nonempty final allows one more `manual` recording within 30 minutes, so the page can
   reopen the microphone after the answer. `cancel`, ending the conversation and any
   reset revoke it. In the background the listen is refused and the page offers
   **Resume**. Pressing a `data-voice-hold` button counts as a tap when the finger goes
-  down, so holding records and releasing sends. `manual` and `continuous` cannot be combined. Turn on
-  **Hands-free mode for future conversations** in Voice settings for the turns below.
-- **Hands-free conversation turns.** After the first words, the native bridge sends
-  `ciao-voice` events with `{id, type: "silence", text: "3350"}`. `text` is
-  the remaining milliseconds whenever the deadline changes, or `"0"` to clear
-  it. The page waits 350 ms after the last renewal, then shows a three-second countdown.
-  Pressing sends `{op: "extend", id}` every 800 ms while held. Each extension
-  resets the 3.35-second pause without starting the mic.
-  Speech at or above −54 dBFS renews the countdown while recognition catches
-  up, for at most six seconds after new words or an extension.
-  SpeechAnalyzer keeps one input stream across phrase boundaries and when
-  you interrupt a reply. Captions and the final transcript exclude playback
-  echo. On iOS 18–25, an early final commits one phrase and starts a fresh task
-  on the same input tap, including after a playback interruption. With segment
-  timings, up to 800 ms of audio after the last word can carry across the
-  switch. The operation ID, countdown and original 60-second recording cap
-  survive the switch. Manual finish and expiry stop capture and drain the
-  last task; a silent replacement keeps the earlier words.
+  down, so holding records and releasing sends. `manual` and `continuous` cannot be combined.
+  On iOS 18–25, an early final commits one phrase and starts a fresh task on the
+  same input tap. With segment timings, up to 800 ms of audio after the last word
+  can carry across the switch. Finish stops capture and drains the last task; a
+  silent replacement keeps the earlier words.
 - **Pairing.** Scan the QR code in Settings → Devices & access (or
   type it). The app checks `/api/startup-status`, saves the origin, and the PWA's
   own login page signs you in. Plain HTTP only works for local-network addresses
@@ -153,16 +181,40 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
   directory using its existing session. Redirects are refused. Saving, cancelling,
   changing routes, losing or replacing the sign-in cookie, or a transfer error
   clears the temporary copy. The app rechecks the session before opening Files.
+- **Settings → Server downloads.** The same isolated listener catches
+  `a[download]` links with same-origin `blob:` URLs on `/settings/advanced`,
+  currently the encrypted `ciaobot-backup*.ciaobak` and sanitized
+  `ciaobot-server-health-*.json` files. It requires the paired, signed-in
+  settings page, a safe basename, and a matching MIME type, then downloads to a
+  temporary directory and opens the Files save picker. Cancelling, navigating,
+  losing or replacing the session, or a failed download removes the temporary
+  copy. Keep the blob URL alive long enough for the native download to start.
 - **One sign-in, shared.** Each server has its own website data store. When the
   web view gets the `ciao_session` cookie, the app copies it into the App Group
-  keychain, so widgets, the share extension and intents use the same session. No
-  password or other credential is stored. A 401 clears it.
+  keychain, so widgets, the share extension and intents use the same session.
+  A 401 clears it.
+- **Biometric sign-in.** After password sign-in over HTTPS, opt in to Face ID
+  or Touch ID for this pairing. A separate app-only Keychain item requires
+  the current biometric set and never syncs. After 90 days the grant expires;
+  the next sign-in requires the password again. Only the session cookie enters
+  WebKit. The app never saves the password. Removing the server or disabling
+  sign-in deletes the item locally and attempts server revocation. Change the
+  server password to invalidate credentials across devices.
+- **Servers → App security** also offers a separate app lock. Unlock with
+  device authentication on launch and after the chosen time in the background.
+  This covers the app window, not widgets, notifications or extensions.
 - **Events.** While the app is active it keeps `/ws/events` open per server
   (cookie + same-origin `Origin`), like the Mac tray: it refreshes widgets, posts
   notifications for chats you are not looking at (Reply from the banner sends a
   prompt; a pending question opens the chat), and plays haptics for the chat on
   screen. iOS gives about 30 s after you leave; after that a background refresh
   (iOS decides when, roughly every 15+ min) catches up on chats needing you.
+- **Server health alerts.** When the engine enables alerts, a `server_health_alert`
+  event on `/ws/events` or an active incident from `GET /api/server/alerts` during
+  foreground catch-up or background refresh posts a native notification with the
+  engine's generic title and body. It respects the notification preference, is
+  deduplicated per server and event ID across launches, and tapping it selects
+  that notification's server and opens `/settings/advanced`.
 - **Notification settings.** `await window.ciaobotNative.notifications(action)`
   accepts `status`, `enable`, `disable` or `openSettings` from the paired main
   frame. Changes and opening Settings require the active, visible server, a
@@ -179,14 +231,41 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
   circular, rectangular) use the app's own tiers, words and glyphs — needs you,
   unread, working, earlier, with the sidebar's alert triangle, unread eye and
   still working grid — from `GET /api/menubar-chats` with the shared session.
-  They show the age of the data when the server can't be reached. The live
+  A successful refresh replaces cached Working flags with the server's current
+  list, preserving live updates received during the request. Offline, cached
+  chats have no live Working indicator and show their age where space allows. The live
   event stream asks WidgetKit for a reload on chat and task changes, coalesced
   to one a second; iOS may still defer it, and in the background the widget
   refreshes when the system runs the background task.
+- **Usage.** Edit the Home Screen widget to choose a server and workspace.
+  The default is the server's first workspace. Small shows messages sent and
+  chats opened today. Medium adds completed tasks and daily averages over
+  the preceding 30 days. Large also shows archived chats and projects worked
+  on. The signed-in `/api/stats` request uses the server's local day. WidgetKit
+  decides when to honour the 15-minute refresh request. Figures expire
+  after 30 minutes or at device midnight, whichever comes first. Preview all sizes
+  with `-CiaobotDebugWidgets YES -CiaobotDebugUsage YES` in Debug.
+- **Usage remaining.** A separate Home Screen widget for what is left in the
+  OpenUsage accounts chosen for a workspace, from `GET /api/openusage/limits`.
+  It takes the same server and workspace choice as Usage. Small shows
+  percentages, medium adds bars and large adds reset times. Each size keeps as
+  many whole accounts as fit and counts the rest as "+N more". 10% or less is
+  Low, in red with the word or a dotted underline. A window past its reset
+  shows "—". An account is marked **Out of date**, with its age, when
+  OpenUsage says so, when a window has reset, or when the widget has gone an
+  hour without a refresh; after 24 hours the figures go. A failed refresh shows
+  **Usage unavailable** instead of old figures. A tap opens `/widget/usage`, or
+  `/widget/usage/settings` when usage is off or no account is chosen, so the
+  page switches to the widget's workspace first. Preview all sizes with
+  `-CiaobotDebugWidgets YES -CiaobotDebugUsageRemaining example` in Debug
+  (also `many`, `low`, `stale` or a message such as `notConnected`).
+- **Mac gallery.** The iPhone widgets mark Mac placement as disfavored so
+  macOS can list them under Other. Choose the native Mac widgets for the
+  Mac's server and Quick Actions. WidgetKit controls gallery grouping.
 - **Quick Actions.** Add the small Home Screen widget and optionally edit it to
   choose a server. Each row targets the displayed server. Add the three controls
   individually to the Lock Screen or Control Center to use the app's selected
-  server. **New chat** focuses a blank composer, **Voice** starts a hands-free
+  server. **New chat** focuses a blank composer, **Voice** starts a voice
   conversation and **Dictate** records an editable draft without sending it.
   Each opens a fresh chat in the default project. A loaded app navigates in
   place via `window.__ciaobotOpenQuickChat(chatId)` to preserve unsent Home

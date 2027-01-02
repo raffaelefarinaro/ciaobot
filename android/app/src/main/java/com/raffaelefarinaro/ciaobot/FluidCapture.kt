@@ -1,0 +1,87 @@
+package com.raffaelefarinaro.ciaobot
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
+import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
+import kotlin.math.abs
+
+/** Keep recording while the preceding phrase decodes. No audio is written to disk. */
+internal class FluidCapture(private val take: VoiceTake) {
+    @Volatile private var finishing = false
+    private var recording: AudioRecord? = null
+    @Volatile var overloaded = false
+        private set
+    @Synchronized fun finish() {
+        finishing = true
+        runCatching { recording?.stop() }
+    }
+    @Synchronized private fun release(mic: AudioRecord) {
+        recording = null
+        mic.release()
+    }
+
+    @SuppressLint("MissingPermission") // Voice confirms the request and obtains RECORD_AUDIO first.
+    suspend fun run(context: Context, ready: () -> Unit, level: (Int) -> Unit): String {
+        FluidModel.use(context) { model ->
+            coroutineScope {
+                val chunks = Channel<FloatArray>(4)
+                launch(Dispatchers.IO) {
+                    val mic = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, 16000,
+                        AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
+                        maxOf(32000, AudioRecord.getMinBufferSize(16000, AudioFormat.CHANNEL_IN_MONO,
+                            AudioFormat.ENCODING_PCM_16BIT)))
+                    var tail: FloatArray? = null
+                    try {
+                        withContext(Dispatchers.Main.immediate) {
+                            ensureActive()
+                            if (!finishing) {
+                                mic.startRecording()
+                                recording = mic
+                                check(mic.recordingState == AudioRecord.RECORDSTATE_RECORDING)
+                                ready()
+                            }
+                        }
+                        val frame = ShortArray(1600)
+                        val buffer = FloatArray(16000 * 20)
+                        var size = 0
+                        var quiet = 0
+                        while (isActive && !finishing) {
+                            val n = mic.read(frame, 0, minOf(frame.size, buffer.size - size))
+                            if (n <= 0 && finishing) break
+                            check(n > 0)
+                            var peak = 0
+                            for (i in 0 until n) {
+                                peak = maxOf(peak, abs(frame[i].toInt()))
+                                buffer[size++] = frame[i] / 32768f
+                            }
+                            level(peak)
+                            quiet = if (peak < 500) quiet + n else 0
+                            if (size == buffer.size || (size >= 64000 && quiet >= 6400)) {
+                                if (quiet < size && !chunks.trySend(buffer.copyOf(size)).isSuccess) {
+                                    overloaded = true
+                                    break
+                                }
+                                size = 0
+                                quiet = 0
+                            }
+                        }
+                        if (size > quiet) tail = buffer.copyOf(size)
+                    } finally {
+                        release(mic)
+                    }
+                    tail?.let { chunks.send(it) }
+                    chunks.close()
+                }
+                for (chunk in chunks) {
+                    ensureActive()
+                    take.segment(FluidModel.decode(model, chunk))
+                }
+            }
+        }
+        return take.text
+    }
+}

@@ -143,6 +143,13 @@ final class AppSettingsBridge {
         }
     }
 
+    /// Re-reads the OS login-item status before a management snapshot so a
+    /// remote view does not keep showing an approval state the host already
+    /// changed. It only reads state; it never registers or unregisters.
+    func refreshManagementState() {
+        deviceSettings?.refreshLoginItem()
+    }
+
     /// The tray's New Chat Shortcut rows. False for an unknown id or an
     /// unbound bridge.
     func setNewChatShortcut(_ id: String) -> Bool {

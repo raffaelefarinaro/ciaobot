@@ -1,8 +1,9 @@
 <template>
-  <DictationWave v-if="voice.inline && !voice.preparing" :levels="voice.levels.mic" />
+  <DictationWave v-if="voice.inlineRecording" :levels="voice.levels.mic" />
   <ChatVoiceButtons
     :dictation-only="!voice.inline"
     :dictating="voice.inline"
+    :paused="voice.dictationPaused" @resume="voice.resumeDictation"
     :cancel-only="voice.preparing"
     :available="!blocked && !voice.micBusy"
     @dictate="toggleDictation"
@@ -66,6 +67,7 @@ onBeforeUnmount(() => { if (input.value) removeLiveInk(input.value) })
 defineExpose({
   text: dictation.inputText,
   inline: computed(() => voice.inline),
+  inlineRecording: computed(() => voice.inlineRecording),
   preparing: computed(() => voice.preparing),
   toggleDictation,
   startComposition: dictation.startComposition,

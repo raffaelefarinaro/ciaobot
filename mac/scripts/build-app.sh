@@ -137,6 +137,7 @@ scripts/install-sparkle-framework.sh "$xcframework" "$(uname -m)" "$frameworks" 
 # supplies stub executables with no Swift package or dependency checkouts.
 if [ -f Package.swift ]; then
     sh scripts/embed-swift-licenses.sh "$resources/ThirdPartyLicenses"
+    sh scripts/voice-endpoint.sh "$resources"
 fi
 if [ -n "$phonon" ]; then
     sh scripts/phonon.sh embed "$bundle/Contents" CiaobotMac
@@ -312,6 +313,7 @@ printf '%s\n' "$intent_source" > "$staging_root/widget.sources"
 printf '%s\n' "$intent_values" > "$staging_root/widget.constants"
 extract_intents "$widget/Resources" CiaobotChatWidget --static-metadata-file-list "$staging_root/widget.static"
 plutil -extract actions.WidgetServerIntent xml1 -o /dev/null "$widget/Resources/Metadata.appintents/extract.actionsdata"
+plutil -extract actions.WidgetTaskIntent xml1 -o /dev/null "$widget/Resources/Metadata.appintents/extract.actionsdata"
 cat > "$widget/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

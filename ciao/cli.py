@@ -550,12 +550,15 @@ def _path_export_hint() -> str | None:
     """
 
     from ciao import install_receipt
+    from ciao.package_version import app_engine_root, ensure_ciao_shim
 
     receipt = install_receipt.running_receipt()
     # Not .resolve(): a venv's bin/python is a symlink to the base interpreter,
     # and resolving it would report the base interpreter's bin dir instead of
     # the venv's own bin/ where the `ciao` entry point actually lives.
-    if receipt is not None and receipt.executable:
+    if (root := app_engine_root()) is not None:
+        bin_dir = ensure_ciao_shim(root)
+    elif receipt is not None and receipt.executable:
         bin_dir = Path(receipt.executable).parent
     else:
         bin_dir = Path(sys.executable).parent
@@ -3146,7 +3149,7 @@ def _project_notes_command(args: argparse.Namespace) -> int:
 
     try:
         notes = project_notes.for_active_workspace()
-        if args.action in {"outline", "apply"} and not args.project:
+        if args.action in {"outline", "apply", "keep", "keep-both"} and not args.project:
             raise project_notes.ProjectNotesError(f"{args.action} needs --project")
         if args.action == "outline":
             result = notes.outline(args.project)
@@ -3155,6 +3158,10 @@ def _project_notes_command(args: argparse.Namespace) -> int:
             if not isinstance(plan, dict) or not all(isinstance(value, str) for value in plan.values()):
                 raise project_notes.ProjectNotesError("the plan must be a JSON object of id: destination")
             result = notes.apply(args.project, args.revision, plan)
+        elif args.action == "keep":
+            result = notes.keep(args.project, args.main)
+        elif args.action == "keep-both":
+            result = notes.keep_both(args.project)
         else:
             result = {"check": notes.check, "fix": notes.fix, "ask": notes.ask}[args.action]()
     except (project_notes.ProjectNotesError, QueueLockError, UnsureError, OSError, ValueError) as exc:
@@ -4158,7 +4165,7 @@ def build_parser() -> argparse.ArgumentParser:
     index_parser.add_argument("--related-to", dest="related_to", default=None)
     index_parser.add_argument("--neighbors", default=None)
     index_parser.add_argument("--depth", type=int, default=2)
-    index_parser.add_argument("--format", choices=["tsv", "md", "json"], default="tsv")
+    index_parser.add_argument("--format", choices=["tsv", "md", "json", "category-review"], default="tsv")
     index_parser.add_argument(
         "--write",
         action="store_true",
@@ -4330,7 +4337,7 @@ def build_parser() -> argparse.ArgumentParser:
     memory_audit_parser.set_defaults(func=_memory_audit_command)
 
     learning = subparsers.add_parser(
-        "learning-digest", help="Read-only JSON: task patterns and proposal feedback for this workspace."
+        "learning-digest", help="Read-only JSON: task and interaction patterns and proposal feedback for this workspace."
     )
     learning.set_defaults(func=_learning_digest_command)
 
@@ -4427,11 +4434,17 @@ def build_parser() -> argparse.ArgumentParser:
         description=(
             "JSON for the active workspace. check: what differs (changes nothing). fix: rename the main "
             "note, add a missing log, ask once before sorting. outline: a note's blocks not yet sorted. "
-            "apply: move blocks by id, from a JSON plan on standard input. ask: put the question back."
+            "apply: move blocks by id, from a JSON plan on standard input. ask: put the question back. "
+            "keep: join a project's two main notes into one, after the person chose. keep-both: leave them."
         ),
     )
-    project_notes_parser.add_argument("action", choices=("check", "fix", "outline", "apply", "ask"))
+    project_notes_parser.add_argument(
+        "action", choices=("check", "fix", "outline", "apply", "ask", "keep", "keep-both"),
+    )
     project_notes_parser.add_argument("--project", default="", help="Project folder name.")
+    project_notes_parser.add_argument(
+        "--main", default="", help="For keep: the file that comes first. Default: <folder>.md.",
+    )
     project_notes_parser.add_argument("--revision", default="", help="The revision the outline printed.")
     project_notes_parser.set_defaults(func=_project_notes_command)
 
@@ -4439,7 +4452,7 @@ def build_parser() -> argparse.ArgumentParser:
         "proposal-check",
         help="Check a Workspace/Proposals/<slug>.md file for the required format.",
         description=(
-            "Validates a proposal file (type skill-edit, automation, upstream-issue, guide-edit or "
+            "Validates a proposal file (type skill-edit, command-edit, interaction-preference, automation, upstream-issue, guide-edit or "
             "note-retire): front matter fields, values, evidence, body and credential-shaped "
             "text. Prints every problem so the file can be fixed; exit 0 valid, 1 problems, "
             "2 unreadable. Never edits the file."

@@ -603,8 +603,8 @@ dependencies = [
 
 [[package]]
 name = "ptts"
-version = "0.9.0"
-source = "git+https://github.com/gradium-ai/xn-ptts.git?rev=0fbffa0444ec0b55190dc26397d476887fa16227#0fbffa0444ec0b55190dc26397d476887fa16227"
+version = "0.10.2"
+source = "git+https://github.com/gradium-ai/xn-ptts.git?rev=17250de1522f56e047f6ea9517011ab74c2481f8#17250de1522f56e047f6ea9517011ab74c2481f8"
 dependencies = [
  "ebur128",
  "rand",

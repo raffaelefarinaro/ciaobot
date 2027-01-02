@@ -155,7 +155,8 @@ test('renaming the side chat fills its title column and selects the title', asyn
   // Hold the side panel's startup work until the user is already renaming.
   let holdAssets!: (route: Route) => void
   const assets = new Promise<Route>(resolve => { holdAssets = resolve })
-  await page.route('**/api/agent-assets', holdAssets)
+  const catalog = '**/api/agent-assets?workspace=alpha'
+  await page.route(catalog, holdAssets)
   const row = page.locator('.chat-item', { hasText: SECOND_TITLE })
   await row.hover()
   await row.locator('.chat-beside-btn').click()
@@ -166,7 +167,7 @@ test('renaming the side chat fills its title column and selects the title', asyn
 
   const input = tile.locator('input.title-input')
   await expect(input).toBeFocused()
-  const response = page.waitForResponse('**/api/agent-assets')
+  const response = page.waitForResponse(catalog)
   await (await assets).continue()
   await (await response).finished()
   await quiesce(page)

@@ -3,7 +3,7 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import FileViewerModal from '../FileViewerModal.vue'
 import { pendingConfirm } from '../../lib/confirm'
 import { useFileViewerStore } from '../../stores/fileViewer'
@@ -107,6 +107,99 @@ describe('FileViewerModal', () => {
     wrapper = null
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
+  })
+
+  function imageDialog() {
+    const chip = document.createElement('button')
+    document.body.append(chip)
+    function createMotion() {
+      let finish!: () => void
+      const finished = new Promise<void>(resolve => { finish = resolve })
+      return {
+        reverse: vi.fn(), playState: 'running', finished, cancel: finish,
+        finish() {
+          this.playState = 'finished'
+          finish()
+        },
+      }
+    }
+    const motions: ReturnType<typeof createMotion>[] = []
+    const animate = vi.fn(() => {
+      const motion = createMotion()
+      motions.push(motion)
+      return motion
+    })
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return this === chip ? new DOMRect(40, 400, 100, 40) : new DOMRect(0, 0, 500, 500)
+    })
+    const store = useFileViewerStore()
+    store.setDockTarget('chat-1')
+    store.openImageUrl('/api/images/a.png', 'a.png', 'chat-1', chip)
+    const original = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'animate')
+    Object.defineProperty(HTMLElement.prototype, 'animate', { configurable: true, value: animate })
+    onTestFinished(() => {
+      chip.remove()
+      if (original) Object.defineProperty(HTMLElement.prototype, 'animate', original)
+      else Reflect.deleteProperty(HTMLElement.prototype, 'animate')
+    })
+    wrapper = mount(FileViewerModal, { attachTo: document.body })
+    return { chip, store, animate, motions }
+  }
+
+  it('returns to the chip on close and keeps the modal active until landing', async () => {
+    const { store, animate, motions } = imageDialog()
+    await settle()
+    expect(animate).toHaveBeenCalledWith(expect.arrayContaining([
+      expect.objectContaining({ transform: 'translate(-160px, 170px) scale(0.2)' }),
+    ]), expect.objectContaining({ duration: 310, direction: 'normal' }))
+    motions.forEach(m => m.finish())
+    await wrapper!.get('[aria-label="Close"]').trigger('click')
+    expect(animate).toHaveBeenLastCalledWith(expect.any(Array), expect.objectContaining({ duration: 310, direction: 'reverse' }))
+    expect(store.isOpen).toBe(true)
+    motions.forEach(m => m.finish())
+    await flushPromises()
+    expect(store.isOpen).toBe(false)
+    expect(store.imageChip).toBeNull()
+  })
+
+  it('reverses an interrupted entrance without closing a replacement viewer', async () => {
+    const { store, motions } = imageDialog()
+    await settle()
+    press(wrapper!.get('.fv-modal').element, 'Escape')
+    await nextTick()
+    expect(motions[0].reverse).toHaveBeenCalledOnce()
+    store.openImageUrl('/api/images/b.png', 'b.png')
+    await flushPromises()
+    expect(store.isOpen).toBe(true)
+    expect(wrapper!.get('.fv-img').attributes('src')).toBe('/api/images/b.png')
+    expect(motions).toHaveLength(2)
+  })
+
+  it('closes immediately when the transcript has scrolled past the image chip', async () => {
+    const { chip, store, animate, motions } = imageDialog()
+    await settle()
+    motions.forEach(m => m.finish())
+    const scroller = document.createElement('div')
+    scroller.style.overflowY = 'auto'
+    scroller.getBoundingClientRect = () => new DOMRect(0, 0, 500, 300)
+    document.body.append(scroller)
+    scroller.append(chip)
+    onTestFinished(() => scroller.remove())
+    await wrapper!.get('[aria-label="Close"]').trigger('click')
+    expect(store.isOpen).toBe(false)
+    expect(animate).toHaveBeenCalledTimes(2)
+  })
+
+  it('skips motion when reduced or when the chip disappears', async () => {
+    let reduced = true
+    vi.stubGlobal('matchMedia', () => ({ matches: reduced, addEventListener() {}, removeEventListener() {} }))
+    const { chip, store, animate } = imageDialog()
+    await settle()
+    chip.remove()
+    reduced = false
+    await wrapper!.get('[aria-label="Close"]').trigger('click')
+    expect(store.isOpen).toBe(false)
+    expect(animate).not.toHaveBeenCalled()
   })
 
   it('renders a labelled modal and focuses the viewer on open', async () => {
@@ -543,6 +636,33 @@ it('opens a note at a named heading: scrolls to it once, marks it, and tints it 
     const openLink = vi.spyOn(store, 'openLink').mockResolvedValue(true)
     await wrapper!.get<HTMLAnchorElement>('.fv-md a.file-link').trigger('click')
     expect(openLink).toHaveBeenCalledWith('/ws/exports/x', null, 'chat-1')
+  })
+
+  it.each([
+    { selectionTop: 460, expectedTop: 600 },
+    { selectionTop: 680, expectedTop: 12 },
+  ])('docks Comment inside the reading pane for a touch selection at $selectionTop', async ({ selectionTop, expectedTop }) => {
+    openViewer()
+    await settle()
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(pointer: coarse)' }))
+    vi.stubGlobal('innerHeight', 760)
+    // The modal starts below the status bar; the pane also excludes the header.
+    const pane = new DOMRect(0, 104, 350, 656)
+    vi.spyOn(wrapper!.get('.fv-modal').element, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 52, 350, 708))
+    for (const selector of ['.fv-main', '.fv-body']) {
+      vi.spyOn(wrapper!.get(selector).element, 'getBoundingClientRect').mockReturnValue(pane)
+    }
+    const selection = window.getSelection()!
+    selection.selectAllChildren(wrapper!.get('.fv-md p').element)
+    Object.defineProperty(selection.getRangeAt(0), 'getClientRects', {
+      value: () => [new DOMRect(16, selectionTop, 80, 20)],
+    })
+    document.dispatchEvent(new Event('selectionchange'))
+    await nextTick()
+    const trigger = wrapper!.get<HTMLElement>('.fv-main > .fv-comment-trigger').element
+    expect(trigger.style.top).toBe(`${expectedTop}px`)
+    expect(trigger.style.left).toBe('175px')
+    selection.removeAllRanges()
   })
 
   it('keeps the nested comment composer focusable and Escape-local', async () => {

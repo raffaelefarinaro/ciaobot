@@ -1,15 +1,6 @@
 <template>
-  <section class="home-review-summary" :class="{ 'home-review-summary--closed': closed }" aria-labelledby="home-review-title">
-    <div class="home-review-head">
-      <h2 id="home-review-title" class="rail-title">
-        <button v-if="collapsible" type="button" class="home-sidebar-toggle"
-          :aria-expanded="!closed" aria-controls="home-review-body" @click="collapsed = !collapsed">
-          <AppIcon name="chevron" :size="15" />{{ t('At a glance') }}
-        </button>
-        <template v-else>{{ t('At a glance') }}</template>
-      </h2>
-    </div>
-    <div id="home-review-body" class="home-review-body" :hidden="closed">
+  <section class="home-review-summary" :aria-label="t('At a glance')">
+    <h2 class="rail-title home-review-heading">{{ t('At a glance') }}</h2>
     <HomeRuntimeErrors v-if="runtimeIssues?.count" :initial-summary="runtimeIssues" />
 
     <!-- Only what needs a look: an up-to-date queue is not news, so it drops
@@ -48,21 +39,24 @@
       </button>
     </div>
     <HomeMemoryGlance />
-    <HomeTodayStats />
+    <HomeTodayStats v-if="usage.prefs?.today" />
+    <SkeletonLoader v-else-if="!usage.prefs && !usage.prefsError" class="home-today" variant="custom" :label="t('Loading usage')">
+      <div v-for="n in 6" :key="n" class="rail-kv"><span class="sk-line" style="width: 46%"></span><span class="sk-line" style="width: 20%"></span></div>
+    </SkeletonLoader>
+    <OpenUsageOffer v-if="usage.prefs?.supported && !usage.prefs.connected && !usage.prefs.dismissed" placement="home" />
+    <OpenUsageLimits v-if="usage.prefsError || (usage.prefs?.connected && usage.prefs.home)" :usage="usage" compact />
     <div role="status" aria-atomic="true">
       <div v-if="archiveStatus || projects.recentArchiveCount" class="home-archiving">
         <template v-if="archiveStatus"><ActivityGlyph kind="working" />{{ archiveStatus }}</template>
         <template v-else>{{ projects.recentArchiveCount === 1 ? t('1 chat archived') : t('{n} chats archived').replace('{n}', String(projects.recentArchiveCount)) }}</template>
       </div>
     </div>
-    </div>
   </section>
 </template>
 
 <script setup lang="ts">
 import { t } from '@/i18n'
-import AppIcon from './AppIcon.vue'
-import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, h, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useProjectStore } from '../stores/projects'
 import { useTaskStore } from '../stores/tasks'
@@ -70,6 +64,8 @@ import { useTaskSignalsStore } from '../stores/taskSignals'
 import type { Schedule } from '../lib/types'
 import { scheduleInWorkspace, scheduleNeedsAttention } from '../lib/automationWorkspace'
 import HomeTodayStats from './HomeTodayStats.vue'
+import SkeletonLoader from './SkeletonLoader.vue'
+import { useOpenUsage } from '../stores/openUsage'
 import HomeMemoryGlance from './HomeMemoryGlance.vue'
 import { api } from '../lib/api'
 import CareGlyph from './CareGlyph.vue'
@@ -79,12 +75,16 @@ import { careGlyph, careRailDetail, careRailLabel, careRailTitle, careRailTone, 
 import { useCareReportStore } from '../stores/careReport'
 import { memorySectionPath } from '../stores/memoryMap'
 
-const props = defineProps<{ collapsible?: boolean }>()
-const collapsed = ref(props.collapsible === true)
-const closed = computed(() => props.collapsible === true && collapsed.value)
-watch(() => props.collapsible, isCollapsible => { if (isCollapsible) collapsed.value = true })
+const usage = useOpenUsage('home')
 
 const HomeRuntimeErrors = defineAsyncComponent(() => import('./HomeRuntimeErrors.vue'))
+const OpenUsageOffer = defineAsyncComponent(() => import('./OpenUsageOffer.vue'))
+const OpenUsageLimits = defineAsyncComponent({
+  loader: () => import('./OpenUsageLimits.vue'),
+  delay: 0,
+  loadingComponent: () => h(SkeletonLoader, { label: t('Checking OpenUsage…'), variant: 'custom' },
+    () => Array.from({ length: 3 }, () => h('div', { class: 'rail-kv' }, [h('span', { class: 'sk-line' })]))),
+})
 const runtimeIssues = ref<{ workspace: string; count: number } | null>(null)
 onMounted(async () => {
   if (!['localhost', '127.0.0.1', '[::1]', '0.0.0.0'].includes(window.location.hostname)) return
@@ -249,25 +249,12 @@ function openItem(key: ReviewItem['key']) {
 
 <style scoped>
 /* The sidebar card and its docked rows belong to HomeSurface; only Home's own registers here. */
-.home-review-head { display: flex; align-items: center; min-height: 44px; margin-bottom: 6px; }
-.home-review-summary--closed .home-review-head { margin-bottom: 0; }
-.home-review-head .rail-title { margin: 0; font-size: var(--text-sm); color: var(--fg2); }
-.home-sidebar-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  min-height: var(--touch);
-  padding: 0;
-  border: 0;
-  background: none;
-  color: inherit;
-  font: inherit;
-  text-align: start;
-  cursor: pointer;
+.rail-title { margin: 0; font-size: var(--text-sm); color: var(--fg2); }
+/* Beside the chats the card needs no title; below them it names the section. */
+.home-review-heading { display: none; }
+@container chat-pane (max-width: 940px) {
+  .home-review-heading { display: flex; align-items: center; min-height: var(--touch); }
 }
-.home-sidebar-toggle:hover { color: var(--accent); }
-.home-sidebar-toggle[aria-expanded="true"] :deep(svg) { transform: rotate(90deg); }
-.home-review-body:not([hidden]) { display: contents; }
 .home-archiving {
   display: flex;
   align-items: center;

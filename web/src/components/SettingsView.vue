@@ -4,10 +4,16 @@
          it is the whole window; a failed run returns to the card, and a
          settled one hands over to the app-level restart notice. -->
     <UpdateProgressView v-if="packageUpdating" :version="packageStatus?.latest_version" />
-    <PaneHeader v-if="!compact || indexOpen" :page-tag="indexOpen ? t('Settings') : `${t('Settings')} › ${groupLabel}`" @open-sidebar="emit('open-sidebar')" />
-    <button v-else type="button" class="settings-back" @click="returnToIndex">
-      <AppIcon name="chevron" /> {{ t('Settings') }}
-    </button>
+    <PaneHeader v-if="!compact || indexOpen" :page-tag="indexOpen ? t('Settings') : `${t('Settings')} › ${groupLabel}`" @open-sidebar="emit('open-sidebar')">
+      <!-- The phone sidebar, and the search in it, is a closed drawer. -->
+      <template v-if="compact" #actions><ListSearch scope="settings" /></template>
+    </PaneHeader>
+    <div v-else class="settings-bar">
+      <button type="button" class="settings-back" @click="returnToIndex">
+        <AppIcon name="chevron" /> {{ t('Settings') }}
+      </button>
+      <ListSearch scope="settings" />
+    </div>
     <SettingsSidebarNav v-if="compact" v-show="indexOpen" ref="mobileNav" :label="currentWorkspaceLabel" mobile />
     <!-- Keep the editor caches mounted while the mobile list is open. -->
     <div v-show="!indexOpen" ref="bodyEl" class="pane-body">
@@ -32,12 +38,25 @@
              in progress it is only its title and a status in the corner; every
              other state is the full card, with its copy and its controls. -->
         <SettingsMacUpdates v-if="desktopClient" />
-        <div id="updates" class="card">
-          <div class="settings-card-header settings-card-header--split">
+        <div id="updates" class="card" :class="{ 'linux-updates': linux }">
+          <SkeletonLoader v-if="packageLoading && !packageStatus" class="updates-status-skeleton" :label="t('Checking package status')" variant="custom">
+            <div class="settings-card-header settings-card-header--split">
+              <div>
+                <span class="sk-line sk-line--title" style="width: 140px"></span>
+                <p class="hint"><span class="sk-line sk-line--sub" style="width: 96px"></span></p>
+              </div>
+              <span class="sk-pill" style="width: 120px"></span>
+            </div>
+            <div class="setting-row setting-row--inline setting-row--toggle">
+              <span class="sk-line" style="width: 54%"></span>
+              <span class="sk-pill" style="width: 48px"></span>
+            </div>
+          </SkeletonLoader>
+          <div v-else class="settings-card-header settings-card-header--split">
             <div>
-              <p class="section-title">{{ serverScope }}</p>
+              <p class="section-title">{{ linux ? 'Ciaobot · Linux' : serverScope }}</p>
               <p v-if="!upToDate && packageStatus?.current_version" class="hint">{{ t('Version') }} · {{ packageStatus.current_version }}</p>
-              <p v-if="!updatesCompact" class="hint">
+              <p v-if="!linux && !updatesCompact" class="hint">
                 <template v-if="packageStatus?.mode === 'bundled_app'">
                   {{ t('Ciaobot for Mac updates this engine together with the app.') }}
                 </template>
@@ -49,31 +68,42 @@
                 </template>
               </p>
             </div>
-            <div v-if="packageStatus && !['bundled_app', 'installer'].includes(packageStatus.mode ?? '') && packageStatus.update_available" class="settings-card-header-actions">
+            <div v-if="packageStatus && canUpdate" class="settings-card-header-actions">
               <!-- Disabled only while a run is in flight: opening the panel must not
                    disable the button that opened it, or focus falls to the body. -->
               <button
                 ref="updateTriggerEl"
-                class="btn-primary btn-small"
-                @click="openUpdatePanel"
-                :disabled="packageUpdating"
+                class="btn-small"
+                :class="{ 'btn-primary': !showUpdatePanel }"
+                @click="showUpdatePanel ? closeUpdatePanel() : openUpdatePanel()"
+                :disabled="packageUpdating || saving"
+                :aria-expanded="showUpdatePanel"
               >
                 {{ t('Update to') }} {{ packageStatus.latest_version }}
               </button>
             </div>
             <!-- Nothing to do: the status sits in the corner as a badge. -->
             <span v-else-if="upToDate" class="badge badge--success">{{ t('Up to date') }}<template v-if="packageStatus?.current_version"> · {{ packageStatus.current_version }}</template></span>
-            <!-- The first check's answer takes the badge's own corner. -->
-            <SkeletonLoader v-else-if="packageLoading && !packageStatus" class="updates-status-skeleton" :label="t('Checking package status')" variant="custom">
-              <span class="sk-pill" style="width: 92px"></span>
-            </SkeletonLoader>
+          </div>
+          <div v-if="checkError || packageStatus?.error" class="action-row">
+            <p role="status" class="hint hint--warn">
+              <template v-if="disconnected">{{ t('Reconnecting automatically…') }}</template>
+              <template v-else>{{ t('Update check failed:') }} {{ checkError || packageStatus?.error }}</template>
+            </p>
+            <button class="btn-small" :disabled="packageLoading || saving" @click="fetchPackageStatus">{{ t('Retry') }}</button>
           </div>
           <div v-if="packageStatus">
-            <div v-if="packageStatus.error" class="hint hint--warn hint--spaced">
-              {{ t('Update check failed:') }} {{ packageStatus.error }}
+            <div v-if="linux" role="status" aria-atomic="true">
+              <p v-if="running" class="action-result">
+                {{ t('Updating Ciaobot to {version}').replace('{version}', linux.version) }}
+                · {{ linux.phase === 'staging' ? t('Preparing') : linux.phase === 'waiting'
+                  ? t('Waiting for active chats, then restarting Ciaobot…') : t('Restarting…') }}
+              </p>
+              <p v-else-if="linux.phase === 'rolled_back'" class="action-result --error">{{ t('Update failed. The previous version was restored.') }}</p>
+              <p v-else-if="linux.phase === 'failed'" class="action-result --error">{{ t('Could not install {version}.').replace('{version}', linux.version) }}</p>
             </div>
 
-            <div v-if="showUpdatePanel && !['bundled_app', 'installer'].includes(packageStatus.mode ?? '')" class="settings-form-panel">
+            <div v-if="showUpdatePanel && canUpdate" class="settings-form-panel">
               <p class="section-title">{{ t('What’s new in') }} {{ packageStatus.latest_version }}</p>
               <div v-if="changelogLoading" class="loading">{{ t('Loading changelog…') }}</div>
               <template v-else>
@@ -95,15 +125,27 @@
                   <a :href="packageStatus.source" target="_blank" rel="noopener">{{ t('Release notes on GitHub') }}</a>
                 </p>
               </template>
+              <p v-if="linux" class="hint">{{ t('Ciaobot will restart when the server is idle.') }} {{ t('This page reconnects by itself.') }}</p>
+              <p v-if="actionError" class="action-result --error" role="alert">{{ actionError }}</p>
               <div class="action-row settings-actions">
-                <button class="btn-primary btn-small" @click="doPackageUpdate" :disabled="packageUpdating">
-                  {{ packageUpdating ? t('Updating…') : t('Update & Restart') }}
+                <button class="btn-primary btn-small" @click="doPackageUpdate" :disabled="packageUpdating || saving">
+                  {{ packageUpdating || saving ? t('Updating…') : t('Update & Restart') }}
                 </button>
-                <button class="btn-small" @click="showUpdatePanel = false" :disabled="packageUpdating">
+                <button class="btn-small" @click="closeUpdatePanel" :disabled="packageUpdating || saving">
                   {{ t('Cancel') }}
                 </button>
               </div>
             </div>
+            <div v-if="linux" class="setting-row setting-row--inline setting-row--toggle">
+              <div class="setting-row-main">
+                <p class="routine-name">{{ t('Automatic updates') }}</p>
+                <p id="linux-auto-hint" class="hint hint--compact">{{ t('Install new versions and restart Ciaobot when the Linux server is idle.') }}</p>
+              </div>
+              <SettingsSwitch id="linux-auto" :checked="linux.automatic" :busy="saving && !showUpdatePanel"
+                :disabled="saving || linux.phase === 'restarting' || showUpdatePanel" :aria-label="t('Automatic updates')" aria-describedby="linux-auto-hint"
+                @toggle="changeLinuxUpdate({ automatic: !linux.automatic })" />
+            </div>
+            <p v-if="actionError && !showUpdatePanel" class="action-result --error" role="alert">{{ actionError }}</p>
           </div>
 
           <div v-if="packageResult" class="action-result">{{ packageResult }}</div>
@@ -115,12 +157,19 @@
       <SettingsKeyboardShortcuts v-if="selected === 'keyboard' && !phone" id="settings-keyboard-shortcuts" />
       <p v-else-if="selected === 'keyboard'" class="hint">{{ t('Keyboard shortcuts are available on computers and tablets.') }}</p>
       <template v-if="selected === 'voice'">
-        <SettingsDictationModel v-if="dictation" id="voice-models" :handler="dictation" />
-        <p v-else-if="hasVoiceModels() && !iosClient" class="hint" data-dictation-upgrade>
-          {{ t('To choose a dictation model, update Ciaobot on this Mac. Requires Apple silicon and macOS 15 or later.') }}
+        <SettingsDictationModel v-if="androidClient && dictation" id="voice-models" :handler="dictation" android />
+        <p v-if="androidClient && !androidPhonon" class="hint" data-android-voice>
+          {{ t('Dictation and playback use Android’s on-device speech services and installed voices. Change the default voice in Android Settings → Text-to-speech output.') }}
         </p>
-        <SettingsVoiceModels v-if="hasVoiceModels()" :id="dictation ? 'voice-output-models' : 'voice-models'" />
-        <p v-else-if="!dictation" class="hint">{{ t('Voice models are available in Ciaobot for Mac.') }}</p>
+        <template v-else-if="!androidClient && !androidPhonon">
+          <SettingsDictationModel v-if="dictation" id="voice-models" :handler="dictation" />
+          <p v-else-if="hasVoiceModels() && !iosClient" class="hint" data-dictation-upgrade>
+            {{ t('To choose a dictation model, update Ciaobot on this Mac. Requires Apple silicon and macOS 15 or later.') }}
+          </p>
+          <SettingsVoiceModels v-if="hasVoiceModels()" :id="dictation ? 'voice-output-models' : 'voice-models'" />
+          <p v-else-if="!dictation" class="hint">{{ t('Voice models are available in Ciaobot for Mac.') }}</p>
+        </template>
+        <SettingsVoicePreferences />
       </template>
       <template v-if="selected === 'appearance'">
         <div id="appearance" class="card">
@@ -157,7 +206,7 @@
           <SettingsAppearance />
           <p v-if="appearanceError" class="action-result" role="alert">{{ appearanceError }}</p>
         </div>
-
+        <SettingsHomeUsage />
       </template>
       <template v-if="selected === 'about'">
         <div id="settings-what-can-ciaobot-do" class="card">
@@ -200,7 +249,7 @@
         <!-- Installing is optional and the guidance is permanent in a browser: the
              Home setup reminder can be closed for good, so Settings keeps the
              steps. Ciaobot for Mac is the installed app, so it shows no card. -->
-        <SettingsAppInstall v-if="!desktopClient && !iosClient" :expand-steps="route.hash === '#install-app'" />
+        <SettingsAppInstall v-if="!desktopClient && !iosClient && !androidClient" :expand-steps="route.hash === '#install-app'" />
 
 
         <div id="password" class="card">
@@ -269,6 +318,8 @@
         <SettingsMacDevice />
       </section>
       <template v-if="selected === 'advanced'">
+        <ServerHealth />
+        <MacManagement />
         <!-- Start at sign-in. It changes whether the engine service starts at
              the *next* sign-in, never the engine running now, and never the
              optional app window SettingsAppInstall owns. -->
@@ -309,6 +360,8 @@
           </div>
         </div>
 
+
+        <ServerRecovery />
 
         <!-- Ciaobot folder. Its id is the stable public anchor the TOC and the
              onboarding Location link use. -->
@@ -504,7 +557,10 @@
                 <p v-else-if="conn.release_check?.state === 'current'" class="set-row-sub">{{ t('Tested with') }} {{ conn.release_check.tested }}</p>
                 <ProviderInventory v-if="connKey === 'opencode'" :inventory="conn.credential_inventory" :command="conn.command" :workspace="projectStore.activeWorkspace" />
                 <CollapsibleContent v-if="connKey !== 'opencode' && !isMissingInstall(conn.state)">
-                  <ProviderSignInGuidance :command="conn.command" :context="conn.label || String(connKey)" :workspace="projectStore.activeWorkspace" />
+                  <ProviderSignInGuidance
+                    :provider="String(connKey)" :command="conn.command" :context="conn.label || String(connKey)"
+                    :workspace="projectStore.activeWorkspace" @verified="refreshSignedInModels"
+                  />
                 </CollapsibleContent>
                 <div v-if="getProviderSection(String(connKey))" class="provider-inline-defaults">
                   <div data-default="model" class="set-subrow">
@@ -1172,7 +1228,7 @@ import DictationField from './DictationField.vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '../lib/api'
 import { withoutProviderCatalogs } from '../lib/modelCatalogs'
-import { isDesktopClient, isIosClient, isPhone, nativeServer, nativeServerLabel, NATIVE_SERVER_EVENT } from '../lib/pwaPlatform'
+import { isDesktopClient, isIosClient, isNativeMobileClient, isPhone, nativeServer, nativeServerLabel, NATIVE_SERVER_EVENT } from '../lib/pwaPlatform'
 import { describeInterruptedCards, type RestartBlocker } from '../lib/restartBlockers'
 import { errorMessage, apiErrorMessage, errorPayload, errorPayloadList } from '../lib/errorMessage'
 import {
@@ -1201,7 +1257,6 @@ import type {
   SlashCommand,
   SubagentAsset,
   WorkspaceHealthResponse,
-  PackageStatus,
   PackageChangelog,
   PackageUpdateResult,
   LocalHandbackResult,
@@ -1249,26 +1304,35 @@ import {
 import SettingsDevices from './settings/SettingsDevices.vue'
 import SettingsServer from './settings/SettingsServer.vue'
 import SettingsVoiceModels from './settings/SettingsVoiceModels.vue'
+import SettingsVoicePreferences from './settings/SettingsVoicePreferences.vue'
 import SettingsDictationModel from './settings/SettingsDictationModel.vue'
 import SettingsAppInstall from './settings/SettingsAppInstall.vue'
 import SettingsNotifications from './settings/SettingsNotifications.vue'
 import SettingsMacUpdates from './settings/SettingsMacUpdates.vue'
+import SettingsSwitch from './settings/SettingsSwitch.vue'
+import { usePackageStatus } from '../composables/usePackageStatus'
 import SettingsMacDevice from './settings/SettingsMacDevice.vue'
 import SettingsKeyboardShortcuts from './settings/SettingsKeyboardShortcuts.vue'
 import SettingsEngineLogin from './settings/SettingsEngineLogin.vue'
+import ServerHealth from './settings/ServerHealth.vue'
+import MacManagement from './settings/MacManagement.vue'
+import ServerRecovery from './settings/ServerRecovery.vue'
 import ProviderMcpButton from './ProviderMcpButton.vue'
 import SettingsAppearance from './settings/SettingsAppearance.vue'
+import SettingsHomeUsage from './settings/SettingsHomeUsage.vue'
 import SettingsLanguage from './settings/SettingsLanguage.vue'
 import SettingsRadioGroup from './settings/SettingsRadioGroup.vue'
 import SettingsMemoryBackup from './settings/SettingsMemoryBackup.vue'
 import SettingsWorkspaceOverview from './settings/SettingsWorkspaceOverview.vue'
 import SettingsClaudeTrim from './settings/SettingsClaudeTrim.vue'
 import type { ModelSection } from '../lib/modelSections'
-import { detailControls, type SearchIndex } from '../lib/settingsSearch'
-import { claudeTrimDomId } from '../lib/claudeTrim'
+import { focusSetting, settingsPane } from '../lib/settingsSearch'
+import { searchTarget } from '../lib/listSearch'
+import { packageUpdatable } from '../lib/packageUpdate'
 import { SETTINGS_NAV_GROUPS, TAB_ANCHORS, settingsSection } from '../lib/settingsNav'
-import { dictationHandler, hasVoiceModels } from '../lib/voiceModels'
+import { dictationHandler, hasAndroidPhonon, hasVoiceModels } from '../lib/voiceModels'
 import { useWindowSize } from '@vueuse/core'
+import ListSearch from './ListSearch.vue'
 import SettingsSidebarNav from './SettingsSidebarNav.vue'
 import { workspaceLabel } from '../lib/workspaceLabel'
 import { BYPASS_NOTE, permissionDocsFor } from '../lib/permissionDocs'
@@ -1287,6 +1351,8 @@ const route = useRoute()
 /** Read once: the marker never changes while the page lives. */
 const desktopClient = isDesktopClient()
 const iosClient = isIosClient()
+const androidClient = isNativeMobileClient() && !iosClient
+const androidPhonon = hasAndroidPhonon()
 const phone = isPhone()
 const dictation = dictationHandler()
 const router = useRouter()
@@ -1314,9 +1380,9 @@ function returnToIndex() {
     void router.replace('/settings')
   }
 }
-watch(indexOpen, open => {
-  if (open) void nextTick(() => {
-    if (indexOpen.value) mobileNav.value?.restoreFocus()
+watch(selected, (_, previous) => {
+  if (indexOpen.value) void nextTick(() => {
+    if (indexOpen.value) mobileNav.value?.restoreFocus(previous)
   })
 }, { flush: 'post' })
 const groupLabel = computed(() => SETTINGS_NAV_GROUPS.find(group => group.items.includes(section.value))?.label)
@@ -1713,6 +1779,12 @@ const unsubscribeProviderRefresh = subscribeProviderRefresh(() => {
   else providerKeysLoaded.value = false
 })
 onUnmounted(() => { providerViewAlive = false; providerPendingOwner = null; providerEpoch++; settingsModelEpoch++; unsubscribeProviderRefresh() })
+
+function refreshSignedInModels() {
+  const workspace = projectStore.activeWorkspace
+  void fetchWorkspaceModels(false, workspace)
+  void taskStore.fetchModels(workspace)
+}
 
 async function fetchProviderKeys(): Promise<void> {
   const pending = waitForProviderMutation()
@@ -2463,85 +2535,43 @@ const showClaudeTrim = computed(() => {
   return providerKeysLoaded.value && !providerKeysError.value && !!claude && claude.state !== 'disabled'
     && !!workspaceAdmin.activeWorkspaceForm.value && projectStore.claudeTrimOptions.length > 0
 })
-function searchDetails(): SearchIndex {
-  const extra: SearchIndex = {
-    workspace: [], workspaces: [], advanced: [], providers: [], about: [], mcp: [],
-    skills: [], subagents: [], commands: [], devices: [], health: [], updates: [],
-  }
-  for (const { name } of workspaceAdmin.workspaceForms.value) {
-    if (/^[a-z0-9_-]+$/i.test(name)) extra.workspaces.push([workspaceLabel(name), `#workspace-row-${name}`, 'Workspace order reorder'])
-  }
-  const draft = workspaceAdmin.activeWorkspaceForm.value
-  if (draft && workspaceAdmin.workspaceDirty(draft)) {
-    extra.workspace.push(['Save changes', '.workspace-save'], ['Discard', '.workspace-discard'])
-  }
-  if (authSettings.value) {
-    if (!authSettings.value.on_host) extra.devices.push(['Current password', '#auth-current-password'])
-    extra.devices.push(['New password', '#password [autocomplete="new-password"]'])
-  }
-  if (workspaceHealth.value && workspaceHealth.value.status !== 'ok' && prioritizedHealthChecks.value.length) {
-    extra.health.push(['Fix issues', '#workspace-health-fix'])
-  }
-  if (packageStatus.value?.update_available && !['installer', 'bundled_app'].includes(packageStatus.value.mode ?? '')) {
-    extra.updates.push([`${t('Update to')} ${packageStatus.value.latest_version}`, '#updates .settings-card-header-actions button', 'Release notes'])
-  }
-  if (skillsLoaded.value && !skillsError.value) {
-    customSkills.value.forEach((item, i) => extra.skills.push([item.name, `#asset-customSkills-${i}`]))
-    stockSkills.value.forEach((item, i) => extra.skills.push([item.name, `#asset-stockSkills-${i}`]))
-  }
-  if (agentAssetsLoaded.value && !agentAssetsError.value) {
-    subagentAssets.value.forEach((item, i) => extra.subagents.push([item.name, `#asset-subagentAssets-${i}`]))
-    commandAssets.value.forEach((item, i) => extra.commands.push([`/${item.name}`, `#asset-commandAssets-${i}`]))
-  }
-  if (showStarNudge.value) extra.about.push(['★ Star on GitHub', '.open-source-actions'])
-  if (workspaceAdmin.workspaceArchivable(projectStore.activeWorkspace)) extra.workspace.push(['Archive this workspace', '#settings-archive-this-workspace'])
-  if (routines.value?.workspace_context) extra.advanced.push(['Ciaobot folder', '#settings-ciaobot-folder'])
-  if (!phone && packageStatus.value?.mode !== 'bundled_app') extra.advanced.push(['Start at sign-in', '#settings-start-at-sign-in'])
-  if (canSyncProgram.value) extra.advanced.push([localStatus.value?.git_repo ? 'Sync with Remote' : 'Git Snapshot', '#program-sync', 'Developer'])
-  const connections = providerKeys.value?.connections
-  if (showClaudeTrim.value) {
-    extra.providers.push(['Claude context trimming', '#settings-claude-context-trimming'], ['Extra denied tools', '.trim-extra'])
-    for (const option of projectStore.claudeTrimOptions) {
-      extra.providers.push([option.label, `[aria-labelledby="${claudeTrimDomId(option.key)}-label"]`, 'Claude context trimming'])
-    }
-  }
-  const providers = connections
-    ? Object.entries(connections).map(([key, conn]) => ({ key, label: conn.label || key, conn }))
-    : projectStore.workspaceProviderOptions.map(p => ({ key: p.value, label: p.short_label || p.label, conn: null }))
-  for (const { key, label, conn } of providers) {
-    if (!/^[a-z0-9_-]+$/i.test(key)) continue
-    if (conn?.mcp_command) extra.mcp.push([t('Open MCP settings in {provider}').replace('{provider}', () => label), `#mcp-${key}`])
-    if (!conn) extra.providers.push([label, `#connection-${key}`])
-    else {
-      extra.providers.push([`${conn.state === 'disabled' ? t('Enable') : t('Disable')} ${label}`, `#connection-${key} .provider-action`])
-      if (conn.state === 'disabled') continue
-      extra.providers.push([`${t('Verify')} ${label}`, `#connection-${key} [aria-describedby="provider-verify-note"]`])
-      if (key !== 'opencode' && !isMissingInstall(conn.state) && conn.command && conn.auth !== 'unsupported_version') {
-        extra.providers.push([`${conn.ok ? t('Reconnect') : t('Connect')} ${label}`, `#connection-${key} .provider-disclosure`])
-      }
-      if (currentTab.value === 'providers' && routines.value && !getProviderSection(key)) continue
-    }
-    for (const [name, field] of [['Default model', 'model'], ['Permission mode', 'permission'], ['Default thinking', 'thinking'], ['Session insights', 'insights']]) {
-      extra.providers.push([`${label} · ${t(name)}`, `#connection-${key} [data-default="${field}"]`, name])
-    }
-  }
-  return extra
+// Search runs in the sidebar. It reads the rest of what it lists itself.
+const searchPane = {
+  unsaved: () => {
+    const draft = workspaceAdmin.activeWorkspaceForm.value
+    return !!draft && workspaceAdmin.workspaceDirty(draft)
+  },
+  showsDefaults: (provider: string) => currentTab.value !== 'providers' || !routines.value || !!getProviderSection(provider),
 }
-// Wait until someone searches before reading capabilities from other pages.
-// Reuse the editor's reads; never start a model refresh or write from search.
-let searchLoaded = false
-function loadSearchOptions() {
-  if (searchLoaded) return
-  searchLoaded = true
-  void ensureWorkspaceList()
-  if (!tabLoads.has('advanced')) void fetchLocalStatus()
-  if (!routines.value && !['providers', 'advanced'].includes(currentTab.value)) void fetchRoutines()
-  void loadSettingsTab('extensions')
-  void loadSettingsTab('devices')
-  void loadSettingsTab('home')
+onMounted(() => { settingsPane.value = searchPane })
+onUnmounted(() => { if (settingsPane.value === searchPane) settingsPane.value = null })
+
+// Take a search result once its section is on screen. Another navigation or
+// workspace drops the pending focus.
+let releaseSetting: (() => void) | undefined
+function dropSettingFocus() {
+  releaseSetting?.()
+  releaseSetting = undefined
 }
-onMounted(() => { detailControls.value = { rows: searchDetails, load: loadSearchOptions } })
-onUnmounted(() => { if (detailControls.value?.rows === searchDetails) detailControls.value = null })
+async function showSearchedSetting() {
+  const target = searchTarget.value
+  if (target?.kind !== 'setting' || target.section !== selected.value) return
+  searchTarget.value = null
+  dropSettingFocus()
+  await nextTick()
+  const pane = bodyEl.value?.querySelector<HTMLElement>('.settings-main')
+  // Workspace health focuses its own report.
+  if (!pane || !heading.value || selected.value !== target.section || (target.section === 'health' && !target.selector)) return
+  const active = document.activeElement
+  if (active !== document.body && !pane.contains(active)) return
+  heading.value.focus({ preventScroll: true })
+  if (target.selector) releaseSetting = focusSetting(pane, heading.value, target.selector)
+  else heading.value.scrollIntoView?.({ block: 'start' })
+}
+watch([() => route.fullPath, () => projectStore.activeWorkspace], dropSettingFocus, { flush: 'sync' })
+watch([searchTarget, selected], showSearchedSetting, { flush: 'post' })
+onMounted(showSearchedSetting)
+onUnmounted(dropSettingFocus)
 const currentWorkspaceLabel = computed(() => projectStore.activeWorkspace ? workspaceLabel(projectStore.activeWorkspace) : t('Not selected'))
 // #new-workspace (the sidebar's New workspace) opens the form in the list.
 watch(
@@ -2742,7 +2772,6 @@ watch(() => projectStore.activeWorkspace, () => {
 watch(() => projectStore.activeWorkspace, () => {
   // "Settings ↑" and Create and open land at the top.
   if (currentTab.value === 'workspace') bodyEl.value?.scrollTo({ top: 0, behavior: 'auto' })
-  searchLoaded = false
   // Invalidate even on a quick A → B → A switch before the next search read.
   skillsLoadSequence++
   skillsInventory.value = []
@@ -3038,29 +3067,30 @@ function openBackupSetupChat(chatId: string) {
 }
 
 // ── Package update ────────────────────────────────────────────────────────
-const packageStatus = ref<PackageStatus | null>(null)
-const packageLoading = ref(false)
+const { packageStatus, packageLoading, checkError, fetchPackageStatus, linux, running,
+  saving, disconnected, actionError, changeLinuxUpdate } = usePackageStatus(() => selected.value === 'updates')
+const canUpdate = computed(() => packageUpdatable(packageStatus.value) && !(linux.value && checkError.value))
 const packageUpdating = ref(false)
 const packageResult = ref('')
 const showUpdatePanel = ref(false)
 const changelogLoading = ref(false)
 const changelog = ref<PackageChangelog>({ commits: [], compare_url: '', error: '' })
 
-async function fetchPackageStatus() {
-  packageLoading.value = true
-  try {
-    packageStatus.value = await api.get<PackageStatus>('/api/package/status')
-  } catch {
-    // best-effort
-  } finally {
-    packageLoading.value = false
-  }
+watch([canUpdate, () => packageStatus.value?.latest_version, () => !!linux.value], () => {
+  showUpdatePanel.value = false
+})
+
+function closeUpdatePanel() {
+  showUpdatePanel.value = false
+  actionError.value = ''
+  updateTriggerEl.value?.focus()
 }
 
 const updateTriggerEl = ref<HTMLButtonElement | null>(null)
 
 async function openUpdatePanel() {
   if (showUpdatePanel.value || packageUpdating.value) return
+  actionError.value = ''
   showUpdatePanel.value = true
   changelogLoading.value = true
   changelog.value = { commits: [], compare_url: '', error: '' }
@@ -3074,7 +3104,12 @@ async function openUpdatePanel() {
 }
 
 async function doPackageUpdate() {
-  if (packageUpdating.value) return
+  if (packageUpdating.value || !canUpdate.value || !showUpdatePanel.value) return
+  if (linux.value) {
+    const version = packageStatus.value?.latest_version
+    if (version && await changeLinuxUpdate({ version })) showUpdatePanel.value = false
+    return
+  }
   packageUpdating.value = true
   packageResult.value = t('Updating Ciaobot and restarting...')
   let failed = false
@@ -3112,7 +3147,8 @@ async function doPackageUpdate() {
 // asserting what it does not know.
 const upToDate = computed(() => {
   const status = packageStatus.value
-  if (!status || status.error || status.update_available) return false
+  if (!status || status.error || status.update_available || checkError.value || running.value) return false
+  if (linux.value && !['idle', 'updated'].includes(linux.value.phase)) return false
   return !packageUpdating.value
 })
 
@@ -3127,6 +3163,8 @@ const updatesCompact = computed(() => {
 </script>
 
 <style scoped>
+.linux-updates { overflow-wrap: anywhere; }
+.linux-updates .btn-small { min-height: var(--touch); white-space: normal; }
 .settings-pane {
   display: flex;
   flex-direction: column;
@@ -3164,6 +3202,12 @@ const updatesCompact = computed(() => {
 }
 .settings-heading .hint { margin-top: var(--space-2); }
 .extension-count { font-size: var(--text-base); color: var(--fg2); }
+.settings-bar {
+  display: flex;
+  align-items: center;
+  padding: var(--safe-top) var(--space-4) 0 0;
+  border-bottom: 1px solid var(--border);
+}
 .settings-back {
   background: transparent;
   border: 0;
@@ -3172,9 +3216,9 @@ const updatesCompact = computed(() => {
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  padding: var(--safe-top) var(--space-4) 0;
-  min-height: calc(50px + var(--safe-top, 0px));
-  border-bottom: 1px solid var(--border);
+  flex: 1;
+  padding: 0 var(--space-4);
+  min-height: 50px;
   color: var(--fg);
   text-decoration: none;
 }

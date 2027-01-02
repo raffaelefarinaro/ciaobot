@@ -6,7 +6,7 @@ import HomeReviewSummary from '../components/HomeReviewSummary.vue'
 import '../components/dockedWindowRows.css'
 import type { Schedule } from '../lib/types'
 import { useTaskStore } from '../stores/tasks'
-import { statsRoutes } from './homeTodayStatsFixture'
+import { openUsageRoute, statsRoutes as todayRoutes } from './homeTodayStatsFixture'
 import { glanceRoutes } from './homeMemoryGlanceFixture'
 import { assertFenceQuiet, json } from './homeWindowsFixture'
 import { renderSeeded } from './homeIntakeFixture'
@@ -15,6 +15,7 @@ import { careReports, careRoute } from './careFixture'
 
 /** Synthetic workspace only: no real names, paths or tokens. */
 const WORKSPACE = 'storybook-alpha'
+const statsRoutes = (state: 'default') => [openUsageRoute(WORKSPACE), ...todayRoutes(state)]
 const noEngineErrors = { method: 'GET' as const, path: '/api/runtime-issues', respond: () => json({ count: 0, workspace: WORKSPACE }) }
 
 function failingSchedule(): Schedule {

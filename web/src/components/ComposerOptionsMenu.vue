@@ -10,6 +10,17 @@
         @close-auto-focus="onCloseAutoFocus"
       >
         <div class="composer-options-menu">
+          <DropdownMenuItem v-if="canMute" class="composer-option" @select="emit('mute')">
+            <span class="composer-option-icon" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M2 2l20 20M9 9v3a3 3 0 0 0 5 2M15 10V5a3 3 0 0 0-6 0M5 11v1a7 7 0 0 0 12 5M12 19v3" />
+              </svg>
+            </span>
+            <span class="composer-option-text">
+              <span class="composer-option-title">{{ t('Mute') }}</span>
+              <span class="composer-option-detail">{{ t('Discards this recording') }}</span>
+            </span>
+          </DropdownMenuItem>
           <DropdownMenuItem class="composer-option" @select="selectModel">
             <span class="composer-option-icon" aria-hidden="true">
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -82,7 +93,7 @@
             </span>
           </div>
 
-          <template v-if="voiceAvailable || canStartVoice">
+          <template v-if="!inVoice && (voiceAvailable || canStartVoice)">
             <div class="composer-option-divider" role="separator"></div>
             <DropdownMenuItem v-if="voiceAvailable" class="composer-option" :disabled="!dictating && !preparing && voiceBusy" @select="emit('dictate')">
               <span class="composer-option-icon" aria-hidden="true">
@@ -123,6 +134,8 @@ import {
 const props = withDefaults(defineProps<{
   modelDetail: string
   attachInPlace?: boolean
+  inVoice?: boolean
+  canMute?: boolean
   voiceAvailable?: boolean
   dictating?: boolean
   preparing?: boolean
@@ -134,6 +147,7 @@ const props = withDefaults(defineProps<{
   loopCount?: number
 }>(), {
   attachInPlace: false,
+  inVoice: false,
   voiceAvailable: false,
   dictating: false,
   preparing: false,
@@ -152,6 +166,7 @@ const emit = defineEmits<{
   'open-loop': []
   'stop-loop': []
   dictate: []
+  mute: []
   'start-voice': []
 }>()
 

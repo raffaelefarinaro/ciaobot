@@ -141,7 +141,7 @@ final class AppcastScriptTests: XCTestCase {
     // MARK: - The happy path
 
     /// The appcast is produced by Sparkle's own tool with exactly the arguments
-    /// the pinned 2.10.1 binary documents, and a published URL prefix.
+    /// the pinned 2.11.2 binary documents, and a published URL prefix.
     func testGeneratesTheAppcastWithTheExpectedSparkleArguments() throws {
         let archive = try makeArchive(version: "0.1.2")
         let output = try outputPath()
@@ -207,7 +207,7 @@ final class AppcastScriptTests: XCTestCase {
         XCTAssertEqual(result.status, 0, result.output)
         let feed = try String(contentsOf: output, encoding: .utf8)
         XCTAssertTrue(
-            feed.contains("url=\"\(downloadPrefix)Ciaobot-0.1.2.dmg\""),
+            feed.contains("url=\"\(downloadPrefix)Sparkle-0.1.2.dmg\""),
             "the appcast enclosure must be the DMG that ships: \(feed)"
         )
         XCTAssertTrue(feed.contains(".dmg\""), "the enclosure URL must end in .dmg: \(feed)")
@@ -227,7 +227,7 @@ final class AppcastScriptTests: XCTestCase {
         XCTAssertEqual(calls.last?.first, "detach", "nothing may touch the volume after detaching: \(calls)")
 
         let probe = try String(contentsOf: XCTUnwrap(probeFile), encoding: .utf8)
-        XCTAssertTrue(probe.contains("staged-files=Ciaobot-0.1.2.dmg"),
+        XCTAssertTrue(probe.contains("staged-files=Sparkle-0.1.2.dmg"),
                       "the DMG must be staged under its published name: \(probe)")
         let archiveDigest = try shasum(archive)
         XCTAssertTrue(probe.contains("staged-sha256=\(archiveDigest)"),
@@ -235,9 +235,9 @@ final class AppcastScriptTests: XCTestCase {
     }
 
     /// The enclosure name is derived from the archive name, so a DMG that is not
-    /// named `Ciaobot-<version>.dmg` would advertise the wrong download.
-    func testRefusesADmgWhoseNameIsNotCiaobotVersion() throws {
-        let archive = try makeDmg(version: "0.1.2", named: "Ciaobot-0.1.2-notarized.dmg")
+    /// named `Sparkle-<version>.dmg` would advertise the wrong download.
+    func testRefusesTheManualDownloadAsAnEnclosure() throws {
+        let archive = try makeDmg(version: "0.1.2", named: "Ciaobot-0.1.2.dmg")
         let output = try outputPath()
 
         let result = try runScript([
@@ -247,14 +247,14 @@ final class AppcastScriptTests: XCTestCase {
         ])
 
         XCTAssertNotEqual(result.status, 0, result.output)
-        XCTAssertTrue(result.output.contains("Ciaobot-<version>.dmg"), result.output)
+        XCTAssertTrue(result.output.contains("Sparkle-<version>.dmg"), result.output)
         XCTAssertFalse(fileManager.fileExists(atPath: output.path))
         XCTAssertNil(try hdiutilCallsIfAny(), "a refused name must be rejected before anything is mounted")
         XCTAssertNil(try recordedArgumentsIfAny())
     }
 
     func testRefusesADmgWhoseNameDisagreesWithTheBundleVersion() throws {
-        let archive = try makeDmg(version: "0.1.2", named: "Ciaobot-0.1.1.dmg")
+        let archive = try makeDmg(version: "0.1.2", named: "Sparkle-0.1.1.dmg")
         let output = try outputPath()
 
         let result = try runScript([
@@ -449,7 +449,7 @@ final class AppcastScriptTests: XCTestCase {
         XCTAssertEqual(result.status, 0, result.output)
         XCTAssertTrue(fileManager.fileExists(atPath: output.path), result.output)
         let feed = try String(contentsOf: output, encoding: .utf8)
-        XCTAssertTrue(feed.contains("url=\"\(downloadPrefix)Ciaobot-0.1.2.dmg\""),
+        XCTAssertTrue(feed.contains("url=\"\(downloadPrefix)Sparkle-0.1.2.dmg\""),
                       "the enclosure stays the published DMG: \(feed)")
         let calls = try hdiutilCalls()
         XCTAssertEqual(calls.filter { $0.first == "attach" }.count,
@@ -694,7 +694,7 @@ final class AppcastScriptTests: XCTestCase {
         engine: EngineFixture = .none
     ) throws -> URL {
         try makeAppFixture(version: version, bundleIdentifier: bundleIdentifier, engine: engine)
-        let archive = scratch.appendingPathComponent(name ?? "Ciaobot-\(version).dmg")
+        let archive = scratch.appendingPathComponent(name ?? "Sparkle-\(version).dmg")
         try Data("disk image placeholder".utf8).write(to: archive)
         return archive
     }

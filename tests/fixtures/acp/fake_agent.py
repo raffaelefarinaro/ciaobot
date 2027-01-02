@@ -113,7 +113,8 @@ class FakeAgent:
                         if self.scenario.get("request_managed_input"):
                             result = await session.call_tool("request_input", {
                                 "question": "Choose", "fields": [
-                                    {"id": "a", "label": "Name", "kind": "text", "required": True}
+                                    {"id": "a", "label": "Name", "kind": "text", "required": True},
+                                    {"id": "b", "label": "Place", "kind": "text", "required": False},
                                 ],
                             })
                             self.log("mcp/request_input", {"result": result.structuredContent})

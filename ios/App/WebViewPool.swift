@@ -46,6 +46,7 @@ struct PageAppearance: Equatable {
 final class WebViewPool: NSObject {
     private var views: [UUID: WKWebView] = [:]
     private var voices: [UUID: VoiceBridge] = [:]
+    var voiceBusy: Bool { voices.values.contains { $0.isRequestActive } }
     private var launch: QuickActionLaunch?
 
     func cancelQuickAction() {
@@ -59,6 +60,9 @@ final class WebViewPool: NSObject {
     }
 
     func backgroundVoice() {
+        for view in views.values {
+            (view.navigationDelegate as? NavigationDelegate)?.biometrics?.cancel()
+        }
         cancelQuickAction()
         voices.values.forEach { $0.background() }
     }
@@ -93,7 +97,7 @@ final class WebViewPool: NSObject {
         configuration.allowsInlineMediaPlayback = true
         configuration.mediaTypesRequiringUserActionForPlayback = []
         let controller = configuration.userContentController
-        Self.installNativeBridge(in: controller, server: server, homeSwitcher: { available in
+        let biometrics = Self.installNativeBridge(in: controller, server: server, homeSwitcher: { available in
             if available { AppModel.shared.serversWithHomeSwitcher.insert(server.id) }
             else { AppModel.shared.serversWithHomeSwitcher.remove(server.id) }
         }, appearance: { [weak self] appearance in
@@ -107,7 +111,11 @@ final class WebViewPool: NSObject {
         let voice = VoiceBridge(server: server)
         voices[server.id] = voice
         controller.add(voice, name: "ciaoVoice")
-        controller.addUserScript(WKUserScript(source: "window.ciaoVoicePhrases = true; window.ciaoVoicePause = true; window.ciaoManualVoice = true; window.ciaoVoiceTurns = true",
+        if VoiceEndpointAssets.available {
+            controller.addUserScript(WKUserScript(source: "window.ciaoVoiceAutoSend = true",
+                                                  injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        }
+        controller.addUserScript(WKUserScript(source: "window.ciaoVoicePhrases = true; window.ciaoVoicePause = true; window.ciaoManualVoice = true; window.ciaoVoiceTurns = true; window.ciaoBackgroundPlayback = true; window.ciaoIOSPlaybackControls = true",
                                               injectionTime: .atDocumentStart, forMainFrameOnly: true))
         let intentWorld = WKContentWorld.world(name: VoiceBridge.intentWorldName)
         controller.add(voice, contentWorld: intentWorld, name: "ciaoVoiceIntent")
@@ -126,6 +134,7 @@ final class WebViewPool: NSObject {
         view.backgroundColor = UIColor(named: "CanvasColor")
         view.underPageBackgroundColor = UIColor(named: "CanvasColor")
         let delegate = NavigationDelegate(origin: server.origin, serverID: server.id)
+        delegate.biometrics = biometrics
         let paired: (WKWebView) -> Bool = { [weak self] page in
             let model = AppModel.shared
             return self?.loadedView(for: server.id) === page && model.selected?.id == server.id
@@ -152,20 +161,34 @@ final class WebViewPool: NSObject {
         let store = configuration.websiteDataStore.httpCookieStore
         delegate.onFinish = { [weak observer] in observer?.read(from: store) }
 
-        urlObservations[server.id] = view.observe(\.url, options: [.new]) { view, change in
-            // Preserve intermediate pushState changes even if the page immediately goes back.
-            let route = change.newValue ?? nil
-            Task { @MainActor in
-                delegate.downloads?.locationChanged(to: route)
-                voice.locationChanged(to: view.url)
-                guard AppModel.shared.selectedID == server.id || AppModel.shared.selected?.id == server.id else { return }
-                AppModel.shared.visibleChatID = Self.chatID(in: view.url)
-            }
+        urlObservations[server.id] = Self.observeURL(of: view, voice: voice) { view, route in
+            delegate.downloads?.locationChanged(to: route)
+            delegate.biometrics?.locationChanged(to: route)
+            guard AppModel.shared.selectedID == server.id || AppModel.shared.selected?.id == server.id else { return }
+            AppModel.shared.visiblePageChanged(server: server.id, page: view)
         }
         AppModel.shared.pageChanged(.loading, for: server.id)
         view.load(URLRequest(url: server.origin.url))
         views[server.id] = view
         return view
+    }
+
+    static func observeURL(of view: WKWebView, voice: VoiceBridge,
+                           changed: @escaping @MainActor (WKWebView, URL?) -> Void) -> NSKeyValueObservation {
+        view.observe(\.url, options: [.new]) { view, change in
+            let route = change.newValue ?? nil
+            // WKWebView delivers URL KVO on the main thread. A second pushState
+            // can replace view.url before the task runs, or before a listen
+            // message arrives. Bind/revoke a Home tap on each actual transition.
+            MainActor.assumeIsolated {
+                if voice.activation.pendingHomeVoice { voice.locationChanged(to: route) }
+            }
+            Task { @MainActor in
+                // Older queued callbacks must not bind or clear a newer tap.
+                if !voice.activation.pendingHomeVoice { voice.locationChanged(to: view.url) }
+                changed(view, route)
+            }
+        }
     }
 
     func reloadFromOrigin(_ serverID: UUID) {
@@ -199,6 +222,7 @@ final class WebViewPool: NSObject {
             let controller = view.configuration.userContentController
             let delegate = view.navigationDelegate as? NavigationDelegate
             delegate?.downloads?.cancel()
+            delegate?.biometrics?.cancel()
             delegate?.dictationModel?.reset()
             delegate?.voiceModels?.reset()
             IOSVoiceModelBridge.uninstall(from: controller)
@@ -209,6 +233,7 @@ final class WebViewPool: NSObject {
             controller.removeScriptMessageHandler(forName: "ciaobot")
             controller.removeScriptMessageHandler(forName: NativeLanguage.messageName)
             controller.removeScriptMessageHandler(forName: "ciaoServerLabel", contentWorld: .page)
+            controller.removeScriptMessageHandler(forName: "ciaoBiometrics", contentWorld: .page)
             controller.removeScriptMessageHandler(forName: "ciaoNotifications", contentWorld: .page)
             if let observer = observers[serverID] { view.configuration.websiteDataStore.httpCookieStore.remove(observer) }
         }
@@ -217,12 +242,15 @@ final class WebViewPool: NSObject {
         WKWebsiteDataStore.remove(forIdentifier: serverID) { _ in }
     }
 
+    @discardableResult
     static func installNativeBridge(in controller: WKUserContentController, server: Server,
                                     store: ServerStore = .shared, homeSwitcher: @escaping (Bool) -> Void,
                                     appearance: @escaping (PageAppearance) -> Void = { _ in },
                                     language: @escaping (Any) -> Void = { _ in },
-                                    paired: @escaping (WKWebView) -> Bool) {
+                                    paired: @escaping (WKWebView) -> Bool) -> BiometricLogin {
         let bridge = NativeReplyBridge(server: server, store: store, paired: paired)
+        let biometrics = BiometricLogin(server: server, paired: paired)
+        controller.addScriptMessageHandler(biometrics, contentWorld: .page, name: "ciaoBiometrics")
         controller.addScriptMessageHandler(bridge, contentWorld: .page, name: "ciaoNotifications")
         controller.addScriptMessageHandler(bridge, contentWorld: .page, name: "ciaoServerLabel")
         controller.add(ScriptBridge(origin: server.origin, paired: paired, homeSwitcher: homeSwitcher,
@@ -231,6 +259,7 @@ final class WebViewPool: NSObject {
         controller.addUserScript(WKUserScript(source: bridgeScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         controller.addUserScript(WKUserScript(source: homeSwitcherScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         controller.addUserScript(WKUserScript(source: appearanceScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+        return biometrics
     }
 
     static func notifyServerRename(in page: WKWebView) {
@@ -305,6 +334,8 @@ final class WebViewPool: NSObject {
         haptic: (kind) => post({ haptic: String(kind) }),
         switchServer: () => post({ action: 'switchServer' }),
         serverLabel: async () => window.webkit.messageHandlers.ciaoServerLabel.postMessage(null),
+        biometricLogin: async (labelOnly = false) => window.webkit.messageHandlers.ciaoBiometrics.postMessage(labelOnly ? true : null),
+        offerBiometrics: async (password) => window.webkit.messageHandlers.ciaoBiometrics.postMessage(password),
         notifications: async (action) => {
           try { return await window.webkit.messageHandlers.ciaoNotifications.postMessage(action) }
           catch (_) { return 'unavailable' }
@@ -473,6 +504,7 @@ private final class NavigationDelegate: NSObject, WKNavigationDelegate, WKUIDele
     let serverID: UUID
     var onFinish: (() -> Void)?
     weak var voice: VoiceBridge?
+    weak var biometrics: BiometricLogin?
     weak var dictationModel: DictationModelBridge?
     weak var voiceModels: IOSVoiceModelBridge?
     weak var launch: QuickActionLaunch?
@@ -513,6 +545,7 @@ private final class NavigationDelegate: NSObject, WKNavigationDelegate, WKUIDele
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        biometrics?.cancel()
         downloads?.cancel()
         launch?.started(navigation)
         dictationModel?.reset()

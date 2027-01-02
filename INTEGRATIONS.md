@@ -156,6 +156,10 @@ the code references to appear here or in that test's internal allowlist.
 | `CIAO_MEMORY_DIR` | Overrides the folder of the search index (default: the runtime root) and of the legacy `~/.ciao` memory files (`ciao/memory_tool.py`); a Mac takeover also carries it over from an old service definition. Test harnesses outside pytest must set it. |
 | `CIAO_BOOTSTRAP_WORKSPACE` | Temporary workspace for first-run mode, used while no workspace is set up. Default `~/.ciao/bootstrap`. |
 | `CIAO_NO_BROWSER` | Any value stops a first-run `ciao run` from opening the setup page in a browser. The systemd unit sets it. |
+| `CIAO_LINUX_INSTALLER` | Internal: the official installer sets `1` for service installation to select the unprivileged supervisor. |
+| `CIAO_LINUX_SUPERVISED` | Internal: the Linux supervisor sets `1` for its engine child. |
+| `CIAO_LINUX_BASE_VERSION` | Internal: the supervisor's original installer release, passed to the engine. |
+| `CIAO_LINUX_TRIAL` | Internal: trial operation ID. Hold requests and dispatch until this version is activated. |
 | `CIAO_OPENCODE_BIN` | Absolute path to an OpenCode CLI outside the PATH. |
 | `CIAO_ENGINE_PATH` | Overrides the engine executable the CLI runs. Nothing sets it. |
 | `CIAO_ALLOW_LAUNCH_AGENT_REPOINT` | `1`/`true`/`yes` lets `ciao setup` repoint the LaunchAgent to another workspace without `--yes`. |

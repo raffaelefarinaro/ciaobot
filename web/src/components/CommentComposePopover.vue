@@ -19,7 +19,12 @@
         :style="{ top: placed.top + 'px', left: placed.left + 'px', maxHeight: `${viewportH - topPad}px` }"
         @mousedown.stop
         @keydown="onKeydown"
+        @dragover="dragOver"
+        @dragleave="dragLeave"
+        @drop="drop"
+        @paste="paste"
       >
+      <div v-if="dragging" class="compose-drop">{{ t('Drop images here') }}</div>
       <div class="compose-content">
         <div v-if="mic?.preparing" class="dictation-preparing" role="status">{{ t('Preparing dictation…') }}</div>
         <div class="compose-field">
@@ -28,22 +33,32 @@
             v-model="text"
             class="compose-input"
             :aria-label="t('Comment')"
-            :placeholder="mic?.inline && !mic.preparing ? t('Dictating…') : t('Add a note for Ciao')"
+            :placeholder="mic?.inlineRecording ? t('Dictating…') : t('Add a note for Ciao')"
             :rows="images.length && viewportH < 300 ? 1 : 3"
+            @beforeinput="rememberSelection"
             @compositionstart="mic?.startComposition()"
             @compositionend.capture="mic?.finishComposition()"
           ></textarea>
         </div>
         <div v-if="images.length" class="compose-images">
           <span v-for="(img, i) in images" :key="img" class="compose-image">
-            <img :src="`/api/images/${img}`" :alt="img" class="compose-thumb" />
+            <img :src="`/api/images/${img}`" :alt="imageName(i)" :title="imageName(i)" class="compose-thumb" />
             <button
               class="compose-image-remove"
-              @click="emit('removeImage', i)"
+              @click="removeImage(i)"
+              :aria-label="t('Remove {name}').replace('{name}', () => imageName(i))"
               :title="t('Remove')"
               type="button"
             >&times;</button>
           </span>
+        </div>
+        <div role="status">
+          <div v-if="uploading">{{ t('Uploading…') }}</div>
+          <div v-for="(failure, i) in failures" :key="i" class="compose-failure">
+            {{ failure ? t('Upload failed: {name}').replace('{name}', () => failure.name) : t('Choose an image file.') }}
+            <button v-if="failure" type="button" class="compose-btn" @click="retry(i)">{{ t('Retry') }}</button>
+            <button type="button" class="compose-btn" @click="failures.splice(i, 1)">{{ t('Dismiss') }}</button>
+          </div>
         </div>
       </div>
       <div class="compose-actions">
@@ -58,15 +73,15 @@
           :input="inputEl"
           :draft="modelValue"
           :has-draft="!!modelValue"
-          :blocked="false"
+          :blocked="blocked"
           @update:draft="emit('update:modelValue', $event)"
-          @submit="emit('save')"
+          @submit="!blocked && emit('save')"
         />
         <div class="compose-submit">
           <button class="compose-btn" @click="cancel" type="button">{{ t('Cancel') }}</button>
           <button
             class="compose-btn primary"
-            :disabled="mic?.preparing || (!mic?.inline && !text.trim())"
+            :disabled="blocked || mic?.preparing || (!mic?.inline && !text.trim())"
             @mousedown.prevent
             @click="save"
             type="button"
@@ -93,7 +108,10 @@ import { t } from '../i18n'
 // amount of scrolling reaches it.
 import { FocusScope } from 'reka-ui'
 import { useResizeObserver } from '@vueuse/core'
-import { computed, defineAsyncComponent, nextTick, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { isImageUpload } from '../lib/chatAttachments'
+import { clearNativeDropCapture, dragHasFiles } from '../lib/nativeDrop'
+import { commentImageTags, editCommentImages, insertCommentImage } from '../lib/commentImageTags'
 import { hasNativeVoice } from '../lib/voiceHandoff'
 
 import { useViewportHeight } from '../composables/useViewportHeight'
@@ -112,6 +130,8 @@ const props = withDefaults(defineProps<{
   anchor: ComposeAnchor | null
   modelValue: string
   images?: string[]
+  imageNames?: string[]
+  chatId?: string | null
   /** Render in place instead of teleporting to <body> (use inside dialogs). */
   inline?: boolean
 }>(), {
@@ -123,8 +143,8 @@ const emit = defineEmits<{
   'update:modelValue': [value: string]
   cancel: []
   save: []
-  upload: [event: Event]
-  removeImage: [index: number]
+  'update:images': [images: string[]]
+  'update:imageNames': [names: string[]]
 }>()
 
 const images = computed(() => props.images ?? [])
@@ -180,24 +200,145 @@ const text = computed({
   // The mic's draft prop updates after this render. Reading it while typing
   // writes the old value back to the textarea and moves the caret to the end.
   get: () => mic.value?.inline ? mic.value.text : props.modelValue,
-  set(value: string) {
-    if (mic.value?.inline) mic.value.text = value
-    else emit('update:modelValue', value)
-  },
+  set: updateText,
 })
 
+const names = computed(() => images.value.map((_, i) => props.imageNames?.[i] ?? ''))
+const dragging = ref(false)
+const uploading = ref(false)
+const failures = ref<(File | null)[]>([])
+const blocked = computed(() => uploading.value || failures.value.length > 0)
+let generation = 0
+let queue: File[] = []
+
+function resetUploads() {
+  generation++
+  queue = []
+  uploading.value = dragging.value = false
+  failures.value = []
+}
+watch([() => !!props.anchor, () => props.chatId], resetUploads)
+onBeforeUnmount(resetUploads)
+
+function imageName(index: number) {
+  return names.value[index] || images.value[index]!
+}
+function writeText(value: string) {
+  if (mic.value?.inline) mic.value.text = value
+  else emit('update:modelValue', value)
+}
+function applyEdit(edit: { text: string; caret: number }, refs: string[], labels: string[]) {
+  emit('update:images', refs)
+  emit('update:imageNames', labels)
+  writeText(edit.text)
+  const input = inputEl.value
+  if (!input) return
+  // A partial deletion can normalize back to the same parent value.
+  input.value = edit.text
+  input.setSelectionRange(edit.caret, edit.caret)
+}
+let selectionStart: number | undefined
+function rememberSelection() {
+  selectionStart = inputEl.value?.selectionStart
+}
+function updateText(value: string) {
+  const edit = editCommentImages(text.value, value, names.value, inputEl.value?.selectionStart ?? value.length, selectionStart)
+  selectionStart = undefined
+  if (edit) removeIndices(edit, edit.indices)
+  else writeText(value)
+}
+function removeIndices(edit: { text: string; caret: number }, indices: number[]) {
+  const keep = (_: string, i: number) => !indices.includes(i)
+  applyEdit(edit, images.value.filter(keep), names.value.filter(keep))
+}
+function removeImage(index: number) {
+  const tag = commentImageTags(text.value, names.value).find(item => item.index === index)
+  removeIndices({
+    text: tag ? text.value.slice(0, tag.start) + text.value.slice(tag.end) : text.value,
+    caret: tag?.start ?? inputEl.value?.selectionStart ?? text.value.length,
+  }, [index])
+  inputEl.value?.focus()
+}
+
 function save() {
+  if (blocked.value) return
   if (mic.value?.inline) mic.value.sendDictation()
   else if (text.value.trim()) emit('save')
 }
 
 function cancel() {
+  resetUploads()
   mic.value?.discard()
   emit('cancel')
 }
 
 function onUpload(e: Event): void {
-  emit('upload', e)
+  const picker = e.target as HTMLInputElement
+  void attach(Array.from(picker.files ?? []))
+  picker.value = ''
+}
+function dragOver(e: DragEvent) {
+  if (!dragHasFiles(e.dataTransfer?.types)) return
+  e.preventDefault()
+  e.stopPropagation()
+  dragging.value = true
+}
+function dragLeave(e: DragEvent) {
+  if (!box.value?.contains(e.relatedTarget as Node | null)) dragging.value = false
+}
+function drop(e: DragEvent) {
+  dragging.value = false
+  if (!e.dataTransfer?.files.length) return
+  e.preventDefault()
+  e.stopPropagation()
+  clearNativeDropCapture()
+  void attach(Array.from(e.dataTransfer.files))
+}
+function paste(e: ClipboardEvent) {
+  if (!e.clipboardData?.files.length) return
+  e.preventDefault()
+  e.stopPropagation()
+  void attach(Array.from(e.clipboardData.files))
+}
+function retry(index: number) {
+  const [file] = failures.value.splice(index, 1)
+  if (file) void attach([file])
+}
+
+async function attach(files: File[]) {
+  queue.push(...files)
+  if (uploading.value) return
+  const active = generation
+  uploading.value = true
+  // The upload API returns only successful refs. One file per request keeps
+  // duplicate names and partial failures associated with the right thumbnail.
+  while (queue.length) {
+    const file = queue.shift()!
+    if (!isImageUpload(file)) {
+      if (!failures.value.includes(null)) failures.value.push(null)
+      continue
+    }
+    const refs = props.chatId
+      ? await projects.uploadImageRefs(props.chatId, [file]).catch(() => [])
+      : []
+    if (active !== generation) return
+    const ref = refs[0]
+    if (!ref) {
+      failures.value.push(file)
+      continue
+    }
+    const caret = inputEl.value?.selectionStart ?? text.value.length
+    const edit = insertCommentImage(text.value, names.value, caret, file.name)
+    const updated = images.value.slice()
+    const labels = names.value.slice()
+    updated.splice(edit.index, 0, ref)
+    labels.splice(edit.index, 0, edit.label)
+    applyEdit(edit, updated, labels)
+    await nextTick()
+    if (active !== generation) return
+  }
+  uploading.value = false
+  inputEl.value?.focus()
 }
 
 function onMountAutoFocus(event: Event): void {
@@ -247,7 +388,7 @@ watch(
   { immediate: true },
 )
 
-defineExpose({ focus })
+defineExpose({ focus, attach })
 </script>
 
 <style scoped>
@@ -273,6 +414,26 @@ defineExpose({ focus })
   padding: 3px;
 }
 .compose-field { position: relative; }
+.compose-drop {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  display: grid;
+  place-items: center;
+  border: 2px dashed var(--accent);
+  border-radius: inherit;
+  background: var(--bg2);
+  font-weight: 600;
+}
+.compose-failure {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  overflow-wrap: anywhere;
+}
 .compose :deep(.waves) { top: 9px; transform: scaleY(-1); opacity: 1; }
 .compose-input[rows="1"] { min-height: var(--touch); }
 .compose-input {
@@ -410,11 +571,22 @@ defineExpose({ focus })
   .compose-actions:has(.dictate) .compose-btn { padding-inline: 6px; }
 
   .compose-image-remove {
-    box-sizing: content-box;
-    top: -2px;
-    right: -2px;
-    padding: 14px;
-    background-clip: content-box;
+    width: var(--touch);
+    height: var(--touch);
+    background: transparent;
+    border-radius: 0;
+    font-size: 0;
+  }
+  .compose-image-remove::after {
+    content: '×';
+    position: absolute;
+    top: 0;
+    right: 0;
+    border-radius: 50%;
+    background: var(--fg);
+    font-size: var(--text-base);
+    width: 18px;
+    line-height: 18px;
   }
 }
 </style>

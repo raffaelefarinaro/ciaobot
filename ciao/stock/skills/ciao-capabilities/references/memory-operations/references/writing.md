@@ -10,6 +10,15 @@
 - Leave `updated:` unchanged on ordinary edits. Re-stamp only after re-checking the note against its sources: set it to today once every fact bullet of the note has been checked, as "Writing entity notes" in the main guide describes.
 - Call `file_surface` for substantial or iterative deliverables, then inspect its response rather than assuming the preview opened.
 
+## Two main notes
+
+When Care asks which of a project's two main notes to keep, apply the person's answer with one command. Never merge, rename or delete the files by hand, and never choose for them.
+
+- Keep `<folder>.md`: `ciao project-notes keep --project "<folder>"`. Keep `README.md`: add `--main README.md`. Either way one `<folder>.md` remains: the chosen file first, then every section of the other that it does not already hold in full, word for word, under `## From <other file>`. Links are repointed and both originals are copied to the folder in `copies`.
+- Keep both: `ciao project-notes keep-both --project "<folder>"`. Care asks again only if the second file changes.
+- After `keep`, run `ciao vault-index --write`. Tell the person about any `replaced_fields` (front matter values that gave way), `text_mentions` and `automations` that still name the old file.
+- A refusal changes nothing and names what to settle first, such as a front matter field the notes disagree on. Ask the person when it is their choice, change only that in the files and run the command again.
+
 ## Bounded-region syntax
 
 - Bounded memory is only the fenced `ciao:memory` and `ciao:profile` regions of `AGENTS.md`; their destinations and consolidation policy are in the main skill. Separate entries with `§`; temporary facts may use `[expires: YYYY-MM-DD]`.

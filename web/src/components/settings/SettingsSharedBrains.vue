@@ -71,6 +71,14 @@
             {{ statusOf(brain).text }}
           </p>
           <p v-if="statusOf(brain).detail" class="hint hint--compact">{{ t(statusOf(brain).detail) }}</p>
+          <template v-if="sharedBrainSetup(brain)">
+            <p class="shared-brain-status" :class="`shared-brain-status--${sharedBrainSetup(brain)!.tone}`" data-brain-setup>
+              {{ t(sharedBrainSetup(brain)!.text) }}
+            </p>
+            <p v-if="sharedBrainSetup(brain)!.detail && setupProjects(brain).length" class="hint hint--compact">
+              {{ t(sharedBrainSetup(brain)!.detail) }}
+            </p>
+          </template>
           <p v-if="brain.kind !== 'folder'" class="hint hint--compact">
             <span v-if="brain.branch">{{ t('Branch') }} {{ brain.branch }}</span>
             <span v-if="brain.branch"> · </span>
@@ -91,8 +99,8 @@
             </label>
             <span v-else>{{ t('Project') }} · {{ projectLabel(setupProject(brain)!.project_id) }}</span>
             <button type="button" class="btn-secondary btn-small" :disabled="busy"
-              :aria-label="`${t('Open setup draft')} · ${brain.name}`" @click="openSetup(brain)">
-              {{ opening === brain.path ? t('Opening…') : t('Open setup draft') }}
+              :aria-label="`${draftLabel(brain)} · ${brain.name}`" @click="openSetup(brain)">
+              {{ opening === brain.path ? t('Opening…') : draftLabel(brain) }}
             </button>
           </div>
           <form v-if="editing === brain.path" class="shared-brain-review" @submit.prevent="saveEdit">
@@ -188,7 +196,7 @@ import { isDesktopClient } from '../../lib/pwaPlatform'
 import { api } from '../../lib/api'
 import { askConfirm } from '../../lib/confirm'
 import { apiErrorMessage } from '../../lib/errorMessage'
-import { MAX_SHARED_BRAINS, SHARED_BRAIN_PRIVACY, sharedBrainStatus } from '../../lib/sharedBrain'
+import { MAX_SHARED_BRAINS, SHARED_BRAIN_PRIVACY, sharedBrainSetup, sharedBrainStatus } from '../../lib/sharedBrain'
 import { useProjectStore } from '../../stores/projects'
 import SettingsListSkeleton from './SettingsListSkeleton.vue'
 import SharedBrainRoutingFields from './SharedBrainRoutingFields.vue'
@@ -251,6 +259,10 @@ function statusOf(brain: SharedBrainState) {
   return { ...status, text }
 }
 
+function draftLabel(brain: SharedBrainState) {
+  return brain.setup === 'existing' ? t('Open review draft') : t('Open setup draft')
+}
+
 function setupProjects(brain: SharedBrainState) {
   if (!projectStore.workspaceScopeReady || !brain.enabled || brain.problem || brain.missing || brain.origin_changed) return []
   return projectStore.workspaceProjects.filter(project =>
@@ -281,7 +293,7 @@ async function openSetup(brain: SharedBrainState) {
       await refreshConflict(new Error(t('Shared brains changed. Review the refreshed list and try again.')), epoch)
       return
     }
-    const seed = t('Inspect the shared brain “{name}”. If it is empty, propose a setup and ask me to confirm the public purpose. Otherwise, explain how to use its existing structure. Keep private settings private. Wait for my approval before writing or publishing anything.')
+    const seed = t('Inspect the shared brain “{name}” and check its setup status. If it is empty or unfinished, propose a setup and ask me to confirm the public purpose, audience, project scope, conventions and examples. Otherwise, explain how to use its existing structure and suggest fixes for conflicts, duplicates, stale notes and missing links. Keep private settings private. Wait for my approval before writing or publishing anything.')
       .replace('{name}', () => brain.name)
     await projectStore.createChat(project.project_id, `${t('Shared brains')} · ${brain.name}`, seed, undefined, {
       requireNew: true, manualApproval: true, shouldOpen: current,

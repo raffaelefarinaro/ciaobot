@@ -22,6 +22,9 @@ from ciao.config import CiaoConfig, SharedBrainLink, WorkspaceConfig
 from ciao.fts_search import ConnectedRegistration, ConnectedWorkspaceChanged
 from ciao.os_support import folder_io
 
+# The chat turn asks for this on the event loop, so it bounds the stall there.
+CHAT_FOLDER_TIMEOUT_S = 1.0
+
 MAX_SHARED_NOTES = 96
 MAX_OWN_NOTES = 192
 MAX_ENTRIES = 2048
@@ -111,7 +114,7 @@ class ProtectedRoots:
             parts = _absolute_parts(placement)
             if not parts:
                 continue  # Any protected root at "/" already failed the path check.
-            parent_fd, chain = folder_io.open_chain("/", parts)
+            parent_fd, chain = folder_io.open_linked_chain(parts)
             try:
                 ancestry = folder_io.directory_ancestry(parent_fd)
                 if ancestry != tuple(reversed(chain)):
@@ -158,7 +161,7 @@ def _protected_roots(config: CiaoConfig, registration: ConnectedRegistration) ->
     ancestors: set[folder_io.DirectoryIdentity] = set()
     for path in resolved:
         try:
-            fd, chain = folder_io.open_chain("/", (*_absolute_parts(path), "."))
+            fd, chain = folder_io.open_linked_chain((*_absolute_parts(path), "."))
         except FileNotFoundError:
             continue
         try:
@@ -304,6 +307,13 @@ def _markdown_details(body: str, scan: Scan) -> tuple[str, list[str], list[str]]
                 line_parts.append(part)
         _source_citation(line_parts, citations)
     return heading, destinations, citations
+
+
+def is_starter_overview(text: str) -> bool:
+    """Recognize the README a setup writes first, whatever its purpose says."""
+    front = vault_index.FRONTMATTER_RE.match(text)
+    heading, destinations, _ = _markdown_details(text[front.end():] if front else text, Scan())
+    return heading == "Shared brain" and "INDEX.md" in destinations
 
 
 def _source_citation(parts: list[Token], citations: list[str]) -> None:
@@ -472,7 +482,7 @@ def _open_scan_root(
 ) -> Iterator[Directory]:
     # Starting at "/" makes O_NOFOLLOW apply to the absolute path's ancestors as well.
     parts = _absolute_parts(root)
-    fd, chain = folder_io.open_chain("/", (*parts, "."))
+    fd, chain = folder_io.open_linked_chain((*parts, "."))
     try:
         if folder_io.is_dataless(os.fstat(fd)):
             raise OSError("directory is not locally available")
@@ -513,6 +523,23 @@ def chat_folder_available(link: SharedBrainLink) -> bool:
             return True
     except (OSError, ValueError):
         return False
+
+
+def _chat_folder_state(config: CiaoConfig, link: SharedBrainLink) -> tuple[bool, str]:
+    if shared_brain.link_problem(config, link) or not chat_folder_available(link):
+        return False, ""
+    fetched = shared_brain.fetched_at(link.path) if link.kind == "git" else None
+    return True, (fetched or "")[:10]
+
+
+def chat_folder_state(config: CiaoConfig, link: SharedBrainLink) -> tuple[bool, str]:
+    """(available, last fetch date) for one link, within ``CHAT_FOLDER_TIMEOUT_S``."""
+    try:
+        return folder_io.bounded(
+            f"chat:{link.path}", lambda: _chat_folder_state(config, link), CHAT_FOLDER_TIMEOUT_S,
+        )
+    except folder_io.FolderUnresponsive:
+        return False, ""
 
 
 def _scan(

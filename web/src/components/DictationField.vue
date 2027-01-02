@@ -43,13 +43,15 @@ defineExpose({ finish: () => mic.value?.finish() ?? Promise.resolve(true) })
   min-width: 0;
   width: 100%;
   --field-extra-inset: 0px;
+  --field-mic-width: var(--field-mic-size);
 }
+.dictation-field:has(> .field-mic > button + button) { --field-mic-width: calc(2 * var(--field-mic-size)); }
 .dictation-field > :is(input, textarea) {
   display: block;
   width: 100%;
   box-sizing: border-box;
   /* Even a scoped padding shorthand on a title must leave the mic clear. */
-  padding-inline-end: calc(var(--field-mic-size) + 9px + var(--field-extra-inset)) !important;
+  padding-inline-end: calc(var(--field-mic-width) + 9px + var(--field-extra-inset)) !important;
 }
 .dictation-field:has(> textarea) { margin-block-start: 12px; }
 @media (pointer: coarse) {

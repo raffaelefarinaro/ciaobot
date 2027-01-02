@@ -6,6 +6,8 @@ struct CiaobotWidgetBundle: WidgetBundle {
     var body: some Widget {
         ChatsWidget()
         TasksWidget()
+        UsageWidget()
+        UsageRemainingWidget()
         QuickActionsWidget()
         NewChatControl()
         VoiceControl()

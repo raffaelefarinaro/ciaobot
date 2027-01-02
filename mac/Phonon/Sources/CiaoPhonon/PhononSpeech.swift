@@ -71,11 +71,19 @@ public actor PhononSpeech {
               let format = AVAudioFormat(standardFormatWithSampleRate: 24000, channels: 1)
         else { throw CocoaError(.fileReadCorruptFile) }
         do {
-            var delivered = false
+            var decoded = false
+            @MainActor func schedule(_ buffers: [AVAudioPCMBuffer]) throws {
+                for buffer in buffers {
+                    try Task.checkCancellation()
+                    onBuffer(buffer)
+                }
+                try Task.checkCancellation()
+            }
             for prompt in Self.prompts(text, language: checkpoint.language) {
                 try Task.checkCancellation()
                 guard let stream = toby_start(decoder, prompt) else { throw CocoaError(.fileReadCorruptFile) }
                 defer { toby_stop(stream) }
+                var trimmer = SilenceTrimmer()
                 while true {
                     try Task.checkCancellation()
                     guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1920),
@@ -85,12 +93,16 @@ public actor PhononSpeech {
                     guard frames >= 0 else { throw CocoaError(.fileReadCorruptFile) }
                     if frames == 0 { break }
                     buffer.frameLength = AVAudioFrameCount(frames)
-                    // Schedule, don't wait for playback. The mixer owns tempo.
-                    await onBuffer(buffer)
-                    delivered = true
+                    decoded = true
+                    let ready = trimmer.append(buffer)
+                    if !ready.isEmpty { try await schedule(ready) }
                 }
+                try Task.checkCancellation()
+                let tail = trimmer.finish()
+                if !tail.isEmpty { try await schedule(tail) }
             }
-            if !delivered { throw CocoaError(.fileReadCorruptFile) }
+            try Task.checkCancellation()
+            if !decoded { throw CocoaError(.fileReadCorruptFile) }
         } catch is CancellationError {
             // Dropping the stream synchronously joins both workers; reuse the weights.
             throw CancellationError()

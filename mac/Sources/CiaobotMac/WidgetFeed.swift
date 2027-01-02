@@ -41,6 +41,7 @@ final class WidgetFeed {
     private let hosts: HostListStoring?
     private let file: URL
     private let reload: () -> Void
+    private var renewal = WidgetTimelineRenewal()
     private let defaults: UserDefaults
     private static let workspacePreference = "CiaobotWidgetWorkspaces"
     private var subscriptions = Set<AnyCancellable>()
@@ -61,6 +62,31 @@ final class WidgetFeed {
         var glance: TaskGlance?
     }
     private var taskReads: [String: TaskRead] = [:]
+    struct UsageRead {
+        static let interval: TimeInterval = 5 * 60
+        let started: Date
+        var glance: UsageGlance?
+
+        static func begin(_ board: WidgetWorkspaceBoard, reads: inout [String: Self],
+                          now: Date = .now, requested: (String) -> Bool = WidgetServerShelf.isRequested) -> Date? {
+            guard requested(board.usageRequestID) else {
+                reads[board.id] = nil
+                return nil
+            }
+            let previous = reads[board.id]
+            let age = previous.map { now.timeIntervalSince($0.started) } ?? .infinity
+            guard !(0..<interval).contains(age) else { return nil }
+            reads[board.id] = Self(started: now, glance: (0..<WidgetSnapshot.lifetime).contains(age) ? previous?.glance : nil)
+            return now
+        }
+    }
+    private var usageReads: [String: UsageRead] = [:]
+    private final class PinnedUsage {
+        let binding: HostChatStoreBinding
+        var reads: [String: UsageRead] = [:]
+        init(_ binding: HostChatStoreBinding) { self.binding = binding }
+    }
+    private var pinnedUsage: [String: PinnedUsage] = [:]
     private var routedSnapshots: [String: WidgetSnapshot] = [:]
     private var pinnedReads = Set<String>()
     private var deferredTaskReads = Set<String>()
@@ -79,13 +105,13 @@ final class WidgetFeed {
         self.reload = reload ?? Self.coalescedReload()
     }
 
-    /// Both widget kinds, reloaded at most once a second however many tray
+    /// All widget kinds, reloaded at most once a second however many tray
     /// changes land meanwhile. The snapshot is written before each request.
     static func coalescedReload() -> () -> Void {
         let coalescer = WidgetReloadCoalescer { kinds in
             kinds.forEach { WidgetCenter.shared.reloadTimelines(ofKind: $0) }
         }
-        return { coalescer.request(WidgetSnapshot.kind, TaskGlance.kind, QuickActionsView.kind) }
+        return { coalescer.request(WidgetSnapshot.kind, TaskGlance.kind, UsageGlance.kind, QuickActionsView.kind) }
     }
 
     /// The shortest gap between two reads of one board that a `tasks_changed`
@@ -96,7 +122,10 @@ final class WidgetFeed {
         guard subscriptions.isEmpty else { return }
         self.session = session
         activity.tasksChangedPublisher.sink { [weak self] workspace in self?.tasksChanged(workspace) }.store(in: &subscriptions)
-        Timer.publish(every: 60, on: .main, in: .common).autoconnect().sink { [weak self] _ in self?.refreshPinned() }.store(in: &subscriptions)
+        Timer.publish(every: 60, on: .main, in: .common).autoconnect().sink { [weak self] _ in
+            self?.refreshPinned()
+            self?.refreshUsage()
+        }.store(in: &subscriptions)
         NotificationCenter.default.publisher(for: UserDefaultsHostListStore.changed)
             .sink { [weak self] _ in self?.publishCurrent() }.store(in: &subscriptions)
         NotificationCenter.default.publisher(for: NativeLanguage.changed)
@@ -122,6 +151,8 @@ final class WidgetFeed {
         routedSnapshots.removeAll()
         session = nil
         taskReads.removeAll()
+        usageReads.removeAll()
+        pinnedUsage.removeAll()
         deferredTaskReads.removeAll()
         currentOrigin = nil
         currentList = nil
@@ -164,14 +195,19 @@ final class WidgetFeed {
         let changedServer = origin != currentOrigin
         if origin != currentOrigin {
             taskReads.removeAll()
+            usageReads.removeAll()
             currentOrigin = origin
+            if let origin { pinnedUsage[origin] = nil }
             routeKey = nil
             appWorkspace = nil
         }
         currentList = list
         currentActivity = activity
         publishCurrent()
-        if changedServer || previousChoices != workspaceChoices { workspaceChanges.send() }
+        if changedServer || previousChoices != workspaceChoices {
+            refreshUsage()
+            workspaceChanges.send()
+        }
     }
 
     private func publishCurrent() {
@@ -190,12 +226,14 @@ final class WidgetFeed {
             let serverID = WidgetServerChoice(origin: list.origin, label: "").id
             content.workspaceBoards = list.widgetWorkspaces.map { item in
                 var board = WidgetWorkspaceBoard(serverID: serverID, name: item.name, color: item.color)
+                board.usage = usageReads[board.id]?.glance
                 if item.name == workspace?.name || WidgetServerShelf.isRequested(board.id) {
                     requested.append(item.name)
                     board.tasks = taskReads[item.name]?.glance
                 }
                 return board
             }
+            content.defaultUsageBoardID = content.workspaceBoards?.first { $0.name == workspace?.name }?.id
         case .unavailable(.notSignedIn):
             content = .init(status: .signedOut)
         case .unavailable:
@@ -204,12 +242,30 @@ final class WidgetFeed {
             content = .init(status: .connecting)
         }
         taskReads = taskReads.filter { requested.contains($0.key) }
+        if content.workspaceBoards == nil { usageReads.removeAll() }
         if displayedWorkspace != workspace?.name { routeKey = nil }
         displayedWorkspace = workspace?.name
         routeKey = content.status == .ready ? routeKey ?? UUID() : nil
         content.tasks = workspace.flatMap { taskReads[$0.name]?.glance }
         publish(content)
         requested.forEach { refreshTasks($0) }
+    }
+
+    /// Usage scans today's activity. Read only workspaces a Usage widget
+    /// actually requested, independently of task changes and tray events.
+    private func refreshUsage() {
+        guard let session, let boards = published?.content.workspaceBoards else { return }
+        let ids = Set(boards.map(\.id))
+        usageReads = usageReads.filter { ids.contains($0.key) }
+        for board in boards {
+            guard let started = UsageRead.begin(board, reads: &usageReads) else { continue }
+            session.readWidgetUsage(workspace: board.name) { [weak self] glance in
+                guard let self, usageReads[board.id]?.started == started else { return }
+                usageReads[board.id]?.glance = glance
+                publishCurrent()
+            }
+        }
+        if boards.contains(where: { $0.usage != nil && usageReads[$0.id]?.glance == nil }) { publishCurrent() }
     }
 
     /// A board the widgets show changed: read it now rather than at the next
@@ -277,28 +333,83 @@ final class WidgetFeed {
             Task { [weak self] in
                 guard let self else { return }
                 defer { pinnedReads.remove(choice.id) }
-                let content: WidgetContent
+                var content: WidgetContent
+                var reader: PinnedWidgetReader?
                 if let binding, let store = resolver.makeStore(for: origin, binding: binding) {
-                    do { content = try await PinnedWidgetReader(origin: origin, store: store).read(workspace: preference) }
+                    let source = PinnedWidgetReader(origin: origin, store: store)
+                    reader = source
+                    do { content = try await source.read(workspace: preference) }
                     catch PinnedWidgetReader.Failure.signedOut { content = .init(status: .signedOut) }
                     catch { content = .init(status: .unavailable) }
                 } else { content = .init(status: .signedOut) }
-                guard session != nil, currentOrigin != host.origin, hosts.hosts.contains(where: { $0.origin == host.origin }),
-                      (defaults.dictionary(forKey: Self.workspacePreference)?[host.origin] as? String) == preference,
-                      resolver.binding(for: origin) == binding, let url = WidgetServerShelf.file() else { return }
-                var shelf = WidgetServerShelf.read()
+                @MainActor func valid() -> Bool {
+                    self.session != nil && self.currentOrigin != host.origin && hosts.hosts.contains(where: { $0.origin == host.origin }) &&
+                    (self.defaults.dictionary(forKey: Self.workspacePreference)?[host.origin] as? String) == preference &&
+                    resolver.binding(for: origin) == binding
+                }
+                guard valid() else { return }
                 let previous = routedSnapshots[host.origin]
-                shelf.snapshots[choice.id] = Self.pinnedSnapshot(content, previous: previous)
-                do {
-                    try JSONEncoder().encode(shelf).write(to: url, options: .atomic)
-                    routedSnapshots[host.origin] = shelf.snapshots[choice.id]
-                    if previous?.content != shelf.snapshots[choice.id]?.content {
-                        NotificationCenter.default.post(name: Self.overviewUpdated, object: self)
-                        reload()
+                guard let reader, let binding, var boards = content.workspaceBoards else {
+                    pinnedUsage[host.origin] = nil
+                    savePinned(Self.pinnedSnapshot(content, previous: previous), choice: choice, origin: host.origin)
+                    return
+                }
+                if pinnedUsage[host.origin]?.binding != binding || previous?.visibleContent(at: .now).workspaceBoards == nil {
+                    pinnedUsage[host.origin] = PinnedUsage(binding)
+                }
+                guard let cache = pinnedUsage[host.origin] else { return }
+                let ids = Set(boards.map(\.id))
+                cache.reads = cache.reads.filter { ids.contains($0.key) }
+                var pending: [(WidgetWorkspaceBoard, Date)] = []
+                for index in boards.indices {
+                    let board = boards[index]
+                    if let started = UsageRead.begin(board, reads: &cache.reads) { pending.append((board, started)) }
+                    boards[index].usage = cache.reads[board.id]?.glance
+                }
+                content.workspaceBoards = boards
+                savePinned(Self.pinnedSnapshot(content, previous: previous), choice: choice, origin: host.origin)
+                // Publish chats and tasks first. No stats request holds pinnedReads open.
+                for (board, started) in pending {
+                    Task { [self] in
+                        var glance: UsageGlance?
+                        var signedOut = false
+                        do { glance = try await reader.usage(workspace: board.name) }
+                        catch PinnedWidgetReader.Failure.signedOut { signedOut = true }
+                        catch { glance = nil }
+                        guard valid(), pinnedUsage[host.origin] === cache, cache.reads[board.id]?.started == started,
+                              let latest = routedSnapshots[host.origin],
+                              let updated = Self.applyingUsage(glance, signedOut: signedOut, board: board, to: latest) else { return }
+                        if signedOut { pinnedUsage[host.origin] = nil }
+                        else { cache.reads[board.id]?.glance = glance }
+                        savePinned(updated, choice: choice, origin: host.origin)
                     }
-                } catch { return }
+                }
             }
         }
+    }
+
+    static func applyingUsage(_ glance: UsageGlance?, signedOut: Bool, board: WidgetWorkspaceBoard,
+                              to snapshot: WidgetSnapshot, now: Date = .now) -> WidgetSnapshot? {
+        var content = snapshot.visibleContent(at: now)
+        guard let index = content.workspaceBoards?.firstIndex(where: { $0.id == board.id }) else { return nil }
+        if signedOut { return WidgetSnapshot(content: .init(status: .signedOut), routeKey: nil, updatedAt: snapshot.updatedAt) }
+        content.workspaceBoards?[index].usage = glance
+        return WidgetSnapshot(content: content, routeKey: snapshot.routeKey, updatedAt: snapshot.updatedAt)
+    }
+
+    private func savePinned(_ snapshot: WidgetSnapshot, choice: WidgetServerChoice, origin: String) {
+        guard let url = WidgetServerShelf.file() else { return }
+        var shelf = WidgetServerShelf.read()
+        shelf.snapshots[choice.id] = snapshot
+        do {
+            try JSONEncoder().encode(shelf).write(to: url, options: .atomic)
+            let previous = routedSnapshots.updateValue(snapshot, forKey: origin)
+            let changed = previous?.content != snapshot.content
+            if changed {
+                NotificationCenter.default.post(name: Self.overviewUpdated, object: self)
+            }
+            if renewal.shouldReload(changed: changed, at: .now) { reload() }
+        } catch { return }
     }
 
     static func pinnedSnapshot(_ content: WidgetContent, previous: WidgetSnapshot?) -> WidgetSnapshot {
@@ -337,6 +448,7 @@ final class WidgetFeed {
                 var origins = Set(hosts.hosts.map(\.origin))
                 if let currentOrigin { origins.insert(currentOrigin) }
                 routedSnapshots = routedSnapshots.filter { origins.contains($0.key) }
+                pinnedUsage = pinnedUsage.filter { origins.contains($0.key) }
                 func isLocal(_ value: String) -> Bool {
                     guard let origin = Origin(value) else { return false }
                     return ServerSwitchChoices.isThisMac(origin, ownPorts: ownPorts(), localAvailable: localAvailable)
@@ -372,7 +484,7 @@ final class WidgetFeed {
         let changed = published?.content != content || published?.routeKey != routeKey ||
             published?.quickActionServer != snapshot.quickActionServer
         published = snapshot
-        if changed {
+        if renewal.shouldReload(changed: changed, at: snapshot.updatedAt) {
             reload()
         }
     }

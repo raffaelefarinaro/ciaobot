@@ -9,6 +9,8 @@ import { listenForInstallPrompt, probeInstalledApp } from './lib/installPrompt'
 import { installTheme, restoreAppearanceFromCache } from './lib/appearance'
 import { listenForVoiceHandoff } from './lib/voiceHandoff'
 import { isQuickEntryPage } from './lib/quickPanelBridge'
+import { watchFrontendBuild } from './lib/frontendBuild'
+import { safeToRefresh } from './lib/refreshSafety'
 import { installQuickChatNavigation } from './composables/useQuickActions'
 import { DEFAULT_FONT_SCALE, FONT_SCALE_STORAGE_KEY } from './composables/useFontScale'
 
@@ -48,7 +50,10 @@ void probeInstalledApp()
 // Ciaobot for Mac opens a chat the New Chat panel started in voice mode, then
 // asks for voice mode; it may ask before the chat's panel has mounted.
 listenForVoiceHandoff()
-if (!isQuickEntryPage()) installQuickChatNavigation(router)
+if (!isQuickEntryPage()) {
+  installQuickChatNavigation(router)
+  watchFrontendBuild(safeToRefresh)
+}
 
 // iOS viewport / keyboard plumbing (--app-h, .keyboard-open, scroll lock).
 installViewportPlumbing()

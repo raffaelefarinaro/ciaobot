@@ -7,6 +7,17 @@
     <a class="btn-primary btn-small install-native-link" :href="IOS_APP_STORE_URL" target="_blank" rel="noopener noreferrer">{{ t('Download on the App Store') }}</a>
   </div>
 
+  <div v-else-if="nativeApp === 'android'" id="install-app" class="card">
+    <div class="settings-card-header">
+      <h2 class="section-title">{{ t('Get Ciaobot for Android') }}</h2>
+      <p class="hint">{{ t('Ciaobot for Android is in closed testing before its Google Play release. Join the testers group, then accept the Play test with the same Google account.') }}</p>
+    </div>
+    <div class="install-android-actions">
+      <a class="btn-primary btn-small install-native-link" :href="ANDROID_APP_GROUP_URL" target="_blank" rel="noopener noreferrer">{{ t('Join testers group') }}</a>
+      <a class="btn-secondary btn-small install-native-link" :href="ANDROID_PLAY_TEST_URL" target="_blank" rel="noopener noreferrer">{{ t('Accept Play test') }}</a>
+    </div>
+  </div>
+
   <div v-else-if="nativeApp === 'mac'" id="install-app" class="card">
     <div class="settings-card-header">
       <h2 class="section-title">{{ t('Get Ciaobot for Mac') }}</h2>
@@ -69,7 +80,7 @@ import { t } from '../../i18n'
 import { computed } from 'vue'
 import { installedOnDevice } from '../../lib/installPrompt'
 import { isLoopbackPage } from '../../lib/loopback'
-import { IOS_APP_STORE_URL, MAC_DOWNLOAD_URL, REMOTE_GUIDE_URL, nativeAppForDevice } from '../../lib/nativeApps'
+import { ANDROID_APP_GROUP_URL, ANDROID_PLAY_TEST_URL, IOS_APP_STORE_URL, MAC_DOWNLOAD_URL, REMOTE_GUIDE_URL, nativeAppForDevice } from '../../lib/nativeApps'
 import { isAndroid, isEdge, isGoogleChrome, isStandalone, isWindows } from '../../lib/pwaPlatform'
 
 /** An iPhone or an iPad gets the iPhone app instead of Add to Home Screen, and
@@ -116,6 +127,13 @@ const INSTALL_ROUTES: InstallRoute[] = [
     steps: 'Get the Ciaobot iPhone app, then scan the QR code in Settings, Devices on the computer running Ciaobot.',
     helpUrl: IOS_APP_STORE_URL,
     helpLabel: 'Ciaobot on the App Store',
+  },
+  {
+    id: 'android-app',
+    name: 'Android app',
+    steps: 'Join the Ciaobot Android testers group and accept the Google Play test with the same Google account. Ciaobot for Android is in closed testing before its Google Play release.',
+    helpUrl: ANDROID_APP_GROUP_URL,
+    helpLabel: 'Join testers group',
   },
   {
     id: 'chrome-android',
@@ -295,6 +313,7 @@ const originDetail = secureOrigin
 }
 /* The native app's download: the card's one action, under its copy. */
 .install-native-link { margin-top: var(--space-1); }
+.install-android-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 
 /* A pane can be narrow while the window is wide (an expanded sidebar, page
    zoom), so this follows the pane the way the shared settings sheet does

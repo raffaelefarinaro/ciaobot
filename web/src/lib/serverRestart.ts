@@ -47,7 +47,8 @@ export function isRestartDrainMessage(message: string | undefined | null): boole
  */
 export async function reloadWhenServerReady(
   timeoutMs = 120000,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  onReady = () => location.reload(),
 ): Promise<void> {
   const start = Date.now()
   let sawDown = false
@@ -63,7 +64,7 @@ export async function reloadWhenServerReady(
           sawDown = true
         } else if (sawDown) {
           if (signal?.aborted) return
-          location.reload()
+          onReady()
           return
         }
       } else {
@@ -74,7 +75,7 @@ export async function reloadWhenServerReady(
     }
     if (Date.now() - start > timeoutMs) {
       if (signal?.aborted) return
-      location.reload()
+      onReady()
       return
     }
     await new Promise(r => setTimeout(r, 1000))

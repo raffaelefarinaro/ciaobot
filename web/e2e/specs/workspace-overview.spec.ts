@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { activeWorkspaceButton, boot, horizontalOverflow, isolate, TOUCH_FLOOR } from '../support/app'
+import { activeWorkspaceButton, boot, horizontalOverflow, isolate, searchSettings, TOUCH_FLOOR } from '../support/app'
 
 /**
  * Why this is a browser test: the Overview page lives under a container-query
@@ -34,7 +34,7 @@ test.describe('workspace overview', () => {
     await expect(name).not.toHaveValue(first)
   })
 
-  test('retained search replaces workspace assets outside the extensions page', async ({ page }) => {
+  test('search lists the assets of the workspace on screen', async ({ page }) => {
     await page.route('**/api/admin/skills?*', route => {
       const workspace = new URL(route.request().url()).searchParams.get('workspace')
       return route.fulfill({ json: { skills: [{ name: `inventory-${workspace}`, label: 'custom' }] } })
@@ -42,15 +42,12 @@ test.describe('workspace overview', () => {
     await boot(page, OVERVIEW, '#workspace-name-input')
     const name = page.locator('#workspace-name-input')
     const first = await name.inputValue()
-    const search = page.getByRole('searchbox')
-    await search.fill('inventory-')
-    const result = page.locator('.settings-nav-item')
-    await expect(result).toContainText(`inventory-${first}`)
+    await expect(await searchSettings(page, 'inventory-')).toContainText(`inventory-${first}`)
+    await page.keyboard.press('Escape')
     await activeWorkspaceButton(page).click()
     await page.locator('#workspace-scope-menu [role="menuitem"]').filter({ hasNotText: new RegExp(first, 'i') }).first().click()
     await expect(name).not.toHaveValue(first)
-    await expect(search).toHaveValue('inventory-')
-    await expect(result).toContainText(`inventory-${await name.inputValue()}`)
+    await expect(await searchSettings(page, 'inventory-')).toContainText(`inventory-${await name.inputValue()}`)
   })
 
   test('the switcher lists the settings entries and Workspace settings opens the Workspace page', async ({ page }) => {

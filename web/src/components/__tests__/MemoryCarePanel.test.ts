@@ -116,6 +116,22 @@ describe('MemoryCarePanel', () => {
     expect((await mountPanel()).find('[data-care-changes]').exists()).toBe(false)
   })
 
+  it('turns shared brain findings into suggestions with one way to act, without starting anything', async () => {
+    const shared_suggestions = [{ text: 'Compare matching titles before combining notes.', count: 2 }]
+    const post = serve({ ...careReports.complete, shared_suggestions })
+    const section = (await mountPanel()).get('[aria-labelledby="mc-shared-title"]')
+    expect(section.findAll('li').map(li => li.text())).toEqual(['Compare matching titles before combining notes. (2)'])
+    expect(section.get('a').attributes('href')).toBe('/settings/workspace#settings-shared-brains')
+    expect(section.find('button').exists()).toBe(false)
+    expect(post).not.toHaveBeenCalled()
+    expect(startFileDiscussion).not.toHaveBeenCalled()
+    // A run that has not rewritten the report yet: the previous run's findings are not current.
+    setActivePinia(createPinia())
+    useProjectStore().activeWorkspace = CARE_WORKSPACE
+    serve({ ...careReports.complete, shared_suggestions, running: { since: '2026-11-27T08:00:00Z', step: '', index: 0, total: 6 } })
+    expect((await mountPanel()).find('[aria-labelledby="mc-shared-title"]').exists()).toBe(false)
+  })
+
   it('says plainly when the run replaced or removed nothing', async () => {
     feedServed = { ...changesFeed, care_run: { ...changesFeed.care_run!, lines_changed: 0, skill_suggestions: 0 } }
     serve(careReports.complete)
@@ -419,6 +435,14 @@ describe('MemoryCarePanel', () => {
     await flushPromises()
     release()
     expect(care.report?.needs_you).toEqual([])
+  })
+
+  it('opens the run directly even when it is absent from ordinary lists', async () => {
+    const openRun = vi.spyOn(useProjectStore(), 'openChatFromDeepLink').mockResolvedValue(undefined)
+    serve({ ...careReports.complete, schedule: { ...careReports.complete.schedule!, last_run_chat_id: 'care-run' } })
+    const wrapper = await mountPanel()
+    await wrapper.get('.mc-run-chat').trigger('click')
+    expect(openRun).toHaveBeenCalledWith('care-run')
   })
 
   it('links to existing chats and refreshes the action when one is archived', async () => {
