@@ -15,7 +15,7 @@ from types import MappingProxyType
 
 from ciao import job_runs
 from ciao.config import CiaoConfig, WorkspaceConfig
-from ciao.memory_queue_capture import ModelRoute, TransportUnavailable
+from ciao.memory_queue_capture import ModelRoute, TranscriptReader, TransportUnavailable
 from ciao.memory_queue_intake import draft_captured_event, registered_queue
 from ciao.providers.oneshot import OneShotError, run_oneshot
 from ciao.workspaces import WorkspaceRegistryConflict
@@ -24,6 +24,8 @@ logger = logging.getLogger(__name__)
 
 PASS_LIMIT = 30  # requests; a backlog drains over several daily runs, so the person gets a few at a time
 _MAX_FAILURES = 2  # consecutive, per provider; an offline or signed-out provider fails every call
+_JOB = "memory_drafting"
+_RECENT_RUNS = 50  # every workspace shares the job, so look past the others' runs
 _CALL_TIMEOUT_S = 100.0  # below the extraction's own ceiling
 
 _OPENCODE_DENY = [{"action": "*", "resource": "*", "effect": "deny"}]
@@ -73,9 +75,22 @@ class _ToolFreeTransport:
         return text
 
 
-async def draft_waiting(config: CiaoConfig, workspace: WorkspaceConfig) -> None:
+def automatic_providers(config: CiaoConfig) -> frozenset[str]:
+    """Providers whose excerpts are checked here; every other excerpt waits for the person."""
+    return frozenset(_TOOL_FREE_ENV) - set(config.disabled_providers)
+
+
+def last_check(workspace: str) -> dict | None:
+    """The newest recorded pass for one workspace, or None when the log holds none."""
+    runs = job_runs.load_runs(_RECENT_RUNS).get(_JOB, {}).get("recent", [])
+    return next((run for run in runs if (run.get("extra") or {}).get("workspace") == workspace), None)
+
+
+async def draft_waiting(
+    config: CiaoConfig, workspace: WorkspaceConfig, read_transcript: TranscriptReader | None = None,
+) -> None:
     """Draft from the newest waiting evidence, one request at a time. Failures leave it waiting."""
-    providers = set(_TOOL_FREE_ENV) - set(config.disabled_providers)
+    providers = automatic_providers(config)
 
     def waiting() -> list[tuple[str, ModelRoute]]:
         with registered_queue(config, workspace) as store:
@@ -85,7 +100,7 @@ async def draft_waiting(config: CiaoConfig, workspace: WorkspaceConfig) -> None:
         rows = await asyncio.to_thread(waiting)
         if not rows:
             return
-        async with job_runs.track("memory_drafting", "Memory suggestions", extra={"workspace": workspace.name}) as run:
+        async with job_runs.track(_JOB, "Memory suggestions", extra={"workspace": workspace.name}) as run:
             with tempfile.TemporaryDirectory(prefix="ciaobot-memory-", ignore_cleanup_errors=True) as home:
                 failures = dict.fromkeys(providers, 0)
                 requests = checked = suggested = 0
@@ -97,10 +112,13 @@ async def draft_waiting(config: CiaoConfig, workspace: WorkspaceConfig) -> None:
                     requests += 1
                     status = await draft_captured_event(
                         config, workspace, capture_id, {route: _ToolFreeTransport(route.provider, home)},
+                        read_transcript,
                     )
                     failed = status in ("unavailable", "retry_pending")
                     failures[route.provider] = failures[route.provider] + 1 if failed else 0
                     checked += not failed
+                    if failed:
+                        run.extra.setdefault("unreachable", []).append(capture_id)
                     suggested += status == "proposed"
                     run.extra.update(checked=checked, with_suggestions=suggested)
                     if failures[route.provider] == _MAX_FAILURES:

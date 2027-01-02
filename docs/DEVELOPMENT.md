@@ -1043,7 +1043,14 @@ clean Care run it drafts from the newest waiting evidence, at most 30 captures
 per run, one call at a time and detached from the run. A failed call gives the
 claim back and the evidence keeps waiting; two failures in a row skip that
 provider for the rest of the pass, and the other providers continue.
-Results appear as the `memory_drafting` job. Care chats have general writing
+For a chat excerpt the request pairs each message with the shortened reply
+before it (`memory_queue_conversation.py`), read from the archived transcript.
+Messages must reproduce the stored excerpt exactly; otherwise the excerpt is
+sent alone. Replies are redacted whole, then cut to 700 characters each and
+24,000 in total. The instructions allow a fact only when the person stated or
+confirmed it. Replies are never stored in the Queue.
+Results appear as the `memory_drafting` job; `extra.unreachable` lists the
+captures whose call failed, which Captured activity marks for retry. Care chats have general writing
 tools, so they never receive raw managed Queue evidence.
 
 Register a provider only once its requests exclude native tools, MCP, and

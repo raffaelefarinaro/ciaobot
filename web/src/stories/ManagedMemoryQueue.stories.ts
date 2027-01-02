@@ -6,7 +6,7 @@ import { useProjectStore } from '../stores/projects'
 import type { FixtureConfig } from './fixtureBoundary'
 import { mountConnected, type ConnectedFixture } from './mountConnected'
 
-// Memory · Captured activity over one declared read: three extracted
+// Memory · Review history over one declared read: three extracted
 // proposals from one synthetic chat, each with a different evidence basis.
 // Only the inferred one carries the Inferred tag.
 const WORKSPACE = 'storybook-alpha'
@@ -17,7 +17,7 @@ const proposal = (index: number, statement: string, basis: 'user_said' | 'observ
 })
 const page = {
   workspace: WORKSPACE, next_after: null, next_questions_after: null, note_creation_on_host: true,
-  questions: [], captures: [],
+  questions: [],
   proposals: [
     proposal(0, 'Release notes go out on Fridays.', 'user_said'),
     proposal(1, 'The storybook-beta project ships from the develop branch.', 'observed'),
@@ -27,7 +27,7 @@ const page = {
 const fixture: FixtureConfig = {
   routes: [{
     method: 'GET',
-    path: `/api/memory/managed-queue?workspace=${WORKSPACE}`,
+    path: `/api/memory/managed-queue?workspace=${WORKSPACE}&history=1`,
     respond: () => new Response(JSON.stringify(page), { headers: { 'Content-Type': 'application/json' } }),
   }],
 }

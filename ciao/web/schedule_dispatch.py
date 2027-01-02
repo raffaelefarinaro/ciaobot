@@ -52,6 +52,7 @@ from ciao.web.chat_broker import (
     FIRST_EXECUTION, CareDispatchToken, ChatStream, ChatStreamBroker, DispatchStreamWatch, EventsHub,
     ExecutionIdentity, TurnReference, frame_execution,
 )
+from ciao.web.transcript_service import read_archived_transcript
 from ciao.web.memory_pass import (
     MemoryProjectRefused,
     is_memory_pass_chat,
@@ -1401,7 +1402,10 @@ class ScheduleDispatcher:
                         if queue_extra.get("managed_queue_review") == "completed":
                             # Detached: the care run must not wait for one model call per excerpt.
                             self._host._spawn_detached(
-                                draft_waiting(self._host._config, queue_workspace), name="memory-drafting",
+                                draft_waiting(
+                                    self._host._config, queue_workspace,
+                                    functools.partial(read_archived_transcript, self._host, queue_workspace.name),
+                                ), name="memory-drafting",
                             )
                     except asyncio.CancelledError:
                         cancelled.set()

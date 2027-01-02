@@ -55,6 +55,7 @@ from ciao.web.chat_broker import extract_file_touches, normalize_file_touch_path
 logger = logging.getLogger(__name__)
 
 CHAT_SEARCH_MAX_TRANSCRIPT_BYTES = 512 * 1024
+_ARCHIVE_READ_BYTES = 4 * 1024 * 1024
 CHAT_SEARCH_MAX_READ_BYTES = 8 * 1024 * 1024
 CHAT_SEARCH_MAX_CANDIDATES = 100
 CHAT_SEARCH_PAGE_SIZE = 30
@@ -119,6 +120,19 @@ def _search_archive_path(pcm, workspace: str, chat) -> Path | None:
         if relative.parts and all(part not in {".", ".."} for part in relative.parts):
             return path
     return None
+
+
+def read_archived_transcript(pcm, workspace: str, chat_id: str) -> str | None:
+    """One archived chat's Markdown, only from its own folder in this workspace."""
+    chat = pcm.get_chat(chat_id)
+    project = pcm.get_project(chat.project_id) if chat is not None else None
+    if project is None or project.workspace != workspace:
+        return None
+    path = _search_archive_path(pcm, workspace, chat)
+    raw = _read_search_file(path, _ARCHIVE_READ_BYTES) if path is not None and path.suffix == ".md" else None
+    if raw is None or len(raw) > _ARCHIVE_READ_BYTES:
+        return None
+    return raw.decode("utf-8", errors="replace")
 
 
 def _workspace_search_root_identity(pcm, workspace: str) -> tuple[object, ...] | None:

@@ -114,8 +114,8 @@ overdue or unverified list item, independently of Care's cooldown. Filters hide 
 without moving clusters or refitting the camera. Opening a local file in the
 Memory Map returns from List to Graph and focuses its node.
 
-Memory · Captured activity (`/memory/activity`) lists managed proposals
-and recent captured activity. **Draft in chat** opens an unsent draft in
+Memory · Captured activity (`/memory/activity`, `CapturedActivity.vue`) lists
+waiting excerpts with their replies, then review history (`ManagedMemoryQueue.vue`). **Draft in chat** opens an unsent draft in
 General in the evidence's workspace, using its existing provider. The engine
 attaches the evidence when you send; the editable composer contains only the
 request. Review the

@@ -15,6 +15,7 @@ from ciao.memory_queue_capture import (
     ModelRoute,
     SourceKind,
     SourceRef,
+    TranscriptReader,
     VerifiedTransport,
     run_extraction,
 )
@@ -101,6 +102,7 @@ async def draft_captured_event(
     workspace: WorkspaceConfig,
     capture_id: str,
     verified_transports: Mapping[ModelRoute, VerifiedTransport],
+    read_transcript: TranscriptReader | None = None,
 ) -> ExtractionStatus:
     """Engine entry point for an exact captured event and code-verified routes.
 
@@ -115,7 +117,7 @@ async def draft_captured_event(
             return store
 
     store = await asyncio.to_thread(resolve_store)
-    return await run_extraction(store, capture_id, verified_transports)
+    return await run_extraction(store, capture_id, verified_transports, read_transcript)
 
 
 def revoke_chat_capture(config: CiaoConfig, workspace: WorkspaceConfig, chat_id: str) -> None:
