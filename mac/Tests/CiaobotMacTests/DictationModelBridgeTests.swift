@@ -36,7 +36,6 @@ final class DictationModelBridgeTests: XCTestCase {
         }
     }
 
-    @MainActor
     func testEachMacAnswerSettlesOneStatusReadAndTheNextAsksAgain() {
         var poll = MacInventoryPoll()
         XCTAssertTrue(poll.pending(asking: false, downloading: false, at: 0))
@@ -57,6 +56,7 @@ final class DictationModelBridgeTests: XCTestCase {
         XCTAssertTrue(poll.pending(asking: false, downloading: false, at: 3))
     }
 
+    @MainActor
     func testTrustedClickListenerIsIsolatedAndMainFrameOnly() throws {
         let controller = WKUserContentController()
         let bridge = DictationModelBridge.install(in: controller) { _, _ in false }
