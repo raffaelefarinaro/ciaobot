@@ -731,7 +731,106 @@ def hold_to_talk(t):
     txt(513, 374, "after this reply", 33, faint, 0)
 
 
+def search(t):
+    opened, chosen = 0.95, 4.3
+    window("Home" if t < chosen else "Settings")
+    if t < opened:
+        for i, key in enumerate(("⌘", "K")):
+            down = 7 * ease((t - 0.45 - 0.12 * i) / 0.16)
+            x = 410 + 140 * i
+            box(x - 55, 265, 110, 110, 22, "#787ba1")
+            box(x - 55, 256 + down, 110, 100, 22, gold if down > 3 else paper)
+            if i:
+                mid(x, 307 + down, key, 60, ink, 1)
+            else:
+                y = 306 + down
+                for a in (-1, 1):
+                    for b in (-1, 1):
+                        box(x + a * 18 - 9, y + b * 18 - 9, 18, 18, 9, None, ink, 5)
+                    line([(x + a * 9, y - 18), (x + a * 9, y + 18)], ink, 5)
+                    line([(x - 18, y + a * 9), (x + 18, y + a * 9)], ink, 5)
+        mid(480, 430, "Search", 40, paper, 1)
+        return
+    if t >= chosen:
+        txt(120, 195, "Appearance & language", 36)
+        box(108, 245, 744, 104, 18, "#353859", gold, 3)
+        txt(140, 297, "Font size", 33)
+        for x, w, label in ((484, 140, "Decrease"), (708, 128, "Increase")):
+            box(x, 271, w, 52, 12, ink, edge)
+            mid(x + w / 2, 297, label, 25, paper, 1)
+        mid(666, 297, "100%", 25, paper, 1)
+        txt(140, 405, "Colour theme", 33, faint)
+        return
+    top = 12 * (1 - ease((t - opened) / 0.25))
+    box(128, 160 + top, 704, 318, 22, ink, edge)
+    box(152, 178 + top, 656, 58, 14, "#24264a", gold, 3)
+    word = "font"[: int(max(0, t - 1.5) * 6)]
+    x = txt(176, 207 + top, word or "Search", 31, paper if word else faint, 0)
+    if word:
+        line([(x + 4, 191 + top), (x + 4, 223 + top)], gold)
+    tabs = ("All", "Chats", "Artifacts", "Automations", "Settings", "Memory", "Actions")
+    settings = t >= 2.75
+    x = 156
+    for i, tab in enumerate(tabs):
+        on = i == (4 if settings else 0)
+        end = txt(x, 261 + top, tab, 21, gold if on else faint)
+        if on:
+            line([(x, 281 + top), (end, 281 + top)], gold)
+        if tab == "Settings":
+            tab_x = (x + end) / 2
+        x = end + 20
+    rows = [("Font size", "Appearance & language"), ("Increase font size", "Keyboard shortcuts")]
+    if not word:
+        rows = [("Lunch spots", "Chat · Lisbon"), ("Trip budget", "Artifact · Lisbon")]
+    elif not settings:
+        rows = [("Poster fonts", "Chat · Summer fair"), ("Font size", "Settings")]
+    for i, (name, place) in enumerate(rows):
+        y = 296 + top + 87 * i
+        if settings and i == 0 and t > 3.5:
+            box(142, y, 676, 78, 12, "#353859")
+        txt(160, y + 25, name, 29)
+        txt(160, y + 57, place, 22, faint, 0)
+    u = ease((t - 2.0) / 0.65)
+    v = ease((t - 3.05) / 0.6)
+    pulse(tab_x, 261, t - 2.75)
+    pulse(300, 335, t - 3.95)
+    pointer(800 + (tab_x - 800) * u + (300 - tab_x) * v, 440 - 175 * u + 65 * v)
+
+
+def openusage(t):
+    shown = t >= 2.35
+    window("Home")
+    if not shown:
+        box(118, 182, 724, 252, 22, ink, edge)
+        txt(154, 226, "OpenUsage detected", 36)
+        txt(154, 276, "Show session and weekly limits on all", 28, faint, 0)
+        txt(154, 311, "devices paired with this workspace.", 28, faint, 0)
+        box(154, 350, 238, 58, 14, gold)
+        mid(273, 379, "Show on Home", 28, ink, 1)
+        box(410, 350, 138, 58, 14, "#353859")
+        mid(479, 379, "Not now", 28, paper, 1)
+        u = ease((t - 0.7) / 0.9)
+        pointer(640 - 360 * u, 455 - 75 * u)
+        pulse(273, 379, t - 1.8)
+        return
+    rise = 14 * (1 - ease((t - 2.35) / 0.35))
+    txt(126, 192 + rise, "Usage remaining", 37)
+    txt(834, 192 + rise, "Details", 27, faint, 0, "rm")
+    line([(126, 226 + rise), (834, 226 + rise)], edge, 2)
+    for x, name, session, weekly in ((496, "Claude", 62, 74), (730, "Codex", 88, 75)):
+        mid(x, 262 + rise, name, 30, paper, 1)
+        for y, value in ((326, session), (410, weekly)):
+            part = ease((t - 2.5) / 0.9)
+            mid(x, y + rise, f"{round(value * part)}%", 36, paper, 1)
+            box(x - 84, y + 27 + rise, 168, 9, 4, "#353859")
+            box(x - 84, y + 27 + rise, max(9, 168 * value / 100 * part), 9, 4, violet)
+    txt(126, 326 + rise, "Session", 30, faint, 0)
+    txt(126, 410 + rise, "Weekly", 30, faint, 0)
+
+
 SCENES = {
+    "openusage": (openusage, 4.6),
+    "search": (search, 3.45),
     "hold-to-talk": (hold_to_talk, 2.6),
     "artifact-home": (artifact_home, 5.92),
     "artifact-chat": (artifact_chat, 5.3),
