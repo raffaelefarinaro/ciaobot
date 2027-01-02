@@ -314,7 +314,7 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
   rounded hover fill, keyboard focus and stable time column. Keep archived
   artifacts separate, and show the last change summary with any failed refresh
   warning. Project pages open the library with their project filter selected.
-- Only on phones, Home pairs the search icon with **Search** on the first populated heading. Working and Recent chats each show three by default. **Show all (N)** counts the whole group, including visible chats, and expands only that group. Keep both touch targets full height; omit the Search label when space is tight.
+- Only on phones, Home shows the search icon in its header, beside the notification bell, as Memory and Settings do. Working and Recent chats each show three by default. **Show all (N)** counts the whole group, including visible chats, and expands only that group. Keep its touch target full height.
 - When activity brings a chat to the top of its group on Home or in the sidebar, move it into place over 320ms and shift its neighbors over 260ms. Fade a 13% accent tint by 650ms. Enter from 10px below when previously hidden. Skip motion for reduced motion, changes of view, archiving and updates in place.
 - Use one **Search** for every page; do not add a search field to a page. A
   field that narrows the visible view, a form picker and the task filters are
@@ -333,7 +333,9 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
 - Swipe right to toggle read status, Home pin or schedule pause. Swipe left
   to archive a chat or artifact, or delete a removable automation. Leave edge
   navigation and vertical scrolling alone. Provide the same actions without
-  a gesture. Read changes update the row silently. For other actions,
+  a gesture. In the mobile apps, Home gives a selection tick when a read,
+  unread or archive swipe reaches the release threshold. Read changes
+  update the row without a toast. For other actions,
   use the existing toast for five seconds of **Undo**, with a filled 44px
   action beside the text on one row. On phones it sits below the header. Time spent in the background counts. Ordinary
   archive and automation deletion hide the row immediately and defer the
@@ -518,7 +520,7 @@ With Spoken replies enabled in voice mode, automatically read the main assistant
 - A requested input is a plain-text Needs you form with labelled native choices and text fields. Submit answer supplies information, not consent to another action; Dismiss does not continue the chat. Keep the composer draft intact and make retryable conflicts visible.
 - On Home, a chat waiting for an answer has one target: the chat row. Keep question previews read-only. Show fields, choices and submission controls only inside the open chat. Separate the required marker from the field label.
 - In Home’s **Working** group, omit “agent is working” from rows. Keep specific activity and retry times.
-- Home chat headings keep the same spacing above the divider whether or not they contain Search or Show all.
+- Home chat headings keep the same spacing above the divider whether or not they contain Show all.
 - While a Home draft owns an attachment upload, keep its temporary chat out of recents, project lists and empty-chat cleanup. Show the chat when the draft is handed over.
 - Keep a chat in Working while the agent or its subagents are still working. Progress updates do not count as unread or trigger reply notifications. Independent background shells can run for hours, so they do not hold up a finished reply. Questions, approvals and actionable problems still get attention.
 - Ordinary replies appear in the conversation or as unread activity in other chats. Keep the bell and reserve in-app chat alerts for questions, approvals and actionable problems.
