@@ -7,6 +7,7 @@ import { nextTick } from 'vue'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { api } from '../../lib/api'
+import { resetNativeHapticForTest } from '../../lib/pwaPlatform'
 import { useProjectStore } from '../../stores/projects'
 import { useTaskStore } from '../../stores/tasks'
 import { useTaskSignalsStore } from '../../stores/taskSignals'
@@ -70,10 +71,6 @@ describe('HomeRecentChats lanes and tiers', () => {
 
   it('renders only the active workspace lane', async () => {
     const wrapper = await mountHome()
-    expect(wrapper.findAll('.home-list-search')).toHaveLength(1)
-    expect(wrapper.get('.home-list-search').text()).toBe('Search')
-    expect(wrapper.get('.home-list-search').attributes('title')).toBeUndefined()
-    expect(wrapper.get('.home-tier--needsYou .home-list-search').attributes('aria-label')).toBe('Search')
     expect(wrapper.findAll('.home-lane')).toHaveLength(1)
     // The sidebar scope names the workspace; the lane does not repeat it.
     expect(wrapper.find('.home-lane-name').exists()).toBe(false)
@@ -113,6 +110,37 @@ describe('HomeRecentChats lanes and tiers', () => {
     const row = wrapper.get('[data-chat-id="quiet"]')
     return { wrapper, store, chat, row, read, resume, resend }
   }
+
+  it.each([
+    ['Archive', -1, false],
+    ['Mark read', 1, true],
+    ['Mark unread', 1, false],
+  ] as const)('ticks when a Home swipe first reveals a ready %s action', async (label, direction, unread) => {
+    const haptic = vi.fn()
+    vi.stubGlobal('ciaobotNative', { platform: 'ios', haptic })
+    const wrapper = await mountHome()
+    try {
+      if (unread) useProjectStore().unread.quiet = 1
+      await nextTick()
+      const row = wrapper.get('[data-chat-id="quiet"]')
+      const item = row.get('.home-chat-item')
+      const touches = (distance: number) => [{ clientX: 180 + direction * distance, clientY: 60 }]
+      resetNativeHapticForTest()
+      await item.trigger('touchstart', { touches: touches(0) })
+      await item.trigger('touchmove', { touches: touches(50) })
+      expect(haptic).not.toHaveBeenCalled()
+      await item.trigger('touchmove', { touches: touches(90) })
+      expect(row.get('.swipe-hint').text()).toBe(label)
+      expect(haptic.mock.calls).toEqual([['selection']])
+      resetNativeHapticForTest()
+      await item.trigger('touchmove', { touches: touches(110) })
+      expect(haptic).toHaveBeenCalledOnce()
+    } finally {
+      wrapper.unmount()
+      vi.unstubAllGlobals()
+      resetNativeHapticForTest()
+    }
+  })
 
   it('swipes right to recover once from Needs you and preserves Archive', async () => {
     const { wrapper, row, read, resume, resend, chat } = await failedRow({ recovery_eligible: true })
@@ -281,8 +309,6 @@ describe('HomeRecentChats lanes and tiers', () => {
     expect(working.text()).toBe('Show all (4)')
     expect(recent.text()).toBe('Show all (5)')
     expect(wrapper.get('.home-lane-status-text').text()).toContain('4 agents still working')
-    expect(wrapper.findAll('.home-list-search')).toHaveLength(1)
-    expect(wrapper.get('.home-tier--working .recent-toggle + .home-list-search').attributes('aria-label')).toBe('Search')
 
     await working.trigger('click')
     expect(working.attributes('aria-expanded')).toBe('true')
@@ -308,7 +334,7 @@ describe('HomeRecentChats lanes and tiers', () => {
     wrapper.unmount()
   })
 
-  it('roams only visible Working rows and moves Search when Working empties', async () => {
+  it('roams only visible Working rows and drops the group when Working empties', async () => {
     const { wrapper, store } = await mountBusyHome()
     const third = wrapper.findAll<HTMLButtonElement>('.home-chat-item--working')[2].element
     third.focus()
@@ -324,7 +350,7 @@ describe('HomeRecentChats lanes and tiers', () => {
     store.projectStreaming = {}
     await nextTick()
     expect(wrapper.find('.home-tier--working').exists()).toBe(false)
-    expect(wrapper.get('.home-tier--quiet .recent-toggle + .home-list-search').text()).toBe('Search')
+    expect(wrapper.find('.home-tier--quiet .recent-toggle').exists()).toBe(true)
     wrapper.unmount()
   })
 

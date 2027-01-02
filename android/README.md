@@ -6,7 +6,7 @@ speech, notifications and home screen widgets run in the app.
 
 ## Build
 
-Use JDK 17 or 21, Android SDK 36, build tools 35.0.0 and an up-to-date
+Use JDK 17 or 21, Android SDK 37.1, build tools 36.0.0 and an up-to-date
 Android System WebView with multi-profile support. Minimum Android version: 9.
 Set `ANDROID_HOME` to the SDK directory. The offline speech build uses
 Rustup, the Android NDK, Python 3, curl and sha256sum or shasum on Linux

@@ -49,6 +49,14 @@ test('edge swipe follows Subagents Back, then opens the drawer from the restored
   const index = page.locator('.settings-nav-list.mobile')
   const entry = index.getByRole('link', { name: 'Subagents', exact: true })
   await entry.evaluate(el => el.scrollIntoView({ block: 'center' }))
+  const idle = await entry.evaluate(el => {
+    const { color, backgroundColor } = getComputedStyle(el)
+    return { color, backgroundColor }
+  })
+  // Force the emulated hover even on engines that clear it during navigation.
+  await entry.hover()
+  await expect(entry).toHaveCSS('background-color', idle.backgroundColor)
+  await expect(entry).toHaveCSS('color', idle.color)
   const scrollTop = await index.evaluate(el => el.scrollTop)
   expect(scrollTop).toBeGreaterThan(0)
   await entry.tap()
@@ -62,7 +70,10 @@ test('edge swipe follows Subagents Back, then opens the drawer from the restored
   await swipeFromLeft(page, browserName)
   await expect(page).toHaveURL(/\/settings$/)
   await expect(page.locator('.sidebar-backdrop')).toBeHidden()
-  await expect(entry).toBeFocused()
+  await expect(entry).not.toBeFocused()
+  await expect(entry).toHaveCSS('outline-style', 'none')
+  await expect(entry).toHaveCSS('background-color', idle.backgroundColor)
+  await expect(entry).toHaveCSS('color', idle.color)
   await expect(entry).toBeInViewport()
   await expect(index).toHaveJSProperty('scrollTop', scrollTop)
   await page.screenshot({ path: info.outputPath('after.png') })

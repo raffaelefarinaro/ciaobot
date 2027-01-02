@@ -21,7 +21,7 @@ internal class SpeechModelCapture(val model: SpeechModel, private val language: 
         private set
     @Synchronized fun finish() {
         finishing = true
-        runCatching { recording?.stop() }
+        val _ = runCatching { recording?.stop() }
     }
     @Synchronized private fun release(mic: AudioRecord) {
         recording = null
