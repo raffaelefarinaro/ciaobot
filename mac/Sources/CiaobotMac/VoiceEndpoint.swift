@@ -27,38 +27,16 @@ final class VoiceEndpoint: @unchecked Sendable {
         input = continuation
         worker = Task.detached(priority: .userInitiated) { [stopped] in
             do {
-                // Only the preloaded-model initializer bypasses FluidAudio's downloader.
-                let config = MLModelConfiguration()
-                config.computeUnits = .cpuAndNeuralEngine
-                let silero = try MLModel(contentsOf: VoiceEndpointAssets.silero, configuration: config)
-                let vad = VadManager(vadModel: silero)
-                var state = await vad.makeStreamState()
-                let turn = try MLModel(contentsOf: VoiceEndpointAssets.smartTurn, configuration: config)
-                var audio = Audio()
-                var gate = Gate()
-                var history = [Float]()
+                var detector = try await Detector(silero: VoiceEndpointAssets.silero,
+                                                  smartTurn: VoiceEndpointAssets.smartTurn)
                 for await chunk in stream {
-                    try Task.checkCancellation()
-                    let frames = try autoreleasepool { try audio.consume(chunk.buffer) }
-                    for frame in frames {
-                        try Task.checkCancellation()
-                        let result = try await vad.processStreamingChunk(frame, state: state)
-                        state = result.state
-                        history.append(contentsOf: frame)
-                        if history.count > Self.windowSize {
-                            history.removeFirst(history.count - Self.windowSize)
-                        }
-                        let change = try gate.observe(speech: result.probability) {
-                            try autoreleasepool { try Self.score(turn, history) }
-                        }
-                        if let change {
-                            await MainActor.run {
-                                // Never start the web grace timer on a stale backlog.
-                                guard !stopped.withLock({ $0 }),
-                                      change == .continued || chunk.captured.duration(to: .now) < .milliseconds(300)
-                                else { return }
-                                onChange(change)
-                            }
+                    for change in try await detector.consume(chunk.buffer) {
+                        await MainActor.run {
+                            // Never start the web grace timer on a stale backlog.
+                            guard !stopped.withLock({ $0 }),
+                                  change == .continued || chunk.captured.duration(to: .now) < .milliseconds(300)
+                            else { return }
+                            onChange(change)
                         }
                     }
                 }
@@ -101,6 +79,44 @@ final class VoiceEndpoint: @unchecked Sendable {
     }
 
     deinit { cancel() }
+
+    /// The models and the gate, without the microphone: saved recordings replay through the same steps.
+    struct Detector {
+        private let vad: VadManager
+        private let turn: MLModel
+        private var state: VadStreamState
+        private var audio = Audio()
+        private var gate = Gate()
+        private var history = [Float]()
+
+        init(silero: URL, smartTurn: URL) async throws {
+            // Only the preloaded-model initializer bypasses FluidAudio's downloader.
+            let config = MLModelConfiguration()
+            config.computeUnits = .cpuAndNeuralEngine
+            vad = VadManager(vadModel: try MLModel(contentsOf: silero, configuration: config))
+            state = await vad.makeStreamState()
+            turn = try MLModel(contentsOf: smartTurn, configuration: config)
+        }
+
+        mutating func consume(_ buffer: AVAudioPCMBuffer) async throws -> [Event] {
+            try Task.checkCancellation()
+            var changes = [Event]()
+            for frame in try autoreleasepool(invoking: { try audio.consume(buffer) }) {
+                try Task.checkCancellation()
+                let result = try await vad.processStreamingChunk(frame, state: state)
+                state = result.state
+                history.append(contentsOf: frame)
+                if history.count > VoiceEndpoint.windowSize {
+                    history.removeFirst(history.count - VoiceEndpoint.windowSize)
+                }
+                let change = try gate.observe(speech: result.probability) {
+                    try autoreleasepool { try VoiceEndpoint.score(turn, history) }
+                }
+                if let change { changes.append(change) }
+            }
+            return changes
+        }
+    }
 
     struct Gate {
         private var voiced = 0
